@@ -29,7 +29,7 @@ import mato_loop_backend.tools.files as mock_tools_files
 import mato_loop_backend.tools.media as mock_tools_media
 import mato_loop_backend.tools.sessions as mock_tools_sessions
 from mato_loop_backend.agent.context import record_media_evictions
-from mato_loop_backend.agent.projection import _projection_messages, message_dict
+from mato_loop_backend.agent.projection import message_dict
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorage
@@ -43,6 +43,7 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
+    ContextSummary,
     Message,
     MessageAttachment,
     WebSearchPolicy,
@@ -772,7 +773,7 @@ async def test_images_keep_their_serialized_prefix_after_run_finalization(tmp_pa
         from mato_loop_backend.agent.context import ContextManager
 
         messages, selected = ContextManager.provider_inputs(
-            _projection_messages("Stable", None, records, attachment_service=service),
+            ContextManager.project_fixture("Stable", records, attachment_service=service),
             modalities=frozenset({"image"}), evicted=set(), active_run_id=active_run_id,
         )
         prepared = await provider_service.ProviderService.prepare_request(
@@ -910,7 +911,7 @@ async def test_runtime_two_previews_are_internal_and_explicit_stl_is_retained(
         )
 
     db.add.side_effect = add
-    db.scalar.return_value = session
+    db.scalar.side_effect = lambda stmt: None if stmt.column_descriptions[0]["entity"] is ContextSummary else session
     db.scalars.side_effect = scalars
     def _mock_value(*args, **kwargs):
         return RootFileService(*args, session_storage=storage, **kwargs)
@@ -1149,7 +1150,7 @@ async def test_codex_replays_audio_at_its_source_but_not_voice_messages(tmp_path
 
     async def wire():
         messages, selected = ContextManager.provider_inputs(
-            _projection_messages("Stable", None, records), modalities=frozenset({"audio"}), evicted=set(),
+            ContextManager.project_fixture("Stable", records), modalities=frozenset({"audio"}), evicted=set(),
         )
         prepared = await provider_service.ProviderService.prepare_request(
             provider=provider, model=model, messages=messages, selected_media=selected, tools=[],
@@ -1389,7 +1390,7 @@ async def test_runtime_publishes_attachment_rows_only_before_final_assistant(tmp
             public_attachments.append(item)
 
     db.add.side_effect = add
-    db.scalar.return_value = session
+    db.scalar.side_effect = lambda stmt: None if stmt.column_descriptions[0]["entity"] is ContextSummary else session
     db.scalars.side_effect = lambda _statement: Mock(
         all=Mock(return_value=[item for item in records if item.role == "tool"])
     )

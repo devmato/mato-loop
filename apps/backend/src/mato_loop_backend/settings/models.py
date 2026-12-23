@@ -1587,7 +1587,6 @@ class AgentRuntimeSettings(SettingsDocument):
     protected_recent_turns: int = Field(default=2, ge=1, le=100)
     # Allow a chat prefix, a fitted transcript and four progressively smaller requests.
     max_compaction_requests: int = Field(default=6, ge=1, le=20)
-    historical_tool_output_tokens: int = Field(default=2_000, ge=0, le=100_000)
 
     @model_validator(mode="after")
     def validate_compaction_ratios(self) -> Self:

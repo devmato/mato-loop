@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import aiohttp
 import pytest
 from fastapi import WebSocketDisconnect
+from runtime_helpers import scripted_provider
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -404,7 +405,7 @@ async def test_voice_uses_chat_run_and_speaks_result_once_when_idle(voice_db, sk
         ProviderResult(tool_calls=[lookup]), ProviderResult(content="Es regnet."),
     ])
     monkeypatch.setattr("mato_loop_backend.agent.subagents.AsyncSessionFactory", tree.factory)
-    monkeypatch.setattr("mato_loop_backend.providers.service.ProviderService.complete", complete)
+    scripted_provider(monkeypatch, complete)
     spoken = []
 
     async def speak(target, text, *args, **kwargs):

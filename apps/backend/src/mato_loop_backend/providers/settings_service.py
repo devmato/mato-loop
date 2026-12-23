@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.models import Automation, ChatSession, Credential, UserAccount
-from mato_loop_backend.providers.adapters import supports_native_media
+from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
     AdaptiveTarget,
@@ -579,8 +579,8 @@ class ProviderSettingsService:
                 if credential_id
                 else None
             )
-            if existing is not None and adapter_type == "anthropic":
-                # A replacement may select a different Anthropic workspace.
+            if existing is not None and adapter_type in PROVIDER_ADAPTERS and adapter_type != "azure-speech":
+                # A replacement key may change accounts. Native replay is bound to the credential ID.
                 await delete_credential(db, existing.id, owner_id=provider_config.owner_id)
                 existing = None
             credential = await store_credential(

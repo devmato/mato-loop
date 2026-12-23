@@ -18,7 +18,10 @@ from mato_loop_backend.providers.base import (
     ProviderRequest,
     ProviderResult,
     ReasoningDeltaCallback,
+    parse_provider_object,
+    parse_tool_call,
     replay_data,
+    same_tool_arguments,
     tool_arguments_json,
 )
 from mato_loop_backend.providers.openai_compatible import (
@@ -28,9 +31,7 @@ from mato_loop_backend.providers.openai_compatible import (
     _media_marker,
     _normalize_finish_reason,
     _public_reasoning,
-    _response_json,
     _sse_events,
-    _tool_call,
 )
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ async def discover(
         while True:
             response = await client.get(f"{BASE_URL}/models", params=params)
             await _ensure_success(response, redact_errors=True)
-            data = _response_json(response)
+            data = parse_provider_object(response.content)
             entries = data.get("data")
             if not isinstance(entries, list):
                 raise _invalid_response()
@@ -305,7 +306,7 @@ def _invalid_response() -> ProviderError:
 
 def _result(data: dict[str, Any]) -> ProviderResult:
     blocks = data.get("content")
-    if not isinstance(blocks, list) or not all(isinstance(block, dict) for block in blocks):
+    if not isinstance(blocks, list) or not all(isinstance(block, dict) and isinstance(block.get("type"), str) for block in blocks):
         raise _invalid_response()
     result = ProviderResult(usage=_usage(_object(data.get("usage"))),
                             finish_reason=_normalize_finish_reason(data.get("stop_reason")))
@@ -317,19 +318,20 @@ def _result(data: dict[str, Any]) -> ProviderResult:
             text_parts.append(text)
             layout.append(len(text))
         elif block.get("type") == "tool_use":
-            if not all(isinstance(block.get(key), str) and block[key] for key in ("id", "name")):
-                raise _invalid_response()
-            result.tool_calls.append(_tool_call(block["id"], block["name"], block.get("input")))
-            layout.append(block["id"])
+            call = parse_tool_call(block.get("id"), block.get("name"), block.get("input"))
+            result.tool_calls.append(call)
+            layout.append(call.id)
         elif (signed := _signed_block(block)) is not None:
             layout.append(signed)
             if signed.get("thinking"):
                 thinking_parts.append(signed["thinking"])
+    if result.finish_reason != "length" and bool(result.tool_calls) != (result.finish_reason == "tool_use"):
+        raise _invalid_response()
     result.content = "".join(text_parts)
     result.reasoning = _public_reasoning("\n\n".join(thinking_parts), kind="summary", usage=result.usage)
     if layout:
         result.provider_data[REPLAY_KEY] = {"layout": layout}
-    return result
+    return result.validate_tool_calls()
 
 
 async def _stream_result(
@@ -344,17 +346,18 @@ async def _stream_result(
     started = False
     for_tool_signal = request.on_tool_signal
     async for event in events:
-        kind = event["type"]
+        kind = event.get("type")
         index = event.get("index")
         if kind == "message_start":
-            if started:
+            message = _object(event.get("message"))
+            if started or message.get("stop_reason") is not None or message.get("content"):
                 raise _invalid_response()
             started = True
             if request.transport_diagnostic is not None:
                 request.transport_diagnostic["responseStarted"] = True
-            usage.update(_object(_object(event.get("message")).get("usage")))
+            usage.update(_object(message.get("usage")))
         elif kind == "content_block_start":
-            if not started or type(index) is not int or index in blocks:
+            if not started or stop_reason is not None or type(index) is not int or index < 0 or index in blocks:
                 raise _invalid_response()
             block = blocks[index] = dict(_object(event.get("content_block")))
             open_blocks.add(index)
@@ -369,9 +372,16 @@ async def _stream_result(
             if type(index) is not int or index not in open_blocks:
                 raise _invalid_response()
             delta = _object(event.get("delta"))
-            field = {"text_delta": "text", "input_json_delta": "partial_json",
-                     "thinking_delta": "thinking", "signature_delta": "signature"}.get(delta.get("type"))
-            if field and isinstance(value := delta.get(field), str):
+            delta_type = delta.get("type")
+            if not isinstance(delta_type, str):
+                raise _invalid_response()
+            target = {"text_delta": ("text", "text"), "input_json_delta": ("tool_use", "partial_json"),
+                      "thinking_delta": ("thinking", "thinking"), "signature_delta": ("thinking", "signature")}.get(delta_type)
+            if target:
+                block_type, field = target
+                value = delta.get(field)
+                if not isinstance(value, str) or blocks[index].get("type") != block_type:
+                    raise _invalid_response()
                 fragments.setdefault((index, field), []).append(value)
                 if field == "text" and on_delta and value:
                     await on_delta(value)
@@ -385,16 +395,28 @@ async def _stream_result(
                 if parts := fragments.pop((index, field), None):
                     block = blocks[index]
                     if field == "partial_json":
-                        block["input"] = "".join(parts)
+                        # The native stream starts with an empty object. A populated
+                        # start is independent evidence, not a prefix to overwrite.
+                        arguments = "".join(parts)
+                        initial = block.get("input")
+                        if initial not in (None, {}) and not same_tool_arguments(initial, arguments):
+                            raise _invalid_response()
+                        block["input"] = arguments
                     else:
                         block[field] = ("" if field == "signature" else block.get(field, "")) + "".join(parts)
         elif kind == "message_delta":
-            stop_reason = _object(event.get("delta")).get("stop_reason") or stop_reason
+            if not started or open_blocks:
+                raise _invalid_response()
+            reason = _object(event.get("delta")).get("stop_reason")
+            if reason is not None:
+                if not isinstance(reason, str) or not reason or stop_reason not in (None, reason):
+                    raise _invalid_response()
+                stop_reason = reason
             usage.update({key: value for key, value in _object(event.get("usage")).items() if value is not None})
         elif kind == "message_stop":
-            if started and not open_blocks and stop_reason:
-                return _result({"content": [blocks[i] for i in sorted(blocks)], "usage": usage, "stop_reason": stop_reason})
-            raise _invalid_response()
+            if not started or open_blocks or not stop_reason or max(blocks, default=-1) >= len(blocks):
+                raise _invalid_response()
+            return _result({"content": [blocks[i] for i in range(len(blocks))], "usage": usage, "stop_reason": stop_reason})
     raise ProviderError("Anthropic stream ended before completion", code="provider.connectionInterrupted")
 
 
@@ -417,13 +439,13 @@ async def operation(
                 async with client.stream("POST", url, json=body) as response:
                     await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
                     result = await _stream_result(
-                        _sse_events(response, redact_errors=True, strict=True, diagnostic=diagnostic),
+                        _sse_events(response, redact_errors=True, diagnostic=diagnostic),
                         request, on_delta, on_reasoning,
                     )
             else:
                 response = await client.post(url, json=body)
                 await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
-                result = _result(_response_json(response))
+                result = _result(parse_provider_object(response.content))
                 if result.reasoning and on_reasoning:
                     await on_reasoning(result.reasoning.text, result.reasoning.kind)
                 if result.content and on_delta:

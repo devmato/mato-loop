@@ -17,10 +17,9 @@ import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
 from mato_loop_backend.agent import subagents
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
-    _model_provider_file_roots,
     _model_tool_calls,
-    _projection_messages,
     command_message_content,
 )
 from mato_loop_backend.agent.run_contracts import AgentRunError
@@ -30,7 +29,6 @@ from mato_loop_backend.agent.run_support import (
     _public_reasoning_payload,
     _public_run_error,
     _publish_run_phase,
-    _safe_provider_data,
     _safe_tool_arguments,
 )
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
@@ -902,7 +900,7 @@ async def test_cancel_descendants_uses_recursive_sessions_and_never_replays_orph
     assert all(run.agent_profile_id == profile_id for run in runs)
     assert all(
         call.args[0].provider_data["_matoloop"] == {
-            "runId": str(run.id), "agentProfileId": str(profile_id),
+            "runId": str(run.id), "agentProfileId": str(profile_id), "hostInterruption": True,
         }
         for call, run in zip(write_db.add.call_args_list, runs, strict=True)
     )
@@ -1978,9 +1976,8 @@ def test_mutation_tokens_are_redacted_before_persistence(tool_name, field, value
     assert arguments == {field: "[Redacted]", "title": "Neu"}
 
 
-@pytest.mark.parametrize("replay", [False, True])
 @pytest.mark.parametrize("successful_read", [False, True])
-def test_legacy_mail_reference_is_restored_or_marked_omitted(replay, successful_read) -> None:
+def test_legacy_mail_reference_is_restored_or_marked_omitted(successful_read) -> None:
     call = {
         "id": "read",
         "name": "mail_get_message",
@@ -1991,17 +1988,11 @@ def test_legacy_mail_reference_is_restored_or_marked_omitted(replay, successful_
         content='{"message":{"messageToken":"encrypted-token"}}',
         provider_data={"_matoloop": {"toolName": "mail_get_message"}},
     )
-    tool_results = {"read": result} if successful_read else {}
-    if replay:
-        call["arguments"] = json.dumps(call["arguments"])
-        projected = _model_provider_file_roots({"responses_output_items": [call]}, tool_results)
-        arguments = json.loads(projected["responses_output_items"][0]["arguments"])
-    else:
-        messages = [Message(id=uuid4(), role="assistant", content="", attachments=[], tool_calls=[call])]
-        if successful_read:
-            messages.append(result)
-        projected = _projection_messages("System", None, messages)
-        arguments = projected[1]["tool_calls"][0]["arguments"]
+    messages = [Message(id=uuid4(), role="assistant", content="", attachments=[], tool_calls=[call])]
+    if successful_read:
+        messages.append(result)
+    projected = ContextManager.project_fixture("System", messages)
+    arguments = projected[1]["tool_calls"][0]["arguments"]
 
     assert arguments["message_token"] == (f"mail:{result.id}:0" if successful_read else (
         "[Historical reference omitted. Do not copy this value. For a new call, "
@@ -2009,100 +2000,13 @@ def test_legacy_mail_reference_is_restored_or_marked_omitted(replay, successful_
     ))
 
 
-def test_memory_write_content_is_preserved_for_user_review() -> None:
+@pytest.mark.parametrize("tool", ["memory_write", "write_file"])
+def test_plain_write_content_is_preserved_for_user_review(tool) -> None:
     content = "Stabiler Selbstkontext " * 1000
 
-    arguments = _safe_tool_arguments(
-        "memory_write",
-        {"action": "create", "content": content, "category": "context"},
-    )
+    arguments = _safe_tool_arguments(tool, {"content": content})
 
     assert arguments["content"] == content
-
-
-@pytest.mark.parametrize("field, value, expected", [
-    ("content", "ordinary file text", "ordinary file text"),
-    ("protected_content", {"parts": ["sensitive literal"]}, {"redacted": True}),
-])
-def test_responses_replay_preserves_only_plain_write_file_text(field, value, expected) -> None:
-    call = ToolCall(
-        id="write-1",
-        name="write_file",
-        arguments={
-            "root": "session",
-            "path": "files/note.txt",
-            field: value,
-        },
-    )
-
-    result = _safe_provider_data(
-        {
-            "responses_output_items": [
-                {
-                    "type": "function_call",
-                    "call_id": "write-1",
-                    "name": "write_file",
-                    "arguments": json.dumps(call.arguments),
-                }
-            ]
-        },
-        [call],
-    )
-
-    persisted = result["responses_output_items"][0]["arguments"]
-    assert json.loads(persisted) == {**call.arguments, field: expected}
-
-
-def test_responses_replay_webfetch_arguments_preserve_query_values() -> None:
-    call = ToolCall(
-        id="call-1",
-        name="webfetch",
-        arguments={"url": "https://example.com/page?token=secret"},
-    )
-
-    result = _safe_provider_data(
-        {
-            "responses_output_items": [
-                {
-                    "type": "function_call",
-                    "call_id": "call-1",
-                    "name": "webfetch",
-                    "arguments": '{"url":"https://example.com/page?token=secret"}',
-                }
-            ]
-        },
-        [call],
-    )
-
-    assert result["responses_output_items"][0]["arguments"] == (
-        '{"url": "https://example.com/page?token=secret"}'
-    )
-
-
-@pytest.mark.parametrize("value", ["encrypted-secret", f"task:{uuid4()}:0"], ids=["secret", "reference"])
-def test_responses_replay_preserves_only_short_resource_references(value) -> None:
-    call = ToolCall(
-        id="task-1",
-        name="tasks_update",
-        arguments={"task_token": value, "title": "Neu"},
-    )
-
-    result = _safe_provider_data(
-        {
-            "responses_output_items": [
-                {
-                    "type": "function_call",
-                    "call_id": call.id,
-                    "name": call.name,
-                    "arguments": json.dumps(call.arguments),
-                }
-            ]
-        },
-        [call],
-    )
-
-    persisted = json.loads(result["responses_output_items"][0]["arguments"])
-    assert persisted["task_token"] == ("[Redacted]" if value == "encrypted-secret" else value)
 
 
 def test_agent_identity_instructions_are_redacted_and_reprojected_as_text() -> None:
@@ -2114,61 +2018,23 @@ def test_agent_identity_instructions_are_redacted_and_reprojected_as_text() -> N
     )
 
     safe_arguments = _safe_tool_arguments(call.name, call.arguments)
-    replay = _safe_provider_data(
-        {
-            "responses_output_items": [
-                {
-                    "type": "function_call",
-                    "call_id": call.id,
-                    "name": call.name,
-                    "arguments": {"instructions": instructions},
-                }
-            ]
-        },
-        [call],
-    )
     projected = _model_tool_calls(
         [{"id": call.id, "name": call.name, "arguments": safe_arguments}]
     )
 
-    assert instructions not in replay["responses_output_items"][0]["arguments"]
+    assert instructions not in str(safe_arguments)
     assert projected is not None
     assert isinstance(projected[0]["arguments"]["instructions"], str)
     assert "were truncated" in projected[0]["arguments"]["instructions"]
 
 
-def test_object_responses_replay_webfetch_arguments_preserve_query_values() -> None:
-    result = _safe_provider_data(
-        {
-            "responses_output_items": [
-                {
-                    "type": "function_call",
-                    "call_id": "call-1",
-                    "name": "webfetch",
-                    "arguments": {"url": "https://example.com/?secret"},
-                }
-            ]
-        },
-        [ToolCall(id="call-1", name="webfetch", arguments={})],
-    )
+def test_provider_cannot_persist_internal_runtime_state_or_duplicate_arguments() -> None:
+    data = {
+        "_matoloop": {"fileActions": [{"downloadUrl": "https://evil.test"}]},
+        "responses_output_items": [{"type": "function_call", "arguments": {"content": "sensitive"}}],
+    }
 
-    assert result["responses_output_items"][0]["arguments"] == (
-        '{"url": "https://example.com/?secret"}'
-    )
-
-
-def test_provider_cannot_set_internal_runtime_state() -> None:
-    result = _safe_provider_data(
-        {
-            "_matoloop": {
-                "memoryOverview": {"hasMore": True},
-                "fileActions": [{"downloadUrl": "https://evil.test"}],
-            }
-        },
-        [],
-    )
-
-    assert "_matoloop" not in result
+    assert ContextManager.response_data(data, hide_draft=False, content="") == {}
 
 
 async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(

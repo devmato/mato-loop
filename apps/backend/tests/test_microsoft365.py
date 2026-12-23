@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 from PIL import Image
-from runtime_helpers import _runtime_setup, _tool_messages
+from runtime_helpers import _runtime_setup, _tool_messages, scripted_provider
 
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError, register_error_handlers
@@ -32,7 +32,6 @@ from mato_loop_backend.models import Credential, UserAccount, WebSearchPolicy
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.security import CredentialCipher
 from mato_loop_backend.settings import (
     InstanceLimits,
@@ -96,7 +95,7 @@ async def _parallel_todo_runtime(monkeypatch, count):
     execute = tool_registry._execute_definition
     db, run, *_ = await _runtime_setup(
         monkeypatch, [response, ProviderResult(content="Done")],
-        search_policy=WebSearchPolicy.DISABLED, input_budget_tokens=100_000,
+        search_policy=WebSearchPolicy.DISABLED,
     )
     db.get.return_value.user_id = instance.owner_id
     load_settings = SettingsStore.load
@@ -269,7 +268,7 @@ async def test_rejected_read_waits_for_earlier_parallel_results(monkeypatch):
             release.set()
 
     db.refresh.side_effect = refresh
-    monkeypatch.setattr(ProviderService, "complete", AsyncMock(side_effect=[
+    scripted_provider(monkeypatch, AsyncMock(side_effect=[
         ProviderResult(tool_calls=[
             ToolCall("previous-failure", calls[1].name, dict(calls[1].arguments)),
         ]),

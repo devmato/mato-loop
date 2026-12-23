@@ -35,8 +35,8 @@ import mato_loop_backend.tools.personal_settings as mock_personal_settings
 import mato_loop_backend.tools.skills as mock_tools_skills
 import mato_loop_backend.tools.web as mock_tools_web
 import mato_loop_backend.tools.web as tools_web
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
-    _projection_messages,
     _sanitize_tool_result_reference_fields,
     _tool_result_reference,
     message_dict,
@@ -1195,9 +1195,9 @@ async def test_bound_integration_tool_rechecks_source_after_approval(
         return IntegrationSettings(instances=[integration if loads == 1 else changed])
 
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load_integrations))
-    from mato_loop_backend.tools.discovery import resolve_dispatched_call
+    from mato_loop_backend.tools.discovery import resolve_tool_call
 
-    call = resolve_dispatched_call(ToolCall("integration", "call_tool", {
+    call = resolve_tool_call(ToolCall("integration", "call_tool", {
         "name": "integration_example", "arguments": {"value": "test"},
     }), frozenset(effective.tools))
     assert call is not None
@@ -1209,6 +1209,21 @@ async def test_bound_integration_tool_rechecks_source_after_approval(
     permission = context.ask_handler.await_args.args[0]
     assert permission.policy_integration_id == integration.id
     assert permission.policy_resource_key == "calendar:work"
+
+
+def test_dispatch_replays_reason_on_original_envelope() -> None:
+    from mato_loop_backend.tools.discovery import dispatch_replay_metadata, resolve_tool_call
+
+    envelope = {"name": "integration_example", "arguments": {"value": "test"}, "_reason": "Check the value."}
+    call = resolve_tool_call(ToolCall("example", "call_tool", envelope), frozenset({"integration_example"}))
+    assistant = Message(
+        id=uuid4(), role="assistant", content="",
+        tool_calls=[{"id": call.id, "name": call.name, "arguments": call.arguments}],
+        provider_data={"_matoloop": dispatch_replay_metadata([call])},
+    )
+    result = Message(id=uuid4(), role="tool", tool_call_id=call.id, content="{}")
+    replay = ContextManager.project_fixture("System", [assistant, result])
+    assert replay[1]["tool_calls"] == [{"id": "example", "name": "call_tool", "arguments": envelope}]
 
 
 async def test_shared_tool_binds_two_instances_and_targets_selected_resource(
@@ -4511,7 +4526,7 @@ async def test_historical_secret_input_filters_expired_references(tmp_path, tool
         id=UUID(call.arguments["message_id"]), session_id=context.session.id, role="tool",
         content=json.dumps({"environment": {
             "OLD": f"run-secret:{expired}", "CURRENT": f"run-secret:{active}", "SAVED": str(saved),
-        }}),
+        }, "unanswered": ["SKIPPED"]}),
     )
     if tool_name == "session_tool_result_read":
         message.content = json.dumps({"toolName": "secret_input", "content": message.content})
@@ -4525,8 +4540,8 @@ async def test_historical_secret_input_filters_expired_references(tmp_path, tool
         id=uuid4(), session_id=context.session.id, role="tool", tool_call_id=call.id,
         content=result.content,
     )
-    projected = _projection_messages(
-        "System", None, [*context.db.scalars.return_value.all.return_value, reader, page],
+    projected = ContextManager.project_fixture(
+        "System", [*context.db.scalars.return_value.all.return_value, reader, page],
         available_secret_references=await available_secret_references(
             context.db, context.session, context.one_time_secrets,
         ),
@@ -4534,6 +4549,7 @@ async def test_historical_secret_input_filters_expired_references(tmp_path, tool
     history = json.loads(json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == call.id))["content"])
     if tool_name == "session_tool_result_read":
         history = json.loads(history["content"])
+    assert history["unanswered"] == ["SKIPPED"]
     assert (history["environment"], history["unavailableCredentialNames"]) == (
         {"CURRENT": f"run-secret:{active}", **({"SAVED": str(saved)} if assignment == "active" else {})},
         ["OLD"] if assignment == "active" else ["OLD", "SAVED"],
@@ -4576,7 +4592,7 @@ async def test_session_tool_result_read_pages_survive_projection(tmp_path, tool_
             id=uuid4(), session_id=context.session.id, role="tool",
             tool_call_id=call.id, content=result.content, trust_level="public",
         )
-        projected = _projection_messages("System", None, [reader, page])
+        projected = ContextManager.project_fixture("System", [reader, page])
         payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
         assert payload["content"]
         assert payload["toolName"] == tool_name
@@ -4641,7 +4657,7 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
                        trust_level="public", content=history.content)
 
     def replay(sources):
-        projected = _projection_messages("System", None, [*sources, history_call, snapshot])
+        projected = ContextManager.project_fixture("System", [*sources, history_call, snapshot])
         content = next(item["content"] for item in projected if item.get("tool_call_id") == call.id)
         return {item["id"]: item["content"] for item in json.loads(content)["messages"] if item["role"] == "tool"}
 
@@ -4662,7 +4678,7 @@ async def test_session_read_replays_verified_tool_result_and_nested_page(tmp_pat
     page.content = json.dumps({**json.loads(page_result.content), "messageId": str(uuid4()), "toolName": "read"})
     # A mismatch blocks the changed page, not an earlier, independent capture.
     assert json.loads(replay(records)[str(page.id)]) == json.loads(page_result.content)
-    changed = _projection_messages("System", None, records)
+    changed = ContextManager.project_fixture("System", records)
     assert json.loads(changed[-1]["content"])["redactedNestedToolResult"] is True
     page.content = page_result.content
     source.trust_level = "private"
@@ -4697,7 +4713,7 @@ def test_history_replays_captured_private_result_in_own_session(name) -> None:
         if not sources:
             excerpt["privateToolSource"] = True
             stored.content = json.dumps(payload)
-        projected = _projection_messages("System", None, [*sources, caller, stored])
+        projected = ContextManager.project_fixture("System", [*sources, caller, stored])
         assert all(value in projected[-1]["content"] for value in (child.content, "private.png"))
 
 
@@ -4744,13 +4760,11 @@ async def test_session_tool_result_read_preserves_captured_results_across_pages(
             tool_call_id=call.id, content=result.content, trust_level="public",
         )
         reader.tool_calls[0]["arguments"] = dict(call.arguments)
-        projected = _projection_messages(
-            "System", None, [*context.db.scalars.return_value.all.return_value, reader, page],
-        )
+        projected = ContextManager.project_fixture("System", [*context.db.scalars.return_value.all.return_value, reader, page])
         restored = json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == call.id))
         assert restored["content"] == payload["content"]
         # A serialized marker cannot authorize partial JSON without the source records.
-        projected = _projection_messages("System", None, [reader, page])
+        projected = ContextManager.project_fixture("System", [reader, page])
         filtered = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
         assert filtered["content"] == ""
         assert filtered["redactedNestedToolResult"] is True
@@ -4863,7 +4877,7 @@ async def test_session_tool_result_read_without_reason_survives_projection(
         id=uuid4(), session_id=context.session.id, role="tool",
         tool_call_id=call.id, content=result.content, trust_level=trust_level.value,
     )
-    projected = _projection_messages("System", None, [reader, page])
+    projected = ContextManager.project_fixture("System", [reader, page])
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload["messageId"] == str(message.id)
     assert payload["content"] == message.content

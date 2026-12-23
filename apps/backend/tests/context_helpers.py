@@ -21,9 +21,11 @@ def _request_estimator(model, *, tools=None, target_trust_level=TrustLevel.PUBLI
     return estimate
 
 
-async def _build_context(db, *, tool_schemas, estimator_trust_level=TrustLevel.PUBLIC, **kwargs):
+async def _build_context(db, *, chat_session, records, canonical_records=None, tool_schemas,
+                         estimator_trust_level=TrustLevel.PUBLIC, **kwargs):
+    history = await ContextManager.history(db, chat_session.id, records, canonical_records)
     return await ContextManager.build(
-        db, **kwargs, estimate_request=_request_estimator(
+        db, chat_session=chat_session, history=history, **kwargs, estimate_request=_request_estimator(
             kwargs["model"], tools=tool_schemas,
             target_trust_level=estimator_trust_level,
         ),

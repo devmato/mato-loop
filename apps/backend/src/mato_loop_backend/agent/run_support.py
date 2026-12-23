@@ -310,29 +310,6 @@ def _external_working_directory_policy(
     return policy
 
 
-def _hidden_tool_round_provider_data(provider_data: dict[str, Any]) -> dict[str, Any]:
-    safe = dict(provider_data)
-    safe.pop("responses_phase", None)
-    safe.pop("codex_commentary", None)
-    safe.pop("chat_reasoning_details", None)
-    safe.pop("chat_reasoning_content", None)
-    replay_items = safe.get("responses_output_items")
-    if isinstance(replay_items, list):
-        safe["responses_output_items"] = [
-            item
-            for item in replay_items
-            if isinstance(item, dict)
-            and (
-                item.get("type") == "function_call"
-                or (
-                    item.get("type") == "reasoning"
-                    and isinstance(item.get("encrypted_content"), str)
-                )
-            )
-        ]
-    return safe
-
-
 def _public_run_error(exc: Exception) -> ErrorDescriptor:
     if isinstance(exc, (AgentRunError, ContextError)):
         return describe_error(exc.code, params=getattr(exc, "params", None))
@@ -469,18 +446,6 @@ async def _persist_edited_tool_arguments(
             call.id: safe_arguments,
         },
     }
-    replay_items = provider_data.get("responses_output_items")
-    if isinstance(replay_items, list):
-        provider_data["responses_output_items"] = [
-            {
-                **item,
-                "arguments": json.dumps(safe_arguments, ensure_ascii=True),
-            }
-            if isinstance(item, dict)
-            and str(item.get("call_id") or item.get("id") or "") == call.id
-            else item
-            for item in replay_items
-        ]
     assistant.provider_data = provider_data
     await db.execute(
         update(Message)
@@ -632,45 +597,6 @@ def _snapshot_tool_call_limit(message: Message, run_id: UUID, limit: int | None)
             "maxToolCallsByRun": {**metadata.get("maxToolCallsByRun", {}), str(run_id): limit},
         },
     }
-
-
-def _safe_provider_data(
-    provider_data: dict[str, Any], calls: list[ToolCall]
-) -> dict[str, Any]:
-    safe = dict(provider_data)
-    safe.pop("_matoloop", None)
-    call_names = {call.id: call.name for call in calls}
-    replay_items = safe.get("responses_output_items")
-    if not isinstance(replay_items, list):
-        return safe
-    sanitized_items = []
-    for raw_item in replay_items:
-        if not isinstance(raw_item, dict):
-            sanitized_items.append(raw_item)
-            continue
-        item = dict(raw_item)
-        call_id = str(item.get("call_id") or item.get("id") or "")
-        tool_name = str(item.get("name") or call_names.get(call_id) or "")
-        if tool_name == "call_tool":
-            # The envelope is rebuilt from the sanitized canonical call.
-            continue
-        arguments = item.get("arguments")
-        if isinstance(arguments, str):
-            try:
-                parsed = json.loads(arguments)
-            except (TypeError, ValueError):
-                parsed = {}
-            if isinstance(parsed, dict):
-                item["arguments"] = json.dumps(
-                    _safe_tool_arguments(tool_name, parsed), ensure_ascii=True
-                )
-        elif isinstance(arguments, dict):
-            item["arguments"] = json.dumps(
-                _safe_tool_arguments(tool_name, arguments), ensure_ascii=True
-            )
-        sanitized_items.append(item)
-    safe["responses_output_items"] = sanitized_items
-    return safe
 
 
 def _run_metadata(run: AgentRun, **values: Any) -> dict[str, Any]:

@@ -4,13 +4,13 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from runtime_helpers import _mock_turn_settings
+from runtime_helpers import _mock_turn_settings, observe_context, scripted_provider
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import loop as agent_loop
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.memory_context import prepare_memory_context
-from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, ContextError, ContextProjection
+from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, ContextError
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.runtime_memory import (
     MEMORY_OVERVIEW_MAX_CHARACTERS,
@@ -18,7 +18,7 @@ from mato_loop_backend.agent.runtime_memory import (
     _bounded_automatic_payload,
     _bounded_memory_overview,
     _episode_reference_request_text,
-    _memory_overview_requested,
+    _memory_overview,
     _memory_rag_query,
     _recent_episode_overview_requested,
 )
@@ -50,7 +50,7 @@ from mato_loop_backend.models import (
     Message,
     Project,
 )
-from mato_loop_backend.providers.base import ProviderResult, ToolCall
+from mato_loop_backend.providers.base import PROJECTED_CONTEXT_UPDATE, ProviderResult, ToolCall
 from mato_loop_backend.providers.output_budget import raw_input_budget
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings import (
@@ -99,9 +99,9 @@ async def test_saved_memory_context_respects_checkpoint_without_reading_sources(
                    runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
                    embedding_enabled=lambda: False)
     followup = Message(id=uuid4(), session_id=session.id, role="user", content="Current request")
-    turn = await prepare_memory_context(db, session, [user, followup], **options)
+    turn = await prepare_memory_context(db, session, await ContextManager.history(db, session.id, [user, followup]), **options)
     assert turn.historical_contexts == ({} if compacted else {user.id: "Private reference"})
-    current = await prepare_memory_context(db, session, [user], **options)
+    current = await prepare_memory_context(db, session, await ContextManager.history(db, session.id, [user]), **options)
     assert current.current_snapshot.content == "Private reference"
     db.execute.assert_not_awaited()
 
@@ -370,29 +370,12 @@ async def _runtime_setup(
             UserPreferences: UserPreferences(),
         }[settings_type]
 
-    projections = []
-
-    async def build_context(*_args, **kwargs):
-        projections.append(kwargs)
-        messages = ContextManager.project_fixture(
-            kwargs["system_prompt"],
-            kwargs["records"],
-            memory_context=kwargs["memory_context"],
-            memory_contexts=kwargs["memory_contexts"],
-            observations=kwargs["observations"],
-        )
-        return ContextProjection(
-            messages=messages,
-            estimated_input_tokens=await kwargs["estimate_request"](messages),
-            input_budget_tokens=1_000,
-        )
+    projections = observe_context(monkeypatch)
 
     requests = []
     queue = list(results)
 
     async def complete(_db, **kwargs):
-        if before_transport := kwargs.get("before_transport"):
-            await before_transport()
         requests.append(kwargs)
         result = queue.pop(0)
         if result.content and kwargs.get("on_delta"):
@@ -426,8 +409,7 @@ async def _runtime_setup(
     monkeypatch.setattr(AgentRuntime, "_records", AsyncMock(return_value=records))
     monkeypatch.setattr("mato_loop_backend.automations.AutomationService.session_definitions", AsyncMock(return_value=[]))
     monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock())
-    monkeypatch.setattr(ContextManager, "build", build_context)
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    scripted_provider(monkeypatch, complete)
     monkeypatch.setattr(MemoryService, "pinned_context", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         MemoryService,
@@ -494,7 +476,7 @@ async def test_session_memory_mode_controls_automatic_context(
     monkeypatch, memory_mode: str, content: str, automatic_enabled: bool,
 ) -> None:
     session_id = uuid4()
-    user = Message(session_id=session_id, role="user", content=content)
+    user = Message(id=uuid4(), session_id=session_id, role="user", content=content)
     read_enabled = memory_mode != "disabled"
     db, run, _requests, projections, retrieve, execute = await _runtime_setup(
         monkeypatch,
@@ -724,7 +706,7 @@ async def test_enabling_memory_only_injects_context_for_the_next_user_message(mo
         ProviderResult(content="Done.", finish_reason="stop"),
     ], records=records)
     load = SettingsStore.load
-    complete = ProviderService.complete
+    complete = ProviderService.complete_chat
 
     async def load_settings(db, settings_type, **kwargs):
         if settings_type is MemorySettings:
@@ -738,7 +720,7 @@ async def test_enabling_memory_only_injects_context_for_the_next_user_message(mo
         return result
 
     monkeypatch.setattr(SettingsStore, "load", load_settings)
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_round))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(complete_round))
     await AgentRuntime._execute_loop(db, run)
 
     assert [
@@ -750,7 +732,7 @@ async def test_enabling_memory_only_injects_context_for_the_next_user_message(mo
 
 async def test_project_session_uses_configured_relevant_session_limit(monkeypatch) -> None:
     session_id = uuid4()
-    user = Message(session_id=session_id, role="user", content="What is relevant?")
+    user = Message(id=uuid4(), session_id=session_id, role="user", content="What is relevant?")
     db, run, _requests, projections, _retrieve, _execute = await _runtime_setup(
         monkeypatch,
         [ProviderResult(content="Answer", finish_reason="stop")],
@@ -1016,19 +998,12 @@ async def test_context_overflow_drops_session_bootstrap_before_failing(
     EpisodeRetrievalService.recent.return_value = EpisodeRetrieval(
         references=[reference], strategy=MemoryRetrievalStrategy.BROWSE
     )
-    fallback_projection = ContextProjection(
-        messages=[
-            {"role": "system", "content": "fallback"},
-            {"role": "user", "content": user.content},
-        ],
-        estimated_input_tokens=100,
-        input_budget_tokens=1_000,
-    )
+    project = ContextManager.build
+
     async def build_candidate(*_args, **kwargs):
         if reference.anchor_content in (kwargs.get("memory_context") or ""):
             raise ContextError("agent.contextWindowExceeded")
-        fallback_projection.messages, _ = kwargs["observations"]._project(fallback_projection.messages, [user])
-        return fallback_projection
+        return await project(*_args, **kwargs)
 
     build = AsyncMock(side_effect=build_candidate)
     monkeypatch.setattr(ContextManager, "build", build)
@@ -1157,8 +1132,13 @@ async def test_memory_write_workflow_discards_drafts_until_write_resolves(
     assert [request["tool_choice"] for request in requests] == ["auto"] * 5
     assert all(request["tools"] == requests[0]["tools"] for request in requests)
     assert offered_names[1:4] == [{"context_search", "memory_browse", "memory_write"}] * 3
-    pending = "\n".join(message.get("content") or "" for message in requests[1]["messages"])
-    final = "\n".join(message.get("content") or "" for message in requests[-1]["messages"])
+
+    def workflow(request):
+        return [message["content"] for message in request["messages"] if message.get(PROJECTED_CONTEXT_UPDATE) == "workflow"]
+
+    pending, = workflow(requests[1])
+    historical, final = workflow(requests[-1])
+    assert historical == pending and "replaces all earlier workflow context" in final
     assert "Required memory mutation" in pending
     assert "Required memory mutation" not in final
     assert "Host-confirmed memory outcome" in final
@@ -1319,13 +1299,7 @@ async def test_memory_overview_is_prefetched_by_the_host(monkeypatch) -> None:
     assert retrieve.await_args.kwargs["mode"] == MemoryRetrieveMode.BROWSE
     assert retrieve.await_args.kwargs["limit"] == 10
     execute_tool.assert_not_awaited()
-    persisted = [
-        call.args[0]
-        for call in db.add.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
-    assistant = next(item for item in persisted if item.role == "assistant")
-    assert assistant.provider_data["_matoloop"]["memoryOverview"] == {
+    assert user.provider_data["_matoloop"]["memoryContext"]["overview"] == {
         "hasMore": False,
         "nextCursor": None,
     }
@@ -1410,23 +1384,10 @@ async def test_memory_overview_follow_up_uses_persisted_cursor(monkeypatch) -> N
         role="user",
         content="Was weißt du über mich?",
     )
-    previous_assistant = Message(
-        id=uuid4(),
-        session_id=session_id,
-        role="assistant",
-        content="Erste Seite",
-        provider_data={
-            "_matoloop": {
-                "memoryOverview": {
-                    "hasMore": True,
-                    "nextCursor": {
-                        "updatedAt": cursor_time.isoformat(),
-                        "id": str(cursor_id),
-                    },
-                }
-            }
-        },
-    )
+    previous_user.provider_data = {"_matoloop": {"memoryContext": {"content": "Page one", "overview": {
+        "hasMore": True, "nextCursor": {"updatedAt": cursor_time.isoformat(), "id": str(cursor_id)},
+    }}}}
+    previous_assistant = Message(id=uuid4(), session_id=session_id, role="assistant", content="Erste Seite")
     user = Message(
         id=uuid4(), session_id=session_id, role="user", content="Was noch?"
     )
@@ -1492,4 +1453,4 @@ def test_memory_overview_follow_up_is_detected_after_browse() -> None:
         ),
     ]
 
-    assert _memory_overview_requested(records) is True
+    assert _memory_overview(records) == (True, None)

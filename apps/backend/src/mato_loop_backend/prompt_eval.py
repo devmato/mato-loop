@@ -16,11 +16,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from mato_loop_backend.agent.context import (
-    ContextManager,
-    ContextObservations,
-    transmitted_context_updates,
-)
+from mato_loop_backend.agent.context import ContextManager, ContextObservations
 from mato_loop_backend.agent.media_prompt_profiles import (
     GPT_IMAGE_2_EDIT_INSTRUCTIONS,
     GPT_IMAGE_2_GENERATE_INSTRUCTIONS,
@@ -28,9 +24,9 @@ from mato_loop_backend.agent.media_prompt_profiles import (
 )
 from mato_loop_backend.agent.projection import (
     COMPACTION_HEADINGS,
+    ContextProjection,
     _historical_tool_result,
     command_message_content,
-    compaction_messages,
     estimate_tokens,
     message_dict,
 )
@@ -6735,6 +6731,12 @@ def _eval_chat_records(session: ChatSession, entries) -> list[Message]:
     ) for index, entry in enumerate(entries, 1)]
 
 
+def _eval_checkpoint(case: PromptCase) -> ContextSummary | None:
+    if case.compacted_summary is None:
+        return None
+    return ContextSummary(id=UUID(int=0), covered_through_message_id=UUID(int=0), content=case.compacted_summary)
+
+
 def _general_case(
     case: PromptCase,
     schema_variant: SchemaVariant = "production",
@@ -6743,7 +6745,6 @@ def _general_case(
     model_id: str = "",
     *,
     sent_updates: list[dict] | None = None,
-    pending_updates: list[dict] | None = None,
     destination: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     # Standalone fixtures model the verified route used by the evaluator.
@@ -6914,12 +6915,11 @@ def _general_case(
         records = _eval_chat_records(session, [*case.history, {
             "role": "user", "content": case.user, "created_at": FIXED_NOW,
         }, *case.continuation])
-        summary = (ContextSummary(content=case.compacted_summary, covered_through_message_id=UUID(int=0))
-                   if case.compacted_summary is not None else None)
         return ContextManager.project_fixture(
-            prompt, records, summary=summary, observations=ContextObservations(observations, destination),
-            sent_updates=sent_updates, pending_updates=pending_updates,
+            prompt, records, summary=_eval_checkpoint(case), observations=ContextObservations(observations, destination),
+            sent_updates=sent_updates,
             memory_context=memory_prompt, runtime_instructions=profile_instructions,
+            available_secret_references={value["valueRef"] for value in system_options.get("session_environment", {}).values()},
         ), tools
 
     # Experimental layouts deliberately do not model production placement.
@@ -6982,7 +6982,7 @@ def _general_case(
             "content": user_content,
         }
     )
-    messages, _ = ContextObservations(observations, destination)._project(messages, [])
+    messages = ContextObservations(observations, destination)._project(messages, [])
     if synthetic_memory:
         mode = "browse" if case.system_options.get("memory_overview_prefetched") else "search"
         arguments = {}
@@ -7305,12 +7305,11 @@ def build_case(
     model_id: str = "",
     *,
     sent_updates: list[dict] | None = None,
-    pending_updates: list[dict] | None = None,
     destination: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if case.kind == "general":
         return _general_case(case, schema_variant, message_layout, slimming_variant, model_id,
-                             sent_updates=sent_updates, pending_updates=pending_updates, destination=destination)
+                             sent_updates=sent_updates, destination=destination)
     if case.kind == "title":
         messages = [
             {"role": "system", "content": TITLE_SYSTEM_PROMPT},
@@ -7320,7 +7319,7 @@ def build_case(
             messages[0]["content"] += TITLE_REPAIR_PROMPT
         return messages, []
     if case.kind == "compaction":
-        return compaction_messages(case.user), []
+        return ContextManager.summary_messages(None, case.user, None), []
     if case.kind == "dreaming":
         return _dreaming_case(case)
     if case.kind == "reconciliation":
@@ -7410,8 +7409,8 @@ def _validate_tool_calls(
     if any(call.name == "load_skill" for call in calls) and len(calls) != 1:
         failures.append("load_skill must be the only tool call")
     for call in calls:
-        if not isinstance(call.arguments, dict):
-            failures.append(f"{call.name} returned non-object arguments")
+        if call.effective_arguments_status != "parsed":
+            failures.append(f"{call.name} returned invalid arguments")
             continue
         bound_tool = effective_tools.get(call.name)
         definition = (
@@ -8121,7 +8120,6 @@ async def _request_case(
 ]:
     production_layout = case.kind == "general" and message_layout == "current"
     sent_updates: list[dict] = []
-    pending_updates: list[dict] = []
 
     reasoning_effort = (
         ReasoningEffort(args.reasoning_effort) if args.reasoning_effort else None
@@ -8138,25 +8136,29 @@ async def _request_case(
                    if production_layout else None)
 
     def build_round():
-        pending_updates.clear()
         return build_case(case, schema_variant, message_layout, slimming_variant, model_id=model,
-                          sent_updates=sent_updates, pending_updates=pending_updates if production_layout else None,
-                          destination=destination)
+                          sent_updates=sent_updates, destination=destination)
 
     messages, tools = build_round()
 
     async def complete() -> ProviderResult:
         if production_layout:
-            inputs = dict(provider=provider, model=model_config, messages=messages, tools=tools,
-                          tool_choice=case.tool_choice, timeout=args.timeout, reasoning_effort=reasoning_effort)
-            prepared = await ProviderService.prepare_request(**inputs)
-            result = await ProviderService.complete(
-                None, **inputs, prepared_request=prepared, eval_api_key=args.api_key,
-                max_output_tokens=case_output_limit(case, args.max_output_tokens), safety_reserve_tokens=0,
+            candidate = await ProviderService.prepare_request(
+                provider=provider, model=model_config, messages=messages, chat=True, tools=tools,
+                tool_choice=case.tool_choice, timeout=args.timeout, reasoning_effort=reasoning_effort,
             )
-            sent_updates.extend(pending_updates)
-            sent_updates.extend(transmitted_context_updates(prepared.request.messages))
-            return result
+            projection = ContextProjection(
+                messages, candidate.input_tokens, 0, context_summary=_eval_checkpoint(case),
+                reserved_output_tokens=candidate.reserved_output_tokens,
+            )
+            prepared = await ContextManager.seal_chat(
+                None, projection, candidate, None, records=[], on_updates=sent_updates.extend,
+                max_output_tokens=case_output_limit(case, args.max_output_tokens),
+            )
+            return await ProviderService.complete_chat(
+                None, prepared_request=prepared, eval_api_key=args.api_key,
+                usage_context=None, before_transport=prepared.commit_context,
+            )
         return await chat_completions(
             base_url=args.base_url,
             api_key=args.api_key,

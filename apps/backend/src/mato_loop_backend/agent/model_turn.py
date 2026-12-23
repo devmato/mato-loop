@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.activity import reasoning_activity_label
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.agent.research import _research_snapshot
@@ -31,12 +31,11 @@ from mato_loop_backend.providers.base import (
     PublicReasoning,
     ToolCall,
 )
-from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.serialization import tool_calls_payload
-from mato_loop_backend.settings import AgentRuntimeSettings
-from mato_loop_backend.settings.models import ModelConfig, TrustLevel
+from mato_loop_backend.settings.models import TrustLevel
+from mato_loop_backend.tools.discovery import dispatch_replay_metadata
 
 
 @dataclass
@@ -61,17 +60,11 @@ async def complete_model_turn(
     visible_response: _VisibleResponse,
     *,
     projection: ContextProjection,
-    model: ModelConfig,
-    trust_level: TrustLevel,
-    request_options: dict[str, Any],
-    settings: AgentRuntimeSettings,
-    schemas: list[dict[str, Any]],
     model_request: int,
     user_message: Message | None,
     hold_response: bool,
     model_selection: dict[str, str | bool] | None = None,
     provider_turn_state: ProviderTurnState | None = None,
-    before_transport: Callable[[], Awaitable[None]] | None = None,
 ) -> ModelTurn | None:
     visible_response.reset()
     visible_response.user_message_created_at = user_message.created_at if user_message else None
@@ -181,63 +174,31 @@ async def complete_model_turn(
     prepared = projection.prepared_request
     if prepared is None:
         raise RuntimeError("Chat context must be prepared before dispatch")
-    request_messages = await asyncio.to_thread(lambda: prepared.source_messages)
     correlation_id = f"model:{model_request}"
-    tool_names = {
-        call["id"]: call["name"]
-        for message in request_messages for call in message.get("tool_calls") or ()
-    } if diagnostics_active else {}
-    cache_tool_results = {
-        message["tool_call_id"]: {
-            "messageId": message["source_message_id"],
-            "toolName": tool_names.get(message["tool_call_id"]),
-            **projection.tool_result_diagnostics.get(message["source_message_id"], {}),
-        }
-        for message in request_messages
-        if message.get("role") == "tool"
-        and message.get("tool_call_id") and message.get("source_message_id")
-    } if diagnostics_active else {}
+    cache_tool_results = {}
 
     def on_transport_event(event_type: str, payload: dict) -> None:
         schedule_diagnostic_event(session.user_id, event_type, component="provider", session_id=session.id,
                                   run_id=run.id, correlation_id=correlation_id, payload=payload)
     if diagnostics_active:
-        provider = request_options["provider"]
+        metadata, cache_tool_results = prepared.diagnostics()
         schedule_diagnostic_event(
             session.user_id, "model.started", component="provider",
-            session_id=session.id, run_id=run.id, correlation_id=correlation_id,
-            payload={
-                "providerId": str(provider.id), "providerName": provider.name,
-                "adapterType": provider.adapter_type,
-                "modelConfigId": str(model.id), "modelId": model.model_id,
-                "trustLevel": trust_level.value,
-                "reasoningEffort": request_options["reasoning_effort"],
-                "toolChoice": request_options["tool_choice"],
-                "timeoutSeconds": request_options["timeout"],
-                "estimatedInputTokens": projection.estimated_input_tokens,
-                "reservedOutputTokens": projection.reserved_output_tokens,
-                "imageCount": prepared.image_count,
-                "messages": [{key: value for key, value in message.items() if key != "provider_data"}
-                             for message in request_messages], "tools": schemas,
-            },
+            session_id=session.id, run_id=run.id, correlation_id=correlation_id, payload=metadata,
         )
     if await runtime._await_continuations(run.id):
         await runtime._resume_continuation(db, run, visible_response)
         return None
-    output_cap = output_token_limit(model, noninteractive.max_output_tokens) if noninteractive else None
-    reserved_output_tokens = projection.reserved_output_tokens
-    if output_cap is not None and reserved_output_tokens is not None:
-        # The chat reserve can exceed a run's output cap; reserving more than may be sent always fails.
-        reserved_output_tokens = min(reserved_output_tokens, output_cap)
+
+    async def dispatch() -> None:
+        await prepared.commit_context()
+        visible_response.model_requested = True
+        visible_response.reasoning_configuration = prepared.reasoning_configuration
+
     runtime._provider_active_runs.add(run.id)
     try:
-        result = await ProviderService.complete(
-            db, **request_options,
-            messages=request_messages,
-            estimated_input_tokens=projection.estimated_input_tokens,
-            counted_input_fingerprint=projection.counted_input_fingerprint,
-            reserved_output_tokens=reserved_output_tokens,
-            safety_reserve_tokens=settings.safety_reserve_tokens,
+        result = await ProviderService.complete_chat(
+            db,
             prepared_request=prepared,
             on_delta=on_delta, on_reasoning=on_reasoning,
             on_warning=on_warning, on_retry=on_provider_retry,
@@ -247,12 +208,10 @@ async def complete_model_turn(
             turn_state=provider_turn_state,
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
-            before_transport=before_transport or db.commit,
+            before_transport=dispatch,
             usage_context=(UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
                            UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id)),
-            **({"max_output_tokens": output_cap} if noninteractive else {}),
             cache_model_request=model_request,
-            cache_checkpoint=projection.context_summary.id if projection.context_summary is not None else None,
             cache_tool_results=cache_tool_results,
         )
     except asyncio.CancelledError:
@@ -325,7 +284,6 @@ async def persist_model_response(
     completion_cause: str | None,
     model_selection: dict[str, str | bool],
     performance: dict[str, Any],
-    memory_overview_runtime_state: dict[str, Any] | None,
     streamed_reasoning_state: dict[str, Any],
     research_used: bool,
     research_sources: dict[str, str],
@@ -346,32 +304,21 @@ async def persist_model_response(
     message_warnings = list(visible_response.warnings)
     if completion_cause is not None:
         message_warnings.append(completion_cause)
-    provider_data = run_support._safe_provider_data(result.provider_data, calls)
-    provider_data.pop("output_budget", None)
-    if hide_tool_round:
-        provider_data = run_support._hidden_tool_round_provider_data(provider_data)
+    provider_data = ContextManager.response_data(result.provider_data, hide_draft=hide_tool_round, content=content)
     if result.usage:
         provider_data["usage"] = result.usage
     if result.finish_reason:
         provider_data["finish_reason"] = result.finish_reason
-    runtime_state = provider_data.get("_matoloop")
-    if not isinstance(runtime_state, dict):
-        runtime_state = {}
     provider_data["_matoloop"] = {
-        **runtime_state,
         **({'chatUsageSample': chat_usage_sample} if chat_usage_sample else {}),
         **run_support._run_metadata(run),
         "modelSelection": model_selection,
-        **({"dispatchedToolCallIds": routed_ids} if (routed_ids := [call.id for call in calls if call.via_dispatch]) else {}),
+        **dispatch_replay_metadata(calls),
         **({"completionCause": completion_cause} if completion_cause else {}),
         "performance": performance,
         **({"warnings": message_warnings} if message_warnings else {}),
         **({"continuationSegment": True} if not calls and has_children(run.id) else {}),
     }
-    if memory_overview_runtime_state is not None:
-        provider_data["_matoloop"] = {
-            **provider_data["_matoloop"], "memoryOverview": memory_overview_runtime_state,
-        }
     public_reasoning = (
         None if hide_tool_round else run_support._public_reasoning_payload(result.reasoning)
     )

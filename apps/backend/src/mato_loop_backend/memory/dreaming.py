@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import (
@@ -335,17 +335,6 @@ def _tool_message(call: ToolCall, content: str) -> dict[str, Any]:
     }
 
 
-def _normalized_calls(result: ProviderResult) -> list[ToolCall]:
-    return [
-        ToolCall(
-            id=call.id or f"dream-{uuid4()}",
-            name=call.name,
-            arguments=call.arguments,
-        )
-        for call in result.tool_calls
-    ]
-
-
 def _record_candidates_tool(max_candidates: int = 100) -> dict[str, Any]:
     return {
         "name": "record_memory_candidates",
@@ -546,8 +535,8 @@ async def _corroborate_candidate(
                     "quotes": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 600}},
                 }, "required": ["indices", "quotes"]}}],
     )
-    calls = _normalized_calls(response)
-    if len(calls) != 1 or calls[0].name != "confirm_personal_fact":
+    calls = response.tool_calls
+    if response.finish_reason == "length" or len(calls) != 1 or calls[0].name != "confirm_personal_fact":
         return []
     indices, quotes = (calls[0].arguments.get(key) for key in ("indices", "quotes"))
     if not (isinstance(indices, list) and isinstance(quotes, list) and len(indices) == len(quotes) == 2):
@@ -697,8 +686,8 @@ async def _extract_candidates(
             safety_reserve_tokens=safety_reserve_tokens,
             reasoning_effort=_dreaming_reasoning_effort(model, reasoning_effort),
         )
-        calls = _normalized_calls(result)
-        output = _merged_candidate_calls(calls)
+        calls = result.tool_calls
+        output = None if result.finish_reason == "length" else _merged_candidate_calls(calls)
         if output is None:
             _log_invalid_output(
                 "extraction", result, calls, repair + 1, "record_memory_candidates"
@@ -939,8 +928,8 @@ async def _reconcile_candidates(
             safety_reserve_tokens=safety_reserve_tokens,
             reasoning_effort=_dreaming_reasoning_effort(model, reasoning_effort),
         )
-        calls = _normalized_calls(result)
-        reconciliation = _merged_reconciliation_calls(calls)
+        calls = result.tool_calls
+        reconciliation = None if result.finish_reason == "length" else _merged_reconciliation_calls(calls)
         if reconciliation is not None and _valid_reconciliation(
             reconciliation,
             candidate_count=candidate_count,

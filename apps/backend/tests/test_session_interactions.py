@@ -1,18 +1,24 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 
 from mato_loop_backend.agent import session_execution
-from mato_loop_backend.agent.context import _model_order
+from mato_loop_backend.agent.context import (
+    ContextManager,
+    ContextObservations,
+    _model_order,
+    freeze_turn_context,
+)
 from mato_loop_backend.agent.interaction_context import (
     existing_action,
     interaction_context,
     run_records,
 )
-from mato_loop_backend.agent.projection import _projection_messages
+from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.models import (
     AgentRun,
     ApprovalRequest,
@@ -73,7 +79,7 @@ async def test_pending_requests_are_context_not_interrupted_tool_execution():
     view, context = await interaction_context(db, session, run, [call, result])
     assert "Move event" in context and "Protected prompt" not in context
     assert len(view[0].tool_calls) == 1 and len(call.tool_calls) == 3
-    projected = _projection_messages("System", None, view)
+    projected = ContextManager.project_fixture("System", view)
     assert "count" in str(projected) and "tool.executionInterrupted" not in str(projected)
     assert all("agent_runs.trust_level" not in str(query.args[0]) for query in db.scalars.await_args_list[:2])
 
@@ -92,25 +98,33 @@ def test_resumed_review_retains_original_turn_and_real_crossed_tool_result():
     run = AgentRun(id=first, input_message_id=user.id)
 
     def wire(view):
-        return _responses_input(_projection_messages("System", None, _model_order(view)))
+        return _responses_input(ContextManager.project_fixture("System", view))
 
     # The second run sends its request while the first is waiting, then waits itself.
     review = AgentRun(id=second, input_message_id=other.id)
     pending = run_records([user, call, other], review, other_runs={str(first)})
     review_prefix = wire(pending)
     assert call not in pending and "Next review" in str(review_prefix)
+    freeze_turn_context(pending, ContextProjection([], 0, 0), canonical_records=[user, call, other])
 
     before = run_records(records, run)
+    freeze_turn_context(before, ContextProjection([], 0, 0), canonical_records=records)
     prefix = wire(before)
+    scoped = ContextManager.project_fixture("System", before, observations=ContextObservations(destination={"route": "test"}))
+    assert "belong to parallel runs" in scoped[-1]["content"]
     assert response not in before and "Next review" in str(prefix) and "success" in str(prefix)
     assert "tool.executionInterrupted" not in str(prefix)
     records.append(Message(id=uuid4(), role="tool", tool_call_id="review", content="Review evidence",
                            provider_data=response.provider_data, trust_level="public"))
-    after = wire(run_records(records, run, tuple(item.id for item in before)))
+    after = wire(run_records(records, run))
     assert after[:len(prefix)] == prefix and "Review evidence" in str(after[len(prefix):])
 
-    resumed = wire(run_records(records, review, tuple(item.id for item in pending)))
+    resumed = wire(run_records(records, review))
     assert resumed[:len(review_prefix)] == review_prefix and "success" in str(resumed[len(review_prefix):])
+    reloaded = [Message(**{col.key: getattr(row, col.key) for col in row.__table__.columns}) for row in records]
+    next_turn = Message(id=uuid4(), role="user", content="Continue")
+    following = wire(run_records([*reloaded, next_turn], AgentRun(id=uuid4(), input_message_id=next_turn.id)))
+    assert following[:len(after)] == after == resumed
 
 
 @pytest.mark.parametrize("metadata", [{"voice": True}, {"source": {"type": "sessionHandoff", "noteOnly": True}}])
@@ -130,13 +144,25 @@ def test_background_addition_does_not_change_the_executing_tasks_serialized_turn
 
     def serialized(records):
         view = run_records(records, run)
-        messages = _projection_messages("System", None, _model_order(view))
+        messages = ContextManager.project_fixture("System", view)
         return json.dumps(_responses_input(messages), sort_keys=True)
 
     before = serialized([user, call, result])
     persisted = [Message(**{column.key: getattr(item, column.key) for column in item.__table__.columns})
                  for item in (user, call, background, result)]
     assert serialized(persisted) == serialized([user, call, background, result]) == before
+
+
+def test_hidden_turn_does_not_authorize_an_unbound_legacy_result():
+    user = Message(id=uuid4(), role="user", content="Inspect")
+    call = Message(id=uuid4(), role="assistant", content="", tool_calls=[{"id": "read", "name": "read", "arguments": {}}])
+    other = Message(id=uuid4(), role="user", content="Voice", provider_data={"_matoloop": {"voice": True}})
+    result = Message(id=uuid4(), role="tool", tool_call_id="read", content="Unverified result")
+    records = [user, call, other, result]
+    view = run_records(records, AgentRun(id=uuid4(), input_message_id=user.id))
+    history = ContextManager.select_history(view, records, None)
+    projected = ContextManager.project_fixture("System", history.ordered)
+    assert "Unverified result" not in str(projected) and "tool.executionInterrupted" in str(projected)
 
 
 @pytest.mark.parametrize("same_run", [False, True])
@@ -231,6 +257,67 @@ async def test_existing_active_action_is_not_repeated_after_grant_resolution(sta
     db.scalars.return_value = MagicMock(all=lambda: [request])
     assert await existing_action(db, ChatSession(id=uuid4(), user_id=uuid4()), AgentRun(id=uuid4()),
                                  call, permission) is (None if changed else request)
+
+
+async def test_database_pairing_preserves_hidden_barriers_and_reused_approval_ids(request):
+    if not request.config.getoption("--memory-db"):
+        pytest.skip("requires the migrated development PostgreSQL database")
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from mato_loop_backend.agent.run_support import _run_action_scope
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.config import get_runtime_config
+    from mato_loop_backend.models import UserAccount
+    from mato_loop_backend.permissions.policy import PermissionRequest
+    from mato_loop_backend.providers.base import ToolCall
+
+    engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db:
+            owner = UserAccount(username=f"interaction-{uuid4().hex}")
+            db.add(owner)
+            await db.flush()
+            session = ChatSession(user_id=owner.id)
+            db.add(session)
+            await db.flush()
+            waiting = AgentRun(session_id=session.id, status="waiting_approval")
+            db.add(waiting)
+            await db.flush()
+            start = datetime.now(UTC)
+            host = {"_matoloop": {"runId": str(waiting.id)}}
+            call = ToolCall("x", "calendar_update_event", {"event_id": "event"})
+            calls = [{"id": call.id, "name": call.name, "arguments": call.arguments}]
+
+            def add(index, role, **fields):
+                db.add(Message(session_id=session.id, role=role, created_at=start + timedelta(seconds=index), **fields))
+
+            add(0, "assistant", tool_calls=calls)
+            add(1, "assistant", provider_data={"_matoloop": {"projectDirectoryNotice": True}})
+            add(2, "tool", tool_call_id="x", content="Unverified result")
+            add(3, "assistant", tool_calls=calls, provider_data=host)
+            add(4, "tool", tool_call_id="x", content="Earlier result", provider_data=host)
+            add(5, "assistant", tool_calls=calls, provider_data=host)
+            permission = PermissionRequest(capability="calendar.write", resource_type="event", resource_scope="event",
+                                           action_kind="update", risk_level="medium", title="Update", summary="Update")
+            approval = ApprovalRequest(user_id=owner.id, session_id=session.id, run_id=waiting.id, status="approved",
+                                       capability=permission.capability, resource_type="event", resource_scope="event",
+                                       action_kind="update", title="Update", summary="Update", resolved_at=start + timedelta(seconds=6),
+                                       payload={"toolCallId": "x", "tool": call.name, "arguments": call.arguments,
+                                                "runActionScope": _run_action_scope(permission, call)})
+            db.add(approval)
+            await db.flush()
+            rows = await AgentRuntime._records(db, session.id, for_context=True)
+            rows = await AgentRuntime._records(db, session.id, for_context=True, previous=rows)
+            projected = str(ContextManager.project_fixture("System", rows))
+            assert len(rows) == 5 and "Unverified result" not in projected and "Earlier result" in projected
+            other = AgentRun(id=uuid4())
+            assert await existing_action(db, session, other, call, permission) is approval
+            add(7, "tool", tool_call_id="x", provider_data=host)
+            await db.flush()
+            assert await existing_action(db, session, other, call, permission) is None
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.parametrize("kind", ["approval", "question"])

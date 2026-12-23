@@ -18,6 +18,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.context import latest_checkpoint
+from mato_loop_backend.agent.interaction_context import PairedRecords, ToolPairs
 from mato_loop_backend.agent.noninteractive import NoninteractiveRun, noninteractive_policy
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
@@ -879,7 +880,9 @@ class AgentRuntime:
                 model_name=run.model_name,
                 trust_level=run.trust_level,
                 public_reasoning=visible_response.reasoning,
-                provider_data={"_matoloop": agent_run_support._run_metadata(run, continuationSegment=True)},
+                provider_data=visible_response.partial_provider_data(
+                    agent_run_support._run_metadata(run, continuationSegment=True),
+                ),
                 created_at=(received_at - timedelta(microseconds=1)
                             if isinstance(received_at, datetime) else datetime.now(UTC)),
             )
@@ -945,12 +948,7 @@ class AgentRuntime:
                 await cls._finalize_run_files(db, run, tolerate_conflict=True)
                 transition_run_status(run, "cancelled")
                 run.completed_at = datetime.now(UTC)
-                message = Message(
-                    session_id=run.session_id, role="assistant", content="",
-                    model_name=run.model_name, trust_level=run.trust_level or "public",
-                    generation_status="interrupted",
-                    provider_data={"_matoloop": agent_run_support._run_metadata(run)},
-                )
+                message = cls._interrupted_message(run, _VisibleResponse())
                 db.add(message)
                 await db.flush()
                 run.result_message_id = message.id
@@ -1634,17 +1632,17 @@ class AgentRuntime:
         db: AsyncSession, session_id: UUID, *, for_context: bool = False, latest_user_only: bool = False,
         previous: list[Message] | None = None,
     ) -> list[Message]:
-        query = select(Message).options(selectinload(Message.attachments)).where(
-            Message.session_id == session_id, Message.error_code.is_(None),
-        )
+        query = select(Message).options(selectinload(Message.attachments)).where(Message.session_id == session_id)
         if latest_user_only:
             query = query.where(Message.role == "user").order_by(Message.created_at.desc(), Message.id.desc()).limit(1)
         else:
             query = query.order_by(Message.created_at, Message.id)
         if not for_context:
-            return list((await db.scalars(query)).all())
+            records = (await db.scalars(query)).all()
+            return PairedRecords((item for item in records if item.error_code is None), ToolPairs(records))
 
         host = Message.provider_data["_matoloop"]
+        visible = Message.error_code.is_(None) & host["projectDirectoryNotice"].as_boolean().is_distinct_from(True)
         boundary = (latest_checkpoint(session_id).with_only_columns(Message.created_at, Message.id).select_from(ContextSummary)
                     .join(Message, Message.id == ContextSummary.covered_through_message_id)
                     .where(Message.session_id == session_id).correlate(None))
@@ -1667,47 +1665,40 @@ class AgentRuntime:
             query = query.outerjoin(known, known.c.id == Message.id)
             reuse = known.c.id.is_not(None)
             columns = (
-                case((known.c.has_body.is_not(True) & ~covered, Message.content)),
+                case((known.c.has_body.is_not(True) & visible & ~covered, Message.content)),
                 *(case((reuse, None), else_=field) for field in fields[1:]),
             )
         else:
             # On the first pass only the body needs conditional loading. Let the ORM load JSON directly.
             fields = (Message.content,)
-            columns = (case((~covered, Message.content)),)
-        query = query.where(host["projectDirectoryNotice"].as_boolean().is_distinct_from(True)).options(
-            *(defer(field) for field in fields),
-        ).add_columns(*columns)
+            columns = (case((visible & ~covered, Message.content)),)
+        query = query.options(*(defer(field) for field in fields)).add_columns(visible, *columns)
+        # Hidden rows interrupt unbound legacy batches even though they never enter the view.
+        canonical = []
         records = []
-        async for message, *values in await db.stream(query.execution_options(yield_per=256)):
+        async for message, include, *values in await db.stream(query.execution_options(yield_per=256)):
             for field, value in zip(fields, values, strict=True):
                 if field.key not in vars(message) and not (field is Message.content and value is None):
                     set_committed_value(message, field.key, value)
-            records.append(message)
-        return records
+            canonical.append(message)
+            if include:
+                records.append(message)
+        return PairedRecords(records, ToolPairs(canonical))
 
     @staticmethod
     async def _terminalize_incomplete_tool_calls(
         db: AsyncSession, session_id: UUID, *, run_id: UUID
     ) -> None:
-        from mato_loop_backend.agent.interaction_context import tool_batches
-
-        records = list((await db.scalars(
-            select(Message).where(
-                Message.session_id == session_id,
-                Message.role.in_(("assistant", "tool")),
-                Message.provider_data["_matoloop"]["runId"].as_string() == str(run_id),
-            ).order_by(Message.created_at, Message.id)
-        )).all())
-        batch = next((index for index in range(len(records) - 1, -1, -1)
-                      if records[index].role == "assistant" and records[index].tool_calls is not None), None)
-        if batch is None or not records[batch].tool_calls:
+        records = await PairedRecords.for_runs(db, session_id, {run_id})
+        assistant = next((row for row in reversed(records)
+                          if row.role == "assistant" and row.tool_calls is not None), None)
+        if assistant is None or not assistant.tool_calls:
             return
-        assistant = records[batch]
-        _, results = tool_batches(records)
+        results = records.pairs.results.get(assistant.id, {})
         missing = [
             (str(call["id"]), {"toolName": call["name"]} if call.get("name") else {})
             for call in assistant.tool_calls
-            if call.get("id") and (batch, call["id"]) not in results
+            if call.get("id") and call["id"] not in results
         ]
         if not missing:
             return
@@ -1734,7 +1725,14 @@ class AgentRuntime:
 
     @classmethod
     def _interrupted_message(cls, run: AgentRun, response: _VisibleResponse) -> Message:
-        metadata = agent_run_support._run_metadata(run, redirected=run.id in cls._redirected_runs)
+        metadata = agent_run_support._run_metadata(run)
+        if run.id in cls._redirected_runs:
+            metadata["redirected"] = True
+        # A stop before dispatch or between rounds is a host event, not an
+        # unconfigured model answer. Keep UI attribution separate from replay.
+        if (not response.model_requested and not response.content and not response.reasoning
+                and response.reasoning_configuration is None):
+            metadata["hostInterruption"] = True
         if response.warnings:
             metadata["warnings"] = list(response.warnings)
         return Message(
@@ -1744,9 +1742,9 @@ class AgentRuntime:
             model_name=run.model_name,
             generation_status="interrupted",
             attachments=[],
-            trust_level=run.trust_level,
+            trust_level=run.trust_level or "public",
             public_reasoning={**response.reasoning, "status": "interrupted"} if response.reasoning else None,
-            provider_data={"_matoloop": metadata},
+            provider_data=response.partial_provider_data(metadata),
             created_at=datetime.now(UTC),
         )
 

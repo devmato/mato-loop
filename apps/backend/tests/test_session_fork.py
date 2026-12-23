@@ -1,20 +1,18 @@
 import json
+from copy import deepcopy
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent.context import _model_order
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     _SUMMARY_EVIDENCE_MARKER,
     CHECKPOINT_HEADER,
     SKILL_CHECKPOINT_MARKER,
-    _projection_messages,
-    checkpoint_header,
-    checkpoint_text,
+    _tool_result_page,
     message_dict,
 )
 from mato_loop_backend.files.service import RootFileService
@@ -27,10 +25,20 @@ from mato_loop_backend.models import (
     Message,
     MessageAttachment,
 )
+from mato_loop_backend.providers.openai_compatible import _chat_body
+from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.sessions import fork
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import InstanceLimits
+from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
+
+
+def _fork_db(source, messages, summaries=(), runs=()):
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [source, False, False, *([None] if source.project_id else [])]
+    db.scalars.side_effect = [Mock(all=Mock(return_value=rows)) for rows in (runs, messages, summaries)]
+    return db
 
 
 @pytest.mark.parametrize("project", [False, True])
@@ -53,7 +61,9 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     run_id = str(uuid4())
     messages = [
         Message(id=first, session_id=session_id, role="user", content=f"Keep session {session_id} and message {first} unchanged.", created_at=now,
-                generation_status="completed", attachments=[MessageAttachment(
+                generation_status="completed", provider_data={"_matoloop": {"contextUpdates": [
+                    {"key": "upload excerpt", "anchor": str(first), "binding": {"provider": "test"}, "wire": "Saved excerpt"},
+                ]}}, attachments=[MessageAttachment(
                     id=uuid4(), message_id=first, filename="note.txt", position=0, kind="text", category="user_upload",
                     purpose="attachment", processing_status="ready", mime_type="text/plain", size_bytes=revision.size_bytes,
                     sha256=revision.sha256, file_root_id=session_id, file_id=revision.file_id, file_revision=revision.revision,
@@ -66,19 +76,18 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
                     "root": "session", "rootIdentity": str(session_id), "filename": "note.txt", "path": "note.txt",
                 }]}}),
         Message(id=direct, session_id=session_id, role="user", content="Keep going", created_at=now,
-                generation_status="completed", provider_data={"_matoloop": {"continuationRunId": run_id}}),
+                generation_status="completed", provider_data={"_matoloop": {"continuationRunId": run_id,
+                                                                          "deferredMessageIds": [str(second)]}}),
         Message(id=result, session_id=session_id, role="tool", content='{"exitCode":0}', created_at=now,
                 tool_call_id="call", generation_status="completed", provider_data={"_matoloop": {"runId": run_id}}),
     ]
-    summary = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=second,
-                             content=f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{second}\n", created_at=now)
+    summary = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=first,
+                             content=f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{first}\n", created_at=now)
     fallback_prefix = "Goal\nContinue\n\nFacts and earlier context\n"
-    fallback = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=direct,
+    fallback = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=result,
                               content=fallback_prefix + _SUMMARY_EVIDENCE_MARKER + f'{{"messageId":"{result}"}}',
                               created_at=now, is_fallback=True)
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [source, False, False, *([None] if project else []), None]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=messages)), Mock(all=Mock(return_value=[summary, fallback]))]
+    db = _fork_db(source, messages, [summary, fallback])
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
     limits = InstanceLimits(user_quota_mib=1 if failure == "quota" else None)
     monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=limits))
@@ -103,7 +112,9 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     copied_attachment = next(item for item in stored if isinstance(item, MessageAttachment))
     copied_summary = next(item for item in stored if isinstance(item, ContextSummary))
     copied_fallback = next(item for item in stored if isinstance(item, ContextSummary) and item.is_fallback)
-    projection = _projection_messages("System", None, _model_order(copied_messages))
+    projection = ContextManager.project_fixture("System", copied_messages, replay_destination={"provider": "test"})
+    assert [row["role"] for row in projection] == ["system", "user", "user", "user", "assistant", "tool"]
+    assert projection[2]["content"] == "Saved excerpt"
     target_files = storage.session_path(target.id, project_id=project_id) / "files"
     assert (
         target.title, target.title_generation_status,
@@ -114,8 +125,8 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
         copied_messages[1].provider_data["_matoloop"]["fileActions"],
         copied_attachment.file_root_id, copied_attachment.message_id, (target_files / "note.txt").read_text(), original_file.read_text(),
         [item["content"] for item in projection if item["role"] == "tool"], copied_fallback.content,
-    ) == ("Kopie: Source", "pending", project_id, "/worktree", {"mode": "worktree"}, "private", False, copied_messages[1].id,
-          f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{copied_messages[1].id}\n", True,
+    ) == ("Kopie: Source", "pending", project_id, "/worktree", {"mode": "worktree"}, "private", False, copied_messages[0].id,
+          f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{copied_messages[0].id}\n", True,
            messages[0].content, messages[1].tool_calls,
           [{"root": "session", "rootIdentity": str(target.id), "filename": "note.txt", "path": "note.txt"}],
           target.id, copied_messages[0].id, "updated", "updated", [messages[-1].content],
@@ -135,9 +146,7 @@ async def test_fork_projects_reauthorized_skill_checkpoint_as_active(tmp_path, m
     summary = ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=result.id,
                              content=CHECKPOINT_HEADER + json.dumps(header) + "\n<summary>History</summary>",
                              created_at=now)
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Source"), False, False, None]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=[result])), Mock(all=Mock(return_value=[summary]))]
+    db = _fork_db(ChatSession(id=session_id, user_id=user_id, title="Source"), [result], [summary])
     storage = SessionStorage(tmp_path / "sessions")
     storage.provision(session_id, user_id=user_id)
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
@@ -146,19 +155,20 @@ async def test_fork_projects_reauthorized_skill_checkpoint_as_active(tmp_path, m
     await fork.fork_session(db, session_id, user_id)
 
     _, copied_result, copied_summary = [call.args[0] for call in db.add.call_args_list]
-    checkpoint = SimpleNamespace(covered_through_message_id=copied_summary.covered_through_message_id,
-                                 header=checkpoint_header(copied_summary.content), content=checkpoint_text(copied_summary.content))
-    projected = _projection_messages("System", checkpoint, [],
-                                    available_records=[copied_result], skill_results={copied_result.id: authorized})
+    projected = ContextManager.project_fixture("System", [], summary=copied_summary,
+                                               available_records=[copied_result], skill_results={copied_result.id: authorized})
     assert next(item["_host_inactive_checkpoint_skills"] for item in projected if SKILL_CHECKPOINT_MARKER in item) == []
 
 
-async def test_fork_removes_background_shell_job_references_and_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize("delivery", ["tool", "host"])
+async def test_fork_removes_background_shell_job_references_and_output(tmp_path, monkeypatch, delivery):
     user_id, session_id, job_id = uuid4(), uuid4(), str(uuid4())
     storage = SessionStorage(tmp_path / "sessions")
     storage.provision(session_id, user_id=user_id)
     output = "Source-only job log"
     messages = [
+        Message(id=uuid4(), session_id=session_id, role="assistant", content="", attachments=[],
+                tool_calls=[{"id": "launch", "name": "shell_run", "arguments": {}}]),
         Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="launch", attachments=[],
                 content=json.dumps({"jobId": job_id, "status": "running"}), provider_data={"_matoloop": {
                     "toolName": "shell_run", "shellExecution": {"id": job_id},
@@ -171,11 +181,19 @@ async def test_fork_removes_background_shell_job_references_and_output(tmp_path,
                 content=json.dumps({"toolName": "shell_job", "content": output}),
                 provider_data={"_matoloop": {"toolName": "session_tool_result_read"}}),
     ]
+    if delivery == "host":
+        messages = [Message(id=uuid4(), session_id=session_id, role="assistant", content=output, provider_data={
+            "_matoloop": {"origin": "host", "shellJobSessionId": str(session_id),
+                          "shellJobResults": [{"id": job_id, "output": {"stdout": output}}]},
+        })]
+    messages.insert(0, Message(id=uuid4(), session_id=session_id, role="user", content="Inspect the job."))
     for message in messages:
         message.created_at = datetime.now(UTC)
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Source"), False, False, None]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=messages)), Mock(all=Mock(return_value=[]))]
+    summaries = [ContextSummary(id=uuid4(), session_id=session_id, covered_through_message_id=row.id,
+                                content=text, created_at=datetime.now(UTC)) for row, text in (
+        (messages[0], "Safe history"), (messages[-1], f"<summary>{job_id}</summary>\n<recent-context>\n{output}"),
+    )]
+    db = _fork_db(ChatSession(id=session_id, user_id=user_id, title="Source"), messages, summaries)
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
     monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
 
@@ -184,6 +202,50 @@ async def test_fork_removes_background_shell_job_references_and_output(tmp_path,
     copied = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], Message)]
     payload = json.dumps([(item.content, item.tool_calls, item.provider_data) for item in copied])
     assert not any(value in payload for value in (job_id, output, "shellExecution"))
+    assert [call.args[0].content for call in db.add.call_args_list if isinstance(call.args[0], ContextSummary)] == ["Safe history"]
+
+
+async def test_nested_readback_keeps_serialized_history_after_successive_forks_and_reload(tmp_path, monkeypatch):
+    user_id, session_id = uuid4(), uuid4()
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(session_id, user_id=user_id)
+    monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
+    monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+    session = ChatSession(id=session_id, user_id=user_id, title="Readback")
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+
+    async def wire(records):
+        prepared = await ProviderService.prepare_request(
+            provider=provider, model=model, tools=[], messages=ContextManager.project_fixture("System", records),
+        )
+        return _chat_body(prepared.request_for_transport())["messages"]
+
+    def row(role, content, **fields):
+        return Message(id=uuid4(), session_id=session_id, role=role, content=content,
+                       created_at=datetime.now(UTC), attachments=[], **fields)
+
+    records = [row("user", "Read"), row("assistant", "", tool_calls=[{
+        "id": "source", "name": "read", "arguments": {},
+    }]), row("tool", "x" * 4096, tool_call_id="source")]
+    for call_id, name in (("page", "read"), ("nested", "session_tool_result_read")):
+        result = records[-1]
+        records.append(row("assistant", "", tool_calls=[{
+            "id": call_id, "name": "session_tool_result_read", "arguments": {"message_id": str(result.id)},
+        }]))
+        records.append(row("tool", json.dumps(_tool_result_page(result, name, 0)), tool_call_id=call_id,
+                           provider_data={"_matoloop": {"readbackPageCharacters": 256}}))
+    before = await wire(records)
+    for _ in range(2):
+        db = _fork_db(session, records)
+        session = await fork.fork_session(db, session.id, user_id)
+        copied = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], Message)]
+        records = [Message(**{col.key: deepcopy(getattr(item, col.key)) for col in Message.__table__.columns})
+                   for item in copied]
+    records.append(Message(id=uuid4(), session_id=session.id, role="user", content="Continue"))
+    followup = await wire(records)
+    pages = [json.loads(item["content"]) for item in followup if item.get("tool_call_id") in {"page", "nested"}]
+    assert (json.dumps(followup[:-1]), [len(page["content"]) for page in pages]) == (json.dumps(before), [256, 256])
 
 
 @pytest.mark.parametrize("finalized", [False, True])
@@ -195,23 +257,48 @@ async def test_fork_during_run_copies_only_completed_history_and_file_revisions(
     files.write_file("session", "note.txt", "completed")
     working = RootFileService(session_id, session_storage=storage, user_id=user_id, run_id=run_id)
     working.write_file("session", "note.txt", "unfinished", mode="replace", expected_sha256=files.working_revision("note.txt").sha256)
-    working.create_output_file("new.txt", b"x" * 4 * 1024 * 1024)
+    other_id = uuid4()
+    other = RootFileService(session_id, session_storage=storage, user_id=user_id, run_id=other_id)
+    other.create_output_file("new.txt", b"x" * 4 * 1024 * 1024)
     if finalized:
         working.finalize_run(run_id)
+        other.finalize_run(other_id)
+    completed_id = uuid4()
+    completed = RootFileService(session_id, session_storage=storage, user_id=user_id, run_id=completed_id)
+    image = completed.create_output_file("image.png", b"Earlier image")
+    completed.create_output_file("crossed.txt", b"Completed after the review started")
+    revision = next(item for item in completed.finalize_run(completed_id) if item.file_id == image.file_id)
     messages = [Message(id=uuid4(), role=role, content=content, attachments=[], created_at=datetime.now(UTC))
-                for role, content in [("user", "Earlier"), ("assistant", "Done"), ("user", "Continue"), ("assistant", "Working")]]
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Source"), False, False,
-                             AgentRun(id=run_id, input_message_id=messages[2].id)]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=messages)), Mock(all=Mock(return_value=[]))]
+                for role, content in [("user", "Earlier"), ("assistant", "Done"), ("user", "Create file"),
+                                      ("assistant", ""), ("tool", "Image"),
+                                      ("assistant", ""), ("user", "Continue"), ("tool", "Created"),
+                                      ("assistant", "Finished"), ("user", "Review")]]
+    messages[3].tool_calls = [{"id": "image", "name": "generate_image", "arguments": {}}]
+    messages[4].tool_call_id = "image"
+    messages[4].attachments = [MessageAttachment(
+        id=uuid4(), kind="image", mime_type="image/png", file_root_id=session_id, file_id=revision.file_id,
+        file_revision=revision.revision, file_path=revision.path, size_bytes=revision.size_bytes, sha256=revision.sha256,
+    )]
+    messages[5].tool_calls = [{"id": "create", "name": "write_file", "arguments": {}}]
+    messages[7].tool_call_id = "create"
+    for index in (3, 4, 5, 7, 8):
+        messages[index].provider_data = {"_matoloop": {"runId": str(completed_id)}}
+    db = _fork_db(ChatSession(id=session_id, user_id=user_id, title="Source"), messages, runs=[
+        AgentRun(id=other_id, input_message_id=messages[-1].id, status="running"),
+        AgentRun(id=run_id, input_message_id=messages[6].id, status="waiting_approval"),
+    ])
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
     monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits(user_quota_mib=10)))
 
     target = await fork.fork_session(db, session_id, user_id)
 
     copied = [call.args[0].content for call in db.add.call_args_list if isinstance(call.args[0], Message)]
+    attachment = next(call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], MessageAttachment))
     root = storage.session_path(target.id) / "files"
-    assert (copied, (root / "note.txt").read_text(), (root / "new.txt").exists()) == (["Earlier", "Done"], "completed", False)
+    assert (copied, (root / "note.txt").read_text(), sorted(path.name for path in root.glob("*.txt"))) == (
+        ["Earlier", "Done", "Create file", "", "Image"], "completed", ["note.txt"],
+    )
+    assert AttachmentService(storage).read_source(attachment, target.id, current_only=True) == b"Earlier image"
 
 
 async def test_fork_remaps_stored_resource_references(tmp_path, monkeypatch):
@@ -230,9 +317,7 @@ async def test_fork_remaps_stored_resource_references(tmp_path, monkeypatch):
                     "type": "function_call", "name": "mail_get_message", "arguments": json.dumps(arguments),
                 }]}),
     ]
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [ChatSession(id=session_id, user_id=user_id, title="Mail"), False, False, None]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=messages)), Mock(all=Mock(return_value=[]))]
+    db = _fork_db(ChatSession(id=session_id, user_id=user_id, title="Mail"), messages)
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
     monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
 
@@ -243,8 +328,8 @@ async def test_fork_remaps_stored_resource_references(tmp_path, monkeypatch):
     assert (
         copied[1].tool_calls[0]["arguments"],
         copied[1].provider_data["_matoloop"]["userEditedToolCalls"]["read"],
-        json.loads(copied[1].provider_data["responses_output_items"][0]["arguments"]),
-    ) == (expected, expected, expected)
+        "responses_output_items" in copied[1].provider_data,
+    ) == (expected, expected, False)
 
 
 @pytest.mark.parametrize("shared_companion", [False, True])
@@ -278,9 +363,7 @@ async def test_fork_imports_foreign_attachment_and_companion_without_sharing_sto
          "path": revision.path, "filename": revision.path, "sizeBytes": revision.size_bytes}
         for revision in revisions
     ]}})
-    db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [ChatSession(id=source_id, user_id=user_id, project_id=project_id, title="Source"), False, False, None, None]
-    db.scalars.side_effect = [Mock(all=Mock(return_value=[message])), Mock(all=Mock(return_value=[]))]
+    db = _fork_db(ChatSession(id=source_id, user_id=user_id, project_id=project_id, title="Source"), [message])
     monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
     monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
     target = await fork.fork_session(db, source_id, user_id)

@@ -262,6 +262,11 @@ class RequestPseudonymizer:
         self._protection_cache = protection_cache
         self._protection_cache_key = None
 
+    def for_restoration(self) -> RequestPseudonymizer:
+        restored = RequestPseudonymizer(key=self._key)
+        restored._originals = self._originals.copy()
+        return restored
+
     @property
     def max_marker_length(self) -> int:
         return len(self.marker_prefix) + 32 + 2

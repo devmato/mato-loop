@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from runtime_helpers import _assistant_messages, _runtime_setup, _tool_messages
+from runtime_helpers import (
+    _assert_wire_append,
+    _assistant_messages,
+    _enable_runtime_wire_context,
+    _runtime_setup,
+    _tool_messages,
+)
 
 from mato_loop_backend.agent.projection import message_dict
 from mato_loop_backend.agent.run_contracts import AgentRunError
@@ -14,8 +20,8 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.tool_repairs import repairable_tool_error, tool_repair_key
 from mato_loop_backend.models import AgentRun, Message, WebSearchPolicy
 from mato_loop_backend.prompt_eval import PromptCase, _validate_tool_calls
-from mato_loop_backend.providers.base import ProviderRequest, ProviderResult, ToolCall
-from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body, _tool_call
+from mato_loop_backend.providers.base import ProviderResult, ToolCall, parse_tool_call
+from mato_loop_backend.providers.openai_compatible import _chat_body, _responses_body
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
@@ -133,20 +139,37 @@ async def test_changing_reason_does_not_retry_execution_failure(monkeypatch):
     assert all(not message_payload(message).get("argumentsRejected") for message in _tool_messages(db))
 
 
-async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeypatch):
+@pytest.mark.parametrize("raw", [None, "", "null", '{"protected_content":"fixture"'])
+async def test_invalid_direct_arguments_never_execute_or_enter_history(monkeypatch, raw):
+    db, run, _, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[parse_tool_call("bad", "write_file", raw)]),
+        ProviderResult(content="No file written."),
+    ], search_policy=WebSearchPolicy.AVAILABLE, tool_result=ToolResult.json({}))
+    await AgentRuntime._execute_loop(db, run)
+    assert (_assistant_messages(db)[0].tool_calls[0]["arguments"],
+            message_payload(_tool_messages(db)[0]).get("argumentsRejected"),
+            tool_registry._execute_definition.await_count) == ({}, True, 0)
+
+
+@pytest.mark.parametrize("api_type, serialize, history_key", [
+    ("chat_completions", _chat_body, "messages"),
+    ("responses", _responses_body, "input"),
+])
+async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeypatch, api_type, serialize, history_key):
     def dispatch(call_id, target):
         return ToolCall(call_id, "call_tool", {"name": target, "arguments": {}})
 
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[
             ToolCall("missing-name", "call_tool", {"arguments": {}}),
-            _tool_call("non-object", "call_tool", "1"),
+            parse_tool_call("non-object", "call_tool", "1"),
             dispatch("first", "unknown_a"),
             dispatch("second", "unknown_b"),
         ]),
         ProviderResult(tool_calls=[dispatch("repeat", "unknown_a")]),
         ProviderResult(content="No matching tool was available."),
     ], search_policy=WebSearchPolicy.AVAILABLE)
+    await _enable_runtime_wire_context(monkeypatch, db, run, api_type)
     await AgentRuntime._execute_loop(db, run)
 
     errors = [json.loads(message.content)["error"] for message in _tool_messages(db)]
@@ -154,14 +177,13 @@ async def test_unroutable_dispatch_calls_keep_distinct_repeat_signatures(monkeyp
         ("tool.invalidArguments", "name"), ("tool.invalidArguments", None), ("tool.unavailable", "name"),
         ("tool.unavailable", "name"), ("agent.repeatedToolCall", None),
     ]
-    for serialize, history_key in ((_chat_body, "messages"), (_responses_body, "input")):
-        bodies = [serialize(ProviderRequest(
-            request["model"].model_id, request["messages"], request["tools"],
-            tool_choice=request["tool_choice"], prompt_cache_key=request["prompt_cache_key"],
-        )) for request in requests]
-        for before, after in pairwise(bodies):
-            retained = {**after, history_key: after[history_key][:len(before[history_key])]}
-            assert json.dumps(retained) == json.dumps(before)
+    bodies = [serialize(request["prepared_request"].request_for_transport()) for request in requests]
+    batches = [["missing-name", "non-object", "first", "second"], ["repeat"]]
+    for (before, after), expected in zip(pairwise(bodies), batches, strict=True):
+        _, appended = _assert_wire_append(before, after, history_key)
+        results = [item.get("tool_call_id") or item.get("call_id") for item in appended
+                   if item.get("role") == "tool" or item.get("type") == "function_call_output"]
+        assert results == expected
 
 
 async def test_separate_failures_each_get_a_repair_round(monkeypatch):

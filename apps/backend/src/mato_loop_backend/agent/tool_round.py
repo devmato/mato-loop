@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent import run_support
+from mato_loop_backend.agent.context import ContextHistory
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.openscad_preview import verify_preview
@@ -330,7 +331,7 @@ async def execute_tool_batch(
     agent_profile_id: UUID | None,
     skill_state: RunSkillState,
     execution_client: ExecutionClient | None,
-    records: list[Message],
+    history: ContextHistory,
     projection: ContextProjection,
     trust_level: TrustLevel,
     excluded_memory_content_hashes: frozenset[str],
@@ -439,7 +440,7 @@ async def execute_tool_batch(
                 and repository_entries is not None and repository_authorize_block is not None
                 and execution_client is not None):
             targets, changed = await check_repository_instruction_targets(
-                request, execution_client, records, checked_entries=repository_entries,
+                request, execution_client, history.owned(), checked_entries=repository_entries,
                 authorize_block=repository_authorize_block,
                 target_paths=context.repository_target_paths,
                 discovery_scope=(session.user_id, session.id),
@@ -789,7 +790,7 @@ async def execute_tool_batch(
                     and not isinstance(metadata.get("errorCode"), str)):
                 content = await verify_preview(
                     content, attachments, run=run, session=session,
-                    records=records, projected_messages=projection.messages,
+                    records=history.visible, projected_messages=projection.messages,
                     analyze_image_batch=analyze_image_batch,
                 )
                 # Preview bytes are consumed by inline verification, not session artifacts.
@@ -831,7 +832,7 @@ async def execute_tool_batch(
             execution_binding=execution_binding,
         )
         error_details = _diagnostic_tool_error(content, metadata, (
-            DISPATCH_TOOL if rejected_dispatch is not None else bound_tool.definition if bound_tool else None
+            DISPATCH_TOOL if call.name == CALL_TOOL else bound_tool.definition if bound_tool else None
         ))
         if persistence_started_at is not None:
             state.last_result_persisted_at = time.monotonic()

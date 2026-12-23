@@ -157,18 +157,26 @@ def model_secret_references(content: str, available_references: set[str]) -> str
     """Expose only references currently available to the calling session."""
     try:
         payload = json.loads(content)
-    except (TypeError, json.JSONDecodeError):
+    except (TypeError, ValueError, RecursionError):
+        payload = None
+    if not isinstance(payload, dict):
+        payload = {}
+    if isinstance(payload.get("error"), dict) and "environment" not in payload:
         return content
-    if not isinstance(payload, dict) or not isinstance(payload.get("environment"), dict):
-        return content
-    environment = payload["environment"]
-    unavailable = payload.get("unavailableCredentialNames")
-    unavailable = [name for name in unavailable if isinstance(name, str) and name not in environment] if isinstance(unavailable, list) else []
+    environment = payload["environment"] if isinstance(payload.get("environment"), dict) else {}
+
+    def missing_names(key: str) -> list[str]:
+        names = payload.get(key)
+        return [name for name in names if isinstance(name, str) and name not in environment] if isinstance(names, list) else []
+
+    skipped = missing_names("unanswered")
+    live = {name: ref for name, ref in environment.items() if isinstance(ref, str) and ref in available_references}
     return json.dumps({
-        "environment": {name: ref for name, ref in environment.items() if isinstance(ref, str) and ref in available_references},
-        "unavailableCredentialNames": [*unavailable, *(name for name, ref in environment.items()
-                                                       if not isinstance(ref, str) or ref not in available_references)],
-        "instruction": "Use available references unchanged. Call secret_input for unavailable credentials; reading history does not restore them.",
+        "environment": live,
+        **({"unanswered": skipped} if skipped else {}),
+        "unavailableCredentialNames": [*missing_names("unavailableCredentialNames"), *(name for name in environment if name not in live)],
+        "instruction": "Use available references unchanged. Call secret_input for required unavailable credentials; "
+                       "reading history does not restore them. Do not repeat skipped questions unless requested.",
     }, ensure_ascii=False)
 
 

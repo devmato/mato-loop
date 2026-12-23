@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.model_turn import complete_model_turn
 from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.agent.run_contracts import _VisibleResponse
@@ -14,11 +15,11 @@ from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.models import AgentRun, ChatSession
 from mato_loop_backend.providers import service
 from mato_loop_backend.providers.base import ProviderResult
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings.models import (
     AgentRuntimeSettings,
     LlmProviderConfig,
     ModelConfig,
-    TrustLevel,
 )
 
 
@@ -43,14 +44,21 @@ async def test_waiting_model_turns_release_postgres_connections(request, monkeyp
     async def turn():
         session = ChatSession(id=uuid4(), user_id=uuid4(), title="Pool regression")
         messages = [{"role": "user", "content": "Hi"}]
-        prepared = await service.ProviderService.prepare_request(provider=provider, model=model, messages=messages, tools=[])
         async with sessions() as db:
+            run = AgentRun(id=uuid4(), session_id=session.id)
+            prepared = await service.ProviderService.prepare_request(
+                provider=provider, model=model, messages=messages, tools=[], chat=True, run_id=run.id,
+            )
+            projection = ContextProjection(
+                messages, prepared.input_tokens, 4096, reserved_output_tokens=prepared.reserved_output_tokens,
+            )
+            await ContextManager.seal_chat(
+                db, projection, prepared, UsageContext(session.user_id, "chat", session.id, run.id),
+                records=[], safety_reserve_tokens=AgentRuntimeSettings().safety_reserve_tokens,
+            )
             await complete_model_turn(
-                AgentRuntime, db, AgentRun(id=uuid4(), session_id=session.id), session, _VisibleResponse(),
-                projection=ContextProjection(messages, 10, 4096, prepared_request=prepared),
-                model=model, trust_level=TrustLevel.PUBLIC,
-                request_options={"provider": provider, "model": model, "tools": []},
-                settings=AgentRuntimeSettings(), schemas=[], model_request=1, user_message=None, hold_response=False,
+                AgentRuntime, db, run, session, _VisibleResponse(), projection=projection,
+                model_request=1, user_message=None, hold_response=False,
             )
 
     try:

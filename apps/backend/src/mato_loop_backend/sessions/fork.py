@@ -11,13 +11,13 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     _PRIVATE_TOOL_RESULT,
     _SUMMARY_EVIDENCE_MARKER,
     CHECKPOINT_HEADER,
     COMPACTION_HEADINGS,
     checkpoint_header,
-    shell_job_result_ids,
 )
 from mato_loop_backend.chat_history import ChatHistoryService
 from mato_loop_backend.files.service import RootFileError, RootFileService
@@ -25,13 +25,18 @@ from mato_loop_backend.files.storage import SessionStorage, SessionStorageError
 from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
 from mato_loop_backend.memory.episode_indexing import message_search_chunks
 from mato_loop_backend.models import (
+    AgentRun,
     ChatSession,
     ContextSummary,
     Message,
     TitleGenerationStatus,
     UserAccount,
 )
-from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
+from mato_loop_backend.sessions.service import (
+    ACTIVE_RUN_STATUSES,
+    SessionServiceError,
+    get_owned_session,
+)
 from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 from mato_loop_backend.tools.references import is_tool_reference
@@ -39,17 +44,32 @@ from mato_loop_backend.tools.references import is_tool_reference
 logger = logging.getLogger(__name__)
 
 
+def _retained_revisions(messages: list[Message], session_id: UUID) -> set[tuple[str, int]]:
+    """Keep exact published references, never pending outputs or paths supplied by a tool."""
+    root = str(session_id)
+    retained = set()
+    for row in messages:
+        for attachment in row.attachments:
+            if attachment.file_root_id == session_id:
+                retained.add((str(attachment.file_id), attachment.file_revision))
+            metadata = attachment.metadata_json or {}
+            if metadata.get("companionFileRootId") == root:
+                retained.add((metadata["companionFileId"], metadata["companionFileRevision"]))
+        host = (row.provider_data or {}).get("_matoloop", {})
+        if host.get("fileOutputsPending"):
+            continue
+        for action in host.get("fileActions", []):
+            if (isinstance(action, dict) and action.get("root") == "session" and action.get("rootIdentity") == root
+                    and isinstance(action.get("fileId"), str) and type(action.get("fileRevision")) is int):
+                retained.add((action["fileId"], action["fileRevision"]))
+    return retained
+
+
 def _remap_tool_call_references(calls: list[dict], references: dict[str, str]) -> None:
     for call in calls:
         if not isinstance(call, dict):
             continue
         arguments = call.get("arguments")
-        encoded = isinstance(arguments, str)
-        if encoded:
-            try:
-                arguments = json.loads(arguments)
-            except ValueError:
-                continue
         if not isinstance(arguments, dict):
             continue
         for field, value in arguments.items():
@@ -57,7 +77,6 @@ def _remap_tool_call_references(calls: list[dict], references: dict[str, str]) -
                 kind, message_id, index = value.split(":")
                 if message_id in references:
                     arguments[field] = f"{kind}:{references[message_id]}:{index}"
-        call["arguments"] = json.dumps(arguments, ensure_ascii=True) if encoded else arguments
 
 
 def _remap_checkpoint_header(content: str, references: dict[str, str]) -> str:
@@ -97,16 +116,24 @@ async def _fork_session(
         raise SessionServiceError(404, "session.notFound")
     if blocked := await session_work_blocked(db, source):
         raise SessionServiceError(409, blocked)
-    active_run = await ChatHistoryService._active_run(db, source.id)
-    messages = await ChatHistoryService._messages(db, source.id)
-    if active_run is not None:
-        boundary = next((index for index, message in enumerate(messages)
-                         if message.id == active_run.input_message_id), 0)
-        messages = messages[:boundary]
-    restricted_jobs = shell_job_result_ids(messages)
-    summaries = list((await db.scalars(select(ContextSummary).where(ContextSummary.session_id == source.id))).all())
-    message_ids = {message.id for message in messages}
-    summaries = [summary for summary in summaries if summary.covered_through_message_id in message_ids]
+    active_runs = (await db.scalars(select(AgentRun).where(
+        AgentRun.session_id == source.id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE_RUN_STATUSES),
+    ))).all()
+    original_rows = await ChatHistoryService._messages(db, source.id)
+    messages, summaries, tool_history, restricted_jobs = ContextManager.fork_history(
+        original_rows, {run.input_message_id for run in active_runs},
+        (await db.scalars(select(ContextSummary).where(ContextSummary.session_id == source.id))).all(),
+    )
+    # A completed run may also have an exchange beyond the cut. File revisions
+    # are attributed to runs, not to the individual tool result messages.
+    excluded_runs = {run.id for run in active_runs}
+    for row in original_rows[len(messages):]:
+        run_id = (row.provider_data or {}).get("_matoloop", {}).get("runId")
+        if isinstance(run_id, str):
+            try:
+                excluded_runs.add(UUID(run_id))
+            except ValueError:
+                continue  # Non-UUID legacy markers cannot identify a file revision.
     target = ChatSession(
         id=uuid4(), user_id=user_id, project_id=source.project_id,
         title="Kopie: " + source.title[:233], title_generation_status=TitleGenerationStatus.PENDING.value,
@@ -135,25 +162,22 @@ async def _fork_session(
         db.add(target)
         await db.flush()
         await asyncio.to_thread(storage.provision, target.id, target.project_id, user_id=user_id)
-        await asyncio.to_thread(target_files.copy_session_from, source_files,
-                                excluded_run_id=active_run.id if active_run else None)
+        await asyncio.to_thread(target_files.copy_session_from, source_files, excluded_run_ids=excluded_runs,
+                                retained_revisions=_retained_revisions(messages, source.id) if excluded_runs else set())
         for original in messages:
             data = deepcopy(original.provider_data or {})
-            data.pop("continuation_scope", None)
-            runtime = data.setdefault("_matoloop", {})
+            ContextManager.rebind_fork(data, references, restricted=original.id in restricted_jobs,
+                                       history=tool_history, original_id=original.id)
+            runtime = data["_matoloop"]
             # Historical run markers keep tool batches ordered; no run records are copied.
             runtime.pop("pendingAttachments", None)
-            shell_job_results = runtime.pop("shellJobResults", None)
+            runtime.pop("shellJobResults", None)
             runtime.pop("shellJobSessionId", None)
             runtime.pop("shellRequestId", None)
             runtime.pop("shellExecution", None)
-            shell_job_update = (
-                original.role == "assistant" and runtime.get("origin") == "host"
-                and isinstance(shell_job_results, list)
-            )
-            content = "" if shell_job_update else original.content
+            content = original.content
             if original.id in restricted_jobs:
-                content = _PRIVATE_TOOL_RESULT
+                content = _PRIVATE_TOOL_RESULT if original.role == "tool" else ""
                 runtime.pop("liveHistoryProjection", None)
             if original.error_code:
                 runtime["historicalError"] = {"code": original.error_code, "params": original.error_params}
@@ -170,11 +194,8 @@ async def _fork_session(
                     if call.get("id") in job_calls:
                         call["arguments"] = {}
                         edited_calls.pop(call["id"], None)
-                # Opaque adapter replay can contain a second copy of the arguments.
-                data.pop("responses_output_items", None)
             _remap_tool_call_references([
                 *(tool_calls or []),
-                *(data.get("responses_output_items") or []),
                 *({"name": call.get("name"), "arguments": edited_calls[call["id"]]}
                   for call in tool_calls or [] if call.get("id") in edited_calls),
             ], references)

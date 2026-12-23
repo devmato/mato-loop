@@ -2539,7 +2539,9 @@ class RootFileService:
                 ) for item in index["revisions"]
             }
 
-    def copy_session_from(self, source: RootFileService, *, excluded_run_id: UUID | None = None) -> None:
+    def copy_session_from(
+        self, source: RootFileService, *, excluded_run_ids: set[UUID], retained_revisions: set[tuple[str, int]],
+    ) -> None:
         """Copy completed file revisions into an empty, independently owned store."""
         if self.session_id == source.session_id or self.user_id != source.user_id:
             raise RootFileError("file.invalidDestination", "Invalid session copy destination")
@@ -2551,14 +2553,21 @@ class RootFileService:
             if not origin.exists() and not origin.is_symlink():
                 return
             excluded = {origin / "revisions" / ".ownership"}
+            excluded_runs = {str(run_id) for run_id in excluded_run_ids}
             metadata = {}
             working_copies = []
             revisions = {}
             for directory, index in source._revision_indexes():
                 # A run can finish while its conversation snapshot is being copied.
                 boundary = next((position for position, item in enumerate(index["revisions"])
-                                 if excluded_run_id is not None and item.get("runId") == str(excluded_run_id)), len(index["revisions"]))
+                                 if item.get("runId") in excluded_runs), len(index["revisions"]))
                 retained = index["revisions"][:boundary]
+                # A completed run can straddle the conversation cut. Keep only
+                # explicitly referenced snapshots beyond it, not the entire run.
+                for item in index["revisions"][boundary:]:
+                    if (index["fileId"], item["revision"]) in retained_revisions:
+                        retained.append(item)
+                kept = {item["revision"] for item in retained}
                 owner = index.pop("run", {})
                 excluded.add(directory / "index.json")
                 if owner.get("state", "final") != "final" or boundary < len(index["revisions"]):
@@ -2569,6 +2578,10 @@ class RootFileService:
                         excluded.add(directory)
                         continue
                     for item in index["revisions"][boundary:]:
+                        if item["revision"] in kept:
+                            if item.get("previousRevision") not in kept:
+                                item.pop("previousRevision", None)
+                            continue
                         excluded.add(directory / str(item["revision"]))
                         excluded.add(directory / "derived" / str(item["revision"]))
                     index["revisions"] = retained
@@ -2578,7 +2591,7 @@ class RootFileService:
                         working_copies.append((directory, current, target / "files" / index["path"]))
                 index.pop("runReceipts", None)
                 metadata[directory.relative_to(origin) / "index.json"] = self._index_bytes(index)
-                revisions[index["fileId"]] = {item["revision"] for item in retained}
+                revisions[index["fileId"]] = kept
             for child, link in source._derived_links().items():
                 bindings = [binding for binding in link["bindings"]
                             if binding["source"] in revisions.get(link["sourceFileId"], set())

@@ -18,7 +18,7 @@ Der Token wird nur als Hash gespeichert. Nach dem Schließen des Dialogs kann er
 
 ## Diagnoseaufzeichnung
 
-Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop strukturierte Ereignisse für Runs, Modellanfragen und Tool-Ausführungen des Kontos auf. Dazu gehören der tatsächlich vorbereitete Modellkontext, angebotene Tool-Schemas, Laufzeiten, Tokenverbrauch, Wiederholungen und kontrollierte Fehlerdaten. Zugangsdaten und rohe Provider-Antworten werden nicht aufgezeichnet.
+Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop Ereignisse für Runs, Modellanfragen und Tool-Ausführungen deines Kontos auf. Beim Start einer Modellanfrage erfasst MatoLoop die Anzahl der Nachrichten und Tools, nicht den vollständigen Modellkontext oder die Tool-Schemas. Außerdem siehst du Laufzeiten, Tokenverbrauch, Wiederholungen und kontrollierte Fehlerdaten. Zugangsdaten und rohe Provider-Antworten werden nicht aufgezeichnet. Ältere Aufzeichnungen können bis zum Ende ihrer Aufbewahrungsfrist noch Modellkontext und Tool-Schemas enthalten.
 
 Wenn eine Modellanfrage scheitert, frag mit `get_diagnostics` nach `event_type: model.failed` und der `run_id`. Bei Provider-Fehlern siehst du den MatoLoop-Fehlercode (`errorCode`) und, falls vorhanden, den HTTP-Status (`statusCode`) sowie die gefilterte Provider-Kennung (`providerErrorCode`, `providerErrorType`). Nicht übernommene Werte erscheinen als `unrecognized`. In `model.transportFailed` siehst du auch die Retry-Entscheidung und gegebenenfalls das WebSocket-Fehlerereignis und die Wartezeitvorgabe des Providers. Rohe Provider-Antworten werden nicht gespeichert.
 

@@ -15,7 +15,6 @@ from sqlalchemy.pool import NullPool
 
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, prepare_memory_context
-from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime_memory import (
     _bounded_automatic_payload,
     _cross_session_context_text,
@@ -144,7 +143,7 @@ async def test_retry_then_interrupted_stream_keeps_one_persisted_turn(source, mo
     from mato_loop_backend.agent.runtime import AgentRuntime
 
     db = source.db
-    build, complete = ContextManager.build, ProviderService.complete
+    complete = ProviderService.complete_chat
     setup, run, *_ = await _runtime_setup(monkeypatch, [])
     session = setup.get.return_value
     session.user_id = source.user.id
@@ -153,8 +152,7 @@ async def test_retry_then_interrupted_stream_keeps_one_persisted_turn(source, mo
     await db.flush()
     db.add(user)
     await db.commit()
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(complete))
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     monkeypatch.setattr(provider_module, "start_attempt", AsyncMock(return_value=None))
 
@@ -204,11 +202,12 @@ async def test_session_discovery_sends_sonobin_context_without_a_memory(source):
                 settings=p.settings.model_copy(update={"automatic_session_snippet_limit": 1}),
                 runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
                 embedding_enabled=lambda: False)
-    turn = await prepare_memory_context(p.db, p.current, [earlier, latest], **args)
+    view = await ContextManager.history(p.db, p.current.id, [earlier, latest])
+    turn = await prepare_memory_context(p.db, p.current, view, **args)
     text, memory_count, episode_count = turn.candidates[0]
     prepared = await ProviderService.prepare_request(
         provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-        messages=_projection_messages("System", None, [latest], memory_context=text),
+        messages=ContextManager.project_fixture("System", [latest], memory_context=text),
     )
     wire = json.dumps(provider_module._chat_body(prepared.request)["messages"], ensure_ascii=False)
     assert (memory_count, episode_count) == (0, 1)
@@ -518,14 +517,15 @@ async def test_summary_replay_preserves_prefix_after_source_deletion(
         return (await prepare(messages)).estimated_input_tokens
 
     async def history(records, *, read_enabled=True, on_demand=False):
+        view = await ContextManager.history(p.db, p.current.id, records)
         turn = await prepare_memory_context(
-            p.db, p.current, records, model=model, trust_level=TrustLevel.PUBLIC,
+            p.db, p.current, view, model=model, trust_level=TrustLevel.PUBLIC,
             memory_state=EffectiveMemory(read_enabled, False, False, on_demand=on_demand), settings=p.settings,
             runtime_settings=runtime_settings, excluded_content_hashes=frozenset(),
             embedding_enabled=lambda: False,
         )
         projected = await ContextManager.build(
-            p.db, chat_session=p.current, records=records, system_prompt="System",
+            p.db, chat_session=p.current, history=view, system_prompt="System",
             model=model, settings=runtime_settings, summarize=AsyncMock(), estimate_request=estimate,
             memory_context=turn.current_snapshot.content if turn.current_snapshot else turn.candidates[0][0],
             memory_contexts=turn.historical_contexts,

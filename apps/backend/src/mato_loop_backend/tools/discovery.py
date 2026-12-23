@@ -95,17 +95,20 @@ DISPATCH_TOOL = ToolDefinition(
 )
 
 
-def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall | ToolResult:
+def resolve_tool_call(call: ToolCall, targets: frozenset[str]) -> ToolCall | ToolResult:
+    """Reject invalid provider arguments before choosing a direct or discovered route."""
     params = {
         "missing": {"reason": "missing"},
         "empty": {"reason": "missing"},
         "invalid_json": {"reason": "invalid_json"},
         "non_object": {"reason": "invalid_type", "expectedType": "object"},
-    }.get(call.arguments_status)
+    }.get(call.effective_arguments_status)
     if params is not None:
         error = ToolResult.error("tool.invalidArguments", params=params)
         error.metadata["argumentsRejected"] = True
         return error
+    if call.name != CALL_TOOL:
+        return call
     envelope = {key: value for key, value in call.arguments.items() if key != "_reason"}
     try:
         parsed = CallToolArguments.model_validate(envelope)
@@ -119,9 +122,33 @@ def resolve_dispatched_call(call: ToolCall, targets: frozenset[str]) -> ToolCall
             "If the tool is offered directly, call it by its own name."
         )})
     arguments = parsed.arguments
-    if "_reason" in call.arguments and "_reason" not in arguments:
+    outer_reason = "_reason" in call.arguments and "_reason" not in arguments
+    if outer_reason:
         arguments = {**arguments, "_reason": call.arguments["_reason"]}
-    return replace(call, name=parsed.name, arguments=arguments, via_dispatch=True)
+    return replace(call, name=parsed.name, arguments=arguments, via_dispatch=True, dispatch_outer_reason=outer_reason)
+
+
+def dispatch_replay_metadata(calls: list[ToolCall]) -> dict[str, list[str]]:
+    routed = [call.id for call in calls if call.via_dispatch]
+    if not routed:
+        return {}
+    counts = Counter(call.id for call in calls)
+    outer = [call.id for call in calls if call.dispatch_outer_reason and counts[call.id] == 1]
+    return {"dispatchedToolCallIds": routed, **({"dispatchOuterReasonIds": outer} if outer else {})}
+
+
+def replay_dispatched_call(call: dict, host: dict) -> dict:
+    """Undo dispatch using only the projected, possibly edited arguments."""
+    routed = host.get("dispatchedToolCallIds")
+    if not isinstance(routed, list) or call.get("id") not in routed:
+        return call
+    arguments = call.get("arguments") or {}
+    envelope = {"name": call["name"], "arguments": arguments}
+    outer = host.get("dispatchOuterReasonIds")
+    if isinstance(outer, list) and call["id"] in outer and "_reason" in arguments:
+        envelope["_reason"] = arguments["_reason"]
+        envelope["arguments"] = {key: value for key, value in arguments.items() if key != "_reason"}
+    return {"id": call["id"], "name": CALL_TOOL, "arguments": envelope}
 
 
 def _words(text: str) -> set[str]:
@@ -139,18 +166,6 @@ def restrict_delegated_roots(parameters: dict) -> None:
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
-
-
-def expire_discoveries(records: list[Message]) -> bool:
-    discoveries = [item for item in records if item.role == "tool"
-                   and (meta := (item.provider_data or {}).get("_matoloop", {})).get("toolName") == "search_tools"
-                   and meta.get("toolDiscovery", {}).get("tools")
-                   and not meta.get("toolDiscoveryExpired") and not meta.get("contextOutputOmitted")]
-    # Keep the latest search usable; older capabilities can be discovered again after pressure.
-    for item in discoveries[:-1]:
-        data = item.provider_data or {}
-        item.provider_data = {**data, "_matoloop": {**data.get("_matoloop", {}), "toolDiscoveryExpired": True}}
-    return len(discoveries) > 1
 
 
 def offer_integration_tools(
@@ -190,7 +205,7 @@ def offer_integration_tools(
     if not candidates and (dispatch_targets is None or delegated):
         return toolset.without("search_tools")
     eligible_ids = set().union(*bindings.values())
-    catalog_names, legacy_names, current_names = {}, {}, {}
+    catalog_names, current_names = {}, {}
     for key in sorted(eligible_ids):
         instance = instances[key]
         for entry in instance.config.get("tools", []):
@@ -199,7 +214,6 @@ def offer_integration_tools(
             original = entry["name"]
             name = mcp_model_tool_name(instance.id, original, instance.name)
             catalog_names[name] = original
-            legacy_names[mcp_model_tool_name(instance.id, original)] = name
             current_names[key, original] = name
     eager_ids = {key for key in eligible_ids if integration_tool_loading(instances[key], profile) == "all"}
     if discoverable_dispatch_names is not None:
@@ -217,6 +231,7 @@ def offer_integration_tools(
         discovery = meta.get("toolDiscovery", {})
         if record.role != "tool" or meta.get("toolName") != "search_tools":
             continue
+        originals = discovery.get("catalogNames")
         # JSONB does not preserve object key order; order each persisted batch explicitly.
         for name, ids in sorted(discovery.get("tools", {}).items()):
             if name not in NOTICE_TOOLS and (covered or meta.get("contextOutputOmitted") or meta.get("toolDiscoveryExpired")):
@@ -228,9 +243,15 @@ def offer_integration_tools(
                     if name in discovery.get("dispatchTools", ()):
                         described.setdefault(name, set())
                 continue
-            original = discovery.get("catalogNames", {}).get(name)
+            original = None
+            if name.startswith("mcp_"):
+                original = originals.get(name) if isinstance(originals, dict) else None
+                if not isinstance(original, str) or not original:
+                    continue
             for key in ids:
-                current = current_names.get((key, original), legacy_names.get(name, name))
+                current = current_names.get((key, original)) if original is not None else name
+                if current is None:
+                    continue
                 loaded.setdefault(current, set()).add(key)
                 if name in discovery.get("dispatchTools", ()):
                     described.setdefault(current, set()).add(key)

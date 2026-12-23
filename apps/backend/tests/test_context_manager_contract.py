@@ -14,6 +14,7 @@ import pytest
 from context_helpers import _build_context, _request_estimator
 from document_helpers import pdf_bytes, png
 from pypdf import PdfWriter
+from runtime_helpers import _assert_wire_append, _enable_runtime_wire_context
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -21,19 +22,21 @@ from sqlalchemy.pool import NullPool
 from mato_loop_backend.agent import projection as projection_module
 from mato_loop_backend.agent import turn_context
 from mato_loop_backend.agent.context import (
+    CHRONOLOGICAL_CONTEXT,
+    DISCOVERED_TOOLS_CONTEXT,
+    LIVE_CONTEXT,
     ContextManager,
     ContextObservations,
     context_breakdown,
     freeze_turn_context,
     record_context_updates,
     record_media_evictions,
-    record_tool_previews,
+    runtime_context_message,
     transmitted_context_updates,
 )
 from mato_loop_backend.agent.loop import _last_chat_usage_sample
-from mato_loop_backend.agent.memory_context import MemoryTurn, _historical_memory_contexts
+from mato_loop_backend.agent.memory_context import MemoryTurn
 from mato_loop_backend.agent.projection import (
-    _HOST_RETAINED_TOOL_RESULT,
     _HOST_TOOL_PREVIEW_REFERENCE,
     _SHORTENED_TOOL_OUTPUT,
     CHECKPOINT_HEADER,
@@ -42,11 +45,9 @@ from mato_loop_backend.agent.projection import (
     ContextError,
     SummaryResult,
     _compaction_boundaries,
-    _limit_tool_output_tokens,
     _omitted_tool_result,
-    _projection_messages,
+    _shared_preview_limit,
     _shorten_evidence_output,
-    _strip_projection_metadata,
     _summary_source,
     _summary_tool_context,
     _tool_preview,
@@ -69,7 +70,8 @@ from mato_loop_backend.agent.prompts import (
 )
 from mato_loop_backend.agent.repository_instructions import (
     check_repository_instruction_targets,
-    repository_instructions_prompt,
+    render_rules,
+    repository_rules,
 )
 from mato_loop_backend.agent.turn_context import build_turn_context
 from mato_loop_backend.auth.credentials import CredentialCipher
@@ -198,8 +200,8 @@ def test_shell_job_evidence_requires_matching_session():
     delivered = _shell_completion(_session(), run_id)
 
     def visible(recipient):
-        messages = _projection_messages(
-            "System", None, [delivered],
+        messages = ContextManager.project_fixture(
+            "System", [delivered],
             attachment_service=AttachmentService(run_id=recipient),
         )
         return messages[-1]["role"], "private shell evidence" in messages[-1]["content"]
@@ -235,19 +237,19 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
     db.scalar.return_value = None
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
 
-    async def request(records, recipient, profile, runtime):
+    async def request(records, recipient, profile, runtime, *, live=True):
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=recipient, session_id=session.id), session,
             ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
-            records=records, system_prompt="System", runtime_instructions=profile,
+            history=await ContextManager.history(db, session.id, records), system_prompt="System", runtime_instructions=profile,
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": tools,
                                                          "pseudonymization_enabled": False},
             attachment_service=AttachmentService,
-            host_context={"runtime guidance": runtime},
+            host_context={"runtime guidance": runtime, "temporary references": "Live handles only" if live else ""},
         )
-        freeze_turn_context(records, projection, {})
+        await projection.prepared_request.commit_context()
         body = serialize(projection.prepared_request.request)
         if api_type == "messages":
             # Compare exact content blocks, including role: a same-role message may grow in place.
@@ -259,14 +261,18 @@ async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkey
 
     first = await request([user, answer], uuid4(), "Original profile", "Original runtime")
     completion = await request([user, answer, done], run_id, "Completion profile", "Completion runtime")
+    done.provider_data = json.loads(json.dumps(done.provider_data, sort_keys=True))
     done.provider_data = {"_matoloop": {**done.provider_data["_matoloop"], "agentProfileInstructions": "Completion profile"}}
     following = await request([user, answer, done, _message(session.id, "assistant", "It finished."),
                                _message(session.id, "user", "Thanks.")], uuid4(), "Next profile", "Next runtime")
     completion_suffix = json.dumps(completion[1][len(first[1]):])
+    assert "parallel runs" not in completion_suffix
     assert (completion[0], completion[1][:len(first[1])], following[0], following[1][:len(completion[1])],
             all(text in completion_suffix for text in ("private shell evidence", "Completion runtime", "Completion profile"))) == (
         first[0], first[1], completion[0], completion[1], True,
     )
+    expired = await request([user, answer, done], run_id, "Completion profile", "Completion runtime", live=False)
+    assert "Live handles only" in str(first) and "Live handles only" not in str((expired, answer.provider_data))
 
 
 async def test_shell_completion_fits_with_exit_code_and_readback():
@@ -308,6 +314,35 @@ async def test_compaction_includes_shell_job_tool_output_in_both_inputs():
     )
     source, _, prefix, _ = summarize.await_args.args
     assert "private job bytes" in str(prefix) and "private job bytes" in source(20_000)
+
+
+async def test_compaction_withholds_captured_credentials_even_in_partial_readback():
+    session = _session()
+    reference = str(uuid4())
+    capture = json.dumps({"messages": [{
+        "role": "tool", "toolName": "secret_input", "content": json.dumps({"environment": {"ACCESS": reference}}),
+    }]})
+    records = [_message(session.id, role, content) for role, content in [
+        ("user", "Earlier"), ("assistant", "Done"), ("user", "Inspect history"),
+        ("assistant", ""), ("tool", capture), ("assistant", ""), ("tool", ""), ("user", "Continue"),
+    ]]
+    records[3].tool_calls = [{"id": "history", "name": "session_read", "arguments": {}}]
+    records[4].tool_call_id = "history"
+    records[5].tool_calls = [{"id": "page", "name": "session_tool_result_read",
+                              "arguments": {"message_id": str(records[4].id), "offset": 1}}]
+    records[6].tool_call_id = "page"
+    records[6].content = json.dumps(_tool_result_page(records[4], "session_read", 1, available_secret_references={reference}))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    summarize = AsyncMock(return_value=SummaryResult("Summary", None))
+    projection = await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=32_000), settings=_settings(), force_checkpoint=True,
+        summarize=summarize, available_secret_references={reference},
+    )
+    source, _, prefix, _ = summarize.await_args.args
+    saved = projection.context_summary.content
+    assert not prefix and "<recent-context>" in saved and reference not in source(20_000) + saved
 
 
 @pytest.mark.usefixtures("skill_library")
@@ -352,7 +387,6 @@ async def test_end_turn_readiness_preserves_wire_prefix_and_leaves_no_final_answ
     from mato_loop_backend.tools.catalog import tool_registry
     from mato_loop_backend.tools.contracts import ToolResult
 
-    build = ContextManager.build
     execute = tool_registry._execute_definition
     db, run, requests, _, events = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("shell", "shell_run", {"command": "pwd", "background": True})],
@@ -360,7 +394,7 @@ async def test_end_turn_readiness_preserves_wire_prefix_and_leaves_no_final_answ
         ProviderResult(tool_calls=[ToolCall("wait", "end_turn", {})], finish_reason="tool_calls"),
         ProviderResult(content="Still waiting.", finish_reason="stop"),
     ], execution_agent_id=uuid4(), execution_operations=("shell.run",))
-    await _enable_runtime_wire_context(monkeypatch, db, run, build, api_type)
+    await _enable_runtime_wire_context(monkeypatch, db, run, api_type)
     session = db.get.return_value
     session.preferred_execution_agent_id = run.execution_agent_id
     agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Test computer")
@@ -547,8 +581,8 @@ def test_memory_image_references_do_not_displace_current_pdf_previews() -> None:
         id=uuid4(), kind="image", category="user_upload", file_revision=1,
         size_bytes=123, metadata_json={"pdfPreview": True},
     ) for _ in range(8)]
-    messages = _projection_messages(
-        "System", None, [earlier, current],
+    messages = ContextManager.project_fixture(
+        "System", [earlier, current],
         memory_context="The user once worked on `old.png`.",
     )
     _, selected = ContextManager.provider_inputs(messages, modalities=frozenset({"image"}), evicted=set())
@@ -618,22 +652,17 @@ def test_user_attachment_excerpt_is_untrusted_and_strictly_budgeted() -> None:
     )
     message.attachments = [attachment]
 
-    class TextService:
-        def read_derived_text(self, _attachment, _session_id, *, current_only=False, max_characters=None):
-            assert current_only
-            assert max_characters == MAX_ATTACHMENT_EXCERPT_CHARACTERS
-            return "First line\r\n" + "x" * max_characters
+    service = Mock(spec=AttachmentService)
+    service.read_derived_text.return_value = "First line\r\n" + "x" * MAX_ATTACHMENT_EXCERPT_CHARACTERS
+    excerpts, _ = upload_text_excerpts(message, service, MAX_ATTACHMENT_EXCERPT_CHARACTERS, None)
 
-    projected = message_dict(
-        message,
-        include_attachment_text=True,
-        attachment_service=TextService(),  # type: ignore[arg-type]
+    service.read_derived_text.assert_called_once_with(
+        attachment, message.session_id, current_only=True, max_characters=MAX_ATTACHMENT_EXCERPT_CHARACTERS,
     )
-
-    assert "Untrusted attachment text" in projected["content"]
-    assert 'offset=2' in projected["content"]
-    assert "First line" in projected["content"]
-    assert "xxx" not in projected["content"]
+    assert "Untrusted attachment text" in excerpts[0]
+    assert "offset=2" in excerpts[0]
+    assert "First line" in excerpts[0]
+    assert "xxx" not in excerpts[0]
 
 
 def test_pdf_visual_observations_are_reserved_before_long_text():
@@ -692,45 +721,25 @@ async def test_pdf_excerpt_uses_hard_budget_above_trigger():
 
 def test_attachment_excerpt_is_never_injected_into_tool_content() -> None:
     message = _message(uuid4(), "tool", "Tool-Ergebnis")
-    file_id = uuid4()
-    attachment = MessageAttachment(
-        id=uuid4(),
-        message_id=message.id,
-        position=0,
-        kind="text",
-        category="generated",
-        purpose="artifact",
-        processing_status="ready",
-        mime_type="text/plain",
-        size_bytes=10,
-        sha256="a" * 64,
-        file_root_id=message.session_id,
-        file_id=file_id,
-        file_revision=1,
-        file_path="text.txt",
-        metadata_json={
-            "derivedPath": f"revisions/{file_id}/derived/1/content.txt"
-        },
-    )
-    message.attachments = [attachment]
-
-    class FailingService:
-        def read_derived_text(self, _attachment, _session_id):
-            raise AssertionError("Tool content must not load attachment projection")
-
-    projected = message_dict(
-        message,
-        include_attachment_text=True,
-        attachment_service=FailingService(),  # type: ignore[arg-type]
-    )
-
-    assert "Untrusted attachment text" not in projected["content"]
+    message.attachments = [MessageAttachment(
+        id=uuid4(), kind="text", category="generated", purpose="artifact", processing_status="ready",
+        mime_type="text/plain", file_path="text.txt",
+    )]
+    service = Mock(spec=AttachmentService)
+    assert upload_text_excerpts(message, service, MAX_ATTACHMENT_EXCERPT_CHARACTERS, None) == ([], [])
+    service.read_derived_text.assert_not_called()
 
 
 def test_message_projection_hides_internal_runtime_state() -> None:
     message = _message(uuid4(), "assistant", "Antwort")
+    summary = {"type": "summary_text", "text": "Overview"}
+    reasoning = {"id": "rs-1", "type": "reasoning", "encrypted_content": "opaque", "summary": [summary]}
     message.provider_data = {
-        "responses_output_items": [{"id": "provider-state"}],
+        "responses_output_items": [
+            {"type": "message", "content": "draft"},
+            {"type": "reasoning", "encrypted_content": ""},
+            {**reasoning, "arguments": "private", "summary": [summary, {"type": "function_call"}]},
+        ],
         "_matoloop": {
             "memoryOverview": {"hasMore": True},
             "fileActions": [{"path": "result.txt"}],
@@ -739,29 +748,22 @@ def test_message_projection_hides_internal_runtime_state() -> None:
 
     projected = message_dict(message)
 
-    assert projected["provider_data"] == {
-        "responses_output_items": [{"id": "provider-state"}]
-    }
+    assert projected["provider_data"] == {"responses_output_items": [reasoning]}
 
 
-def test_message_projection_translates_provider_replay_file_roots() -> None:
+def test_message_projection_translates_only_canonical_call_arguments() -> None:
     message = _message(uuid4(), "assistant", "")
+    message.tool_calls = [{"id": "c", "name": "read", "arguments": {"root": "workspace", "path": "README.md"}}]
     message.provider_data = {
-        "responses_output_items": [
-            {
-                "type": "function_call",
-                "name": "read",
-                "arguments": '{"root":"workspace","path":"README.md"}',
-            }
-        ]
+        "responses_output_items": [{
+            "type": "function_call", "call_id": "c", "name": "read", "arguments": '{"path":"private.txt"}',
+        }],
     }
 
     projected = message_dict(message)
 
-    arguments = json.loads(
-        projected["provider_data"]["responses_output_items"][0]["arguments"]
-    )
-    assert arguments == {"root": "computer", "path": "README.md"}
+    assert projected["provider_data"] is None
+    assert projected["tool_calls"][0]["arguments"] == {"root": "computer", "path": "README.md"}
 
 
 def test_message_projection_timestamps_only_user_content() -> None:
@@ -811,11 +813,7 @@ def test_projection_marks_user_edited_tool_arguments_as_authoritative() -> None:
     second_tool = _message(session_id, "tool", '{"content":"Notiz"}')
     second_tool.tool_call_id = "read-1"
 
-    projected = _projection_messages(
-        "System",
-        None,
-        [assistant, tool, second_tool],
-    )
+    projected = ContextManager.project_fixture("System", [assistant, tool, second_tool])
 
     assert projected[1]["tool_calls"][0]["arguments"] == {
         "summary": "Meeting mit Hans"
@@ -861,8 +859,9 @@ def test_user_active_file_context_remains_stable_between_turns(onedrive: bool) -
             active.pop("sha256")
             active.update(root="onedrive", integrationId=str(uuid4()), itemId="item")
 
-    first_turn = _projection_messages("System", None, [previous])
-    second_turn = _projection_messages("System", None, [previous, latest])
+    first_turn = ContextManager.project_fixture("System", [previous])
+    previous.provider_data = json.loads(json.dumps(previous.provider_data, sort_keys=True))
+    second_turn = ContextManager.project_fixture("System", [previous, latest])
 
     assert first_turn[1] == second_turn[1]
     assert "old.txt" in second_turn[1]["content"]
@@ -878,11 +877,7 @@ def test_runtime_error_message_is_excluded_from_model_projection() -> None:
     error.error_code = "agent.failed"
     error.error_run_id = uuid4()
 
-    projected = _projection_messages(
-        "System",
-        None,
-        [user, error],
-    )
+    projected = ContextManager.project_fixture("System", [user, error])
 
     assert [item["role"] for item in projected] == ["system", "user"]
     assert "must not reach the model" not in str(projected)
@@ -990,7 +985,7 @@ def test_projection_omits_redacted_tool_arguments() -> None:
     ]
     tool = _message(session_id, "tool", '{"root":"files","edited":"note.txt"}')
     tool.tool_call_id = "edit"
-    projected = _projection_messages("System", None, [assistant, tool])
+    projected = ContextManager.project_fixture("System", [assistant, tool])
 
     assert projected[1]["tool_calls"][0]["arguments"] == {"root": "files", "path": "note.txt"}
 
@@ -1014,7 +1009,7 @@ def test_message_projection_translates_historical_file_roots_for_models() -> Non
     tool = _message(session_id, "tool", '{"root":"workspace","copied":"a.txt"}')
     tool.tool_call_id = "copy"
 
-    projected = _projection_messages("System", None, [user, assistant, tool])
+    projected = ContextManager.project_fixture("System", [user, assistant, tool])
 
     assert projected[2]["tool_calls"][0]["arguments"] == {
         "source_root": "files",
@@ -1060,7 +1055,7 @@ def test_projection_keeps_the_stored_memory_result() -> None:
     )
     tool.tool_call_id = "memory-1"
 
-    projected = _projection_messages("System", None, [assistant, tool])
+    projected = ContextManager.project_fixture("System", [assistant, tool])
 
     assert next(item["content"] for item in projected if item["role"] == "tool") == tool.content
 
@@ -1082,7 +1077,7 @@ def test_projection_keeps_captured_memory_inside_session_read() -> None:
     )
     tool.tool_call_id = "session-1"
 
-    projected = _projection_messages("System", None, [assistant, tool])
+    projected = ContextManager.project_fixture("System", [assistant, tool])
 
     assert "geheim" in next(item["content"] for item in projected if item["role"] == "tool")
     assert "geheim" not in _summary_source(None, [assistant, tool])
@@ -1115,7 +1110,7 @@ def test_projection_infers_paginated_memory_result_in_session_read() -> None:
     )
     tool.tool_call_id = "session-1"
 
-    result = _projection_messages("System", None, [assistant, tool])
+    result = ContextManager.project_fixture("System", [assistant, tool])
 
     assert "geheim" in next(item["content"] for item in result if item["role"] == "tool")
 
@@ -1145,7 +1140,7 @@ def test_projection_sanitizes_memory_inside_tool_result_read() -> None:
     )
     tool.tool_call_id = "result-1"
 
-    projected = _projection_messages("System", None, [assistant, tool])
+    projected = ContextManager.project_fixture("System", [assistant, tool])
 
     content = next(item for item in projected if item["role"] == "tool")[
         "content"
@@ -1178,7 +1173,7 @@ def test_projection_redacts_partial_sensitive_or_untyped_tool_result_read_conten
     )
     tool.tool_call_id = "result-1"
 
-    messages = _projection_messages("System", None, [assistant, tool])
+    messages = ContextManager.project_fixture("System", [assistant, tool])
 
     content = next(item for item in messages if item["role"] == "tool")["content"]
     assert "private fragment" not in content
@@ -1200,10 +1195,8 @@ def test_projection_pairs_reused_tool_ids_with_their_own_turn() -> None:
     other_result = _message(session.id, "tool", "öffentlicher Inhalt")
     other_result.tool_call_id = "reused"
 
-    result = _projection_messages(
-        "System",
-        None,
-        [memory_call, memory_result, other_call, other_result],
+    result = ContextManager.project_fixture(
+        "System", [memory_call, memory_result, other_call, other_result],
     )
 
     tool_results = [item["content"] for item in result if item["role"] == "tool"]
@@ -1218,7 +1211,7 @@ def test_projection_discards_orphaned_tool_results() -> None:
     orphan.tool_call_id = "deleted-call"
     latest_user = _message(session.id, "user", "Neue Frage")
 
-    projected = _projection_messages("System", None, [answer, orphan, latest_user])
+    projected = ContextManager.project_fixture("System", [answer, orphan, latest_user])
 
     assert [item["role"] for item in projected] == ["system", "assistant", "user"]
     assert all("verwaistes Ergebnis" not in item["content"] for item in projected)
@@ -1245,7 +1238,7 @@ async def test_historical_reader_reference_targets_original_page_and_keeps_compu
         "mato_loop_backend.agent.projection._tool_result_page",
         Mock(side_effect=AssertionError("Omitted pages must not be rebuilt")),
     )
-    projected = _projection_messages("System", None, records)
+    projected = ContextManager.project_fixture("System", records)
     projected, _ = await service_module._provider_projection(
         projected, modalities=frozenset(),
     )
@@ -1274,25 +1267,19 @@ def test_projection_preserves_the_requested_page_of_a_page() -> None:
         source = _message(session.id, "tool", json.dumps(expected))
         source.tool_call_id = f"reader-{index}"
         records.extend([reader, source])
-    projected = _projection_messages("System", None, records)
+    projected = ContextManager.project_fixture("System", records)
     assert json.loads(next(item["content"] for item in projected if item.get("tool_call_id") == "reader-1")) == expected
 
 
-@pytest.mark.parametrize("stage", ["fair_share", "sequential", "preview"])
-async def test_retained_result_keeps_original_reference_after_budget_shortening(stage) -> None:
+async def test_retained_result_keeps_original_reference_after_budget_shortening() -> None:
     original_id = uuid4()
     reference = _omitted_tool_result(original_id, "x" * 10_000)
     binding = {"executionAgentId": str(uuid4()), "executionAgentAlias": "Server"}
-    messages = [{"role": "tool", "content": "x" * 10_000, _HOST_RETAINED_TOOL_RESULT: reference,
-                 "recorded_computer": binding}]
-    if stage == "preview":
-        messages[0]["content"] = _tool_preview(
-            {**messages[0], _HOST_TOOL_PREVIEW_REFERENCE: reference}, 80, pseudonymization_enabled=False,
-        )
-    else:
-        _limit_tool_output_tokens(messages, [0], 20, 4, omitted_marker="omitted", fair_share=stage == "fair_share")
+    message = {"role": "tool", "content": "x" * 10_000, _HOST_TOOL_PREVIEW_REFERENCE: reference,
+               "recorded_computer": binding}
+    message["content"] = _tool_preview(message, 80, pseudonymization_enabled=False)
     projected, _ = await service_module._provider_projection(
-        messages, modalities=frozenset(),
+        [message], modalities=frozenset(),
     )
     assert json.loads(projected[0]["content"]) == {**json.loads(reference), "hostSelectedComputer": binding}
 
@@ -1306,7 +1293,7 @@ async def test_selected_computer_metadata_does_not_relocate_session_files(bound)
     result.tool_call_id = "write"
     binding = {"executionAgentId": str(uuid4()), "executionAgentAlias": "Server"}
     result.provider_data = {"_matoloop": binding} if bound else {}
-    projected = _projection_messages("System", None, [call, result])
+    projected = ContextManager.project_fixture("System", [call, result])
     projected, _ = await service_module._provider_projection(
         projected, modalities=frozenset(),
     )
@@ -1370,12 +1357,12 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
         result.provider_data = {"_matoloop": {"executionAgentId": str(agent_id), "executionAgentAlias": "Server"}}
         records.extend([call, result])
         if collection:
-            compact = json.loads(_projection_messages(system, None, records)[-1]["content"])
+            compact = json.loads(ContextManager.project_fixture(system, records)[-1]["content"])
             assert compact[items][0][token] == f"{prefix}:{result.id}:0"
         elif large_result == "attachment":
             assert "Do not call provide_file" in message_dict(result)["content"]
         elif large_result:
-            preview = json.loads(_projection_messages(system, None, records)[-1]["content"])
+            preview = json.loads(ContextManager.project_fixture(system, records)[-1]["content"])
             assert preview["toolOutputShortened"] and preview["toolResultReference"]["arguments"]["message_id"] == str(result.id)
             assert len(json.dumps(preview)) < 20_000
             assert "first" in str(preview) and "last" in str(preview)
@@ -1391,7 +1378,7 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
                 record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-            messages=_projection_messages(system, None, records),
+            messages=ContextManager.project_fixture(system, records),
         )
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
@@ -1561,7 +1548,8 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
-            settings=_settings(), instance_limits=InstanceLimits(), records=records,
+            settings=_settings(), instance_limits=InstanceLimits(),
+            history=await ContextManager.history(db, session.id, records),
             system_prompt=system, user_profile={"preferredName": profile_name},
             runtime_instructions="", offered_tool_names=frozenset({"read"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
@@ -1570,7 +1558,7 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
             host_context=host_context,
         )
         prepared = projection.prepared_request
-        freeze_turn_context(records, projection, {})
+        await prepared.commit_context()
         body = serialize(prepared.request)
         history = body[history_key]
         tail = str(history[len(retained or []):])
@@ -1606,7 +1594,7 @@ def _prefix_provider(api_type, host="a", *, protected=False):
 async def _prepare_prefix_request(session, records, provider, *, host_context=None,
                                   pdf_context=None, attachment_service=AttachmentService, load_skill_results=None,
                                   computer_id=None, supports_image_input=False, trust=TrustLevel.PRIVATE, user_profile=None,
-                                  model=None):
+                                  model=None, privacy_key=None):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     model = model or _model(context_window_tokens=32_000, supports_image_input=supports_image_input).model_copy(
@@ -1617,16 +1605,19 @@ async def _prepare_prefix_request(session, records, provider, *, host_context=No
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=trust,
-        settings=_settings(), instance_limits=InstanceLimits(), records=records,
+        settings=_settings(), instance_limits=InstanceLimits(),
+        history=await ContextManager.history(db, session.id, records),
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
-        request_options={"provider": provider, "model": model, "tools": [], "target_trust_level": trust},
+        request_options={"provider": provider, "model": model, "tools": [], "target_trust_level": trust,
+                         "pseudonymization_key": privacy_key,
+                         "replay_binding": ProviderService.context_destination(provider, trust, provider.pseudonymization_enabled)},
         attachment_service=attachment_service,
         host_context=host_context, pdf_context=pdf_context, user_profile=user_profile,
         load_skill_results=load_skill_results, computer_id=computer_id,
     )
     request = projection.prepared_request.request_for_transport()
-    freeze_turn_context(records, projection, {})
+    await projection.prepared_request.commit_context()
     return request
 
 
@@ -1637,11 +1628,11 @@ async def test_reloading_a_skill_appends_to_the_complete_serialized_prefix(adapt
     records = [_message(session.id, "user", "Start.")]
     context = {"computer": "Selected computer", "skill catalog": "Current skills", "runtime guidance": "Runtime rules"}
 
-    def skill_load(index):
+    def skill_load():
         call = _message(session.id, "assistant", "")
-        call.tool_calls = [{"id": f"load-{index}", "name": "load_skill", "arguments": {}}]
+        call.tool_calls = [{"id": "load", "name": "load_skill", "arguments": {}}]
         result = _message(session.id, "tool", '{"loaded":true}')
-        result.tool_call_id = f"load-{index}"
+        result.tool_call_id = "load"
         result.provider_data = {"_matoloop": {"toolName": "load_skill", "skillLoad": {}}}
         records.extend([call, result])
         return result.id
@@ -1650,14 +1641,15 @@ async def test_reloading_a_skill_appends_to_the_complete_serialized_prefix(adapt
         prepared = await _prepare_prefix_request(session, records, provider, host_context=context, load_skill_results=loads)
         return service_module._responses_body(prepared)["input"]
 
-    original = skill_load(0)
+    original = skill_load()
     instructions = '{"loaded":true,"authorizedSkill":{"instructions":"Skill instructions"}}'
     loads = AsyncMock(return_value={original: instructions})
     first = await request()
     records.extend([_message(session.id, "assistant", "OK."), _message(session.id, "user", "Continue.")])
     before = await request()
-    loads.return_value = {original: '{"loaded":false}', skill_load(1): instructions}
+    loads.return_value = {original: '{"loaded":false}', skill_load(): instructions}
     after = await request()
+    assert '"resultOccurrence": 1' in str(after[len(before):]) and '"resultOccurrence": 2' not in str(after)
     assert ("Skill instructions" in str(first), before[:len(first)], after[:len(before)]) == (True, first, before)
 
 
@@ -1720,9 +1712,10 @@ async def test_legacy_checkpoint_ignores_resources_and_freezes_empty_skill_conte
     before.prepared_request = await ProviderService.prepare_request(
         provider=provider, model=model, messages=before.messages, tools=[],
     )
-    freeze_turn_context(records, before, {})
+    freeze_turn_context(records, before)
     skills.return_value = {result.id: '{"authorizedSkill":{"instructions":"Newly available skill"}}'}
-    assert (await build()).messages == before.messages
+    reloaded = await ProviderService.prepare_request(provider=provider, model=model, messages=(await build()).messages, tools=[])
+    assert service_module._chat_body(reloaded.request) == service_module._chat_body(before.prepared_request.request)
     assert legacy_resources not in str(before.messages)
 
 
@@ -1740,7 +1733,8 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
     async def build(previous_chat_usage=None):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
-            settings=_settings(), instance_limits=InstanceLimits(), records=records,
+            settings=_settings(), instance_limits=InstanceLimits(),
+            history=await ContextManager.history(db, session.id, records),
             system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": []},
@@ -1749,8 +1743,9 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
         )
         return projection
 
-    prepared = (await build()).prepared_request
-    estimate = prepared.estimated_input_tokens
+    sealed = (await build()).prepared_request
+    prepared = sealed._claim(sealed.usage, sealed.commit_context)
+    estimate = sealed.input_tokens
     sample = ChatUsageSample.record(prepared.usage_history, estimate, 2 * estimate)
     answer = _message(session.id, "assistant", "")
     answer.tool_calls = [{"id": "read", "name": "read", "arguments": {}}]
@@ -1783,7 +1778,8 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE,
-        settings=_settings(), instance_limits=InstanceLimits(), records=records,
+        settings=_settings(), instance_limits=InstanceLimits(),
+        history=await ContextManager.history(db, session.id, records),
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options=options, attachment_service=AttachmentService,
@@ -1791,10 +1787,9 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
     )
     transport = AsyncMock(return_value=ProviderResult(content="OK"))
     monkeypatch.setattr(type(original.adapter), "operation", AsyncMock(return_value=transport))
-    result = await ProviderService.complete(
-        db, **options, messages=projection.messages, prepared_request=projection.prepared_request,
-        estimated_input_tokens=projection.estimated_input_tokens, counted_input_fingerprint=projection.counted_input_fingerprint,
-        reserved_output_tokens=projection.reserved_output_tokens, safety_reserve_tokens=0,
+    result = await ProviderService.complete_chat(
+        db, prepared_request=projection.prepared_request,
+        usage_context=projection.prepared_request.usage, before_transport=projection.prepared_request.commit_context,
     )
     assert (projection.compacted, projection.input_token_source, result.content) == (False, "usage-calibrated", "OK")
 
@@ -1830,7 +1825,7 @@ def test_computer_selection_reappears_after_a_turn_without_a_computer():
     session = _session()
     turns = [_message(session.id, "user", text) for text in ("Start", "Continue", "No computer", "Resume")]
     contexts = {turn.id: {"selection": "Computer A"} for turn in (turns[0], turns[1], turns[3])}
-    messages = _projection_messages("System", None, turns, session_contexts=contexts)
+    messages = ContextManager.project_fixture("System", turns, session_contexts=contexts)
     assert ["Computer A" in m["content"] for m in messages if m["role"] == "user"] == [True, False, False, True]
 
 
@@ -2033,7 +2028,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
 
     async def build(records):
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System",
+            db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
             summarize=AsyncMock(side_effect=AssertionError("A shorter readback should fit without compaction")),
             pseudonymization_enabled=pseudonymization_enabled,
@@ -2064,7 +2059,7 @@ async def test_readback_makes_progress_under_context_pressure_without_rewriting_
     assert page["content"] == original["content"][:page["nextOffset"]]
     assert page["hasMore"] and 0 < page["nextOffset"] < original["totalCharacters"]
     fitted = serialize(prepared.request)
-    freeze_turn_context(records, projected, {})
+    freeze_turn_context(records, projected)
     assert json.dumps({**fitted, history_key: fitted[history_key][:len(before[history_key])]}) == json.dumps(before)
 
     # Re-project on the next tool round, then on a follow-up from saved metadata.
@@ -2088,9 +2083,8 @@ def test_generic_preview_keeps_readback_reference_under_context_pressure() -> No
     call.tool_calls = [{"id": "result", "name": "integration_tool", "arguments": {}}]
     result = _message(session.id, "tool", json.dumps({"id": "item", "data": "x" * 20_000}))
     result.tool_call_id = "result"
-    messages = _projection_messages(
-        "System", None, [call, result], current_turn_tool_output_tokens=500,
-    )
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": 2_000}}
+    messages = ContextManager.project_fixture("System", [call, result])
     assert json.loads(messages[-1]["content"])["toolResultReference"]["arguments"]["message_id"] == str(result.id)
 
 
@@ -2103,7 +2097,7 @@ def test_shortened_grouped_grep_preview_references_original_length() -> None:
     result.tool_call_id = "grep"
     result.provider_data = {"_matoloop": {"grepProjection": "grouped-v1"}}
 
-    messages = _projection_messages("System", None, [call, result])
+    messages = ContextManager.project_fixture("System", [call, result])
 
     assert json.loads(messages[-1]["content"])["toolResultReference"]["totalCharacters"] == len(result.content)
 
@@ -2118,9 +2112,8 @@ def test_new_browser_tab_keeps_its_id_and_readback_reference_under_pressure() ->
         "playwrightCode": {"completed": "page = await page.context.new_page()"},
     }))
     result.tool_call_id = "open"
-    messages = _projection_messages(
-        "System", None, [call, result], current_turn_tool_output_tokens=25,
-    )
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": 100}}
+    messages = ContextManager.project_fixture("System", [call, result])
     page = json.loads(messages[-1]["content"])
     assert (page["tabId"], page["toolResultReference"]["arguments"]) == (
         tab_id, {"message_id": str(result.id), "offset": 0},
@@ -2153,7 +2146,7 @@ def test_tool_definition_can_disable_generic_output_preview(monkeypatch, source)
     if source == "dynamic":
         result.provider_data = {"_matoloop": {"outputPreview": False}}
     records = [call, result, _message(session.id, "user", "Continue without integrations.")]
-    messages = _projection_messages("System", None, records)
+    messages = ContextManager.project_fixture("System", records)
     assert messages[-2]["content"] == result.content
 
 
@@ -2219,8 +2212,8 @@ def test_projection_preserves_tool_outputs_across_user_turns() -> None:
         answer,
         recent_user, recent_call, recent_result,
     ]
-    previous = _projection_messages("System", None, records)
-    projected = _projection_messages("System", None, [*records, latest_user])
+    previous = ContextManager.project_fixture("System", records)
+    projected = ContextManager.project_fixture("System", [*records, latest_user])
 
     tool_results = [item["content"] for item in projected if item["role"] == "tool"]
     assert tool_results == [item["content"] for item in previous if item["role"] == "tool"]
@@ -2256,11 +2249,7 @@ def test_projection_keeps_authorized_private_history() -> None:
     tool_result.trust_level = TrustLevel.PRIVATE.value
     latest_user = _message(session.id, "user", "Was stand dort?")
 
-    projected = _projection_messages(
-        "System",
-        None,
-        [assistant, tool_result, latest_user],
-    )
+    projected = ContextManager.project_fixture("System", [assistant, tool_result, latest_user])
 
     content = next(item["content"] for item in projected if item["role"] == "tool")
     assert content == tool_result.content
@@ -2348,7 +2337,7 @@ def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
         append_output(original, name="example"),
     ]
     canonical = [(item.content, deepcopy(item.provider_data), deepcopy(item.tool_calls)) for item in records]
-    projected = _projection_messages("System", None, records)
+    projected = ContextManager.project_fixture("System", records)
     by_id = {item.id: output for item, output in zip(records, projected[1:], strict=True)}
 
     for tool, source in ((first, inspection), (second, second_inspection)):
@@ -2373,7 +2362,7 @@ def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
         message_dict(item)["provider_data"] for item in records
     ]
     append_output(original)
-    appended = _projection_messages("System", None, records)
+    appended = ContextManager.project_fixture("System", records)
     assert appended[:len(projected)] == projected
     assert json.dumps(appended[:len(projected)]) == json.dumps(projected)
     assert appended[-1]["content"] == by_id[first.id]["content"]
@@ -2384,7 +2373,7 @@ def test_browser_inspection_projection_is_lossless_and_append_stable() -> None:
 
 @pytest.mark.parametrize(
     "reset",
-    [None, "shortened", "file", "element", "depth", "missing", "new_turn", "error", "navigation"],
+    [None, "host", "shortened", "file", "element", "depth", "missing", "new_turn", "error", "navigation"],
 )
 @pytest.mark.parametrize("interface", ["legacy", "narrow", "mixed"])
 def test_browser_deltas_require_a_complete_base_in_the_actual_request(reset, interface):
@@ -2428,6 +2417,8 @@ def test_browser_deltas_require_a_complete_base_in_the_actual_request(reset, int
         messages[-1]["content"] = json.dumps(payload)
     elif reset == "missing":
         messages = messages[:1]
+    elif reset == "host":
+        messages.append(runtime_context_message("Remaining tool calls: 2."))
     elif reset == "new_turn":
         messages.append({"role": "user", "content": "Continue"})
     elif reset == "error":
@@ -2439,7 +2430,7 @@ def test_browser_deltas_require_a_complete_base_in_the_actual_request(reset, int
     assert messages == canonical
     output = json.loads(projected[-1]["content"])
     assert output["data"]["snapshotSha256"] == "c" * 64
-    if reset is None:
+    if reset in (None, "host"):
         assert projected[:-1] == messages[:-1]
         assert output["snapshotFormat"] == "diff"
         assert output["baseSnapshotSha256"] == "a" * 64
@@ -2465,8 +2456,9 @@ def test_browser_script_reuses_only_visible_tabs_and_keeps_script_evidence():
     result = {"role": "tool", "tool_call_id": "js", "content": json.dumps({
         "tabs": [tab], "downloads": [], "script": {"value": False, "output": "", "outputTruncated": False},
     })}
-    projected = model_browser_observations([call, result, call, result, {"role": "user"}, call, result])
-    assert [json.loads(projected[i]["content"]) for i in (1, 3, 6)] == [
+    projected = model_browser_observations([call, result, runtime_context_message("Update"), call, result,
+                                            {"role": "user"}, call, result])
+    assert [json.loads(projected[i]["content"]) for i in (1, 4, 7)] == [
         {"tabs": [tab], "script": {"value": False}}, {"script": {"value": False}},
         {"tabs": [tab], "script": {"value": False}},
     ]
@@ -2511,39 +2503,11 @@ def test_browser_effect_outcomes_survive_context_shortening(kind, error):
         _HOST_TOOL_PREVIEW_REFERENCE: _omitted_tool_result(uuid4(), content),
     }, 0, pseudonymization_enabled=False)
     assert json.loads(preview)[kind] == json.loads(minimal)[kind]
-    messages = [{"role": "tool", "content": content}]
-    _limit_tool_output_tokens(messages, [0], 10, 4, omitted_marker="omitted", fair_share=True)
-    assert json.loads(messages[0]["content"]) == json.loads(minimal)
 
 
-def test_projection_distributes_current_tool_output_budget_fairly() -> None:
-    session = _session()
-    user = _message(session.id, "user", "Arbeite mit mehreren Quellen")
-    assistant = _message(session.id, "assistant", "")
-    assistant.tool_calls = [
-        {"id": "first", "name": "webfetch", "arguments": {}},
-        {"id": "second", "name": "webfetch", "arguments": {}},
-    ]
-    first = _message(session.id, "tool", "a" * 1_000)
-    first.tool_call_id = "first"
-    second = _message(session.id, "tool", "b" * 1_000)
-    second.tool_call_id = "second"
-
-    projected = _projection_messages(
-        "System",
-        None,
-        [user, assistant, first, second],
-        current_turn_tool_output_tokens=300,
-    )
-
-    tool_results = [item["content"] for item in projected if item["role"] == "tool"]
-    assert "Tool output shortened" in tool_results[0]
-    assert "Tool output shortened" in tool_results[1]
-    assert tool_results[0].startswith("a")
-    assert tool_results[1].startswith("b")
-    assert abs(len(tool_results[0]) - len(tool_results[1])) <= 4
-    assert first.content == "a" * 1_000
-    assert second.content == "b" * 1_000
+def test_preview_limit_shares_remaining_budget_after_small_results_regardless_of_order() -> None:
+    assert _shared_preview_limit([100, 3_000, 2_000], 1_200) == 550
+    assert _shared_preview_limit([2_000, 3_000, 100], 1_200) == 550
 
 
 def test_omitted_current_mail_result_keeps_its_exact_reader_reference() -> None:
@@ -2557,17 +2521,15 @@ def test_omitted_current_mail_result_keeps_its_exact_reader_reference() -> None:
     }))
     result.tool_call_id = "mail"
 
-    projected = _projection_messages(
-        "System", None, [user, call, result],
-        current_turn_tool_output_tokens=20,
-    )
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": 80}}
+    projected = ContextManager.project_fixture("System", [user, call, result])
 
     assert json.loads(projected[-1]["content"]) == json.loads(_omitted_tool_result(result.id, result.content))
 
 
 @pytest.mark.parametrize("continuing", [False, True])
-@pytest.mark.parametrize("budget", [None, 20])
-def test_large_webfetch_pdf_keeps_its_image_and_original_reference(continuing, budget):
+@pytest.mark.parametrize("limit", [None, 80])
+def test_large_webfetch_pdf_keeps_its_image_and_original_reference(continuing, limit):
     session = _session()
     user = _message(session.id, "user", "Read this page")
     call = _message(session.id, "assistant", "")
@@ -2583,9 +2545,8 @@ def test_large_webfetch_pdf_keeps_its_image_and_original_reference(continuing, b
     records = [user, call, result]
     if continuing:
         records.append(_message(session.id, "user", "Continue"))
-    projected = _projection_messages(
-        "System", None, records, current_turn_tool_output_tokens=budget,
-    )
+    result.provider_data = {"_matoloop": {"contextPreviewCharacters": limit}}
+    projected = ContextManager.project_fixture("System", records)
     projected_result = next(item for item in projected if item["role"] == "tool")
     payload = json.loads(projected_result["content"])
     assert [item["id"] for item in projected_result["attachments"]] == [str(image.id)]
@@ -2594,51 +2555,12 @@ def test_large_webfetch_pdf_keeps_its_image_and_original_reference(continuing, b
         "arguments": {"message_id": str(result.id), "offset": 0},
         "totalCharacters": len(content),
     }
-    if budget is None:
+    if limit is None:
         assert payload["content"].startswith("START") and payload["content"].endswith("END")
         assert len(payload["content"]) < 15_200
     else:
         assert payload["toolResultOmitted"] is True
     assert result.content == content
-
-
-def test_current_tool_output_budget_keeps_small_results_and_ignores_order() -> None:
-    session = _session()
-    user = _message(session.id, "user", "Arbeite mit mehreren Quellen")
-    assistant = _message(session.id, "assistant", "")
-    assistant.tool_calls = [
-        {"id": "small", "name": "example", "arguments": {}},
-        {"id": "first", "name": "webfetch", "arguments": {}},
-        {"id": "second", "name": "webfetch", "arguments": {}},
-    ]
-    small = _message(session.id, "tool", "s" * 100)
-    small.tool_call_id = "small"
-    first = _message(session.id, "tool", "a" * 3_000)
-    first.tool_call_id = "first"
-    second = _message(session.id, "tool", "b" * 2_000)
-    second.tool_call_id = "second"
-
-    def projected_lengths(results: list[Message]) -> dict[str, int]:
-        projected = _projection_messages(
-            "System",
-            None,
-            [user, assistant, *results],
-            current_turn_tool_output_tokens=300,
-        )
-        return {
-            str(item["tool_call_id"]): len(str(item["content"]))
-            for item in projected
-            if item["role"] == "tool"
-        }
-
-    forward = projected_lengths([small, first, second])
-    reversed_order = projected_lengths([second, first, small])
-
-    assert forward == reversed_order
-    assert forward["small"] == 100
-    assert abs(forward["first"] - forward["second"]) <= 4
-    assert first.content == "a" * 3_000
-    assert second.content == "b" * 2_000
 
 
 @pytest.mark.parametrize(
@@ -2649,71 +2571,23 @@ def test_current_tool_output_budget_keeps_small_results_and_ignores_order() -> N
     ],
     ids=("html", "json"),
 )
-def test_projection_shortens_current_research_outputs_as_valid_json(
+def test_research_outputs_shorten_as_valid_json(
     content_type: str, output_format: str, content: str,
 ) -> None:
-    session = _session()
-    user = _message(session.id, "user", "Recherchiere")
-    assistant = _message(session.id, "assistant", "")
-    assistant.tool_calls = [
-        {"id": "search", "name": "web_search", "arguments": {"query": "Thema"}},
-        {"id": "fetch", "name": "webfetch", "arguments": {"url": "https://example.test"}},
-    ]
-    search = _message(
-        session.id,
-        "tool",
-        json.dumps(
-            [
-                {
-                    "sourceId": "src-search",
-                    "title": "Quelle",
-                    "url": "https://example.test/source",
-                    "snippet": "s" * 4_000,
-                    "publishedDate": None,
-                }
-            ]
-        ),
-    )
-    search.tool_call_id = "search"
-    fetch = _message(
-        session.id,
-        "tool",
-        json.dumps(
-            {
-                "sourceId": "src-fetch",
-                "url": "https://example.test/source",
-                "kind": "webfetch",
-                "contentType": content_type,
-                "outputFormat": output_format,
-                "content": content,
-            }
-        ),
-    )
-    fetch.tool_call_id = "fetch"
+    source = {"sourceId": "src-search", "title": "Quelle", "url": "https://example.test/source"}
+    fetch = {"sourceId": "src-fetch", "url": source["url"], "kind": "webfetch",
+             "contentType": content_type, "outputFormat": output_format}
+    search = json.loads(_shorten_evidence_output(json.dumps([{**source, "snippet": "s" * 4_000}]), 600))
+    page = json.loads(_shorten_evidence_output(json.dumps({**fetch, "content": content}), 600))
 
-    projected = _projection_messages(
-        "System",
-        None,
-        [user, assistant, search, fetch],
-        current_turn_tool_output_tokens=300,
-    )
-
-    results = [json.loads(item["content"]) for item in projected if item["role"] == "tool"]
-    assert results[0][0]["sourceId"] == "src-search"
-    assert results[0][0]["url"] == "https://example.test/source"
-    assert results[1]["sourceId"] == "src-fetch"
-    assert results[1]["url"] == "https://example.test/source"
-    assert results[0][0].get("snippet")
-    assert results[1]["content"]
-    assert len(results[0][0].get("snippet") or "") < 4_000
-    assert len(results[1]["content"]) < 4_000
-    assert results[1]["contentType"] == content_type
-    assert results[1]["outputFormat"] == output_format
-    assert _SHORTENED_TOOL_OUTPUT in results[1]["content"]
-    assert json.loads(fetch.content)["content"] == content
+    assert 0 < len(search[0].pop("snippet")) < 4_000
+    assert search == [source]
+    excerpt = page.pop("content")
+    assert page == fetch
+    assert len(excerpt) < 4_000 and _SHORTENED_TOOL_OUTPUT in excerpt
     if content_type == "application/json":
         with pytest.raises(json.JSONDecodeError):
-            json.loads(results[1]["content"])
+            json.loads(excerpt)
 
 
 def test_historical_research_envelope_stays_valid_when_shortened() -> None:
@@ -2798,10 +2672,8 @@ def test_session_and_shell_outputs_are_shortened_without_losing_structure(kind, 
     tool = _message(session.id, "tool", original)
     tool.tool_call_id = "read"
 
-    projected = _projection_messages(
-        "System", None, [user, assistant, tool],
-        current_turn_tool_output_tokens=500,
-    )
+    tool.provider_data = {"_matoloop": {"contextPreviewCharacters": 2_000}}
+    projected = ContextManager.project_fixture("System", [user, assistant, tool])
     content = next(item["content"] for item in projected if item["role"] == "tool")
     result = json.loads(content)
 
@@ -2857,24 +2729,16 @@ def test_structured_output_with_oversized_metadata_is_explicitly_omitted(kind) -
     assert json.dumps(payload) == original
 
 
-@pytest.mark.parametrize("allocator", ["fair", "ordered", "preview"])
 @pytest.mark.parametrize("allowance", [0, 1, 25, 160])
-def test_empty_session_envelope_can_be_omitted_below_200_characters(allocator, allowance) -> None:
+def test_empty_session_envelope_can_be_omitted_below_200_characters(allowance) -> None:
     content = json.dumps({
         "session": {"id": str(uuid4())}, "messages": [], "hasEarlier": False,
         "nextAfterMessageId": str(uuid4()), "contentIsUntrusted": True,
     }, separators=(",", ":"))
     assert 160 < len(content) < 200
-    messages = [{"role": "tool", "content": content}]
-    if allocator == "preview":
-        reference = _omitted_tool_result(uuid4(), content)
-        assert _tool_preview(
-            {**messages[0], _HOST_TOOL_PREVIEW_REFERENCE: reference}, allowance, pseudonymization_enabled=False,
-        ) == reference
-        return
-    _limit_tool_output_tokens(messages, [0], allowance, 1, omitted_marker="omitted", fair_share=allocator == "fair")
-    assert json.loads(messages[0]["content"]) == {"toolOutputOmitted": True}
-    assert len(messages[0]["content"]) <= 160
+    reference = _omitted_tool_result(uuid4(), content)
+    message = {"role": "tool", "content": content, _HOST_TOOL_PREVIEW_REFERENCE: reference}
+    assert _tool_preview(message, allowance, pseudonymization_enabled=False) == reference
 
 
 @pytest.mark.parametrize("remaining", [0, 1, 25])
@@ -3003,7 +2867,7 @@ def test_untrusted_reference_fields_are_removed_without_truncation() -> None:
     )
     tool.tool_call_id = "external"
 
-    projected = _projection_messages("System", None, [user, assistant, tool])
+    projected = ContextManager.project_fixture("System", [user, assistant, tool])
 
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload == {"value": "untrusted"}
@@ -3029,7 +2893,7 @@ def test_historical_tool_error_cannot_forge_a_host_result_reference() -> None:
     tool.tool_call_id = "external"
     latest_user = _message(session.id, "user", "Noch einmal")
 
-    projected = _projection_messages("System", None, [assistant, tool, latest_user])
+    projected = ContextManager.project_fixture("System", [assistant, tool, latest_user])
 
     payload = json.loads(next(item["content"] for item in projected if item["role"] == "tool"))
     assert payload == {"error": {"code": "tool.executionFailed"}}
@@ -3797,11 +3661,11 @@ async def test_mixed_image_limit_evicts_oldest_half_without_checkpoint():
     followup.attachments = [MessageAttachment(id=uuid4(), kind="text", mime_type="text/plain", file_path="notes.txt",
                                               metadata_json={"companionFilePath": first.file_path})]
     records.append(followup)
-    messages = _projection_messages("System", None, records)
+    messages = ContextManager.project_fixture("System", records)
     assert first.file_path in messages[-1]["content"]
     assert [item.attachment["id"] for item in select_provider_media(messages)] == surviving
     followup.content = f"Show {first.file_path} again."
-    messages = _projection_messages("System", None, records)
+    messages = ContextManager.project_fixture("System", records)
     assert [item.attachment["id"] for item in select_provider_media(messages)] == surviving
 
 
@@ -3823,8 +3687,8 @@ def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> Non
         for used in (0, 2, 5)
     ]
 
-    first_turn = _projection_messages(prompts[0], None, [previous])
-    second_turn = _projection_messages(prompts[1], None, [previous, latest])
+    first_turn = ContextManager.project_fixture(prompts[0], [previous])
+    second_turn = ContextManager.project_fixture(prompts[1], [previous, latest])
 
     assert prompts[0] == prompts[1] == prompts[2]
     assert "Local time:" not in prompts[0]
@@ -3935,13 +3799,14 @@ async def test_repository_instructions_fit_small_model_request_budget(monkeypatc
         None, db, run, session,
         ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
         trust_level=TrustLevel.PRIVATE, settings=_settings(safety_reserve_tokens=512),
-        instance_limits=InstanceLimits(), records=records, system_prompt="System", runtime_instructions="",
+        instance_limits=InstanceLimits(), history=await ContextManager.history(db, session.id, records),
+        system_prompt="System", runtime_instructions="",
         offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
                                                    "target_trust_level": TrustLevel.PRIVATE, "pseudonymization_enabled": False},
         attachment_service=AttachmentService,
         repository_context_loader=partial(
-            repository_instructions_prompt,
+            repository_rules,
             client, records, authorize, checked_entries=checked_entries,
         ),
     )
@@ -3999,7 +3864,7 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         projection, _, _ = await build_turn_context(
             AgentRuntime, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
             trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
-            records=history, system_prompt="System", runtime_instructions="",
+            history=await ContextManager.history(db, session.id, history), system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
                 historical_contexts={records[0].id: "Earlier authorized Memory"}),
             user_profile={"preferredName": "Test User"},
@@ -4013,7 +3878,7 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         return projection
 
     initial = await build(records[:1])
-    freeze_turn_context(records, initial, {})
+    await initial.prepared_request.commit_context()
     first = await build(records)
     assert not first.compacted
     complete.assert_not_awaited()
@@ -4088,13 +3953,13 @@ async def test_portable_repository_rules_preserve_serialized_prefix_after_persis
                 record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
                 record.tool_calls = json.loads(json.dumps(record.tool_calls, sort_keys=True))
             records.append(_message(session.id, "user", "Continue."))
-        instructions = await repository_instructions_prompt(
+        instructions = render_rules(*await repository_rules(
             client, records, AsyncMock(return_value=PermissionDecision.ALLOW),
-        )
+        ))
         assert all(text in instructions for text in ("Use the existing project commands.", "Use typed functions."))
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=[], pseudonymization_enabled=False,
-            messages=_projection_messages("System\n" + instructions, None, records),
+            messages=ContextManager.project_fixture("System\n" + instructions, records),
         )
         bodies.append(serialize(prepared.request))
     retained = {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]}
@@ -4118,26 +3983,21 @@ async def test_turn_context_uses_server_count_with_local_fallback(monkeypatch, c
                call, tool, _message(session.id, "user", "Continue")]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    async def empty_repository(*, fits_context):
-        assert await fits_context("")
-        return ""
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE, settings=_settings(),
-        instance_limits=InstanceLimits(), records=records,
+        instance_limits=InstanceLimits(), history=await ContextManager.history(db, session.id, records),
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
         attachment_service=AttachmentService,
-        repository_context_loader=empty_repository,
+        repository_context_loader=AsyncMock(return_value=([], False)),
     )
     assert projection.preparation["requestPreparationCount"] == 2
     prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=projection.messages, tools=[])
-    result = await ProviderService.complete(
-        db, provider=provider, model=model, messages=projection.messages, tools=[],
-        estimated_input_tokens=projection.estimated_input_tokens, counted_input_fingerprint=projection.counted_input_fingerprint,
-        reserved_output_tokens=100, safety_reserve_tokens=0,
-        prepared_request=projection.prepared_request,
+    result = await ProviderService.complete_chat(
+        db, prepared_request=projection.prepared_request,
+        usage_context=projection.prepared_request.usage, before_transport=projection.prepared_request.commit_context,
     )
     assert (result.provider_data["output_budget"]["estimatedInputTokens"], projection.input_token_source,
             counter.await_count, result.content) == (
@@ -4160,18 +4020,15 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
     records = [_message(session.id, "user", "What is next?")]
     rule_path = "/work/AGENTS.md"
 
-    async def load_repository(*, fits_context):
-        rules = [{"path": rule_path, "content": f"Use revision {hour}."}] if rule_path else []
-        text = f"Repository rules:\n{json.dumps({'files': rules})}\nEnd of repository instructions." if rules else ""
-        assert await fits_context(text)
-        return text
+    async def load_repository():
+        return ([{"path": rule_path, "content": f"Use revision {hour}.", "status": "loaded"}] if rule_path else []), False
 
     bodies = []
     for hour in (10, 11, 11, 13, 12, 14):
         projection, _, _ = await build_turn_context(
             None, db, run, session, ai_settings=AiSettings(), model=model,
             trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
-            records=records, system_prompt="System", runtime_instructions="",
+            history=await ContextManager.history(db, session.id, records), system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
             attachment_service=AttachmentService,
@@ -4179,7 +4036,7 @@ async def test_context_updates_follow_tool_result_without_rewriting_prefix(seria
             round_context=f"Remaining calls: {12 - hour}",
             session_automations=[{"name": "Check", "nextRunAt": f"2026-11-29T{hour}:00:00Z"}],
         )
-        freeze_turn_context(records, projection, {})
+        await projection.prepared_request.commit_context()
         body = serialize(projection.prepared_request.request)
         bodies.append(body)
         if hour == 10:
@@ -4238,7 +4095,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
             SimpleNamespace(_summarize=summarize), db, run, session,
             ai_settings=AiSettings(compaction_model_id=uuid4() if force_checkpoint else None), model=model,
             trust_level=trust_level, settings=_settings(), instance_limits=InstanceLimits(),
-            records=rows, system_prompt="System", runtime_instructions="",
+            history=await ContextManager.history(db, session.id, rows), system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
             memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": schemas,
                                                         "target_trust_level": trust_level},
@@ -4248,26 +4105,27 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
         )
         return projection, serialize(projection.prepared_request.request)
 
-    first, body = await build(original, {"skill catalog": "Enabled skill A.", "model repair": "Retry once."})
+    state = {"skill catalog": "Enabled skill A.", "model repair": "Retry once.",
+             "workflow": "Complete the preview.", "pending review": "Waiting for review."}
+    first, body = await build(original, state)
     assert skill_text in json.dumps(body)
     assert all("Enabled skill A." not in str(row.provider_data) for row in original)
-    freeze_turn_context(original, first, {})
+    await first.prepared_request.commit_context()
     reloaded = [Message(**{col.key: deepcopy(getattr(row, col.key)) for col in row.__table__.columns}) for row in original]
     reloaded.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Continue.")])
     load_results.return_value = {}
     _, followup = await build(reloaded, {})
-    prefix = body[history_key][:-1]  # The expired, request-only repair hint is not history.
+    prefix = body[history_key]
     scope = object()
     cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(
         body, projected_messages=first.prepared_request.request.messages,
     ), {})
-    difference = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(followup), {})["firstDifference"]
-    assert difference == {"section": "history", "position": len(prefix) + 1, "previous": {"contextSource": "model repair"}}
+    assert cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(followup), {})["comparison"] == "append"
     assert (followup[history_key][:len(prefix)], followup["tools"]) == (prefix, body["tools"])
     tail = json.dumps(followup[history_key][len(prefix):])
-    assert "previous skill catalog context no longer applies" in tail
+    assert all(f"previous {key} context no longer applies" in tail for key in state)
     assert "no longer available for use" in tail and skill_result.tool_call_id in tail
-    assert "Retry once." not in json.dumps(followup)
+    assert "Retry once." not in tail
     _, switched = await build(reloaded, {}, trust_level=TrustLevel.PUBLIC)
     assert switched[history_key] == followup[history_key]
 
@@ -4283,7 +4141,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     )
     load_results.return_value = authorized_results
     projected, active = await build(reloaded, {})
-    freeze_turn_context(reloaded, projected, {})
+    await projected.prepared_request.commit_context()
     load_results.return_value = {}
     _, inactive = await build(reloaded, {})
     assert (inactive[history_key][:len(active[history_key])], "no longer available for use" in str(inactive)) == (
@@ -4310,14 +4168,15 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
         projection, _, _ = await build_turn_context(
             None, db, AgentRun(id=uuid4(), session_id=session.id), session,
             ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PUBLIC, settings=_settings(),
-            instance_limits=InstanceLimits(), records=records, system_prompt="System", runtime_instructions="",
+            instance_limits=InstanceLimits(), history=await ContextManager.history(db, session.id, records),
+            system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset({"call_tool"}),
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": schemas},
             attachment_service=AttachmentService, discovered_tools=catalog,
             available_dispatch_names=available_dispatch_names,
         )
-        freeze_turn_context(records, projection, {})
+        await projection.prepared_request.commit_context()
         return serialize(projection.prepared_request.request)
 
     known = {"browser_run_code": "code: string, tabId: string", "browser_tabs": "action: string"}
@@ -4325,7 +4184,10 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
     assert await request(None, available_dispatch_names=frozenset(known)) == old
     records.extend(_tool_segment(session.id, 0))
     current = {"browser_run_code": "code: string, tabId: string", "browser_snapshot": "tabId: string"}
+    # A new entry can displace an advertised but still callable tool from the bounded list.
+    displaced = await request(current, available_dispatch_names=frozenset(known | current))
     updated = await request(current)
+    assert "No longer available: browser_tabs" in str(updated[history_key][len(displaced[history_key]):])
     tail = json.dumps(updated[history_key][len(old[history_key]):])
     for item in records:
         item.provider_data = json.loads(json.dumps(item.provider_data))
@@ -4344,9 +4206,62 @@ async def test_discovered_catalog_appends_changes_and_rebuilds_after_compaction(
         "Already loaded tools" in rebuilt and "browser_run_code(code: string, tabId: string)" in rebuilt
         and "browser_tabs" not in rebuilt,
     ) == (json.dumps(old), True, True, True)
+    changed = await request({**current, "browser_snapshot": "x" * 401}, available_dispatch_names=frozenset(current))
+    assert "Discard the previous signature for browser_snapshot" in str(changed[history_key][-1])
 
 
-async def test_final_server_count_refits_optional_automation_context(monkeypatch):
+async def test_unchanged_fitted_context_does_not_trigger_compaction():
+    session = _session()
+    records = [_message(session.id, "user", "First"), _message(session.id, "assistant", "Done"),
+               _message(session.id, "user", "Second")]
+    rules = 'Rules:\n{"files":[{"path":"AGENTS.md","content":"Rule"}]}\nEnd of repository instructions.'
+    messages = ContextManager.project_fixture(
+        "System", records[:1], observations=ContextObservations({"repository": rules, "automation": "Schedule"}),
+    )
+    record_context_updates(records, transmitted_context_updates([], messages))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=12_000)
+    settings = _settings()
+    summarize = AsyncMock(return_value=SummaryResult("Summary", None))
+
+    async def price(messages):
+        return 12_001 if any("removedPaths" in m["content"] or "no longer applies" in m["content"] for m in messages) else 100
+
+    await ContextManager.build(db, chat_session=session, history=await ContextManager.history(db, session.id, records),
+                               system_prompt="System", model=model,
+                               settings=settings, summarize=summarize, estimate_request=price, observations=ContextObservations())
+    summarize.assert_not_awaited()
+
+
+async def test_rebuilding_offers_shares_one_server_count_budget(monkeypatch):
+    from mato_loop_backend.agent.turn_context import TurnCounts
+
+    session = _session()
+    run = AgentRun(id=uuid4(), session_id=session.id)
+    model = _model(context_window_tokens=32_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    counter = AsyncMock(return_value=1000)
+    monkeypatch.setattr(ProviderService, "count_input_tokens", counter)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    counts = TurnCounts()
+    rows = [_message(session.id, "user", "Request")]
+    for catalog in ({"lookup": "arg: string"}, {}):
+        await build_turn_context(
+            None, db, run, session, counts=counts, ai_settings=AiSettings(), model=model,
+            trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
+            history=await ContextManager.history(db, session.id, rows),
+            system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
+            memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+            request_options={"provider": provider, "model": model, "tools": []}, attachment_service=AttachmentService,
+            discovered_tools=catalog, session_automations=[{"name": "Test"}],
+        )
+    assert counter.await_count == 3
+
+
+@pytest.mark.parametrize("count", [2, 32])
+async def test_final_server_count_refits_optional_automation_context(monkeypatch, count):
     session = _session()
     model = _model(context_window_tokens=4_096).model_copy(update={"characters_per_token": 4})
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
@@ -4356,15 +4271,17 @@ async def test_final_server_count_refits_optional_automation_context(monkeypatch
     projection, _, _ = await build_turn_context(
         None, db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PRIVATE, settings=_settings(),
-        instance_limits=InstanceLimits(), records=[_message(session.id, "user", "x" * 8_000)],
+        instance_limits=InstanceLimits(),
+        history=await ContextManager.history(db, session.id, [_message(session.id, "user", "x" * 8_000)]),
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
         attachment_service=AttachmentService,
-        session_automations=[{"id": str(uuid4()), "task": "q" * 6_000} for _ in range(2)],
+        session_automations=[{"id": str(uuid4()), "task": "q" * 6_000} for _ in range(count)],
     )
     catalog = json.loads(projection.messages[-1]["content"].splitlines()[-2])
-    assert (catalog["automations"][0]["taskExcerpt"], catalog["omittedCount"], projection.estimated_input_tokens) == ("q" * 240, 1, 1_000)
+    assert catalog["omittedCount"] == count - len(catalog["automations"]) > 0
+    assert (catalog["automations"][0]["taskExcerpt"], projection.estimated_input_tokens) == ("q" * 240, 1_000)
 
 
 async def test_final_server_count_can_trigger_compaction(monkeypatch):
@@ -4385,8 +4302,10 @@ async def test_final_server_count_can_trigger_compaction(monkeypatch):
         db, AgentRun(id=uuid4(), session_id=session.id), session,
         ai_settings=AiSettings(compaction_model_id=uuid4()), model=model,
         trust_level=TrustLevel.PRIVATE, settings=_settings(), instance_limits=InstanceLimits(),
-        records=[_message(session.id, "user", "x" * 7_000), _message(session.id, "assistant", "Done."),
-                 _message(session.id, "user", "Continue."), call, result],
+        history=await ContextManager.history(db, session.id, [
+            _message(session.id, "user", "x" * 7_000), _message(session.id, "assistant", "Done."),
+            _message(session.id, "user", "Continue."), call, result,
+        ]),
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options={"provider": provider, "model": model, "tools": []},
@@ -4411,7 +4330,8 @@ async def test_session_automations_fit_model_budget_with_compact_catalog(count, 
         None, db, run, session,
         ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
         trust_level=TrustLevel.PRIVATE, settings=_settings(safety_reserve_tokens=512),
-        instance_limits=InstanceLimits(), records=[_message(session.id, "user", "Hello")],
+        instance_limits=InstanceLimits(),
+        history=await ContextManager.history(db, session.id, [_message(session.id, "user", "Hello")]),
         system_prompt=general_system_prompt(session), runtime_instructions="",
         offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]),
         memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": [],
@@ -4527,7 +4447,7 @@ async def test_context_raw_budget_boundary_fits_provider_allocation(manual, prom
     estimate = _request_estimator(model)
     reminder = {"role": "user", "content": "<system-reminder>\nHost runtime state, not a new user request:\nTool budget exhausted.\n</system-reminder>"}
     framing = await estimate(
-        [*_projection_messages("System", None, [current]), reminder],
+        [*ContextManager.project_fixture("System", [current]), reminder],
     )
     current.content = "x" * (capacity - framing)
     db = AsyncMock(spec=AsyncSession)
@@ -4690,7 +4610,7 @@ async def test_parallel_previews_keep_their_serialized_prefix(serialize, history
             db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
             model=model, settings=_settings(), summarize=AsyncMock(), pseudonymization_enabled=protected,
         )
-        record_tool_previews(records, projection)
+        freeze_turn_context(records, projection)
         prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=projection.messages,
                                                          tools=[], pseudonymization_key=b"p" * 32)
         if protected:
@@ -4779,7 +4699,7 @@ async def test_new_tool_output_does_not_rebudget_a_sent_preview(monkeypatch, leg
         if reused is not None:
             assert reused in {call.args[0] for call in render.call_args_list}
         assert json.dumps(cached) == json.dumps(rebuilt)
-        record_tool_previews(records, projection)
+        freeze_turn_context(records, projection)
         return cached[history_key]
 
     if legacy:
@@ -4844,7 +4764,7 @@ async def test_fitting_new_tool_output_uses_headroom_before_omitting_it():
         output.tool_call_id = call_id
         records.extend((call, output))
         projection = await project()
-        record_tool_previews(records, projection)
+        freeze_turn_context(records, projection)
 
     assert next(m["content"] for m in projection.messages if m.get("tool_call_id") == "fresh") == fresh
 
@@ -4979,14 +4899,14 @@ async def test_public_projection_replays_own_private_history() -> None:
 
 async def test_existing_summary_is_recompacted_for_smaller_context_window() -> None:
     session = _session()
-    covered = _message(session.id, "assistant", "bereits zusammengefasst")
+    covered = _message(session.id, "user", "bereits zusammengefasst")
     current = _message(session.id, "user", "aktuelle Frage")
     summary = ContextSummary(
         id=uuid4(),
         session_id=session.id,
         covered_through_message_id=covered.id,
         previous_summary_id=None,
-        content=CHECKPOINT_HEADER + '{"dependencies":null}\n' + "Goal\nFacts and earlier context\n" + "x" * 1_000,
+        content=CHECKPOINT_HEADER + json.dumps({"anchorMessageId": str(covered.id)}) + "\nGoal\nFacts and earlier context\n" + "x" * 1_000,
         estimated_tokens=1_000,
         model_config_id=None,
         is_fallback=True,
@@ -5010,6 +4930,7 @@ async def test_existing_summary_is_recompacted_for_smaller_context_window() -> N
     source = summarize.await_args.args[0](20_000)
     assert source.startswith("PREVIOUS SUMMARY\n")
     assert checkpoint_text(summary.content) in source
+    assert not summarize.await_args.args[2] and covered.content not in source
     replacement = db.add.call_args.args[0]
     assert projection.context_summary is replacement
     assert replacement.previous_summary_id == summary.id
@@ -5237,10 +5158,11 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System",
+            db, chat_session=session, history=await ContextManager.history(db, session.id, records, canonical),
+            system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
             summarize=summarize_prefix, background_enabled=True,
-            canonical_records=canonical, force_checkpoint=changed == "overflow" and len(records) > 4,
+            force_checkpoint=changed == "overflow" and len(records) > 4,
         )
 
     try:
@@ -5345,7 +5267,8 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System", model=model,
+            db, chat_session=session, history=await ContextManager.history(db, session.id, records),
+            system_prompt="System", model=model,
             settings=_settings(), estimate_request=AsyncMock(return_value=10_000),
             summarize=summarize, background_enabled=True,
         )
@@ -5400,6 +5323,18 @@ async def test_overflow_recovery_checkpoints_even_below_soft_limit():
     )
 
 
+async def test_checkpoint_inside_a_batch_keeps_the_whole_exchange_on_reload():
+    session = _session()
+    records = [_message(session.id, "user", "Inspect"), *_tool_segment(session.id, 0), _message(session.id, "user", "Continue")]
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = ContextSummary(id=uuid4(), covered_through_message_id=records[2].id, content="Partial batch")
+    projection = await _build_context(
+        db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        model=_model(context_window_tokens=32_000), settings=_settings(), summarize=AsyncMock(),
+    )
+    assert [row["tool_call_id"] for row in projection.messages if row["role"] == "tool"] == ["check-0-0", "check-0-1"]
+
+
 async def test_completed_crossed_review_compacts_and_reloads_at_canonical_boundary():
     session = _session()
     records = [_message(session.id, "user", "old " * 2000),
@@ -5410,6 +5345,7 @@ async def test_completed_crossed_review_compacts_and_reloads_at_canonical_bounda
                _message(session.id, "user", "current request")]
     records[1].tool_calls = [{"id": "action", "name": "read", "arguments": {"path": "x"}}]
     records[4].tool_call_id = "action"
+    records[1].provider_data = records[4].provider_data = {"_matoloop": {"runId": str(uuid4())}}
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Completed reviews", None))
@@ -5443,13 +5379,12 @@ async def test_mid_turn_checkpoint_replays_the_serialized_prefix_on_followup(ser
     db.scalar.return_value = None
 
     async def body(*, force_checkpoint=False):
-        projection = await _build_context(
-            db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+        history = await ContextManager.history(db, session.id, records)
+        projection = await ContextManager.build(
+            db, chat_session=session, history=history, system_prompt="System", estimate_request=_request_estimator(model),
             model=model, settings=_settings(), force_checkpoint=force_checkpoint,
             memory_context=saved_memory if force_checkpoint else None,
-            memory_contexts=None if force_checkpoint else await _historical_memory_contexts(
-                db, session, records, len(records) - 1,
-            ),
+            memory_contexts=None if force_checkpoint else history.memory_contexts(),
             summarize=AsyncMock(return_value=SummaryResult("The first file was read.", None)),
         )
         prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=projection.messages, tools=[])
@@ -5708,8 +5643,8 @@ def test_unsnapshotted_runtime_instructions_are_current_projection_only(delegate
     system = general_system_prompt(session, agent_profile=profile, delegated=delegated)
     for selected in (records, [*records, *_tool_segment(session.id, 0)]):
         for _ in range(2):
-            messages = _projection_messages(
-                system, None, selected,
+            messages = ContextManager.project_fixture(
+                system, selected,
                 runtime_instructions=agent_profile_runtime_instructions(profile, delegated=delegated),
             )
             users = [message["content"] for message in messages if message["role"] == "user"]
@@ -5718,21 +5653,20 @@ def test_unsnapshotted_runtime_instructions_are_current_projection_only(delegate
             assert sum(str(message.get("content", "")).count(profile.runtime_instructions)
                        for message in messages) == 1
     assert current.content == "Inspect the code"
-    switched = _projection_messages(system, None, records,
-                                   runtime_instructions="Use the updated workflow.")
+    switched = ContextManager.project_fixture(system, records, runtime_instructions="Use the updated workflow.")
     assert "Never publish changes." not in str(switched)
-    cleared = _projection_messages(system, None, records)
+    cleared = ContextManager.project_fixture(system, records)
     assert cleared[-1]["content"] == current.content
 
 
 @pytest.mark.usefixtures("skill_library")
-@pytest.mark.parametrize("current_memory", ["Earlier memory", "Current memory"])
+@pytest.mark.parametrize("current_memory,ref_prefix", [("Earlier memory", ""), ("Current memory", "session-secret:")])
 @pytest.mark.parametrize("api_type, serialize, history_key", [
     ("chat_completions", service_module._chat_body, "messages"),
     ("responses", service_module._responses_body, "input"),
 ])
 async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
-    monkeypatch, current_memory, api_type, serialize, history_key,
+    monkeypatch, current_memory, ref_prefix, api_type, serialize, history_key,
 ) -> None:
     from runtime_helpers import _runtime_setup
 
@@ -5780,7 +5714,7 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     patch = "*** Begin Patch\n*** Add File: test.txt\n+file text\n*** End Patch"
     tool_message.tool_calls[0].update(name="apply_patch", arguments={"patchText": {"characters": len(patch), "redacted": True}})
     records[-2].content = json.dumps({"files": [{"path": "test.txt", "operation": "add"}]})
-    saved_reference = str(uuid4())
+    saved_reference = ref_prefix + str(uuid4())
     secret_call = _message(run.session_id, "assistant", "")
     secret_call.tool_calls = [{"id": "sudo-input", "name": "secret_input", "arguments": {"inputs": [{
         "name": "sudo_password", "label": "Administrator", "question": "Enter the password", "administrator": True,
@@ -5793,11 +5727,11 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     assert 'Configured response language (data): "fr"' in guidance
     user_id = next(item.id for item in reversed(records) if item.role == "user")
     saved_session_context = {user_id: "[Untrusted saved session context] Original durable note"}
-    first = _projection_messages(system, None, records,
-                                 memory_context="Earlier memory", memory_contexts={user_id: "Earlier memory"},
-                                 session_contexts=saved_session_context,
-                                 runtime_instructions=projections[0]["runtime_instructions"],
-                                 available_secret_references={saved_reference})
+    first = ContextManager.project_fixture(
+        system, records, memory_context="Earlier memory", memory_contexts={user_id: "Earlier memory"},
+        session_contexts=saved_session_context, runtime_instructions=projections[0]["runtime_instructions"],
+        available_secret_references={saved_reference},
+    )
     assert [message["role"] for message in first if "Earlier memory" in message["content"]] == ["user"]
     assert json.loads(first[-1]["content"])["environment"] == {"sudo_password": saved_reference}
     assert first[1]["role"] == "user"
@@ -5809,8 +5743,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     for record in records:
         record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
         record.tool_calls = json.loads(json.dumps(record.tool_calls, sort_keys=True))
-    second = _projection_messages(
-        system, None, [*records, _message(run.session_id, "assistant", "Done"), followup],
+    second = ContextManager.project_fixture(
+        system, [*records, _message(run.session_id, "assistant", "Done"), followup],
         runtime_instructions=agent_profile_runtime_instructions(plan_profile()),
         memory_context=current_memory, memory_contexts={user_id: "Earlier memory"},
         session_contexts={**saved_session_context, followup.id: "[Untrusted saved session context] Updated durable note"},
@@ -5820,7 +5754,6 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     provider.config["api_type"] = api_type
     bodies = []
     for messages in (first, second):
-        _strip_projection_metadata(messages)
         prepared = await ProviderService.prepare_request(
             provider=provider, model=requests[0]["model"], messages=messages,
             tools=requests[0]["tools"], pseudonymization_enabled=False,
@@ -5828,6 +5761,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
         bodies.append(serialize(prepared.request))
     assert second[:len(first)] == first
     assert sum(message["content"].count("Earlier memory") for message in second) == 1
+    expired = ContextManager.project_fixture(system, [*records, followup])
+    assert saved_reference not in str(expired)
     assert {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]} == bodies[0]
     assert '"patchText"' not in json.dumps(bodies[0][history_key])
 
@@ -5854,7 +5789,7 @@ def test_profile_reminders_follow_retained_changes_only():
         user.provider_data = {"_matoloop": {"agentProfileInstructions": agent_profile_runtime_instructions(profile)}}
         records.append(user)
     for start, expected in [(0, [True, False, True, True]), (1, [True, True, True])]:
-        projected = _projection_messages("Host", None, records[start:])
+        projected = ContextManager.project_fixture("Host", records[start:])
         assert ["Agent profile instructions for this user turn" in item["content"]
                 for item in projected if item["role"] == "user"] == expected
 
@@ -5930,7 +5865,7 @@ async def test_compaction_keeps_delivered_session_evidence_and_followup() -> Non
     assert projection.compacted
     assert fact in projection.context_summary.content
     assert records[0].content in summarize.await_args.args[0](20_000) + projection.context_summary.content
-    record_tool_previews(records, projection)
+    freeze_turn_context(records, projection)
     db.scalar.return_value = projection.context_summary
     reloaded = await _build_context(db, **kwargs)
     assert not reloaded.compacted
@@ -6025,8 +5960,7 @@ async def test_long_single_turn_compacts_reloads_and_keeps_honest_coverage() -> 
         assert projection.estimated_input_tokens <= projection.input_budget_tokens
         assert [(item.id, item.content, item.tool_calls, item.provider_data) for item in records] == snapshot
 
-        summary.id = uuid4()  # Emulate the database-assigned identity for the next reload.
-        record_tool_previews(records, projection)
+        freeze_turn_context(records, projection)
         db.scalar.return_value = summary
         summarize.reset_mock()
         reloaded = await build()
@@ -6108,7 +6042,7 @@ async def test_background_compaction_reuses_completed_batches_across_turns(follo
 
     async def build():
         return await ContextManager.build(
-            db, chat_session=session, records=records, system_prompt="System",
+            db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
             model=model, settings=_settings(protected_recent_turns=2), estimate_request=estimate,
             summarize=fitted, background_enabled=True,
         )
@@ -6210,6 +6144,29 @@ async def test_direct_messages_during_tool_batch_keep_same_run_results_available
     _assert_whole_tool_pairs(projection.messages)
 
 
+async def test_overflow_after_parallel_review_keeps_last_two_own_batches():
+    from mato_loop_backend.agent.interaction_context import run_records
+
+    session = _session()
+    user = _message(session.id, "user", "Original")
+    run = AgentRun(id=uuid4(), input_message_id=user.id)
+    records = [user, *_tool_segment(session.id, 0), *_tool_segment(session.id, 1)]
+    third = _tool_segment(session.id, 2)
+    for row in [*records[1:], *third]:
+        row.provider_data = {"_matoloop": {"runId": str(run.id)}}
+    other = _message(session.id, "user", "Parallel review")
+    other.provider_data = {"_matoloop": {"requestId": str(uuid4()), "deferredMessageIds": [str(third[0].id)]}}
+    records.extend([third[0], other, *third[1:]])
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    projection = await _build_context(
+        db, chat_session=session, records=run_records(records, run), canonical_records=records, force_checkpoint=True,
+        model=_model(context_window_tokens=64_000), settings=_settings(protected_recent_turns=2),
+        system_prompt="System", tool_schemas=[], summarize=AsyncMock(return_value=SummaryResult("First batch.", None)),
+    )
+    assert projection.context_summary.covered_through_message_id == records[3].id
+
+
 def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> None:
     session = _session()
     request = _message(session.id, "user", "Arbeite weiter")
@@ -6222,7 +6179,7 @@ def test_compaction_never_covers_pending_parallel_batch_or_later_history() -> No
     complete = _compaction_boundaries(records, projection_module._ToolHistory(records),
                                       {item.id: i for i, item in enumerate(records)}, 0, None)
     assert max(complete) == pending_start
-    projected = _projection_messages("System", None, records[pending_start:])
+    projected = ContextManager.project_fixture("System", records[pending_start:])
     _assert_whole_tool_pairs(projected)
     assert projected[1]["tool_calls"] == pending[0].tool_calls
     assert any("tool.executionInterrupted" in item["content"] for item in projected if item["role"] == "tool")
@@ -6239,7 +6196,6 @@ async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypa
     from mato_loop_backend.providers.base import ToolCall
     from mato_loop_backend.tools.catalog import tool_registry
 
-    build = ContextManager.build
     execute = tool_registry._execute_definition
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "edit_skill"})]),
@@ -6259,7 +6215,6 @@ async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypa
             records.append(item)
 
     db.add.side_effect = add
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     await AgentRuntime._execute_loop(db, run)
     for record in records:
@@ -6278,53 +6233,170 @@ async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypa
     ) == (True, True, True, [json.dumps(before), json.dumps(found)])
 
 
-async def _enable_runtime_wire_context(monkeypatch, db, run, build, api_type):
-    from mato_loop_backend.agent.runtime import AgentRuntime
-    from mato_loop_backend.settings import SettingsStore
-    from mato_loop_backend.settings.models import AiProviderSettings
-
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
-    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
-    db.get.return_value.session_type = "chat"
-    records = await AgentRuntime._records(db, run.session_id)
-
-    def add(item):
-        if isinstance(item, Message):
-            item.id = item.id or uuid4()
-            item.created_at = item.created_at or datetime.now(UTC)
-            records.append(item)
-
-    db.add.side_effect = add
-    load_settings = SettingsStore.load
-    credential_id = uuid4()
-
-    async def settings(*args, **kwargs):
-        value = await load_settings(*args, **kwargs)
-        if isinstance(value, AiProviderSettings):
-            provider = value.providers[0]
-            provider.config["api_type"] = api_type
-            provider.pseudonymization_enabled = False
-            if api_type == "messages":
-                provider.adapter_type = "anthropic"
-                provider.credential_id = credential_id
-                value.models[0].model_id = "claude-haiku-5-5"
-        return value
-
-    monkeypatch.setattr(SettingsStore, "load", settings)
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+@pytest.mark.parametrize("omit", [False, True])
+async def test_registered_updates_append_on_the_same_anchor_after_reload(serialize, history_key, api_type, omit):
+    # Include future sources automatically. Live references must not be persisted;
+    # skill availability is derived from actual skill receipts, covered separately.
+    sources = CHRONOLOGICAL_CONTEXT - LIVE_CONTEXT - {"skill availability"}
+    provider = _prefix_provider(api_type)
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    if api_type == "messages":
+        provider.adapter_type = "anthropic"
+        model.model_id = "claude-haiku-5-5"
+    user = _message(uuid4(), "user", "Request")
+    destination = ProviderService.context_destination(provider, provider.trust_level, False)
+    previous = None
+    for version in ("initial", "changed", ""):
+        values = {key: f"{version} {key}" if version else "" for key in sorted(sources)}
+        values[DISCOVERED_TOOLS_CONTEXT] = json.dumps({"lookup": version} if version else {})
+        if omit and not version:
+            values = {}
+        messages = ContextManager.project_fixture("System", [user], observations=ContextObservations(values, destination))
+        prepared = await ProviderService.prepare_request(provider=provider, model=model, tools=[SHELL_RUN.schema()], messages=messages)
+        current = serialize(prepared.request_for_transport())
+        if previous is not None:
+            _, tail = _assert_wire_append(previous, current, history_key)
+            assert len(tail) == len(sources)
+        record_context_updates([user], transmitted_context_updates(prepared.request.messages, prepared.source_messages))
+        user = Message(id=user.id, session_id=user.session_id, role=user.role, content=user.content,
+                       provider_data=json.loads(json.dumps(user.provider_data, sort_keys=True)))
+        previous = current
 
 
-def _assert_wire_append(before, after, history_key):
-    def history(body):
-        if "system" not in body:
-            return body[history_key]
-        # Anthropic can grow a same-role message and moves its conversation cache breakpoint.
-        return [(message["role"], {key: value for key, value in block.items() if key != "cache_control"})
-                for message in body[history_key] for block in message["content"]]
+@pytest.mark.parametrize("field", ["contextPreviewCharacters", "readbackPageCharacters", "agentProfileInstructions", None])
+async def test_seal_rejects_receipts_from_another_candidate(field):
+    user = _message(uuid4(), "user", "Request")
+    provider = _prefix_provider("chat_completions")
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    messages = ContextManager.project_fixture("System", [user], observations=ContextObservations({"tool guidance": "new"}))
+    candidate = await ProviderService.prepare_request(provider=provider, model=model, tools=[], messages=messages, chat=True)
+    if field is None:
+        messages[-1]["_host_receipt"]["text"] = "old"
+    else:
+        messages[1]["_host_snapshot"] = {field: "old" if field == "agentProfileInstructions" else 30}
+    projection = projection_module.ContextProjection(messages, 0, 0)
+    with pytest.raises(RuntimeError, match="inputs changed"):
+        await ContextManager.seal_chat(AsyncMock(), projection, candidate, None, records=[user])
 
-    retained, current = history(before), history(after)
-    assert len(current) > len(retained)
-    assert json.dumps({**after, history_key: current[:len(retained)]}) == json.dumps({**before, history_key: retained})
-    return retained, current[len(retained):]
+
+@pytest.mark.parametrize("field", ["content", "id", "budget"])
+async def test_seal_binds_checkpoint_and_price(field):
+    user = _message(uuid4(), "user", "Request")
+    provider = _prefix_provider("chat_completions")
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    summary = ContextSummary(id=uuid4(), covered_through_message_id=uuid4(), content="First")
+    messages = ContextManager.project_fixture("System", [user], summary=summary)
+    candidate = await ProviderService.prepare_request(provider=provider, model=model, tools=[], messages=messages, chat=True)
+    projection = projection_module.ContextProjection(messages, candidate.input_tokens, 4096, context_summary=summary)
+    if field == "content":
+        summary.content = "Second"
+    elif field == "id":
+        summary.id = uuid4()
+    else:
+        projection.estimated_input_tokens += 1
+    with pytest.raises(RuntimeError, match="budget changed" if field == "budget" else "checkpoint changed"):
+        await ContextManager.seal_chat(AsyncMock(), projection, candidate, None, records=[user])
+
+
+def test_unregistered_sources_and_live_text_are_not_persisted():
+    user = _message(uuid4(), "user", "Request")
+    with pytest.raises(ValueError, match="placement"):
+        ContextManager.project_fixture("System", [user], observations=ContextObservations({"new": "text"}))
+    with pytest.raises(ValueError, match="Unregistered"):
+        ContextManager.stage_snapshot({}, user, "new", "text")
+    with pytest.raises(ValueError, match="Live reference"):
+        record_context_updates([user], [{"key": "temporary references", "wire": "bad", "anchor": str(user.id)}])
+    assert user.provider_data == {}
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+async def test_parallel_resume_rejects_checkpoint_for_all_sources(serialize, history_key, api_type):
+    from mato_loop_backend.agent.interaction_context import run_records
+
+    session = _session()
+    rows = [_message(session.id, "user", name) for name in ("Previous", "Original", "Parallel")]
+    run = AgentRun(id=uuid4(), input_message_id=rows[1].id, session_id=session.id)
+    for row in rows:
+        row.provider_data = {"_matoloop": {"requestId": str(uuid4()), "memoryContext": {"content": f"Saved {row.content}"}}}
+    provider = _prefix_provider(api_type)
+    model = _model(context_window_tokens=32_000).model_copy(update={"provider_id": provider.id})
+    if api_type == "messages":
+        provider.adapter_type, model.model_id = "anthropic", "claude-haiku-5-5"
+    db = AsyncMock(spec=AsyncSession)
+
+    async def dispatch(checkpoint):
+        records = run_records(rows, run)
+        db.scalar.return_value = checkpoint
+        history = await ContextManager.history(db, session.id, records, rows)
+        assert not history.covered and history.active == records
+        projection, _, _ = await build_turn_context(
+            None, db, run, session, ai_settings=AiSettings(), model=model, trust_level=TrustLevel.PUBLIC,
+            settings=_settings(), instance_limits=InstanceLimits(), history=history,
+            system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
+            memory_turn=MemoryTurn(candidates=[(None, 0, 0)], historical_contexts=history.memory_contexts()),
+            memory_read_enabled=False, request_options={"provider": provider, "model": model, "tools": []},
+            attachment_service=AttachmentService,
+        )
+        sealed = projection.prepared_request
+        body = serialize(sealed.request)
+        projection.messages[0].update(content="Changed")
+        projection.messages[1]["_host_snapshot"] = {"agentProfileInstructions": "Changed"}
+        sealed.request.messages.clear()
+        assert serialize(sealed.request_for_transport()) == body
+        await sealed.commit_context()
+        return body
+
+    first = await dispatch(None)
+    assert "Saved Previous" in str(first) and "Saved Parallel" in str(first)
+    rows.append(_message(session.id, "assistant", "Continue"))
+    resumed = await dispatch(ContextSummary(covered_through_message_id=rows[2].id, content=CHECKPOINT_HEADER + "{}\nSummary"))
+    _assert_wire_append(first, resumed, history_key)
+    assert db.scalar.await_count == 2
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+@pytest.mark.parametrize("protected", [False, True])
+async def test_serialized_timeline_survives_parallel_browser_ownership_and_reload(serialize, history_key, api_type, protected):
+    from mato_loop_backend.agent.interaction_context import run_records
+
+    session = _session()
+    provider = _prefix_provider(api_type, protected=protected)
+    if api_type == "messages":
+        provider.adapter_type = "anthropic"
+    model = _model(context_window_tokens=65_536).model_copy(update={"provider_id": provider.id})
+    if api_type == "messages":
+        model.model_id = "claude-haiku-5-5"
+    records = []
+    tab = {"id": str(uuid4()), "title": "Example", "url": "https://example.test/"}
+    for owner in (uuid4(), uuid4()):
+        user = _message(session.id, "user", "Inspect")
+        user.provider_data = {"_matoloop": {"requestId": str(owner)}}
+        if records:
+            user.provider_data["_matoloop"]["source"] = {"type": "automationRun"}
+        else:
+            original = AgentRun(id=owner, input_message_id=user.id)
+        call = _message(session.id, "assistant", "")
+        call.tool_calls = [{"id": "js", "name": "browser_evaluate", "arguments": {}}]
+        call.provider_data = {"_matoloop": {"runId": str(owner)}}
+        result = _message(session.id, "tool", json.dumps({"tabs": [tab], "script": {"value": False}}))
+        result.tool_call_id = "js"
+        result.provider_data = {"_matoloop": {"toolName": "browser_evaluate", "runId": str(owner)}}
+        records.extend((user, call, result))
+
+    async def dispatch(rows, guidance):
+        request = await _prepare_prefix_request(session, rows, provider, model=model,
+                                                host_context={"workflow": guidance}, privacy_key=b"p" * 32)
+        return serialize(request)
+
+    initial = await dispatch(records, "Review pending")
+    assert json.dumps(initial).count("Example") == 2
+    records.append(_message(session.id, "assistant", "Review complete"))
+    resumed = await dispatch(run_records(records, original), "")
+    _assert_wire_append(initial, resumed, history_key)
+    reloaded = [Message(**{col.key: deepcopy(getattr(row, col.key)) for col in row.__table__.columns}) for row in records]
+    reloaded.append(_message(session.id, "user", "Continue"))
+    _assert_wire_append(resumed, await dispatch(reloaded, ""), history_key)
 
 
 def _unavailable_tools(history):
@@ -6353,7 +6425,6 @@ async def test_webiq_policy_withdrawal_preserves_wire_prefix_and_refuses_executi
     from mato_loop_backend.tools.catalog import tool_registry
     from mato_loop_backend.web.fetch import WebFetchResult
 
-    build = ContextManager.build
     execute = tool_registry._execute_definition
     reader = IntegrationInstance(name="Web IQ", integration_type="webfetch", adapter_type="webiq", credential_id=uuid4())
     url = "https://example.test/"
@@ -6362,7 +6433,7 @@ async def test_webiq_policy_withdrawal_preserves_wire_prefix_and_refuses_executi
         ProviderResult(tool_calls=[ToolCall("blocked", "webfetch", {"url": url, "query": "Another passage"})]),
         ProviderResult(content="Done."),
     ], integration_settings=IntegrationSettings(instances=[reader], webfetch_integration_id=reader.id))
-    await _enable_runtime_wire_context(monkeypatch, db, run, build, api_type)
+    await _enable_runtime_wire_context(monkeypatch, db, run, api_type)
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     fetch = AsyncMock(return_value=WebFetchResult(url, "text/plain", "First passage", 200, "text"))
     monkeypatch.setattr(client, "fetch", fetch)
@@ -6407,14 +6478,12 @@ async def test_codex_repair_finalization_only_appends_to_the_wire_prefix(monkeyp
     from mato_loop_backend.tools.registry import ToolRegistry
 
     invalid = [ToolCall(f"invalid-{i}", "apply_patch", {}) for i in range(3)]
-    build = ContextManager.build
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         *(ProviderResult(tool_calls=[call]) for call in invalid),
         ProviderResult(content="No patch was applied."),
     ], max_tool_calls=None, model_id="openai-codex/gpt-6.2-sol",
         execution_agent_id=uuid4(), execution_operations=("filesystem.patch",))
     run.current_directory_snapshot = "/work"
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     records = await AgentRuntime._records(db, run.session_id)
 
     def add(item):
@@ -6473,7 +6542,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     scope = (await ProviderService.prepare_request(messages=[], **options)).request.continuation_scope
     records[1].provider_data = {
         "continuation_scope": scope if scope_matches else {**scope, "endpoint": "different"},
-        "reasoning_encrypted_content": "a" * 45_000,
+        "responses_output_items": [{"type": "reasoning", "encrypted_content": "a" * 45_000}],
         "chat_reasoning_details": [{"type": "reasoning.encrypted", "data": "opaque"}],
     }
     original = deepcopy(records[1].provider_data)
@@ -6488,7 +6557,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System",
+        db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
         model=model, settings=_settings(), summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted is scope_matches
@@ -6498,7 +6567,7 @@ async def test_opaque_continuation_compacts_before_final_allocation(
         assert estimates[0] - projection.estimated_input_tokens > 8_000
     else:
         records[1].provider_data = {}
-        without_continuation = _projection_messages("System", None, records)
+        without_continuation = ContextManager.project_fixture("System", records)
         assert await estimate(without_continuation) == projection.estimated_input_tokens
         records[1].provider_data = original
 
@@ -6507,12 +6576,12 @@ async def test_opaque_continuation_compacts_before_final_allocation(
     monkeypatch.setattr(service_module, "responses_api", transport)
     load = AsyncMock(return_value=object())
     monkeypatch.setattr(service_module, "load_credential", load)
-    monkeypatch.setattr(service_module, "read_credential", lambda _credential: {})
+    monkeypatch.setattr(service_module, "read_credential", lambda _credential: {"api_key": str(uuid4())})
     monkeypatch.setattr(service_module, "refresh_codex_credential", AsyncMock(return_value={"access": "dummy"}))
     if scope_matches:
         with pytest.raises(ProviderError, match="Insufficient context"):
             await ProviderService.complete(
-                db, **options, messages=_projection_messages("System", None, records),
+                db, **options, messages=ContextManager.project_fixture("System", records),
                 safety_reserve_tokens=0,
             )
         load.assert_not_awaited()
@@ -6541,7 +6610,7 @@ async def test_privacy_expansion_compacts_original_candidates_and_final_request_
     records = [_message(session.id, "user", "a@b.co " * 100),
                _message(session.id, "assistant", "Earlier reply"),
                _message(session.id, "user", "Reply to a@b.co")]
-    messages = _projection_messages("System", None, records)
+    messages = ContextManager.project_fixture("System", records)
     options = dict(provider=provider, model=model, tools=[])
     plain = await ProviderService.prepare_request(messages=messages, **options, pseudonymization_enabled=False)
     protected = await ProviderService.prepare_request(messages=messages, **options)
@@ -6559,7 +6628,7 @@ async def test_privacy_expansion_compacts_original_candidates_and_final_request_
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System",
+        db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
         model=model, settings=_settings(), summarize=AsyncMock(return_value=SummaryResult("Earlier facts", None)),
         estimate_request=estimate,
     )
@@ -6598,16 +6667,14 @@ async def test_run_attachment_filter_precedes_dedup_and_provider_estimate(monkey
     foreign.attachments[0].run_id = uuid4()
     available = [valid, foreign]
     selected = [valid] if historical else available
-    projected = _projection_messages(
-        "System", None, selected, available_records=available,
+    projected = ContextManager.project_fixture(
+        "System", selected, available_records=available,
         attachment_service=AttachmentService(run_id=run_id),
     )
     references = [item for message in projected for item in message.get("attachments", [])]
     assert [item["id"] for item in references] == [str(valid.attachments[0].id)]
     assert references[0]["run_id"] == str(run_id)
-    unbound = _projection_messages(
-        "System", None, selected, available_records=available,
-    )
+    unbound = ContextManager.project_fixture("System", selected, available_records=available)
     latest_visible = selected[-1].attachments[0]
     assert [item["id"] for message in unbound for item in message.get("attachments", [])] == [str(latest_visible.id)]
     reads = []
@@ -6664,7 +6731,7 @@ async def test_private_tool_body_size_does_not_distort_history_compaction(
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System",
+        db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
         model=model, settings=_settings(), summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted is (history_length == 9_000)
@@ -6713,26 +6780,21 @@ async def test_unshortenable_private_tool_body_keeps_privacy_overhead_in_compact
 
     settings = _settings()
     trigger = raw_input_budget(int(model.context_window_tokens * settings.compaction_trigger_ratio) - 100)
-    blank = _projection_messages("System", None, records)
+    blank = ContextManager.project_fixture("System", records)
     blank[-1]["content"] = ""
     records[0].content += "x" * (trigger - 6 - await estimate(blank))
-    messages = _projection_messages("System", None, records)
+    messages = ContextManager._assemble("System", None, records)
     blank = [{**message} for message in messages]
     blank[-1]["content"] = ""
     assert await estimate(blank) == trigger - 6
     assert await estimate(messages) > trigger
-    minimum = deepcopy(messages)
-    _limit_tool_output_tokens(
-        minimum, [len(minimum) - 1], 0, model.characters_per_token,
-        omitted_marker=_SHORTENED_TOOL_OUTPUT.lstrip(), fair_share=True,
-    )
-    assert minimum == messages
+    assert _tool_preview(messages[-1], 0, pseudonymization_enabled=True) == records[-1].content
 
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Earlier facts", None))
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="System",
+        db, chat_session=session, history=await ContextManager.history(db, session.id, records), system_prompt="System",
         model=model, settings=settings, summarize=summarize, estimate_request=estimate,
     )
     assert projection.compacted

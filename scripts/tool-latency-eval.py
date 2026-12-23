@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
-from mato_loop_backend.agent.run_support import _safe_provider_data
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
@@ -131,7 +131,7 @@ async def trajectory(provider, model, rich, repetition):
         messages.append({
             "role": "assistant", "content": result.content,
             "tool_calls": [asdict(call) for call in result.tool_calls],
-            "provider_data": _safe_provider_data(result.provider_data, result.tool_calls),
+            "provider_data": ContextManager.response_data(result.provider_data, hide_draft=False, content=result.content),
         })
         four, ms4 = await simulate_calls(result.tool_calls, rich, 4)
         eight, ms8 = await simulate_calls(result.tool_calls, rich, 8)

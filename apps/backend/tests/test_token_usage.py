@@ -8,6 +8,8 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.api.routes.token_usage import _usage, router
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
@@ -41,12 +43,17 @@ async def test_usage_tracks_each_retry(monkeypatch, accounting_fails):
     ]))
     context = UsageContext(uuid4(), "chat")
     inputs = dict(provider=provider, model=model, messages=[], tools=[])
-    prepared = await service.ProviderService.prepare_request(**inputs)
+    prepared = await service.ProviderService.prepare_request(**inputs, chat=True)
 
-    result = await service.ProviderService.complete(
-        AsyncMock(), **inputs, prepared_request=prepared,
-        usage_context=context, safety_reserve_tokens=100,
+    db = AsyncMock()
+    projection = ContextProjection(
+        inputs["messages"], prepared.input_tokens, 0, reserved_output_tokens=prepared.reserved_output_tokens,
     )
+    sealed = await ContextManager.seal_chat(db, projection, prepared, context, records=[], safety_reserve_tokens=100)
+    result = await service.ProviderService.complete_chat(
+        db, prepared_request=sealed, before_transport=sealed.commit_context, usage_context=context,
+    )
+    db.commit.assert_awaited_once()
 
     if accounting_fails:
         assert result.content == "ok"

@@ -43,7 +43,7 @@ Unsent drafts are browser-local. Sending a first message creates the session, in
 
 The owner-scoped browser outbox uses stable request IDs and FIFO follow-up delivery. A retry after an unknown HTTP outcome returns canonical state rather than starting duplicate work. Accepted direct messages join the active run, supersede pending interactions and replan after active tool work finishes. Completed effects remain. Direct messages apply their selected profile at the continuation boundary; queued messages retain their submitted profile for admission. Other run settings remain frozen, with live availability and permission boundaries. This is not resumable backend execution. See [run continuations](run-continuations.md).
 
-`/fork` creates an independent session and completed managed-file history, not a second workspace. During an active run, the copied conversation ends before that run's input message; the original run continues. It does not copy pending file writes, the message queue, approvals, grants, automations or children. Reusing the computer directory means local files remain shared. Undo and retry remove their defined history suffix, never reverse external effects.
+`/fork` creates an independent session and completed managed-file history, not a second workspace. The copy ends before the earliest input of any running or waiting root run. All runs continue in the original. The copy excludes their file revisions, pending writes, the message queue, approvals, grants, automations and children. Reusing the computer directory means local files remain shared. Undo and retry remove their defined history suffix, never reverse external effects.
 
 ## PWA and Push Boundary
 

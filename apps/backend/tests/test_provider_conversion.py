@@ -241,7 +241,7 @@ def test_responses_input_replays_reasoning_before_assistant_output() -> None:
                 "role": "assistant",
                 "content": "Ergebnis",
                 "provider_data": {
-                    "reasoning_encrypted_content": "encrypted",
+                    "responses_output_items": [{"type": "reasoning", "encrypted_content": "encrypted"}],
                     "continuation_scope": scope,
                 },
             },
@@ -252,6 +252,27 @@ def test_responses_input_replays_reasoning_before_assistant_output() -> None:
     assert items == [
         {"type": "reasoning", "summary": [], "encrypted_content": "encrypted"},
         {"role": "assistant", "content": [{"type": "output_text", "text": "Ergebnis"}]},
+    ]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_responses_input_does_not_split_same_length_edit_using_saved_boundaries(legacy) -> None:
+    scope = {"adapterType": "openai-codex"}
+    original = [{"role": "assistant", "phase": "final_answer", "content": [
+        {"type": "output_text", "text": "one"}, {"type": "output_text", "text": "two"},
+    ]}]
+    data = {"continuation_scope": scope}
+    if legacy:
+        data["responses_output_items"] = original
+    else:
+        result = _responses_result({"output": [{"type": "message", **original[0]}]}, streamed_text="one")
+        data.update(result.provider_data)
+        assert "responses_output_items" not in data
+        assert _responses_input([{"role": "assistant", "content": result.content, "provider_data": data}], scope) == original
+    edited = {"role": "assistant", "content": "edited", "provider_data": data}
+
+    assert _responses_input([edited], scope) == [
+        {"role": "assistant", "content": [{"type": "output_text", "text": "edited"}]},
     ]
 
 
@@ -369,7 +390,6 @@ def test_gpt_5_6_responses_replay_normalizes_summary_and_omits_context() -> None
             "encrypted_content": "encrypted",
         },
         {
-            "id": "msg-assistant",
             "role": "assistant",
             "content": [{"type": "output_text", "text": "Ergebnis"}],
         }
@@ -563,6 +583,38 @@ def test_chat_finish_reason_normalizes_output_limit() -> None:
     assert _normalize_finish_reason(None) is None
 
 
+@pytest.mark.parametrize("conflict", ["arguments", "duplicate", "unfinished", "orphan", "text", "index", "identity", "type", "non_object"])
+def test_responses_rejects_ambiguous_or_unfinished_calls(conflict) -> None:
+    call = {"type": "function_call", "call_id": "c", "name": "lookup", "arguments": "{}"}
+    output = [call]
+    done = []
+    fragments = {}
+    if conflict == "arguments":
+        done = [{**call, "arguments": '{"key":"other"}'}]
+    elif conflict == "non_object":
+        call["arguments"] = False
+    elif conflict in ("index", "identity", "type"):
+        output.insert(0, {**call, "call_id": "other"})
+        done = [{**call, "output_index": 0 if conflict == "index" else 1}]
+        if conflict == "identity":
+            call["id"], done[0]["id"] = "expected", "different"
+        if conflict == "type":
+            done[0]["type"] = "reasoning"
+    elif conflict == "duplicate":
+        output.append(call)
+    elif conflict == "unfinished":
+        call["status"] = "in_progress"
+    elif conflict == "text":
+        output.insert(0, {"type": "message", "content": [{"type": "output_text", "text": "AC"}]})
+    else:
+        fragments = {"other": {"name": "lookup", "arguments": "{}"}}
+
+    with pytest.raises(ProviderError) as error:
+        _responses_result({"status": "completed", "output": output}, done_items=done, fragments=fragments,
+                          streamed_text="AB" if conflict == "text" else "")
+    assert error.value.public_code == "provider.invalidResponse"
+
+
 def test_failed_responses_result_raises_safe_provider_error() -> None:
     with pytest.raises(ProviderError) as exc_info:
         _responses_result({"status": "failed", "error": {"message": "secret upstream"}})
@@ -646,6 +698,37 @@ async def test_chat_completions_supports_non_streaming(monkeypatch) -> None:
     assert deltas == ["Fertig"]
 
 
+@pytest.mark.parametrize("case", ["finish", "eof", "malformed", "duplicate", "negative", "boolean", "missing", "same_id", "duplicate_field"])
+async def test_chat_stream_requires_complete_unambiguous_tool_batch(monkeypatch, case) -> None:
+    first = {"index": 0, "id": "a", "function": {"name": "read", "arguments": "{}"}}
+    second = {**first, "index": {"duplicate": 0, "negative": -1, "boolean": True}.get(case, 1), "id": "b"}
+    if case == "missing":
+        second.pop("index")
+    if case == "same_id":
+        second["id"] = first["id"]
+    choice = {"delta": {"tool_calls": [second, first]}}
+    if case != "eof":
+        choice["finish_reason"] = "tool_calls"
+    body = ("data: {\n\n" if case == "malformed" else "") + f"data: {json.dumps({'choices': [choice]})}\n\n"
+    if case == "duplicate_field":
+        body = body.replace('"index": 1', '"index": 0, "index": 1')
+    if case == "finish":
+        delta = {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{"}}]}
+        first["function"] = {"arguments": "}"}
+        body = "".join(f"data: {json.dumps({'choices': [event]})}\n\n" for event in ({"delta": delta}, choice))
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=transport))
+    operation = chat_completions(base_url="https://provider.test", api_key=None,
+                                 request=ProviderRequest("local", []), on_delta=None)
+    if case == "finish":
+        assert [call.id for call in (await operation).tool_calls] == ["a", "b"]
+    else:
+        with pytest.raises(ProviderError) as error:
+            await operation
+        assert error.value.public_code == ("provider.connectionInterrupted" if case == "eof" else "provider.invalidResponse")
+
+
 async def test_chat_stream_preserves_multiline_tool_arguments(monkeypatch) -> None:
     body = (
         'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1",'
@@ -672,28 +755,41 @@ async def test_chat_stream_preserves_multiline_tool_arguments(monkeypatch) -> No
     assert result.tool_calls[0].arguments == {"path": "README.md"}
 
 
-async def test_responses_supports_non_streaming(monkeypatch) -> None:
+async def test_responses_json_rejects_duplicate_nested_fields(monkeypatch) -> None:
+    body = ('{"output":[{"type":"function_call","call_id":"a","name":"probe",'
+            '"arguments":{"value":1,"value":2}}]}')
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=transport))
+    with pytest.raises(ProviderError) as error:
+        await responses_api(url="https://provider.test", headers={}, on_delta=None,
+                            request=ProviderRequest("local", [], stream=False))
+    assert error.value.public_code == "provider.invalidResponse"
+
+
+@pytest.mark.parametrize("delta", [None, "Ant", "Antwort"], ids=["json", "partial-sse", "full-sse"])
+async def test_responses_replay_http_output_on_socket_followup(monkeypatch, delta) -> None:
+    scope = {"adapterType": "openai-compatible"}
+    blocks = [{"type": "output_text", "text": text} for text in ("Ant", "wort")]
+    call = {"type": "function_call", "call_id": "call-2", "name": "list_directory", "arguments": "{}"}
+    response = {
+        "status": "completed",
+        "output": [{"type": "message", "phase": "commentary", "content": blocks}, call],
+        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+    }
+
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content)["stream"] is False
-        return httpx.Response(
-            200,
-            json={
-                "status": "completed",
-                "output": [
-                    {
-                        "type": "message",
-                        "content": [{"type": "output_text", "text": "Antwort"}],
-                    },
-                    {
-                        "type": "function_call",
-                        "call_id": "call-2",
-                        "name": "list_directory",
-                        "arguments": "{}",
-                    },
-                ],
-                "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
-            },
-        )
+        assert json.loads(request.content)["stream"] is (delta is not None)
+        if delta is None:
+            return httpx.Response(200, json=response)
+        events = [{"type": "response.output_text.delta", "delta": delta},
+                  {"type": "response.completed", "response": response}]
+        return httpx.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in events))
+
+    received = []
+
+    async def receive(text):
+        received.append(text)
 
     real_client = httpx.AsyncClient
     transport = httpx.MockTransport(handler)
@@ -704,11 +800,33 @@ async def test_responses_supports_non_streaming(monkeypatch) -> None:
     result = await responses_api(
         url="http://local.test/v1/responses",
         headers={"Content-Type": "application/json"},
-        request=ProviderRequest(model="local-model", messages=[], stream=False),
-        on_delta=None,
+        request=ProviderRequest(model="local-model", messages=[], stream=delta is not None, continuation_scope=scope),
+        on_delta=receive,
     )
 
+    assert received == (["Ant", "wort"] if delta == "Ant" else ["Antwort"])
     assert result.content == "Antwort"
-    assert result.tool_calls[0].id == "call-2"
+    tool, = result.tool_calls
     assert result.usage == {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}
     assert result.finish_reason == "stop"
+
+    replay = []
+
+    async def socket_events(*, body, **kwargs):
+        replay.extend(body["input"])
+        yield {"type": "response.completed", "response": {"status": "completed"}}
+
+    monkeypatch.setattr("mato_loop_backend.providers.responses_socket.events", socket_events)
+    messages = [
+        {"role": "assistant", "content": result.content, "provider_data": {**result.provider_data, "continuation_scope": scope},
+         "tool_calls": [{"id": tool.id, "name": tool.name, "arguments": tool.arguments}]},
+        {"role": "tool", "tool_call_id": tool.id, "content": "ok"},
+    ]
+    await responses_api(
+        url="http://local.test/v1/responses", headers={}, responses_websocket=True, on_delta=None,
+        request=ProviderRequest(model="local-model", messages=messages, continuation_scope=scope),
+    )
+    assert replay == [
+        {"role": "assistant", "phase": "commentary", "content": blocks}, call,
+        {"type": "function_call_output", "call_id": "call-2", "output": "ok"},
+    ]

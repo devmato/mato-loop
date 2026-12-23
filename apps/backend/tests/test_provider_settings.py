@@ -676,6 +676,33 @@ async def test_provider_update_preserves_credential_and_models(monkeypatch) -> N
     db.get.assert_not_awaited()
 
 
+@pytest.mark.parametrize("adapter", ["anthropic", "github-copilot", "openai-compatible", "lemonade"])
+async def test_replacing_api_key_changes_native_replay_identity(monkeypatch, adapter):
+    original = SimpleNamespace(id=uuid4())
+    provider = LlmProviderConfig(name="Test", adapter_type=adapter, credential_id=original.id)
+    settings = AiSettings(providers=[provider])
+    _mock_settings(monkeypatch, settings)
+    model = ModelConfig(provider_id=provider.id, model_id="test", discovery_metadata={"copilot_api_type": "responses"})
+    options = dict(provider=provider, model=model, tools=[], messages=[], pseudonymization_enabled=False)
+    first = await ProviderService.prepare_request(**options)
+
+    async def store(_db, *, credential, **_values):
+        return credential or SimpleNamespace(id=uuid4())
+
+    db = _db()
+    delete = AsyncMock()
+    await ProviderSettingsService.save_configured_provider(
+        db, settings, provider_config=provider, adapter_type=adapter, credential_kind=f"{adapter}-api-key",
+        name=provider.name, config=provider.config, api_key="replacement", remove_api_key=False,
+        trust_level=provider.trust_level, pseudonymization_enabled=provider.pseudonymization_enabled,
+        memory_policy=provider.memory_policy, load_credential=AsyncMock(return_value=original),
+        store_credential=store, delete_credential=delete,
+    )
+    changed = await ProviderService.prepare_request(**options)
+    assert changed.request.continuation_scope["credentialId"] != first.request.continuation_scope["credentialId"]
+    delete.assert_awaited_once_with(db, original.id, owner_id=None)
+
+
 async def test_provider_memory_policy_can_be_updated(monkeypatch) -> None:
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     settings = AiSettings(providers=[provider])
@@ -1960,7 +1987,8 @@ async def test_codex_identity_change_clears_caps_but_token_rotation_preserves_th
     options = dict(provider=provider, model=model, tools=[], pseudonymization_enabled=False)
     first = await ProviderService.prepare_request(messages=messages, **options)
     messages.append({"role": "assistant", "content": "Answer", "provider_data": {
-        "continuation_scope": first.request.continuation_scope, "reasoning_encrypted_content": "old-reasoning",
+        "continuation_scope": first.request.continuation_scope,
+        "responses_output_items": [{"type": "reasoning", "encrypted_content": "old-reasoning"}],
     }})
 
     async def store(_db, *, credential, **_values):

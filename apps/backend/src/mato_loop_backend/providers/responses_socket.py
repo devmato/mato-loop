@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -12,10 +13,21 @@ from typing import Any
 
 import aiohttp
 
-from mato_loop_backend.providers.base import ProviderError
+from mato_loop_backend.providers.base import (
+    ProviderError,
+    parse_provider_object,
+    parse_tool_arguments,
+)
+from mato_loop_backend.providers.openai_compatible import (
+    completed_output,
+    record_completed_item,
+    terminal_output,
+    terminal_response,
+)
 
 _TURN_STATE = "x-codex-turn-state"
 IDLE_TIMEOUT_SECONDS = 180
+_MAX_IDLE = 32
 _MAX_SOCKET_AGE = 55 * 60
 _END_FRAMES = {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED}
 # Same continuation properties as Codex rust-v0.174.0. Delivery options and
@@ -55,10 +67,9 @@ def _output_fingerprint(item: dict) -> bytes:
         if item.get("type") == "message":
             item.pop("type")
     if item.get("type") == "function_call" and isinstance(item.get("arguments"), str):
-        try:
-            item = {**item, "arguments": json.loads(item["arguments"])}
-        except (ValueError, RecursionError):
-            pass
+        arguments, status = parse_tool_arguments(item["arguments"])
+        if status == "parsed":
+            item = {**item, "arguments": arguments}
     return _digest(item)
 
 
@@ -76,12 +87,13 @@ class Channel:
     output: list[tuple[bytes, str]]
     response_id: str | None
     opened_at: float
+    checkpoint_blocker: str | None = None
     expiry: asyncio.TimerHandle | None = None
     reader: asyncio.Task[aiohttp.WSMessage | None] | None = None
 
     def continuation_blocker(self, invariant: bytes, history: list[bytes], items: list[dict], diagnostic: dict | None) -> str | None:
         if not self.response_id:
-            return "noCheckpoint"
+            return self.checkpoint_blocker or "noCheckpoint"
         if self.invariant != invariant:
             return "requestChanged"
         end = len(self.prefix)
@@ -105,6 +117,16 @@ class Channel:
 
 
 _idle: dict[bytes, Channel] = {}
+_active: Counter[bytes] = Counter()
+# One-shot diagnostic hints only. Never keep a discarded socket or checkpoint alive.
+_losses: dict[bytes, tuple[str, int | None]] = {}
+
+
+def _record_loss(key: bytes, reason: str, code: int | None = None) -> None:
+    _losses.pop(key, None)
+    if len(_losses) >= _MAX_IDLE:
+        _losses.pop(next(iter(_losses)))
+    _losses[key] = reason, code
 
 
 class RetryOverHttp(ProviderError):
@@ -122,6 +144,7 @@ class HandshakeRejected(ProviderError):
 async def close_idle() -> None:
     channels = list(_idle.values())
     _idle.clear()
+    _losses.clear()
     for channel in channels:
         await _close_channel(channel)
 
@@ -138,17 +161,28 @@ async def _close_channel(channel: Channel) -> None:
 
 
 async def _watch_idle(key: bytes, channel: Channel) -> aiohttp.WSMessage | None:
+    frame = None
     try:
         # aiohttp also handles ping/pong and close inside receive().
-        return await channel.ws.receive()
-    except (aiohttp.ClientError, OSError):
+        frame = await channel.ws.receive()
+        return frame
+    except (aiohttp.ClientError, aiohttp.WebSocketError, OSError):
         if _idle.get(key) is not channel:
             raise
         return None
     finally:
         if _idle.get(key) is channel:
-            # A close, transport error or unexpected data arrived without an active request.
             _idle.pop(key)
+            code = channel.ws.close_code
+            if frame is None or frame.type == aiohttp.WSMsgType.ERROR or code == 1006:
+                reason = "idleError"
+            elif frame.type in _END_FRAMES:
+                reason = "idleClosed"
+                if frame.type == aiohttp.WSMsgType.CLOSE and isinstance(frame.data, int):
+                    code = frame.data
+            else:
+                reason = "idleUnexpectedFrame"
+            _record_loss(key, reason, code)
             if channel.expiry:
                 channel.expiry.cancel()
             await channel.client.close()
@@ -169,9 +203,11 @@ async def _frames(ws: aiohttp.ClientWebSocketResponse, channel: Channel | None, 
         yield frame
 
 
-def _expire(key: bytes, channel: Channel) -> None:
+def _expire(key: bytes, channel: Channel, reason: str | None = None) -> None:
     if _idle.get(key) is channel:
         _idle.pop(key)
+        if reason:
+            _record_loss(key, reason)
         asyncio.create_task(_close_channel(channel))
 
 
@@ -219,9 +255,15 @@ async def events(
     channel = _idle.pop(key, None)
     if not copilot and (token := headers.get(_TURN_STATE)):
         message["client_metadata"] = {**(body.get("client_metadata") or {}), _TURN_STATE: token}
-    blocker = "noMatchingConnection"
+    blocker, previous_code = _losses.pop(key, ("noMatchingConnection", None))
+    if not channel and blocker == "noMatchingConnection":
+        if key in _active:
+            blocker = "connectionInUse"
+        elif diagnostic and diagnostic.get("attempt", 1) > 1:
+            blocker = "retryWithoutConnection"
     if channel and (channel.ws.closed or time.monotonic() - channel.opened_at >= _MAX_SOCKET_AGE):
         blocker = "connectionClosed" if channel.ws.closed else "connectionAgeLimit"
+        previous_code = channel.ws.close_code
         await _close_channel(channel)
         channel = None
     if channel:
@@ -232,6 +274,9 @@ async def events(
             message.update(input=body["input"][len(channel.prefix):], previous_response_id=channel.response_id)
     if blocker and diagnostic is not None:
         diagnostic["continuationBlockedBy"] = blocker
+        if isinstance(previous_code, int) and 1000 <= previous_code <= 4999:
+            # closeCode describes the current attempt, not the retired connection.
+            diagnostic["previousCloseCode"] = int(previous_code)
     trace_configs = []
     if copilot and channel is None:
         trace = aiohttp.TraceConfig()
@@ -248,8 +293,11 @@ async def events(
     ws = None
     reused = channel is not None
     close_code = None
-    completed_items: list[Any] = []
+    done: dict[int, dict] = {}
     saw_output = False
+    track_active = key in _active or len(_active) < _MAX_IDLE
+    if track_active:
+        _active[key] += 1
     try:
         async with asyncio.timeout(timeout):
             ws = (
@@ -273,9 +321,7 @@ async def events(
                     if frame.type == aiohttp.WSMsgType.ERROR and isinstance(frame.data, Exception):
                         raise frame.data
                     raise ProviderError("Unexpected provider frame", code="provider.invalidResponse")
-                event = json.loads(frame.data)
-                if not isinstance(event, dict):
-                    raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
+                event = parse_provider_object(frame.data)
                 kind = event.get("type")
                 if not isinstance(kind, str) and not event.get("error"):
                     raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
@@ -354,31 +400,29 @@ async def events(
                     continue
                 started = True
                 if kind == "response.output_item.done":
-                    completed_items.append(event.get("item"))
+                    record_completed_item(done, event)
                 elif isinstance(kind, str) and kind.startswith((
                     "response.output_", "response.function_call_", "response.reasoning_",
                 )):
                     saw_output = True
                 if kind == "response.completed":
-                    response = event.get("response") or {}
+                    response = terminal_response(event)
                     # The terminal frame can contain just the ID and usage. Codex
                     # takes the prior response items from the completed stream events.
-                    terminal_output = response.get("output") or []
-                    output = completed_items or terminal_output
+                    terminal_items = terminal_output(response)
+                    completed_items = completed_output(done, terminal_output=terminal_items)
+                    output = completed_items or terminal_items
                     items = replay(output)
-                    normalized = (
-                        _replay_reasoning(terminal_output, completed_items)
-                        if isinstance(terminal_output, list) and completed_items else terminal_output
-                    )
-                    terminal_matches = not completed_items or not terminal_output or (
-                        isinstance(normalized, list) and len(normalized) == len(items)
+                    normalized = _replay_reasoning(terminal_items, completed_items) if completed_items else terminal_items
+                    terminal_matches = not completed_items or not terminal_items or (
+                        len(normalized) == len(items)
                         and [_output_fingerprint(item) for item in replay(normalized)] == [_output_fingerprint(item) for item in items]
                     )
                     # Check both views when present. A delta must not retain output
                     # that the current authorized projection did not replay.
                     replayable = (
                         response.get("id")
-                        and isinstance(terminal_output, list)
+                        and not response.get("error") and not response.get("incomplete_details")
                         and (items or not saw_output)
                         and len(items) == len(output)
                         and terminal_matches
@@ -388,18 +432,19 @@ async def events(
                                 x.get("type") != "message"
                                 or all(p.get("type") == "output_text" for p in x.get("content", []))
                             )
-                            for x in (*completed_items, *terminal_output)
+                            for x in (*completed_items, *terminal_items)
                         )
                     )
+                    rejection = None
+                    if not replayable:
+                        rejection = "outputViewsDiffer" if not terminal_matches else "outputNotReplayable"
                     if diagnostic is not None:
                         diagnostic["checkpointRetained"] = bool(replayable)
-                        if not replayable:
-                            diagnostic["checkpointBlockedBy"] = (
-                                "outputViewsDiffer" if not terminal_matches else "outputNotReplayable"
-                            )
+                        if rejection:
+                            diagnostic["checkpointBlockedBy"] = rejection
                     # Full input without a previous response starts an independent chain on this socket.
                     if response.get("id"):
-                        if replayable and normalized != terminal_output:
+                        if replayable and normalized != terminal_items:
                             # The parser and the checkpoint must see the same replayable reasoning.
                             event = {**event, "response": {**response, "output": normalized}}
                         if replayable and "pseudonymizationKey" in scope:
@@ -417,15 +462,17 @@ async def events(
                             [(_output_fingerprint(x), _item_kind(x)) for x in items] if replayable else [],
                             response["id"] if replayable else None,
                             opened_at,
+                            checkpoint_blocker=rejection,
                         )
                         if key in _idle:
                             _expire(key, _idle[key])
-                        if len(_idle) >= 32:
+                        if len(_idle) >= _MAX_IDLE:
                             oldest = next(iter(_idle))
-                            _expire(oldest, _idle[oldest])
+                            _expire(oldest, _idle[oldest], "poolEvicted")
+                        _losses.pop(key, None)
                         _idle[key] = channel
                         channel.expiry = asyncio.get_running_loop().call_later(
-                            IDLE_TIMEOUT_SECONDS, _expire, key, channel
+                            IDLE_TIMEOUT_SECONDS, _expire, key, channel, "idleTimeout"
                         )
                         channel.reader = asyncio.create_task(_watch_idle(key, channel))
                         retained = True
@@ -462,6 +509,10 @@ async def events(
         code = "provider.timeout" if isinstance(exc, TimeoutError) else "provider.connectionInterrupted"
         raise ProviderError("Provider stream interrupted", code=code) from exc
     finally:
+        if track_active:
+            _active[key] -= 1
+            if not _active[key]:
+                del _active[key]
         if diagnostic is not None:
             diagnostic.setdefault("receivedEvent", False)
             diagnostic["responseStarted"] = started

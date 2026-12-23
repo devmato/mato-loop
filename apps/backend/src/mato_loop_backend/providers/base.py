@@ -27,7 +27,10 @@ AUDIO_SEGMENT_SECONDS = 120
 PROVIDER_VIDEO_MIMES = {"video/mp4", "video/mpeg", "video/quicktime", "video/webm"}
 MediaKind = Literal["image", "audio", "video", "pdf", "office"]
 HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
+PARALLEL_USER_TURN = "_host_parallel_user_turn"
+CONFIGURATION_MARKER = "_host_configuration"
 PROJECTED_CONTEXT_UPDATE = "_host_projected_context_update"
+TOOL_DIAGNOSTIC = "_host_tool_diagnostic"
 
 # Provider fields are untrusted; even a code or parameter can contain user text.
 _DIAGNOSTIC_ERROR_FIELDS = {
@@ -55,16 +58,99 @@ def _diagnostic_error_value(key: str, value: Any) -> str:
     return "unrecognized"
 
 
+ArgumentStatus = Literal["missing", "empty", "invalid_json", "non_object", "parsed"]
+
+
 @dataclass(slots=True)
 class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
     # Host-only observation before adapter normalization; never sent to the provider.
-    arguments_status: Literal["missing", "empty", "invalid_json", "non_object", "parsed"] | None = field(
-        default=None, compare=False,
-    )
+    arguments_status: ArgumentStatus | None = field(default=None, compare=False)
     via_dispatch: bool = field(default=False, compare=False)
+    dispatch_outer_reason: bool = field(default=False, compare=False)
+
+    @property
+    def effective_arguments_status(self) -> ArgumentStatus:
+        if not isinstance(self.arguments, dict):
+            return "non_object"
+        return self.arguments_status or "parsed"
+
+
+def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate provider field")
+    return fields
+
+
+def parse_provider_object(raw: str | bytes) -> dict[str, Any]:
+    """Reject ambiguous fields at every nesting level before a transport can discard them."""
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise ProviderError("Invalid provider JSON", code="provider.invalidResponse") from None
+    if not isinstance(value, dict) or not value:
+        raise ProviderError("Invalid provider object", code="provider.invalidResponse")
+    return value
+
+
+def parse_tool_arguments(value: Any) -> tuple[dict[str, Any], ArgumentStatus]:
+    """Keep the repair signal, never malformed wire arguments or a synthetic parsed object."""
+    if value is None:
+        return {}, "missing"
+    if isinstance(value, str):
+        if not value:
+            return {}, "empty"
+        try:
+            value = json.loads(value, object_pairs_hook=unique_fields)
+        except (ValueError, RecursionError):
+            return {}, "invalid_json"
+    if not isinstance(value, dict):
+        return {}, "non_object"
+    try:
+        # Reject non-finite numbers, including an overflowing JSON exponent,
+        # before comparing calls or passing their arguments to JSONB.
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return {}, "invalid_json"
+    return value, "parsed"
+
+
+def parse_tool_call(call_id: Any, name: Any, arguments: Any) -> ToolCall:
+    parsed, status = parse_tool_arguments(arguments)
+    return ToolCall(call_id, name, parsed, status)
+
+
+def reasoning_items(items: object, *, protected: bool = False) -> list[dict[str, Any]]:
+    """Only encrypted reasoning is native state. Visible messages and calls have canonical sources."""
+    reasoning = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict) or item.get("type") != "reasoning":
+            continue
+        encrypted = item.get("encrypted_content")
+        if not isinstance(encrypted, str) or not encrypted.strip():
+            continue
+        entry: dict[str, Any] = {"type": "reasoning", "encrypted_content": encrypted, "summary": []}
+        if isinstance(item.get("id"), str):
+            entry["id"] = item["id"]
+        if not protected and isinstance(item.get("summary"), list):
+            entry["summary"] = [
+                {"type": "summary_text", "text": part["text"]}
+                for part in item["summary"] if isinstance(part, dict)
+                and part.get("type") == "summary_text" and isinstance(part.get("text"), str)
+            ]
+        reasoning.append(entry)
+    return reasoning
+
+
+def same_tool_arguments(left: Any, right: Any) -> bool:
+    # Ignore JSON whitespace and key order, but distinguish booleans from numbers.
+    a, left_status = parse_tool_arguments(left)
+    b, right_status = parse_tool_arguments(right)
+    return (left_status == right_status == "parsed"
+            and json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True))
 
 
 @dataclass(slots=True)
@@ -112,16 +198,20 @@ def replay_data(message: dict[str, Any], scope: dict | None) -> dict[str, Any]:
 
 
 def tool_arguments_json(call: dict[str, Any]) -> str:
-    return json.dumps(call.get("arguments") or {}, ensure_ascii=True, sort_keys=True)
+    return json.dumps(call.get("arguments", {}), ensure_ascii=True, sort_keys=True)
+
+
+def _belongs_to_turn(message: dict) -> bool:
+    return not message.get(HOST_RUNTIME_CONTEXT) and not message.get(PARALLEL_USER_TURN)
 
 
 def latest_user_message_index(messages: list[dict[str, Any]]) -> int:
     return next((index for index in range(len(messages) - 1, -1, -1)
-                 if messages[index].get("role") == "user" and not messages[index].get(HOST_RUNTIME_CONTEXT)), -1)
+                 if messages[index].get("role") == "user" and _belongs_to_turn(messages[index])), -1)
 
 
 def ends_with_user_turn(messages: list[dict[str, Any]]) -> bool:
-    last = next((message for message in reversed(messages) if not message.get(HOST_RUNTIME_CONTEXT)), None)
+    last = next((message for message in reversed(messages) if _belongs_to_turn(message)), None)
     return last is not None and last.get("role") == "user"
 
 
@@ -249,7 +339,7 @@ class ProviderRequest:
     service_tier: str | None = None
     continuation_scope: dict[str, str | None] = field(default_factory=dict)
     media: list[ProviderMedia] = field(default_factory=list)
-    configuration_updates: dict[int, str] = field(default_factory=dict)
+    configuration_updates: dict[int, tuple[str, ...]] = field(default_factory=dict)
     reasoning_configuration: dict[str, Any] | None = None
     responses_reasoning_rejected: bool = False
     turn_state: ProviderTurnState | None = field(default=None, repr=False, compare=False)
@@ -288,6 +378,26 @@ class ProviderResult:
     reasoning: PublicReasoning | None = None
     cache_diagnostic: dict[str, Any] = field(default_factory=dict, repr=False)
     reported_usage: ReportedUsage | None = None
+
+    def validate_tool_calls(self) -> ProviderResult:
+        """Validate one provider batch, not call IDs from earlier rounds."""
+        if not isinstance(self.tool_calls, list):
+            raise ProviderError("Invalid provider tool batch", code="provider.invalidResponse")
+        if self.tool_calls and self.finish_reason not in (None, "stop", "end_turn", "tool_calls", "tool_use", "function_call", "length"):
+            raise ProviderError("Unfinished provider tool batch", code="provider.invalidResponse")
+        seen: set[str] = set()
+        for call in self.tool_calls:
+            if (not isinstance(call, ToolCall)
+                    or not all(isinstance(value, str) and value.isprintable() and re.fullmatch(r"\S+", value)
+                               for value in (call.id, call.name))
+                    or len(call.id) > 200 or call.id in seen):
+                raise ProviderError("Invalid provider tool identity", code="provider.invalidResponse")
+            seen.add(call.id)
+            if call.arguments_status in ("missing", "empty", "non_object", "invalid_json"):
+                call.arguments = {}
+            elif call.arguments_status not in (None, "parsed") or not isinstance(call.arguments, dict):
+                raise ProviderError("Invalid provider tool arguments", code="provider.invalidResponse")
+        return self
 
 
 class ProviderError(RuntimeError):

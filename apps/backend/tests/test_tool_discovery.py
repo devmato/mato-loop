@@ -9,7 +9,6 @@ import pytest
 
 import mato_loop_backend.tools.discovery as discovery_module
 from mato_loop_backend.agent.context import ContextManager
-from mato_loop_backend.agent.projection import _projection_messages
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
@@ -42,7 +41,6 @@ from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.discovery import (
     SearchToolsArguments,
-    expire_discoveries,
     offer_integration_tools,
 )
 
@@ -363,7 +361,7 @@ def test_context_pressure_expires_older_discoveries_not_the_latest():
     records = [Message(id=uuid4(), role="tool", provider_data={"_matoloop": {"toolName": "search_tools", "toolDiscovery": {
         "profileId": str(profile.id), "tools": {name: [str(instance.id)]},
     }}}) for name in ("calendar_query_events", "tasks_create")]
-    assert expire_discoveries(records)
+    assert ContextManager.expire_discoveries(records)
     offered = offer([instance], profile, records)
     assert "calendar_query_events" not in offered.tools and "tasks_create" in offered.tools
 
@@ -430,7 +428,7 @@ async def test_search_scopes_diagnostics_to_the_requested_integration():
     assert json.loads(unknown.content)["tools"] == []
 
 
-def test_legacy_mcp_discovery_reloads_current_name():
+def test_unidentified_mcp_discovery_requires_a_new_search():
     instance = IntegrationInstance(name="Debug", integration_type="mcp", adapter_type="mcp_streamable_http", config={
         "endpoint": "https://debug.example.test/mcp", "tools": [
             {"name": "get_diagnostics", "input_schema": {"type": "object"}},
@@ -442,7 +440,32 @@ def test_legacy_mcp_discovery_reloads_current_name():
     }})
     profile = AgentProfile(name="Agent", instructions="Task")
     name = mcp_model_tool_name(instance.id, "get_diagnostics", instance.name)
-    assert name in offer([instance], profile, [record]).tools
+    assert name not in offer([instance], profile, [record]).tools
+
+
+async def test_automation_keeps_chat_wire_schemas_but_rejects_shell_job_tools(monkeypatch, skill_library):
+    from runtime_helpers import _runtime_setup, _tool_messages
+
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(content="Ready."),
+        ProviderResult(tool_calls=[ToolCall("wait", "end_turn", {})]),
+        ProviderResult(tool_calls=[
+            ToolCall("list", "shell_job", {"action": "list"}),
+            ToolCall("dispatch-list", "call_tool", {"name": "shell_job", "arguments": {"action": "list"}}),
+            ToolCall("dispatch-wait", "call_tool", {"name": "end_turn", "arguments": {}}),
+        ]),
+        ProviderResult(content="Done."),
+    ])
+    db.get.return_value.session_type = "chat"
+    await AgentRuntime._execute_loop(db, run)
+    await AgentRuntime._execute_loop(db, AgentRun(
+        id=uuid4(), session_id=run.session_id, status="running", agent_profile_id=run.agent_profile_id, automation_origin=True,
+    ))
+
+    assert {"shell_job", "end_turn"} <= {tool["name"] for tool in requests[0]["tools"]}
+    for serialize in (_chat_body, _responses_body):
+        assert len({json.dumps(serialize(item["prepared_request"].request)["tools"]) for item in requests}) == 1
+    assert [json.loads(item.content)["error"]["code"] for item in _tool_messages(db)] == ["tool.unavailable"] * 4
 
 
 async def test_runtime_persists_search_results_before_offering_discovered_tools(monkeypatch, skill_library):
@@ -454,7 +477,6 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
     })
     name = mcp_model_tool_name(instance.id, "get_ticket", instance.name)
     execute = tool_registry._execute_definition
-    build = ContextManager.build
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("catalog", "search_tools", {"integration_name": "Desk"})]),
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "get_ticket"})]),
@@ -484,7 +506,6 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
         else True
     )
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_call)
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     await AgentRuntime._execute_loop(db, run)
     for record in records:
         record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
@@ -525,7 +546,7 @@ async def test_chat_dispatch_still_executes_when_summary_covers_discovery(monkey
             item.id, item.created_at = uuid4(), datetime.now(UTC)
             records.append(item)
             if item.tool_call_id == "find":
-                summary = ContextSummary(covered_through_message_id=item.id)
+                summary = ContextSummary(covered_through_message_id=item.id, content="Discovery completed.")
 
     async def execute_call(call, context, tool):
         if call.name == name:
@@ -547,7 +568,6 @@ async def test_chat_dispatch_still_executes_when_summary_covers_discovery(monkey
 async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkeypatch, uploaded):
     from runtime_helpers import _runtime_setup, _tool_messages
 
-    build = ContextManager.build
     execute = tool_registry._execute_definition
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("read", "session_read", {"limit": 1})]),
@@ -580,7 +600,6 @@ async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkey
 
     db.scalar.side_effect = scalar
     db.scalars.side_effect = lambda stmt: Mock(all=lambda: records if "FROM messages" in str(stmt) else [])
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     await AgentRuntime._execute_loop(db, run)
 
@@ -597,7 +616,6 @@ async def test_runtime_describes_default_calendar_without_exposing_its_key(monke
     instance = calendar()
     key = f"calendar:{'a' * 32}"
     execute = tool_registry._execute_definition
-    build = ContextManager.build
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "calendar_query_events"})]),
         ProviderResult(tool_calls=[ToolCall("next", "search_tools", {"query": "calendar_list_calendars"})]),
@@ -624,7 +642,6 @@ async def test_runtime_describes_default_calendar_without_exposing_its_key(monke
     db.scalar.side_effect = lambda statement: (
         None if statement.column_descriptions[0]["entity"] is ContextSummary else "delete_at" not in str(statement)
     )
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(SettingsStore, "load", with_calendar)
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     await AgentRuntime._execute_loop(db, run)
@@ -683,7 +700,7 @@ async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_lib
     assert 'Call call_tool with name "fetch_transcript"' in json.loads(rejected["content"])["error"]["params"]["hint"]
     assert "Erlenpfad" in requests[-1]["messages"][-1]["content"]
     assert any(call["name"] == "fetch_transcript" for item in records for call in item.tool_calls or [])
-    replay = _projection_messages("System", None, records)
+    replay = ContextManager.project_fixture("System", records)
     assert [call for msg in replay for call in msg.get("tool_calls") or [] if call["id"] == "captions"] == [
         {"id": "captions", "name": "call_tool", "arguments": {"name": "fetch_transcript", "arguments": {"url": url}}},
     ]

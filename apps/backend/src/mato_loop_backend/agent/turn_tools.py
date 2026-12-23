@@ -43,9 +43,10 @@ _CHAT_CORE = frozenset({
     "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
     "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
     "load_skill", "read_skill_file", "variable_read", "variable_write", "secret_input", "apply_patch",
-    "get_system_info", "change_directory", "shell_run", "shell_job", "memory_write", "memory_browse",
+    "get_system_info", "change_directory", "shell_run", "memory_write", "memory_browse",
     "render_openscad", *NOTICE_TOOLS,
 })
+_SHELL_JOB_TOOLS = frozenset({"shell_job", END_TURN.name})
 
 
 @dataclass
@@ -64,13 +65,13 @@ class TurnTools:
     dispatch_names: frozenset[str] | None
     discoverable_dispatch_names: set[str]
 
-    def discovered_tool_catalog(self) -> dict[str, str]:
+    def discovered_tool_catalog(self) -> dict[str, str | None]:
         """List call signatures, without connection metadata or remote instructions."""
         catalog = {}
-        remaining = 2_000
         for name, tool in sorted(self.known_dispatch_toolset.tools.items() if self.known_dispatch_toolset else ()):
             if name in NOTICE_TOOLS:
                 continue
+            catalog[name] = None
             schema = tool.schema()["parameters"]
             properties = schema.get("properties", {})
             if not isinstance(properties, dict) or not all(
@@ -86,10 +87,7 @@ class TurnTools:
                 f"{key}{'' if key in required else '?'}{_catalog_type(properties[key])}"
                 for key in sorted(properties, key=lambda key: (key not in required, key))
             )
-            cost = len(name) + len(signature) + 12
-            if cost <= min(remaining, 400):
-                catalog[name] = signature
-                remaining -= cost
+            catalog[name] = signature
         return catalog
 
 
@@ -195,11 +193,11 @@ def select_turn_tools(
         and session.parent_session_id is None
         and run.parent_run_id is None
     )
-    native_names = _CHAT_CORE | ({END_TURN.name} if main_chat and not run.automation_origin else set())
-    if not main_chat or run.automation_origin or delegated:
-        native_names -= {"shell_job"}
+    native_names = _CHAT_CORE
+    if main_chat and not delegated:
+        native_names |= _SHELL_JOB_TOOLS
     if delegated:
-        native_names -= {"change_directory", "provide_file", "memory_write", "memory_browse", END_TURN.name}
+        native_names -= {"change_directory", "provide_file", "memory_write", "memory_browse"}
     if ceiling is not None:
         native_names = (native_names & set(ceiling["toolNames"])) - {"task"}
     if toolset is not None:
@@ -209,7 +207,7 @@ def select_turn_tools(
                 or (active_profile is not None and (active_profile.base_profile_id or active_profile.id) == PLAN_PROFILE_ID)):
             toolset = toolset.without("session_handoff", "project_create")
         if not main_chat or run.automation_origin or delegated:
-            toolset = toolset.without("shell_job")
+            toolset = toolset.without(*_SHELL_JOB_TOOLS)
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"]).without("task")
         elif active_profile is None or not active_profile.can_delegate(live_voice=live_voice):

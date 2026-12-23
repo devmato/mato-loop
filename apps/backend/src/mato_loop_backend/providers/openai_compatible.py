@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -28,8 +29,14 @@ from mato_loop_backend.providers.base import (
     ReasoningDeltaCallback,
     ReportedUsageReader,
     ToolCall,
+    parse_provider_object,
+    parse_tool_arguments,
+    parse_tool_call,
+    reasoning_items,
     replay_data,
+    same_tool_arguments,
     tool_arguments_json,
+    unique_fields,
 )
 from mato_loop_backend.providers.reasoning import (
     TaggedReasoningStream,
@@ -208,8 +215,8 @@ class _ModelListResponse(BaseModel):
 
 
 async def _sse_events(
-    response: httpx.Response, *, redact_errors: bool = False, strict: bool = False,
-    diagnostic: dict | None = None,
+    response: httpx.Response, *, redact_errors: bool = False, typed: bool = True,
+    diagnostic: dict | None = None, done_event: dict | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     first: str | None = None
     buffer: StringIO | None = None
@@ -241,25 +248,23 @@ async def _sse_events(
         data = (first if buffer is None else buffer.getvalue()).strip()
         first = buffer = None
         if data == "[DONE]":
+            if done_event is not None:
+                yield done_event
             return
         if not data:
             continue
         if diagnostic is not None:
             diagnostic["receivedEvent"] = True
-        try:
-            event = json.loads(data)
-        except json.JSONDecodeError:
-            if strict:
-                raise ProviderError("Invalid provider stream event", code="provider.invalidResponse") from None
-            continue
-        if strict and (not isinstance(event, dict) or not isinstance(event.get("type"), str) and not event.get("error")):
+        event = parse_provider_object(data)
+        if event.get("error") is not None or event.get("type") == "error":
+            raise _failed_response_error(
+                event if "error" in event else {"error": event}, redact_errors=redact_errors
+            )
+        if typed and (not isinstance(event.get("type"), str) or not event["type"]):
             raise ProviderError("Invalid provider stream event", code="provider.invalidResponse")
-        if isinstance(event, dict):
-            if event.get("error") is not None or event.get("type") == "error":
-                raise _failed_response_error(
-                    event if "error" in event else {"error": event}, redact_errors=redact_errors
-                )
-            yield event
+        yield event
+    if first is not None:
+        raise ProviderError("Truncated provider stream event", code="provider.connectionInterrupted")
 
 
 def _tools_payload(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -422,13 +427,95 @@ def _ordered_replay(value: Any) -> Any:
     return value
 
 
+def _layout_digest(layout: list, text: str, call_ids: list[str]) -> str:
+    # Bind boundaries to the original wire text and ordered calls, not just their lengths.
+    wire = json.dumps([layout, text, call_ids], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(wire.encode()).hexdigest()
+
+
+def _responses_phase(items: list[dict], text: str, calls: list[ToolCall]) -> str | dict | None:
+    layout = []
+    parts = []
+    ids = []
+    phase = None
+    for item in items:
+        if item.get("role") == "assistant":
+            blocks = [part["text"] for part in item["content"]]
+            if not all(isinstance(block, str) and block for block in blocks):
+                return None
+            parts.extend(blocks)
+            phase = item.get("phase")
+            layout.append({"phase": phase, "lengths": [len(block) for block in blocks]})
+        else:
+            layout.append(item["type"])
+            if item["type"] == "function_call":
+                ids.append(item["call_id"])
+    if ("".join(parts) != text or ids != [call.id for call in calls]
+            or not all(ids) or len(set(ids)) != len(ids)):
+        return None
+    # Leading reasoning, an optional single text block and trailing calls need no layout.
+    normal = ["reasoning"] * layout.count("reasoning")
+    if text:
+        normal.append({"phase": phase, "lengths": [len(text)]})
+    if layout == normal + ["function_call"] * len(ids) and phase in (None, "commentary" if calls else "final_answer"):
+        return phase
+    return {"layout": layout, "digest": _layout_digest(layout, text, ids)}
+
+
+def _responses_replay_data(items: list[dict], text: str, calls: list[ToolCall]) -> dict[str, Any]:
+    # Never retain another copy of visible text or arguments. Both are rebuilt
+    # from the current authorized projection regardless of transport.
+    data: dict[str, Any] = {}
+    reasoning = [item for item in items if item.get("type") == "reasoning"]
+    if reasoning:
+        data["responses_output_items"] = reasoning
+    if phase := _responses_phase(items, text, calls):
+        data["responses_phase"] = phase
+    return data
+
+
+def _replay_layout(saved: dict, text: str, calls: list[dict], reasoning: list[dict]) -> list[dict] | None:
+    layout = saved.get("layout")
+    if not isinstance(layout, list) or saved.get("digest") != _layout_digest(
+        layout, text, [call["call_id"] for call in calls],
+    ):
+        return None
+    if layout.count("function_call") != len(calls) or layout.count("reasoning") != len(reasoning):
+        return None
+    pending_calls, pending_reasoning = iter(calls), iter(reasoning)
+    result = []
+    offset = 0
+    for slot in layout:
+        if slot == "reasoning":
+            result.append(next(pending_reasoning))
+        elif slot == "function_call":
+            result.append(next(pending_calls))
+        elif isinstance(slot, dict) and slot.get("phase") in (None, "commentary", "final_answer"):
+            lengths = slot.get("lengths")
+            if not isinstance(lengths, list) or not lengths:
+                return None
+            blocks = []
+            for size in lengths:
+                if type(size) is not int or not 0 < size <= len(text) - offset:
+                    return None
+                blocks.append({"type": "output_text", "text": text[offset:offset + size]})
+                offset += size
+            message = {"role": "assistant", "content": blocks}
+            if slot.get("phase"):
+                message["phase"] = slot["phase"]
+            result.append(message)
+        else:
+            return None
+    return result if offset == len(text) else None
+
+
 def _responses_input(
     messages: list[dict[str, Any]],
     continuation_scope: dict[str, str | None] | None = None,
     media: list[ProviderMedia] | None = None,
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
-    configuration_updates: dict[int, str] | None = None,
+    configuration_updates: dict[int, tuple[str, ...]] | None = None,
     omit_reasoning: bool = False,
 ) -> list[dict[str, Any]]:
     allowed_media = {"image"}
@@ -465,9 +552,12 @@ def _responses_input(
                 content.append({"type": "input_text", "text": _media_marker(item)})
         items.append({"role": "user", "content": content})
 
+    def append_configuration(position: int) -> None:
+        for effort in (configuration_updates or {}).get(position, ()):
+            items.append({"type": "configuration_update", "reasoning": {"effort": effort}})
+
     for index, message in enumerate(messages):
-        if index in (configuration_updates or {}):
-            items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[index]}})
+        append_configuration(index)
         first_item = len(items)
         role = message["role"]
         content = message.get("content") or ""
@@ -486,60 +576,28 @@ def _responses_input(
             )
         else:
             saved_data = replay_data(message, continuation_scope)
-            replay_items = []
-            raw_items = saved_data.get("responses_output_items")
-            for entry in raw_items if isinstance(raw_items, list) else ():
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("type") == "reasoning":
-                    if omit_reasoning:
-                        continue
-                    if not isinstance(entry.get("summary"), list):
-                        entry = {**entry, "summary": []}
-                replay_items.append(_ordered_replay(entry))
-            if not has_tool_calls and any(entry.get("type") != "reasoning" for entry in replay_items):
-                items.extend(replay_items)
+            saved_phase = saved_data.get("responses_phase")
+            replayed_reasoning = [] if omit_reasoning else reasoning_items(saved_data.get("responses_output_items"))
+            calls = [
+                {"type": "function_call", "call_id": call["id"], "name": call["name"],
+                 "arguments": tool_arguments_json(call)}
+                for call in message.get("tool_calls") or []
+            ]
+            has_layout = isinstance(saved_phase, dict) and "layout" in saved_phase
+            ordered = _replay_layout(saved_phase, content, calls, replayed_reasoning) if has_layout else None
+            if ordered is not None:
+                items.extend(ordered)
             else:
-                replayed_reasoning = [entry for entry in replay_items if entry.get("type") == "reasoning"]
                 items.extend(replayed_reasoning)
-                encrypted_reasoning = saved_data.get("reasoning_encrypted_content")
-                if encrypted_reasoning and not replayed_reasoning and not omit_reasoning:
-                    items.append(
-                        {
-                            "type": "reasoning",
-                            "summary": [],
-                            "encrypted_content": encrypted_reasoning,
-                        }
-                    )
                 content_type = "output_text" if role == "assistant" else "input_text"
                 if content:
                     item = {"role": role, "content": [{"type": content_type, "text": content}]}
-                    position = len(items)
                     if role == "assistant":
                         phase = "commentary" if has_tool_calls else "final_answer"
-                        legacy = ((continuation_scope or {}).get("adapterType") == "openai-codex"
-                                  and message.get(f"codex_{phase}") is True)
-                        saved_phase = saved_data.get("responses_phase")
-                        if isinstance(saved_phase, dict):
-                            before = saved_phase.get("reasoningBefore")
-                            saved_phase = saved_phase.get("phase")
-                            if saved_phase == phase and type(before) is int and 0 <= before < len(replayed_reasoning):
-                                position = first_item + before
-                        if saved_phase == phase or legacy or any(
-                            saved.get("role") == "assistant" and saved.get("phase") == phase
-                            and saved.get("content") == item["content"] for saved in replay_items
-                        ):
+                        if saved_phase == phase:
                             item["phase"] = phase
-                    items.insert(position, item)
-                for call in message.get("tool_calls") or []:
-                    items.append(
-                        {
-                            "type": "function_call",
-                            "call_id": call["id"],
-                            "name": call["name"],
-                            "arguments": tool_arguments_json(call),
-                        }
-                    )
+                    items.append(item)
+                items.extend(calls)
         if reasoning_token_estimates is not None and role == "assistant":
             usage = provider_data.get("usage")
             if isinstance(usage, dict):
@@ -572,8 +630,7 @@ def _responses_input(
                 pending_tool_media.clear()
         elif message_media:
             append_media(message_media, source_role=role)
-    if len(messages) in (configuration_updates or {}):
-        items.append({"type": "configuration_update", "reasoning": {"effort": configuration_updates[len(messages)]}})
+    append_configuration(len(messages))
     return items
 
 
@@ -600,7 +657,7 @@ def _responses_replay_items(raw_output: Any) -> list[dict[str, Any]]:
                     "type": "function_call",
                     "call_id": item.get("call_id") or item.get("id"),
                     "name": item.get("name") or "",
-                    "arguments": item.get("arguments") or "{}",
+                    "arguments": item.get("arguments"),
                 }
             )
         elif item_type == "message":
@@ -694,26 +751,6 @@ def _normalize_usage(raw_usage: Any) -> dict[str, int]:
     return usage
 
 
-def _tool_call(id_: Any, name: Any, arguments: Any) -> ToolCall:
-    if isinstance(arguments, dict):
-        parsed_arguments = arguments
-        status = "parsed"
-    elif arguments is None or arguments == "":
-        parsed_arguments = {}
-        status = "missing" if arguments is None else "empty"
-    else:
-        try:
-            parsed_arguments = json.loads(arguments or "{}")
-        except (json.JSONDecodeError, TypeError):
-            parsed_arguments = {"_raw": str(arguments or "")}
-            status = "invalid_json"
-        else:
-            status = "parsed" if isinstance(parsed_arguments, dict) else "non_object"
-    return ToolCall(
-        id=str(id_ or ""), name=str(name or ""), arguments=parsed_arguments, arguments_status=status,
-    )
-
-
 def _retry_after(value: str | None) -> float | None:
     if not value:
         return None
@@ -774,12 +811,15 @@ async def _ensure_success(
     error: Any = None
     non_json_message: str | None = None
     try:
-        payload = response.json()
+        payload = json.loads(response.content, object_pairs_hook=unique_fields)
         if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
             error = payload["error"]
     except (json.JSONDecodeError, UnicodeDecodeError):
         if not redact_errors:
             non_json_message = response.text
+    except (ValueError, RecursionError):
+        # Ambiguous JSON cannot classify a rejection or provide a safe log message.
+        pass
     if not redact_errors:
         details = error or {}
         try:
@@ -832,22 +872,12 @@ async def discover_models(
             "Provider model discovery network request failed", code="provider.unavailable"
         ) from exc
     try:
-        parsed = _ModelListResponse.model_validate(response.json())
-    except (ValidationError, ValueError, TypeError, UnicodeDecodeError) as exc:
+        parsed = _ModelListResponse.model_validate(parse_provider_object(response.content))
+    except (ValidationError, TypeError) as exc:
         raise ProviderError(
             "Provider returned an invalid model list", code="provider.invalidResponse"
         ) from exc
     return parsed.data
-
-
-def _response_json(response: httpx.Response) -> dict[str, Any]:
-    try:
-        data = response.json()
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ProviderError("Provider returned invalid JSON", code="provider.invalidResponse") from exc
-    if not isinstance(data, dict):
-        raise ProviderError("Provider returned invalid JSON", code="provider.invalidResponse")
-    return data
 
 
 def _reasoning_summary(item: dict[str, Any]) -> str:
@@ -890,10 +920,61 @@ def _normalize_finish_reason(value: Any) -> str | None:
     return reason
 
 
-def _chat_result(data: dict[str, Any]) -> ProviderResult:
-    choices = data.get("choices") or []
-    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-    message = choice.get("message") or {}
+def _chat_choice(data: dict) -> dict:
+    choices = data.get("choices", [])
+    if not isinstance(choices, list) or len(choices) > 1 or (choices and (not isinstance(choices[0], dict) or not choices[0])):
+        raise ProviderError("Invalid provider choices", code="provider.invalidResponse")
+    if not choices:
+        return {}
+    choice = choices[0]
+    index = choice.get("index", 0)
+    if type(index) is not int or index != 0:
+        raise ProviderError("Ambiguous provider choice", code="provider.invalidResponse")
+    return choice
+
+
+def _chat_calls(message: dict) -> list[dict]:
+    calls = message.get("tool_calls")
+    if calls is None:
+        return []
+    if not isinstance(calls, list) or any(
+        not isinstance(item, dict) or item.get("type") not in (None, "function")
+        or not isinstance(item.get("function", {}), dict) for item in calls
+    ):
+        raise ProviderError("Invalid provider tool calls", code="provider.invalidResponse")
+    return calls
+
+
+def _chat_call_delta(calls: dict[int, dict], fragments: list[dict]) -> None:
+    seen = set()
+    for fragment in fragments:
+        index = fragment.get("index", 0)
+        if (type(index) is not int or index < 0 or index in seen
+                or "index" not in fragment and (len(fragments) != 1 or calls.keys() - {0})
+                or index and calls.get(0, {}).get("implicit")):
+            raise ProviderError("Ambiguous provider tool index", code="provider.invalidResponse")
+        seen.add(index)
+        item = calls.setdefault(index, {"function": {}})
+        if "index" not in fragment:
+            item["implicit"] = True
+        if (call_id := fragment.get("id")) is not None and call_id != "":
+            if not isinstance(call_id, str) or item.get("id", call_id) != call_id:
+                raise ProviderError("Conflicting provider tool identity", code="provider.invalidResponse")
+            item["id"] = call_id
+        function = item["function"]
+        for field in ("name", "arguments"):
+            part = fragment.get("function", {}).get(field)
+            if part is not None:
+                if not isinstance(part, str):
+                    raise ProviderError("Invalid provider tool fragment", code="provider.invalidResponse")
+                function[field] = function.get(field, "") + part
+
+
+def _chat_result(data: dict[str, Any], *, observed_duration_ms: int | None = None) -> ProviderResult:
+    choice = _chat_choice(data)
+    message = choice.get("message", {})
+    if not isinstance(message, dict):
+        raise ProviderError("Invalid provider message", code="provider.invalidResponse")
     raw_content = message.get("content") or ""
     content, tagged_reasoning = split_tagged_reasoning(
         raw_content if isinstance(raw_content, str) else "", final=True
@@ -904,9 +985,9 @@ def _chat_result(data: dict[str, Any]) -> ProviderResult:
     )
     usage = _normalize_usage(data.get("usage"))
     tool_calls = []
-    for item in message.get("tool_calls") or []:
+    for item in _chat_calls(message):
         function = item.get("function") or {}
-        tool_calls.append(_tool_call(item.get("id"), function.get("name"), function.get("arguments")))
+        tool_calls.append(parse_tool_call(item.get("id"), function.get("name"), function.get("arguments")))
     provider_data = {}
     if isinstance(explicit_reasoning, str) and explicit_reasoning:
         provider_data["chat_reasoning_content"] = explicit_reasoning
@@ -918,20 +999,31 @@ def _chat_result(data: dict[str, Any]) -> ProviderResult:
         provider_data=provider_data,
         usage=usage,
         finish_reason=_normalize_finish_reason(choice.get("finish_reason")),
-        reasoning=_public_reasoning(reasoning_text, kind="content", usage=usage),
-    )
+        reasoning=_public_reasoning(reasoning_text, kind="content", usage=usage, observed_duration_ms=observed_duration_ms),
+    ).validate_tool_calls()
 
 
 def _responses_finish_reason(data: dict[str, Any]) -> str | None:
-    incomplete_reason = (data.get("incomplete_details") or {}).get("reason")
-    if incomplete_reason == "max_output_tokens":
-        return "length"
-    if incomplete_reason:
-        return str(incomplete_reason)
     status = data.get("status")
-    if status == "completed":
-        return "stop"
-    return str(status) if status else None
+    details = data.get("incomplete_details")
+    if details is not None and not isinstance(details, dict):
+        raise ProviderError("Invalid provider completion details", code="provider.invalidResponse")
+    reason = (details or {}).get("reason")
+    if status in (None, "incomplete") and reason == "max_output_tokens":
+        return "length"
+    if status not in (None, "completed") or reason is not None:
+        raise ProviderError("Provider response incomplete", code="provider.invalidResponse")
+    return "stop" if status else None
+
+
+def terminal_response(event: dict) -> dict:
+    response = event.get("response", {})
+    if not isinstance(response, dict):
+        raise ProviderError("Invalid provider response", code="provider.invalidResponse")
+    expected = event["type"].removeprefix("response.")
+    if response.get("status") not in (None, expected):
+        raise ProviderError("Conflicting provider completion status", code="provider.invalidResponse")
+    return {**response, "status": expected}
 
 
 def _failed_response_error(
@@ -969,56 +1061,175 @@ def _failed_response_error(
     )
 
 
-def _responses_result(data: dict[str, Any], *, redact_errors: bool = False) -> ProviderResult:
+def _validate_output_item(item: Any) -> None:
+    if not isinstance(item, dict) or not isinstance(item.get("type"), str) or not item["type"]:
+        raise ProviderError("Invalid provider output item", code="provider.invalidResponse")
+    if item["type"] == "message":
+        parts = item.get("content", [])
+        if not isinstance(parts, list) or not all(
+            isinstance(part, dict) and (part.get("type") != "output_text" or isinstance(part.get("text"), str))
+            for part in parts
+        ):
+            raise ProviderError("Invalid provider message content", code="provider.invalidResponse")
+
+
+def record_completed_item(done: dict[int, dict], event: dict) -> None:
+    """Use output order, not network arrival order, for both replay and socket checkpoints."""
+    index = event.get("output_index", len(done))
+    if type(index) is not int or index < 0 or index in done:
+        raise ProviderError("Ambiguous provider output order", code="provider.invalidResponse")
+    _validate_output_item(event.get("item"))
+    # Keep wire indices distinct from the arrival order used by compatible servers.
+    done[index] = {**event["item"], "output_index": event.get("output_index")}
+
+
+def terminal_output(data: dict) -> list[dict]:
+    output = data.get("output", [])
+    if not isinstance(output, list):
+        raise ProviderError("Invalid provider output", code="provider.invalidResponse")
+    for item in output:
+        _validate_output_item(item)
+    return output
+
+
+def completed_output(done: dict[int, dict], *, terminal_output: list) -> list[dict]:
+    if not isinstance(terminal_output, list) or max(done, default=-1) >= (len(terminal_output) or len(done)):
+        raise ProviderError("Missing provider output items", code="provider.invalidResponse")
+    return [done[i] for i in sorted(done)]
+
+
+def _matches_completed_item(item: dict, terminal: dict) -> bool:
+    kind = item.get("type")
+    if not kind or kind != terminal.get("type"):
+        return False
+    if item.get("id") is not None and terminal.get("id") is not None and item["id"] != terminal["id"]:
+        return False
+    if kind == "function_call":
+        return (item.get("status") in (None, "completed")
+                and item.get("call_id", item.get("id")) == terminal.get("call_id", terminal.get("id"))
+                and item.get("name") == terminal.get("name")
+                and same_tool_arguments(item.get("arguments"), terminal.get("arguments")))
+    if kind == "message":
+        return (item.get("phase") in (None, terminal.get("phase"))
+                and _responses_text([item]) == _responses_text([terminal]))
+    return True
+
+
+def _validate_completed_subset(done: list[dict], terminal: list[dict]) -> None:
+    # Partial done events corroborate individual slots. Never fill gaps by
+    # appending to the terminal list or use this comparison for a socket delta.
+    previous = -1
+    for position, item in enumerate(done):
+        index = item.get("output_index")
+        if index is None:
+            if len(done) == len(terminal):
+                index = position
+            else:
+                matches = [i for i, candidate in enumerate(terminal) if _matches_completed_item(item, candidate)]
+                if len(matches) != 1:
+                    raise ProviderError("Ambiguous provider output item", code="provider.invalidResponse")
+                index = matches[0]
+        if (type(index) is not int or not previous < index < len(terminal)
+                or not _matches_completed_item(item, terminal[index])):
+            raise ProviderError("Conflicting provider output item", code="provider.invalidResponse")
+        previous = index
+
+
+def _responses_calls(
+    items: list[dict], fragments: dict[str, dict],
+) -> list[ToolCall]:
+    # Only finished output items establish calls and execution order. Added items
+    # and argument deltas can corroborate them, never create additional calls.
+    pending = fragments.copy()
+    calls = []
+    seen = set()
+    for index, item in enumerate(items):
+        if item.get("type") != "function_call":
+            continue
+        call_id = item.get("call_id", item.get("id"))
+        key = item.get("id", call_id)
+        name = item.get("name")
+        if (not all(isinstance(value, str) and value.strip() for value in (key, call_id, name))
+                or item.get("status") not in (None, "completed") or key in seen or call_id in seen):
+            raise ProviderError("Invalid provider function call", code="provider.invalidResponse")
+        seen.update((key, call_id))
+        fragment = pending.pop(key, None) or pending.pop(call_id, None)
+        arguments = item.get("arguments")
+        if fragment:
+            if (fragment.get("call_id") not in (None, call_id) or fragment.get("name") not in (None, "", name)
+                    or fragment.get("id") not in (None, key) or fragment.get("output_index", index) != index):
+                raise ProviderError("Conflicting provider function call", code="provider.invalidResponse")
+            observed = fragment.get("arguments")
+            if "arguments" not in item:
+                arguments = observed
+            elif observed not in (None, "") and not same_tool_arguments(arguments, observed):
+                raise ProviderError("Conflicting provider arguments", code="provider.invalidResponse")
+        call = parse_tool_call(call_id, name, arguments)
+        # Preserve argument diagnostics for legacy delta-only arguments. Never
+        # recover a new call by normalizing missing or malformed final arguments to {}.
+        if call.arguments_status != "parsed" and (not fragment or "arguments" in item):
+            raise ProviderError("Invalid provider arguments", code="provider.invalidResponse")
+        calls.append(call)
+    if pending:
+        raise ProviderError("Unfinished provider function call", code="provider.invalidResponse")
+    return calls
+
+
+def _responses_text(items: list[dict]) -> str:
+    return "".join(
+        part["text"] for item in items if item.get("type") == "message"
+        for part in item.get("content") or []
+        if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str)
+    )
+
+
+def _responses_result(
+    data: dict[str, Any], *, redact_errors: bool = False, done_items: list[dict] | None = None,
+    fragments: dict[str, dict] | None = None, streamed_text: str = "", streamed_summary: str = "",
+    observed_duration_ms: int | None = None,
+) -> ProviderResult:
     status = data.get("status")
-    if status == "failed":
+    if status == "failed" or data.get("error"):
         raise _failed_response_error(data, redact_errors=redact_errors)
-    incomplete_reason = (data.get("incomplete_details") or {}).get("reason")
-    if status == "incomplete" and incomplete_reason != "max_output_tokens":
-        raise ProviderError("Provider response incomplete", code="provider.invalidResponse")
-    content_parts: list[str] = []
-    tool_calls: list[ToolCall] = []
-    provider_data: dict[str, Any] = {}
-    reasoning_summaries: list[str] = []
-    tagged_reasoning_parts: list[str] = []
-    replay_items = _responses_replay_items(data.get("output"))
-    if replay_items:
-        provider_data["responses_output_items"] = replay_items
-    for item in data.get("output") or []:
-        item_type = item.get("type")
-        if item_type == "message":
-            for part in item.get("content") or []:
-                if part.get("type") == "output_text" and isinstance(part.get("text"), str):
-                    content, tagged_reasoning = split_tagged_reasoning(part["text"], final=True)
-                    content_parts.append(content)
-                    if tagged_reasoning:
-                        tagged_reasoning_parts.append(tagged_reasoning)
-        elif item_type == "function_call":
-            tool_calls.append(
-                _tool_call(item.get("call_id") or item.get("id"), item.get("name"), item.get("arguments"))
-            )
-        elif item_type == "reasoning" and item.get("encrypted_content"):
-            provider_data["reasoning_encrypted_content"] = item["encrypted_content"]
-            summary = _reasoning_summary(item)
-            if summary:
-                reasoning_summaries.append(summary)
-        elif item_type == "reasoning":
-            summary = _reasoning_summary(item)
-            if summary:
-                reasoning_summaries.append(summary)
+    finish_reason = _responses_finish_reason(data)
+    terminal = terminal_output(data)
+    done = done_items or []
+    output = terminal or done
+    text = _responses_text(output)
+    tool_calls = []
+    if finish_reason != "length":
+        tool_calls = _responses_calls(output, fragments or {})
+        if terminal and done:
+            _validate_completed_subset(done, terminal)
+
+    # Compare the raw prefix before splitting tags: a delta can stop inside a tag.
+    # A conflicting completion cannot replace displayed text or authorize a call.
+    if streamed_text and (finish_reason == "length" or not text.startswith(streamed_text)):
+        if tool_calls and text:
+            raise ProviderError("Conflicting provider text", code="provider.invalidResponse")
+        text = streamed_text
+    content, tagged = split_tagged_reasoning(text, final=True)
+    replay_items = _responses_replay_items(output)
+    provider_data = _responses_replay_data(replay_items, content, tool_calls)
+    summaries = []
+    for item in output:
+        if item.get("type") == "reasoning":
+            if summary := _reasoning_summary(item):
+                summaries.append(summary)
+    summary = "\n\n".join(summaries) or streamed_summary
     usage = _normalize_usage(data.get("usage"))
     return ProviderResult(
-        content="".join(content_parts),
+        content=content,
         tool_calls=tool_calls,
         provider_data=provider_data,
         usage=usage,
-        finish_reason=_responses_finish_reason(data),
+        finish_reason=finish_reason,
         reasoning=_public_reasoning(
-            "\n\n".join([*reasoning_summaries, *tagged_reasoning_parts]),
-            kind="content" if tagged_reasoning_parts else "summary",
-            usage=usage,
+            "\n\n".join(value for value in (summary, tagged) if value.strip()),
+            kind="content" if tagged else "summary",
+            usage=usage, observed_duration_ms=observed_duration_ms,
         ),
-    )
+    ).validate_tool_calls()
 
 
 async def chat_completions(
@@ -1046,7 +1257,7 @@ async def chat_completions(
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
             await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
-            data = _response_json(response)
+            data = parse_provider_object(response.content)
             result = _chat_result(data)
             if read_reported_usage is not None:
                 result.reported_usage = read_reported_usage(data)
@@ -1056,32 +1267,39 @@ async def chat_completions(
                 await on_delta(result.content)
             return result
 
-        content_parts: list[str] = []
         explicit_reasoning_parts: list[str] = []
         reasoning_details: list[dict[str, Any]] = []
         splitter = TaggedReasoningStream()
         calls: dict[int, dict[str, Any]] = {}
-        usage: dict[str, int] = {}
+        usage = None
         reported_usage = None
         finish_reason: str | None = None
         reasoning_started_at: float | None = None
         reasoning_finished_at: float | None = None
         async with client.stream("POST", url, headers=headers, json=body) as response:
             await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
-            async for event in _sse_events(response, redact_errors=redact_errors, diagnostic=diagnostic):
+            done_event = {}
+            async for event in _sse_events(
+                response, redact_errors=redact_errors, diagnostic=diagnostic, typed=False, done_event=done_event,
+            ):
+                if event is done_event:
+                    break
                 if read_reported_usage is not None:
                     reported_usage = read_reported_usage(event) or reported_usage
                 if event.get("usage"):
-                    usage = _normalize_usage(event["usage"])
-                choices = event.get("choices") or []
-                if not choices:
+                    usage = event["usage"]
+                choice = _chat_choice(event)
+                if not choice:
                     continue
                 if diagnostic is not None:
                     diagnostic["responseStarted"] = True
-                choice = choices[0]
-                if choice.get("finish_reason"):
-                    finish_reason = _normalize_finish_reason(choice["finish_reason"])
-                delta = choice.get("delta") or {}
+                delta = choice.get("delta", {})
+                if not isinstance(delta, dict) or finish_reason and delta:
+                    raise ProviderError("Invalid provider delta", code="provider.invalidResponse")
+                if (reason := choice.get("finish_reason")) is not None:
+                    if not isinstance(reason, str) or not reason.strip() or finish_reason:
+                        raise ProviderError("Invalid provider finish reason", code="provider.invalidResponse")
+                    finish_reason = reason
                 reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
                 if isinstance(reasoning_delta, str) and reasoning_delta:
                     if reasoning_started_at is None:
@@ -1103,50 +1321,30 @@ async def chat_completions(
                     if answer_delta:
                         if reasoning_started_at is not None and reasoning_finished_at is None:
                             reasoning_finished_at = time.monotonic()
-                        content_parts.append(answer_delta)
                         if on_delta:
                             await on_delta(answer_delta)
-                for fragment in delta.get("tool_calls") or []:
+                if fragments := _chat_calls(delta):
                     if not calls and request.on_tool_signal is not None:
                         request.on_tool_signal()
-                    index = int(fragment.get("index", 0))
-                    call = calls.setdefault(index, {"id": "", "name": "", "arguments": None})
-                    call["id"] += fragment.get("id") or ""
-                    function = fragment.get("function") or {}
-                    call["name"] += function.get("name") or ""
-                    if (part := function.get("arguments")) is not None:
-                        call["arguments"] = (call["arguments"] or "") + (part or "")
+                    _chat_call_delta(calls, fragments)
+            else:
+                if calls and not finish_reason:
+                    raise ProviderError("Chat stream ended before completion", code="provider.connectionInterrupted")
 
-    final_content, tagged_reasoning = splitter.finish()
-    if final_content != "".join(content_parts):
-        content_parts = [final_content]
-    tool_calls = [
-        _tool_call(call["id"], call["name"], call["arguments"]) for call in calls.values()
-    ]
-    reasoning_text = "\n\n".join(
-        item for item in ("".join(explicit_reasoning_parts), tagged_reasoning) if item.strip()
-    )
+    if max(calls, default=-1) >= len(calls):
+        raise ProviderError("Missing provider tool index", code="provider.invalidResponse")
     duration_ms = None
     if reasoning_started_at is not None:
         reasoning_finished_at = reasoning_finished_at or time.monotonic()
         duration_ms = round((reasoning_finished_at - reasoning_started_at) * 1000)
-    provider_data = {"chat_reasoning_details": reasoning_details} if reasoning_details else {}
-    if explicit_reasoning_parts:
-        provider_data["chat_reasoning_content"] = "".join(explicit_reasoning_parts)
-    return ProviderResult(
-        content="".join(content_parts),
-        tool_calls=tool_calls,
-        provider_data=provider_data,
-        usage=usage,
-        reported_usage=reported_usage,
-        finish_reason=finish_reason,
-        reasoning=_public_reasoning(
-            reasoning_text,
-            kind="content",
-            usage=usage,
-            observed_duration_ms=duration_ms,
-        ),
-    )
+    message = {"content": splitter.raw, "reasoning_content": "".join(explicit_reasoning_parts),
+               "tool_calls": [calls[i] for i in sorted(calls)]}
+    if reasoning_details:
+        message["reasoning_details"] = reasoning_details
+    result = _chat_result({"choices": [{"message": message, "finish_reason": finish_reason}], "usage": usage},
+                          observed_duration_ms=duration_ms)
+    result.reported_usage = reported_usage
+    return result
 
 
 async def responses_api(
@@ -1178,25 +1376,25 @@ async def responses_api(
             await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
             if on_response_headers:
                 on_response_headers(response.headers)
-            data = _response_json(response)
+            data = parse_provider_object(response.content)
             result = _responses_result(data, redact_errors=redact_errors)
             if read_reported_usage is not None:
                 result.reported_usage = read_reported_usage(data)
+            if result.tool_calls and request.on_tool_signal:
+                request.on_tool_signal()
             if on_reasoning and result.reasoning:
                 await on_reasoning(result.reasoning.text, result.reasoning.kind)
             if on_delta and result.content:
                 await on_delta(result.content)
             return result
 
-        content_parts: list[str] = []
         reasoning_parts: list[str] = []
         splitter = TaggedReasoningStream()
-        calls: dict[str, dict[str, Any]] = {}
-        provider_data: dict[str, Any] = {}
-        usage: dict[str, int] = {}
+        fragments: dict[str, dict] = {}
+        done: dict[int, dict] = {}
+        tool_signaled = False
+        response_data: dict[str, Any] = {}
         reported_usage = None
-        finish_reason: str | None = None
-        replay_items: list[dict[str, Any]] = []
         reasoning_started_at: float | None = None
         reasoning_finished_at: float | None = None
 
@@ -1208,7 +1406,10 @@ async def responses_api(
                 await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
                 if on_response_headers:
                     on_response_headers(response.headers)
-                async for event in _sse_events(response, redact_errors=redact_errors, strict=codex, diagnostic=diagnostic):
+                async for event in _sse_events(
+                    response, redact_errors=redact_errors, diagnostic=diagnostic,
+                    done_event=None if codex else {"type": "response.completed", "response": {}},
+                ):
                     yield event
 
         if responses_websocket:
@@ -1230,11 +1431,19 @@ async def responses_api(
                 if read_reported_usage is not None:
                     reported_usage = read_reported_usage(event) or reported_usage
                 event_type = event.get("type")
+                if "output_index" in event and (type(event["output_index"]) is not int or event["output_index"] < 0):
+                    raise ProviderError("Invalid provider output index", code="provider.invalidResponse")
                 if event_type == "codex.rate_limits" and on_codex_rate_limits is not None:
                     await on_codex_rate_limits(event)
                 elif event_type == "response.output_text.delta":
-                    text = event.get("delta") or ""
-                    answer_delta, tagged_reasoning_delta = splitter.add(str(text))
+                    text = event.get("delta")
+                    if not isinstance(text, str):
+                        raise ProviderError("Invalid provider text delta", code="provider.invalidResponse")
+                    # Leading whitespace may belong to a tagged prefix, not to the answer.
+                    if not splitter.emitted_answer and not splitter.emitted_reasoning and not text.strip():
+                        splitter.raw += text
+                        continue
+                    answer_delta, tagged_reasoning_delta = splitter.add(text)
                     if tagged_reasoning_delta:
                         if reasoning_started_at is None:
                             reasoning_started_at = time.monotonic()
@@ -1243,7 +1452,6 @@ async def responses_api(
                     if answer_delta:
                         if reasoning_started_at is not None and reasoning_finished_at is None:
                             reasoning_finished_at = time.monotonic()
-                        content_parts.append(answer_delta)
                         if on_delta:
                             await on_delta(answer_delta)
                 elif event_type == "response.reasoning_summary_part.added":
@@ -1259,125 +1467,81 @@ async def responses_api(
                         reasoning_parts.append(text)
                         if on_reasoning:
                             await on_reasoning(text, "summary")
-                elif event_type == "response.output_item.added":
-                    item = event.get("item") or {}
+                elif event_type in ("response.output_item.added", "response.output_item.done"):
+                    item = event.get("item")
+                    if not isinstance(item, dict):
+                        raise ProviderError("Invalid provider output item", code="provider.invalidResponse")
+                    if event_type == "response.output_item.done":
+                        record_completed_item(done, event)
                     if item.get("type") == "function_call":
-                        if not calls and request.on_tool_signal is not None:
+                        if not tool_signaled and request.on_tool_signal:
                             request.on_tool_signal()
-                        key = item.get("id") or item.get("call_id")
-                        calls[str(key)] = {
-                            "id": item.get("call_id") or str(key),
-                            "name": item.get("name") or "",
-                            "arguments": item.get("arguments"),
-                        }
-                    elif item.get("type") == "reasoning" and item.get("encrypted_content"):
-                        provider_data["reasoning_encrypted_content"] = item["encrypted_content"]
-                elif event_type == "response.function_call_arguments.delta":
-                    if not calls and request.on_tool_signal is not None:
+                        tool_signaled = True
+                        if event_type == "response.output_item.added":
+                            key = str(item.get("id") or item.get("call_id"))
+                            if key in fragments:
+                                raise ProviderError("Duplicate provider function call", code="provider.invalidResponse")
+                            fragments[key] = dict(item)
+                            if "output_index" in event:
+                                fragments[key]["output_index"] = event["output_index"]
+                elif event_type in ("response.function_call_arguments.delta", "response.function_call_arguments.done"):
+                    if not tool_signaled and request.on_tool_signal:
                         request.on_tool_signal()
+                    tool_signaled = True
                     key = str(event.get("item_id") or event.get("call_id"))
-                    call = calls.setdefault(
-                        key,
-                        {
-                            "id": event.get("call_id") or key,
-                            "name": event.get("name") or "",
-                            "arguments": None,
-                        },
-                    )
-                    if (part := event.get("delta")) is not None:
-                        call["arguments"] = (call["arguments"] or "") + (part or "")
-                elif event_type == "response.output_item.done":
-                    item = event.get("item") or {}
-                    replay_items.extend(_responses_replay_items([item]))
-                    if item.get("type") == "function_call":
-                        if not calls and request.on_tool_signal is not None:
-                            request.on_tool_signal()
-                        key = str(item.get("id") or item.get("call_id"))
-                        arguments = item.get("arguments")
-                        previous = calls.get(key, {}).get("arguments")
-                        calls[key] = {
-                            "id": item.get("call_id") or key,
-                            "name": item.get("name") or "",
-                            "arguments": arguments or (previous if previous is not None else arguments),
-                        }
-                    elif item.get("type") == "reasoning" and item.get("encrypted_content"):
-                        provider_data["reasoning_encrypted_content"] = item["encrypted_content"]
+                    fragment = fragments.setdefault(key, {"id": event.get("item_id"), "call_id": event.get("call_id")})
+                    for field in ("name", "call_id", "output_index"):
+                        if event.get(field) is not None:
+                            if fragment.get(field) not in (None, "", event[field]):
+                                raise ProviderError("Conflicting provider function call", code="provider.invalidResponse")
+                            fragment[field] = event[field]
+                    previous = fragment.get("arguments")
+                    if previous is None:
+                        previous = ""
+                    if event_type == "response.function_call_arguments.done":
+                        arguments = event.get("arguments")
+                        if (parse_tool_arguments(arguments)[1] != "parsed"
+                                or previous != "" and not same_tool_arguments(arguments, previous)):
+                            raise ProviderError("Conflicting provider arguments", code="provider.invalidResponse")
+                        fragment["arguments"] = arguments
+                    else:
+                        part = event.get("delta")
+                        if not isinstance(previous, str) or not isinstance(part, str):
+                            raise ProviderError("Invalid provider arguments", code="provider.invalidResponse")
+                        fragment["arguments"] = previous + part
                 elif event_type in {
                     "response.completed",
                     "response.incomplete",
                     "response.failed",
                 }:
-                    response_data = event.get("response") or {}
-                    if event_type == "response.failed":
-                        raise _failed_response_error(response_data, redact_errors=redact_errors)
-                    incomplete_reason = (response_data.get("incomplete_details") or {}).get(
-                        "reason"
-                    )
-                    if (
-                        event_type == "response.incomplete"
-                        and incomplete_reason != "max_output_tokens"
-                    ):
-                        raise ProviderError(
-                            "Provider response incomplete", code="provider.invalidResponse"
-                        )
-                    usage = _normalize_usage(response_data.get("usage"))
+                    response_data = terminal_response(event)
                     if read_reported_usage is not None:
                         reported_usage = read_reported_usage(response_data) or reported_usage
-                    finish_reason = _responses_finish_reason(response_data)
-                    completed_replay = _responses_replay_items(response_data.get("output"))
-                    if completed_replay:
-                        replay_items = completed_replay
-                    completed_summaries = [
-                        _reasoning_summary(item)
-                        for item in response_data.get("output") or []
-                        if isinstance(item, dict) and item.get("type") == "reasoning"
-                    ]
-                    if any(completed_summaries):
-                        reasoning_parts = ["\n\n".join(item for item in completed_summaries if item)]
                     break
 
             else:
-                if codex:
-                    raise ProviderError("Codex stream ended before a terminal event", code="provider.connectionInterrupted")
+                if codex or responses_websocket or tool_signaled:
+                    raise ProviderError("Stream ended before a terminal event", code="provider.connectionInterrupted")
 
-    final_content, tagged_reasoning = splitter.finish()
-    if final_content != "".join(content_parts):
-        content_parts = [final_content]
-    tool_calls = [
-        _tool_call(call["id"], call["name"], call["arguments"]) for call in calls.values()
-    ]
-    if replay_items:
-        provider_data["responses_output_items"] = replay_items
-        # Keep the phase and its place among reasoning items, never a copy of the message.
-        if responses_websocket or (codex and tool_calls):
-            messages = [item for item in replay_items if item.get("role") == "assistant"]
-            phase = "commentary" if tool_calls else "final_answer"
-            if (len(messages) == 1 and messages[0].get("phase") == phase
-                    and messages[0]["content"] == [{"type": "output_text", "text": final_content}]):
-                provider_data["responses_phase"] = phase
-                position = replay_items.index(messages[0])
-                if (responses_websocket and position + 1 < len(replay_items)
-                        and replay_items[position + 1].get("type") == "reasoning"
-                        and all(item.get("type") == "reasoning" for item in replay_items[:position])):
-                    provider_data["responses_phase"] = {"phase": phase, "reasoningBefore": position}
-    reasoning_text = "\n\n".join(
-        item for item in ("".join(reasoning_parts), tagged_reasoning) if item.strip()
-    )
     duration_ms = None
     if reasoning_started_at is not None:
         reasoning_finished_at = reasoning_finished_at or time.monotonic()
         duration_ms = round((reasoning_finished_at - reasoning_started_at) * 1000)
-    return ProviderResult(
-        content="".join(content_parts),
-        tool_calls=tool_calls,
-        provider_data=provider_data,
-        usage=usage,
-        reported_usage=reported_usage,
-        finish_reason=finish_reason,
-        reasoning=_public_reasoning(
-            reasoning_text,
-            kind="summary" if reasoning_parts else "content",
-            usage=usage,
-            observed_duration_ms=duration_ms,
-        ),
+    result = _responses_result(
+        response_data, redact_errors=redact_errors,
+        done_items=completed_output(done, terminal_output=response_data.get("output", [])),
+        fragments=fragments, streamed_text=splitter.raw, streamed_summary="".join(reasoning_parts),
+        observed_duration_ms=duration_ms,
     )
+    result.reported_usage = reported_usage
+    if result.tool_calls and not tool_signaled and request.on_tool_signal:
+        request.on_tool_signal()
+    if result.reasoning and on_reasoning:
+        # A partial tag may have been held back by the incremental splitter.
+        _, emitted_tagged = split_tagged_reasoning(splitter.raw) if splitter.emitted_reasoning else ("", "")
+        emitted = "\n\n".join(value for value in ("".join(reasoning_parts), emitted_tagged) if value)
+        if result.reasoning.text.startswith(emitted) and (remaining := result.reasoning.text[len(emitted):]):
+            await on_reasoning(remaining, result.reasoning.kind)
+    if on_delta and (remaining := result.content[splitter.emitted_answer:]):
+        await on_delta(remaining)
+    return result

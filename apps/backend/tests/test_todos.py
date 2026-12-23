@@ -4,10 +4,9 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     _HOST_TOOL_PREVIEW_ID,
-    _projection_messages,
-    _strip_projection_metadata,
 )
 from mato_loop_backend.agent.todos import session_todos
 from mato_loop_backend.models import ContextSummary, Message
@@ -100,12 +99,7 @@ def test_checklist_checkpoint_preserves_prefix_and_chronological_updates() -> No
     summary = ContextSummary(covered_through_message_id=earlier_exchange[-1].id, content="Earlier work")
 
     def project(values):
-        messages = _projection_messages(
-            "System", summary, values[values.index(latest_user):],
-            available_records=values,
-        )
-        _strip_projection_metadata(messages)
-        return messages
+        return ContextManager.project_fixture("System", values[values.index(latest_user):], summary=summary, available_records=values)
 
     before = project(records)
     checkpoint = before[-2]
@@ -136,16 +130,14 @@ def test_compacted_checklist_is_reconstructed_and_current_results_survive_shorte
     followup = Message(id=uuid4(), session_id=user.session_id, role="user", content="Continue")
     summary = ContextSummary(covered_through_message_id=covered[-1].id, content="Summary")
     source = [user, *covered, *later, followup]
-    projected = _projection_messages(
-        "System", summary, [user, *later, followup],
-        available_records=source, current_turn_tool_output_tokens=0,
-        omitted_tool_result_ids={later[-1].id},
+    later[-1].provider_data["_matoloop"]["contextOutputOmitted"] = True
+    projected = ContextManager.project_fixture(
+        "System", [user, *later, followup], summary=summary, available_records=source,
     )
     checkpoint = next(item for item in projected if "Checklist at retained-context" in item["content"])
     assert json.dumps({"todos": snapshot}, separators=(",", ":")) in checkpoint["content"]
     assert projected[-2]["content"] == later[-1].content
 
-    tracked = _projection_messages(
-        "System", summary, [user, *later], available_records=source, track_tool_previews=True,
-    )
+    del later[-1].provider_data["_matoloop"]["contextOutputOmitted"]
+    tracked = ContextManager.project_fixture("System", [user, *later], summary=summary, available_records=source)
     assert tracked[-1]["content"] == later[-1].content and _HOST_TOOL_PREVIEW_ID not in tracked[-1]

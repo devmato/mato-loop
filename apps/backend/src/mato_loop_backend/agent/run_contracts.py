@@ -12,10 +12,19 @@ class _VisibleResponse:
     warnings: list[str] = field(default_factory=list)
     generation_diagnostics: dict[str, Any] | None = None
     user_message_created_at: datetime | None = None
+    reasoning_configuration: dict[str, Any] | None = None
+    model_requested: bool = False
 
     @property
     def content(self) -> str:
         return "".join(self.content_parts)
+
+    def partial_provider_data(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        # A partial response retains the sent configuration, not native completion state.
+        data = {"_matoloop": metadata}
+        if self.reasoning_configuration is not None:
+            data["reasoning_configuration"] = self.reasoning_configuration
+        return data
 
     def reset(self) -> None:
         self.content_parts.clear()
@@ -23,6 +32,8 @@ class _VisibleResponse:
         self.warnings.clear()
         self.generation_diagnostics = None
         self.user_message_created_at = None
+        self.reasoning_configuration = None
+        self.model_requested = False
 
 
 class AgentRunError(RuntimeError):

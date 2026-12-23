@@ -10,7 +10,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mato_loop_backend.agent import memory_context, runtime
-from mato_loop_backend.agent.repository_instructions import repository_instructions_prompt
+from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.repository_instructions import repository_rules
 from mato_loop_backend.api import workspace_service
 from mato_loop_backend.api.routes import sessions as session_routes
 from mato_loop_backend.api.routes import workspace
@@ -112,7 +113,8 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
             session = await db.get(ChatSession, session_id)
             if path == "embedding":
                 await memory_context.prepare_memory_context(
-                    db, session, [Message(role="user", content=prompt)], model=ModelConfig(provider_id=uuid4(), model_id="test"),
+                    db, session, await ContextManager.history(db, session.id, [Message(role="user", content=prompt)]),
+                    model=ModelConfig(provider_id=uuid4(), model_id="test"),
                     trust_level=TrustLevel.PUBLIC, memory_state=EffectiveMemory(True, False, False),
                     settings=MemorySettings(automatic_session_snippet_limit=0, recent_session_snippet_limit=0,
                                             session_summaries_enabled=False),
@@ -127,7 +129,7 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
 
             if path == "repository":
                 client = ExecutionClient(agent_id, frozenset({"filesystem.stat", "filesystem.read"}), "/repo")
-                await repository_instructions_prompt(client, [], authorize, before_remote_io=db.commit)
+                await repository_rules(client, [], authorize, before_remote_io=db.commit)
                 return
 
             if path in {"browser-open", "browser-existing"}:
@@ -350,6 +352,7 @@ async def test_missing_project_directory_keeps_submission_and_reports_in_chat(on
     monkeypatch.setattr(runtime.AgentRuntime, "_schedule_run", lambda _: None)
     monkeypatch.setattr(runtime.AgentRuntime, "_execute_loop", execute := AsyncMock())
     monkeypatch.setattr(runtime.AgentRuntime, "_finalize_run_files", AsyncMock())
+    monkeypatch.setattr(runtime.NotificationService, "deliver_message_after_commit", AsyncMock())
     monkeypatch.setattr(runtime.run_events, "publish", publish := AsyncMock())
 
     for request_id in (first, second):

@@ -17,6 +17,7 @@ from mato_loop_backend.providers.openai_compatible import _responses_replay_item
 @pytest.mark.parametrize("adapter_type", ["openai-codex", "github-copilot"])
 @pytest.mark.parametrize(("pseudonymization", "outcome"), [
     (False, "disconnect"), (True, "disconnect"), (False, "visible_disconnect"),
+    (True, "interleaved_calls"), (True, "split_commentary"), (False, "partial_commentary"), (False, "terminal_call"),
     (False, "incomplete"), (True, "incomplete"),
     (False, "unclassified"), (False, "unclassified_repeated"), (False, "unclassified_after_tool"),
 ])
@@ -31,18 +32,18 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     from mato_loop_backend.settings import AiProviderSettings, SettingsStore
     from mato_loop_backend.tools.catalog import tool_registry
 
-    complete = service.ProviderService.complete
+    complete = service.ProviderService.complete_chat
     timeline = Mock()
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.diagnostic_access_active", AsyncMock(return_value=True))
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.schedule_diagnostic_event", timeline)
     codex = adapter_type == "openai-codex"
     model_id = "openai-codex/gpt-6.1-terra" if codex else "gpt-example"
-    db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id=model_id, input_budget_tokens=100_000)
+    db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id=model_id)
     settings = await SettingsStore.load(db, AiProviderSettings)
     provider = settings.providers[0]
     provider.adapter_type, provider.credential_id = adapter_type, uuid4()
     provider.pseudonymization_enabled = pseudonymization
-    monkeypatch.setattr(service.ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(service.ProviderService, "complete_chat", staticmethod(complete))
     credential = SimpleNamespace(metadata_json={"accountId": "fixture"})
     monkeypatch.setattr(service, "load_credential", AsyncMock(return_value=credential))
     monkeypatch.setattr(service, "refresh_codex_credential", AsyncMock(return_value={"access": "fixture", "account_id": "fixture"}))
@@ -64,6 +65,18 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                       "name": "web_search", "arguments": '{"query":"test"}'}
     commentary = {"type": "message", "role": "assistant", "phase": "commentary",
                   "content": [{"type": "output_text", "text": "Checking sources."}]}
+    output = [reasoning, commentary, completed_call]
+    if outcome == "disconnect":
+        output.insert(2, after_commentary)
+    elif outcome == "terminal_call":
+        output = [completed_call, reasoning]
+    elif outcome == "interleaved_calls":
+        output = [completed_call, reasoning, {**completed_call, "id": "second", "call_id": "second",
+                                             "arguments": '{"query":"other"}'}]
+    elif outcome in ("split_commentary", "partial_commentary"):
+        output = [{**commentary, "content": [{"type": "output_text", "text": "Check"},
+                                             {"type": "output_text", "text": "ing "}]},
+                  {**commentary, "content": [{"type": "output_text", "text": "sources."}]}, completed_call]
 
     async def serve(request):
         socket = web.WebSocketResponse()
@@ -72,16 +85,22 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
             requests.append(json.loads(frame.data))
             connections.append(request.transport)
             if len(requests) <= 2:
-                call = completed_call if len(requests) == 1 else {**completed_call, "id": "abandoned", "call_id": "abandoned"}
                 if len(requests) == 1:
                     if codex:
                         await socket.send_json({"type": "response.metadata", "headers": {"X-Codex-Turn-State": "fixture-turn-state"}})
-                    await socket.send_json({"type": "response.output_item.done", "item": reasoning})
-                    await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
-                    await socket.send_json({"type": "response.output_item.done", "item": commentary})
-                    if outcome == "disconnect":
-                        await socket.send_json({"type": "response.output_item.done", "item": after_commentary})
-                if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
+                    if outcome == "terminal_call":
+                        await socket.send_json({"type": "response.completed", "response": {"id": "response-1", "output": output}})
+                        continue
+                    indices = range(len(output))
+                    for index in reversed(indices) if outcome == "interleaved_calls" else indices:
+                        item = output[index]
+                        for part in item.get("content", []):
+                            if outcome == "partial_commentary" and index > 0:
+                                break
+                            await socket.send_json({"type": "response.output_text.delta", "delta": part["text"]})
+                        await socket.send_json({"type": "response.output_item.done", "item": item, "output_index": index})
+                elif outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
+                    call = {**completed_call, "id": "abandoned", "call_id": "abandoned"}
                     await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
                     kind = "output_text" if outcome == "visible_disconnect" else "reasoning_summary_text"
@@ -118,8 +137,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     finally:
         await codex_socket.close_idle()
         await runner.cleanup()
-    assert [msg.tool_call_id for msg in _tool_messages(db)] == ["completed"]
-    tool_registry._execute_definition.assert_awaited_once()
+    expected_ids = ["completed", "second"] if outcome == "interleaved_calls" else ["completed"]
+    assert [msg.tool_call_id for msg in _tool_messages(db)] == expected_ids
+    assert tool_registry._execute_definition.await_count == len(expected_ids)
     if abort:
         assert len(requests) == abort
         return
@@ -127,14 +147,16 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     assert requests[1]["previous_response_id"] == "response-1" and "previous_response_id" not in requests[2]
     routing = {"x-codex-turn-state": "fixture-turn-state"} if codex else None
     assert [body.get("client_metadata") for body in requests] == [None, routing, routing]
-    replay = {**reasoning, "summary": []} if pseudonymization else reasoning
-    completed_call = {**completed_call, "arguments": json.dumps({"query": "test"})}
-    output = [commentary, after_commentary, completed_call] if outcome == "disconnect" else [commentary, completed_call]
-    assert requests[2]["input"] == (
-        requests[0]["input"] + [replay] + _responses_replay_items(output) + requests[1]["input"]
-    )
+    replay = _responses_replay_items(output)
+    for item in replay:
+        if item.get("type") == "reasoning" and pseudonymization:
+            item["summary"] = []
+        if item.get("type") == "function_call":
+            item["arguments"] = json.dumps(json.loads(item["arguments"]))
+    assert requests[2]["input"] == requests[0]["input"] + replay + requests[1]["input"]
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
-    assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
+    expected_text = [answer] if outcome in ("interleaved_calls", "terminal_call") else ["Checking sources.", answer]
+    assert [msg.content for msg in _assistant_messages(db) if msg.content] == expected_text
     recorded = [call for call in timeline.call_args_list if call.args[1].startswith("model.transport")]
     assert [(c.args[1], c.kwargs["run_id"], c.kwargs["correlation_id"], c.kwargs["payload"]["attempt"]) for c in recorded] == [
         ("model.transportCompleted", run.id, "model:1", 1),
@@ -142,7 +164,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     ]
     failure = recorded[1].kwargs["payload"].copy()
     assert failure.pop("replayEncodingChanged") is True
-    assert recorded[2].kwargs["payload"]["continuationBlockedBy"] == "noMatchingConnection"
+    assert recorded[2].kwargs["payload"]["continuationBlockedBy"] == "retryWithoutConnection"
     assert failure.pop("elapsedMs") >= 0
     if outcome == "unclassified":
         assert (failure["providerEvent"], failure["providerErrorCode"], failure["retryReason"]) == (
@@ -246,9 +268,10 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
             sent.append(json.loads(frame.data))
             await socket.send_json(limits)
             await socket.send_json({"type": "response.output_item.done", "item": answer})
-            await socket.send_json(
-                {"type": "response.completed", "response": {"id": "r"}}
-            )
+            response = {"id": "r"}
+            if len(sent) == 6:
+                response["output"] = [answer, {"type": "reasoning", "encrypted_content": "opaque"}]
+            await socket.send_json({"type": "response.completed", "response": response})
         return socket
 
     app = web.Application()
@@ -279,6 +302,7 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
                 diagnostic=diagnostic,
             )
             assert [event["type"] async for event in stream] == ["response.output_item.done", "response.completed"]
+        assert diagnostic["checkpointBlockedBy"] == "outputViewsDiffer"
         assert (diagnostic["continuationBlockedBy"], diagnostic["outputDifference"]) == (
             "outputChanged", {"position": 1, "previousItemKind": "assistant", "currentItemKind": "assistant"},
         )
@@ -315,7 +339,8 @@ async def test_active_stream_can_outlast_receive_timeout(monkeypatch):
     assert [event["type"] async for event in stream][-1] == "response.completed"
 
 
-async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_port):
+@pytest.mark.parametrize("reason", ["idleClosed", "idleTimeout", "idleUnexpectedFrame"])
+async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_port, monkeypatch, reason):
     close_first = asyncio.Event()
     first_closed = asyncio.Event()
     sent = []
@@ -327,7 +352,12 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         await socket.send_json({"type": "response.completed", "response": {"id": "r"}})
         if len(sent) == 1:
             await close_first.wait()
-            await socket.close()
+            if reason == "idleClosed":
+                await socket.close(code=1001)
+            else:
+                if reason == "idleUnexpectedFrame":
+                    await socket.send_json({"type": "unexpected"})
+                await socket.receive()
             first_closed.set()
         else:
             await socket.receive()
@@ -342,12 +372,19 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         history = [{"role": "user", "content": "fixture"}]
         options = dict(url=f"http://localhost:{unused_tcp_port}/responses", headers={}, scope={},
                        body={"input": history}, timeout=2, replay=_responses_replay_items)
-        async for _ in codex_socket.events(**options):
-            pass
+        with monkeypatch.context() as patch:
+            if reason == "idleTimeout":
+                patch.setattr(codex_socket, "IDLE_TIMEOUT_SECONDS", 0)
+            async for _ in codex_socket.events(**options):
+                pass
         close_first.set()
         await asyncio.wait_for(first_closed.wait(), timeout=2)
-        async for _ in codex_socket.events(**options):
+        diagnostic = {}
+        async for _ in codex_socket.events(**options, diagnostic=diagnostic):
             pass
+        assert (diagnostic["continuationBlockedBy"], diagnostic.get("previousCloseCode")) == (
+            reason, 1001 if reason == "idleClosed" else None,
+        )
         assert [(frame.get("previous_response_id"), frame["input"]) for frame in sent] == [(None, history)] * 2
     finally:
         close_first.set()
@@ -359,7 +396,7 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
 @pytest.mark.parametrize("outcome", [
     "handshake_rejected", "previous_response_not_found", "lost_after_send", "malformed", "rate_limit_exceeded",
     "context_length_exceeded", "unclassified_delta_rejected", "unclassified_full_rejected", "malformed_error_code",
-    "server_is_overloaded", "policy_capacity_unavailable", "slow_down",
+    "server_is_overloaded", "policy_capacity_unavailable", "slow_down", "duplicate_field", "conflicting_status",
 ])
 async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, adapter_type, outcome):
     async def serve(request):
@@ -373,6 +410,10 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, adapte
             await socket.receive_json()
         if outcome == "malformed":
             await socket.send_str("{")
+        elif outcome == "duplicate_field":
+            await socket.send_str('{"type":"response.completed","response":{"id":"a","id":"b"}}')
+        elif outcome == "conflicting_status":
+            await socket.send_json({"type": "response.completed", "response": {"id": "r", "status": "incomplete"}})
         elif outcome in {"unclassified_delta_rejected", "unclassified_full_rejected"}:
             await socket.send_json({"type": "error", "error": {"type": "invalid_request_error"}})
         elif outcome == "malformed_error_code":
@@ -397,7 +438,8 @@ async def test_http_retry_requires_unambiguous_rejection(unused_tcp_port, adapte
             async for _ in codex_socket.events(**options):
                 pass
         stream = codex_socket.events(**options)
-        if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code"} or (
+        if outcome in {"lost_after_send", "malformed", "unclassified_full_rejected", "malformed_error_code",
+                       "duplicate_field", "conflicting_status"} or (
             outcome == "unclassified_delta_rejected" and adapter_type == "github-copilot"
         ):
             with pytest.raises(ProviderError) as error:

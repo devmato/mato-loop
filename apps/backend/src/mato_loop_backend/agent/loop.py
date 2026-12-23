@@ -2,23 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import secrets
 import time
 from functools import partial
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.adaptive import apply_run_target
 from mato_loop_backend.agent.context import (
+    ContextManager,
+    RebuildTurn,
     context_breakdown,
-    freeze_turn_context,
-    input_limits,
-    latest_checkpoint,
-    load_context_bodies,
     load_missing_attachments,
 )
 from mato_loop_backend.agent.media_model_helpers import media_model_handlers
@@ -30,7 +27,7 @@ from mato_loop_backend.agent.model_turn import (
 )
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.pdf_attachments import prepare_pdf_attachments
-from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache, message_dict
+from mato_loop_backend.agent.projection import ContextError, ToolPreviewCache
 from mato_loop_backend.agent.prompts import (
     RESEARCH_CITATION_HINT,
     agent_profile_runtime_instructions,
@@ -42,7 +39,7 @@ from mato_loop_backend.agent.prompts import (
 )
 from mato_loop_backend.agent.repository_instructions import (
     RepositoryReadCache,
-    repository_instructions_prompt,
+    repository_rules,
 )
 from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
 from mato_loop_backend.agent.run_support import (
@@ -76,7 +73,7 @@ from mato_loop_backend.agent.subagents import (
     wait_for_children,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
-from mato_loop_backend.agent.turn_context import build_turn_context
+from mato_loop_backend.agent.turn_context import TurnCounts, build_turn_context
 from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.automations import AutomationService
@@ -91,15 +88,13 @@ from mato_loop_backend.message_content import canonical_assistant_content
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
-    ContextSummary,
     ExecutionAgent,
     Message,
     Project,
 )
 from mato_loop_backend.privacy import ProtectionCache, shared_protection_cache
 from mato_loop_backend.providers.adapters import native_modalities
-from mato_loop_backend.providers.base import ProviderTurnState, ToolCall, select_provider_media
-from mato_loop_backend.providers.output_budget import document_input_tokens, fitting_documents
+from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.providers.token_counting import ChatUsageSample
@@ -122,7 +117,7 @@ from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
 from mato_loop_backend.skills import RunSkillState, SkillService
 from mato_loop_backend.tools.contracts import ToolResult
-from mato_loop_backend.tools.discovery import CALL_TOOL, expire_discoveries, resolve_dispatched_call
+from mato_loop_backend.tools.discovery import resolve_tool_call
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.secrets import available_secret_references
 from mato_loop_backend.user_profile import user_profile_content_hashes, user_profile_runtime_payload
@@ -298,7 +293,6 @@ async def execute_loop_body(
     continuation_context_stale = False
     provider_turn_state = ProviderTurnState()
     provider_turn_message_id = None
-    sent_order: tuple[UUID, ...] = ()
     canonical_records = None
     overflow_recovery_used = False
     force_checkpoint = False
@@ -312,6 +306,7 @@ async def execute_loop_body(
             await run_events.publish(run.id, {"type": "message.continued"})
 
     last_tool_result_at: float | None = None
+    counts = TurnCounts()
     while True:
         continuation_received = await cls._await_continuations(run.id)
         if continuation_received:
@@ -445,17 +440,8 @@ async def execute_loop_body(
         history_loaded = time.monotonic()
         history_cpu = time.thread_time() - history_cpu
         canonical_records = records
-        review_context = ""
-        from mato_loop_backend.agent.interaction_context import (
-            interaction_context,
-            is_current_user_record,
-            run_records,
-        )
-        from mato_loop_backend.agent.session_execution import session_runs
-
-        other_runs = {str(key) for key in session_runs(chat_session.id) if key != run.id} if not delegated else set()
-        if not delegated:
-            records = run_records(records, run, sent_order, other_runs=other_runs)
+        history, review_context = await ContextManager.turn_history(db, chat_session, run, records, delegated=delegated)
+        records = history.visible
         history_processed = time.monotonic()
         context_timings = {
             "settingsAndHistoryMs": round((history_processed - context_started_at) * 1000),
@@ -465,7 +451,7 @@ async def execute_loop_body(
             "historyProcessingMs": round((history_processed - history_loaded) * 1000),
             "historyRecordCount": len(canonical_records),
         }
-        current_user = next((item for item in reversed(records) if is_current_user_record(item)), None)
+        current_user = history.current_user
         if current_user is not None and current_user.id != provider_turn_message_id:
             voice_repair_used = False
             provider_turn_state = ProviderTurnState()
@@ -480,21 +466,8 @@ async def execute_loop_body(
         if current_user is not None and not preserve_user_turn:
             metadata = (current_user.provider_data or {}).get("_matoloop", {})
             live_voice = not delegated and metadata.get("voice") is True
-            if "turnWorkspace" not in metadata:
-                workspace = {"executionAgentId": str(run.execution_agent_id) if run.execution_agent_id else None,
-                             "currentDirectory": run.current_directory_snapshot}
-                previous_user = next((item for item in reversed(records)
-                                      if item.role == "user" and item.id != current_user.id), None)
-                previous_workspace = ((previous_user.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}).get("binding")
-                                      if previous_user is not None else None)
-                turn_metadata.setdefault(current_user.id, {})["turnWorkspace"] = {"binding": workspace, "runId": str(run.id),
-                                           "changed": previous_workspace is not None and previous_workspace != workspace,
-                                           "label": selected_execution_agent.display_name if selected_execution_agent else None}
-        summary_boundary = 0
-        if any((item.provider_data or {}).get("_matoloop", {}).get("toolDiscovery") for item in records):
-            covered_id = await db.scalar(latest_checkpoint(chat_session.id).with_only_columns(ContextSummary.covered_through_message_id))
-            if covered_id is not None:
-                summary_boundary = next((i + 1 for i, item in enumerate(records) if item.id == covered_id), 0)
+            label = selected_execution_agent.display_name if selected_execution_agent else None
+            ContextManager.stage_workspace(history, run, label, turn_metadata)
         root_files = RootFileService(
             chat_session.id,
             run_id=run.id,
@@ -508,15 +481,16 @@ async def execute_loop_body(
             ToolCall(id=f"session-context:{run.id}", name="session_state", arguments={"operation": "read"}),
             root_files=root_files, check_only=True,
         )
+        main_chat = (current_user is not None and not delegated
+                     and chat_session.session_type == "chat" and chat_session.parent_session_id is None)
         session_contexts = await prepare_session_contexts(
-            db, chat_session, records, run_id=run.id, profile=_active_agent_profile,
+            db, chat_session, history, run_id=run.id, profile=_active_agent_profile,
             trust_level=model_trust_level, authorize=session_context_authorize, turn_metadata=turn_metadata,
+            include_workspace=main_chat,
         )
-        if other_runs:
-            records, review_context = await interaction_context(db, chat_session, run, records)
         memory_started = time.monotonic()
         memory_turn = await prepare_memory_context(
-            db, chat_session, records,
+            db, chat_session, history,
             model=model,
             trust_level=model_trust_level,
             memory_state=memory_state,
@@ -532,7 +506,6 @@ async def execute_loop_body(
         )
         memory_overview_prefetched = memory_turn.overview_prefetched
         context_timings["memoryMs"] = round((time.monotonic() - memory_started) * 1000)
-        memory_overview_runtime_state = memory_turn.overview_runtime_state
         tools_started = time.monotonic()
         turn_tools = select_turn_tools(
             run, chat_session,
@@ -556,8 +529,8 @@ async def execute_loop_body(
                 and await has_pending_shell_result(db, run, records)
             ),
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
-            discovery_records=records[summary_boundary:],
-            covered_records=records[:summary_boundary],
+            discovery_records=history.active,
+            covered_records=history.covered,
             noninteractive=noninteractive,
         )
         integration_settings = turn_tools.integration_settings
@@ -570,11 +543,10 @@ async def execute_loop_body(
         inactive_capability_groups = turn_tools.inactive_groups
         load_skill_results = partial(
             prepare_skill_context,
-            db, records, run_id=run.id, user_id=chat_session.user_id, root_files=root_files,
+            db, history.ordered, run_id=run.id, user_id=chat_session.user_id, root_files=root_files,
             state=skill_state, trust=model_trust_level,
             authorize=partial(cls._authorize, db, run, chat_session, root_files=root_files, check_only=True),
             can_load="load_skill" in turn_tools.available_names,
-            can_read="read" in turn_tools.available_names,
             can_read_skill_file="read_skill_file" in turn_tools.available_names,
             reuse_history=not delegated and chat_session.session_type == "chat" and not run.automation_origin,
             computer_id=selected_execution_agent.id if selected_execution_agent is not None else None,
@@ -595,8 +567,8 @@ async def execute_loop_body(
                 root_files=root_files,
             )
             repository_context_loader = partial(
-                repository_instructions_prompt,
-                execution_client, records, authorize_block=repository_authorize_block,
+                repository_rules,
+                execution_client, history.owned(), authorize_block=repository_authorize_block,
                 checked_entries=repository_entries,
                 discovery_scope=(chat_session.user_id, chat_session.id),
                 before_remote_io=db.commit,
@@ -606,38 +578,11 @@ async def execute_loop_body(
         connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
             selected_execution_agent.id,
         )
-        main_chat = (current_user is not None and not delegated and not run.automation_origin
-                              and chat_session.session_type == "chat" and chat_session.parent_session_id is None)
-        def workspace_snapshot(record: Message, staged=turn_metadata) -> dict:
-            return (staged.get(record.id, {}).get("turnWorkspace")
-                    or (record.provider_data or {}).get("_matoloop", {}).get("turnWorkspace", {}))
-
-        current_workspace = workspace_snapshot(current_user) if current_user is not None else {}
+        current_workspace = ContextManager.workspace(current_user, turn_metadata) if current_user is not None else {}
         separate_selection = (main_chat and selected_execution_agent is not None
             and current_workspace.get("binding") == {"executionAgentId": str(run.execution_agent_id),
                                       "currentDirectory": run.current_directory_snapshot}
             and current_workspace.get("label") == selected_execution_agent.display_name)
-        if main_chat:
-            # The saved selection describes a turn, not a live computer binding.
-            for record in records:
-                if record.role != "user":
-                    continue
-                snapshot = workspace_snapshot(record)
-                workspace = snapshot.get("binding") or {}
-                try:
-                    agent_id = UUID(workspace["executionAgentId"])
-                except (KeyError, ValueError, TypeError, AttributeError):
-                    continue
-                if (label := snapshot.get("label")) is None:
-                    continue
-                selection = json.dumps({"executionAgentId": str(agent_id), "currentDirectory": workspace.get("currentDirectory"),
-                                        "name": label}, ensure_ascii=False, sort_keys=True)
-                saved = session_contexts.get(record.id, "")
-                session_contexts[record.id] = {
-                    **(saved if isinstance(saved, dict) else {"session": saved} if saved else {}),
-                    "selection": selection,
-                    **({"workspaceChanged": "yes"} if snapshot.get("changed") else {}),
-                }
         computer_context = computer_runtime_prompt(
             chat_session.id,
             execution_agent_id=run.execution_agent_id,
@@ -664,14 +609,7 @@ async def execute_loop_body(
             turn_profile = "\n\n".join(filter(None, (turn_profile,
                 profile_tool_context((), tool_call_limit if model.supports_tools else None),
                 "Profile permits temporary file writes: " + ("yes" if tool_settings._temporary_files_enabled else "no"))))
-            metadata = (profile_anchor.provider_data or {}).get("_matoloop", {})
-            if "agentProfileInstructions" not in metadata:
-                turn_metadata.setdefault(profile_anchor.id, {})["agentProfileInstructions"] = turn_profile
-            elif metadata["agentProfileInstructions"] != turn_profile:
-                profile_update = (
-                    "Current agent profile instructions replace the saved turn reminder while this update applies. "
-                    "Host rules and permission limits remain binding:\n" + turn_profile
-                )
+            profile_update = ContextManager.stage_profile(turn_metadata, profile_anchor, turn_profile)
         replay_binding = ProviderService.context_destination(
             provider, model_trust_level, run_pseudonymization_enabled,
         )
@@ -782,19 +720,13 @@ async def execute_loop_body(
                 count_model_request=count_helper_request,
             )
             # Only skip previews for PDFs that fit the current upload batch.
-            await load_context_bodies(db, [media_user])
-            upload_batch = select_provider_media([message_dict(media_user)], modalities=native_modalities(provider, model))
-            remaining, _ = input_limits(model, runtime_settings)
-            costs = {
-                ref["id"]: document_input_tokens(
-                    ref["page_count"] if ref["mime_type"] == "application/pdf" else 0,
-                    ref["text_characters"], model.characters_per_token,
-                ) for part in upload_batch if (ref := part.attachment)["kind"] == "document"
-            }
+            native_pdfs = await ContextManager.upload_documents(
+                db, media_user, model, runtime_settings, native_modalities(provider, model),
+            )
             pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
                 media_user, AttachmentService(settings=instance_limits),
                 supports_images=media.pdf_images_enabled,
-                native_pdfs=fitting_documents(costs, remaining),
+                native_pdfs=native_pdfs,
                 handler=media.pdf_vision,
             )
             pdf_prepared = True
@@ -809,8 +741,7 @@ async def execute_loop_body(
                 trust_level=model_trust_level,
                 settings=runtime_settings,
                 instance_limits=instance_limits,
-                records=records,
-                canonical_records=canonical_records,
+                history=history,
                 system_prompt=system_prompt,
                 user_profile=None if noninteractive else user_profile_payload,
                 replay_binding=replay_binding,
@@ -847,19 +778,17 @@ async def execute_loop_body(
                 preview_cache=preview_cache,
                 force_checkpoint=force_checkpoint,
                 turn_metadata=turn_metadata,
+                counts=counts,
             )
+        except RebuildTurn:
+            force_checkpoint = False
+            continue
         except ContextError as exc:
-            if force_checkpoint or exc.code != "agent.contextWindowExceeded" or not expire_discoveries(records[summary_boundary:]):
+            if force_checkpoint or exc.code != "agent.contextWindowExceeded" or not ContextManager.expire_discoveries(history.active):
                 raise
             await db.commit()
             continue
         force_checkpoint = False
-        if turn_tools.dispatch_toolset is None and projection.compacted and projection.context_summary is not None:
-            boundary = next((index + 1 for index, item in enumerate(records)
-                             if item.id == projection.context_summary.covered_through_message_id), 0)
-            if any((item.provider_data or {}).get("_matoloop", {}).get("toolDiscovery")
-                   for item in records[summary_boundary:boundary]):
-                continue
 
         hold_response = (
             tool_execution_stopped
@@ -869,14 +798,6 @@ async def execute_loop_body(
         model_request = model_requests + 1
         if await is_session_deleted(db, chat_session):
             raise AgentRunError("session.inTrash")
-
-        async def freeze_context(records=records, projection=projection, turn_metadata=turn_metadata,
-                                 overlapping=bool(other_runs)) -> None:
-            nonlocal sent_order
-            freeze_turn_context(records, projection, turn_metadata)
-            await db.commit()
-            if overlapping or sent_order:
-                sent_order = tuple(item.id for item in records)
 
         try:
             if noninteractive:
@@ -890,18 +811,13 @@ async def execute_loop_body(
                 cls, db, run, chat_session, visible_response,
                 model_selection=model_selection,
                 projection=projection,
-                model=model,
-                trust_level=model_trust_level,
-                request_options=request_options,
-                settings=runtime_settings,
-                schemas=schemas,
                 model_request=model_request,
                 user_message=current_user,
                 hold_response=hold_response,
                 provider_turn_state=provider_turn_state,
-                before_transport=freeze_context,
             )
         except ProviderContextRejected:
+            counts = TurnCounts()
             if overflow_recovery_used:
                 raise
             overflow_recovery_used = force_checkpoint = True
@@ -910,6 +826,7 @@ async def execute_loop_body(
             await discard_model_response(retry_hint=model_repair_hint)
             continue
         except UnresolvedToolPlaceholder as exc:
+            counts = TurnCounts()
             if privacy_repair_used or tool_repair_finalization:
                 await discard_model_response()
                 raise AgentRunError("privacy.toolCallPlaceholderUnresolved") from exc
@@ -938,22 +855,11 @@ async def execute_loop_body(
         streamed_reasoning_state = model_turn.streamed_reasoning
         diagnostics_active = model_turn.diagnostics_active
         model_correlation_id = f"model:{model_requests + 1}"
+        counts = TurnCounts()
         model_requests += 1
-        normalized_calls = [
-            ToolCall(
-                id=call.id or f"call-{uuid4()}",
-                name=call.name,
-                arguments=call.arguments,
-                arguments_status=call.arguments_status,
-            )
-            for call in result.tool_calls
-        ]
-        if noninteractive and normalized_calls:
-            if not schemas or tool_execution_stopped:
-                raise AgentRunError("agent.toolCallLimitReached")
-            if len({call.id for call in normalized_calls}) != len(normalized_calls):
-                run._noninteractive_incomplete = budget_finalization = True
-                continue
+        normalized_calls = list(result.tool_calls)
+        if noninteractive and normalized_calls and (not schemas or tool_execution_stopped):
+            raise AgentRunError("agent.toolCallLimitReached")
         # Keep the native schema prefix and the child's permission ceiling intact.
         # Reject the entire draft before resolving call_tool or starting any part of a mixed batch.
         if live_voice and any(call.name != "task" for call in normalized_calls):
@@ -971,21 +877,17 @@ async def execute_loop_body(
         dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
         rejected_dispatches: dict[int, tuple[ToolResult, str]] = {}
         for index, call in enumerate(normalized_calls):
-            if call.name != CALL_TOOL:
-                continue
-            resolved = resolve_dispatched_call(call, dispatch_targets)
+            resolved = resolve_tool_call(call, dispatch_targets)
             if isinstance(resolved, ToolResult):
                 # Keep rejected arguments out of persisted and live replay. Only the guard gets a digest.
-                if isinstance(call.arguments, dict):
-                    signature = agent_run_support._tool_call_signature(
-                        call, include_reason=resolved.metadata.get("argumentsRejected") is True,
-                    )
-                else:
-                    signature = json.dumps(call.arguments, sort_keys=True, separators=(",", ":"))
-                status = call.arguments_status or "parsed"
+                status = call.effective_arguments_status
+                sanitized = ToolCall(call.id, call.name, {}, status)
+                signature = agent_run_support._tool_call_signature(
+                    call if status == "parsed" else sanitized, include_reason=resolved.metadata.get("argumentsRejected") is True,
+                )
                 digest = hashlib.sha256(f"{status}:{signature}".encode()).hexdigest()
                 rejected_dispatches[index] = (resolved, f"dispatch-rejected:{digest}")
-                normalized_calls[index] = ToolCall(call.id, CALL_TOOL, {}, call.arguments_status)
+                normalized_calls[index] = sanitized
             else:
                 normalized_calls[index] = resolved
         truncated_batch = bool(normalized_calls) and result.finish_reason in _OUTPUT_LIMIT_REASONS
@@ -1199,7 +1101,6 @@ async def execute_loop_body(
                 "agent.toolCallLimitReached" if tool_budget_exhausted else None
             ),
             performance=performance,
-            memory_overview_runtime_state=memory_overview_runtime_state,
             streamed_reasoning_state=streamed_reasoning_state,
             research_used=research_used,
             research_sources=research_sources,
@@ -1240,7 +1141,7 @@ async def execute_loop_body(
                 limits=instance_limits, integration_settings=integration_settings,
                 identity=agent_identity, agent_profile_id=agent_profile_id,
                 skill_state=skill_state, execution_client=execution_client,
-                records=records, projection=projection,
+                history=history, projection=projection,
                 trust_level=model_trust_level,
                 excluded_memory_content_hashes=excluded_memory_content_hashes,
                 delegated=delegated, max_tool_calls=tool_call_limit,

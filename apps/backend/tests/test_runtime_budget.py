@@ -12,6 +12,8 @@ from runtime_helpers import (
 import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.run_support as mock_agent_run_support
 import mato_loop_backend.agent.runtime as mock_agent_runtime
+from mato_loop_backend.agent.context import input_limits
+from mato_loop_backend.agent.projection import SummaryResult
 from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
 from mato_loop_backend.agent.run_support import (
     _has_simulated_tool_call,
@@ -23,7 +25,12 @@ from mato_loop_backend.agent.subagents import integration_ceiling_ids, permissio
 from mato_loop_backend.agent.tool_round import ToolBatchResult
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.models import ExecutionAgent, Message, WebSearchPolicy
-from mato_loop_backend.providers.base import ProviderError, ProviderResult, ToolCall
+from mato_loop_backend.providers.base import (
+    PROJECTED_CONTEXT_UPDATE,
+    ProviderError,
+    ProviderResult,
+    ToolCall,
+)
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.settings import IntegrationInstance, IntegrationSettings, ToolSettings
@@ -44,9 +51,14 @@ async def test_context_rejection_only_retries_once_before_response_output(monkey
     if outcome == "recovered-twice":
         responses.insert(1, ProviderResult(tool_calls=[_search_call("followup", "Another query")]))
     db, run, _, projections, _ = await _runtime_setup(
-        monkeypatch, responses, input_budget_tokens=100_000,
+        monkeypatch, responses,
     )
-    complete = ProviderService.complete
+    # Forced compaction needs a complete earlier turn it can actually cover.
+    records = AgentRuntime._records.return_value
+    records[:0] = [Message(id=uuid4(), session_id=run.session_id, role=role, content="Earlier")
+                   for role in ("user", "assistant")]
+    monkeypatch.setattr(AgentRuntime, "_summarize", AsyncMock(return_value=SummaryResult("Earlier work", None)))
+    complete = ProviderService.complete_chat
     attempts = 0
 
     async def reject(db, **kwargs):
@@ -59,7 +71,7 @@ async def test_context_rejection_only_retries_once_before_response_output(monkey
                                 code="agent.contextWindowExceeded")
         return await complete(db, **kwargs)
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(reject))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(reject))
     recovered = outcome in {"recovered", "recovered-twice"}
     if recovered:
         await AgentRuntime._execute_loop(db, run)
@@ -89,19 +101,19 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, rejected_attempts
     ]
     db, run, _, _, events = await _runtime_setup(
         monkeypatch, [*responses, ProviderResult(content="Done.")],
-        search_policy=WebSearchPolicy.DISABLED, input_budget_tokens=100_000,
+        search_policy=WebSearchPolicy.DISABLED,
     )
-    complete = ProviderService.complete
+    complete = ProviderService.complete_chat
     attempted_requests = []
 
     async def complete_with_rejection(db, **kwargs):
-        attempted_requests.append(kwargs)
+        attempted_requests.append(kwargs["prepared_request"].request.messages)
         if len(attempted_requests) in rejected_attempts:
             await kwargs["on_delta"]("Rejected draft")
             raise UnresolvedToolPlaceholder(call_number=1, reason="malformed")
         return await complete(db, **kwargs)
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete_with_rejection))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(complete_with_rejection))
     visible = _VisibleResponse()
     if not calls:
         with pytest.raises(AgentRunError, match="privacy.toolCallPlaceholderUnresolved"):
@@ -111,8 +123,9 @@ async def test_unresolved_tool_placeholder_repair(monkeypatch, rejected_attempts
 
     repairs = len(calls) or 1
     assert (
-        [any("Regenerate the needed calls" in (message.get("content") or "") for message in item["messages"])
-         for item in attempted_requests],
+        ["Regenerate the needed calls" in next((message["content"] for message in reversed(messages)
+                                              if message.get(PROJECTED_CONTEXT_UPDATE) == "model repair"), "")
+         for messages in attempted_requests],
         [event["code"] for event in events if event["type"] == "run.warning"],
         [event["type"] for event in events if event["type"] == "message.continued"],
         [call.args[0].id for call in tool_registry._execute_definition.await_args_list],
@@ -159,7 +172,7 @@ async def test_runtime_passes_projection_reserve_and_records_provider_allocation
         "estimationPolicy": "serialized-characters-media-reserves-v1",
         "mediaInputTokensUnknown": False,
     }
-    db, run, requests, _projections, _events = await _runtime_setup(
+    db, run, requests, projections, _events = await _runtime_setup(
         monkeypatch,
         [ProviderResult(content="Antwort", provider_data={"output_budget": output_budget})],
         max_tool_calls=7, search_policy=WebSearchPolicy.AVAILABLE,
@@ -179,12 +192,30 @@ async def test_runtime_passes_projection_reserve_and_records_provider_allocation
     assert "max_output_tokens" not in requests[0]
     performance = _assistant_messages(db)[0].provider_data["_matoloop"]["performance"]
     assert {key: performance[key] for key in output_budget} == output_budget
-    assert performance["inputBudgetTokens"] == 1_000
+    assert performance["inputBudgetTokens"] == input_limits(requests[0]["model"], projections[0]["settings"])[0]
     assert performance["maxToolCalls"] == 7
+
+
+def _observe_privacy_scope(monkeypatch):
+    from mato_loop_backend.privacy import shared_protection_cache
+
+    build = mock_agent_loop.build_turn_context
+    scopes = []
+
+    async def observe(*args, request_options, **kwargs):
+        shared = request_options["pseudonymization_cache"] is shared_protection_cache()
+        key_size = len(request_options["pseudonymization_key"])
+        assert shared and key_size == 32
+        scopes.append(hash(request_options["pseudonymization_key"]))
+        return await build(*args, request_options=request_options, **kwargs)
+
+    monkeypatch.setattr(mock_agent_loop, "build_turn_context", observe)
+    return scopes
 
 
 @pytest.mark.parametrize(("limit", "calls"), [(25, 25), (None, 61)])
 async def test_profile_budget_snapshot_and_unlimited_run(monkeypatch, limit, calls):
+    scopes = _observe_privacy_scope(monkeypatch)
     db, run, requests, projections, _events = await _runtime_setup(
         monkeypatch,
         [ProviderResult(tool_calls=[_search_call(str(index), f"Question {index}")]) for index in range(calls)]
@@ -200,9 +231,7 @@ async def test_profile_budget_snapshot_and_unlimited_run(monkeypatch, limit, cal
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == calls + 1
-    assert len({request["pseudonymization_key"] for request in requests}) == 1
-    assert len(requests[0]["pseudonymization_key"]) == 32
-    assert len({id(request["pseudonymization_cache"]) for request in requests}) == 1
+    assert len(set(scopes)) == 1
     assert len({id(request["turn_state"]) for request in requests}) == 1
     assert tool_registry._execute_definition.await_count == calls
     assert len(_tool_messages(db)) == calls
@@ -315,7 +344,7 @@ async def test_truncated_repairs_are_bounded_even_with_unlimited_budget(monkeypa
 @pytest.mark.parametrize("scope", ["same_session", "other_session", "other_owner"])
 async def test_runtime_privacy_keys_are_owner_and_session_scoped(monkeypatch, scope):
     owner_id, session_id = uuid4(), uuid4()
-    keys = []
+    scopes = _observe_privacy_scope(monkeypatch)
     turn_states = []
     for index in range(2):
         db, run, requests, _projections, _events = await _runtime_setup(
@@ -326,16 +355,11 @@ async def test_runtime_privacy_keys_are_owner_and_session_scoped(monkeypatch, sc
         session.id = run.session_id = uuid4() if index and scope == "other_session" else session_id
         session.user_id = uuid4() if index and scope == "other_owner" else owner_id
         await AgentRuntime._execute_loop(db, run)
-        keys.append(requests[0]["pseudonymization_key"])
         turn_states.append(requests[0]["turn_state"])
         assert {request["prompt_cache_key"] for request in requests} == {str(session.id)}
         assert all("pseudonymization_key" not in str(item.provider_data) for item in _assistant_messages(db))
-    assert (keys[0] == keys[1]) == (scope == "same_session")
+    assert (scopes[0] == scopes[1]) == (scope == "same_session")
     assert turn_states[0] is not turn_states[1]
-    assert len({id(request["pseudonymization_cache"]) for request in requests}) == 1
-    if scope == "same_session":
-        from mato_loop_backend.privacy import shared_protection_cache
-        assert requests[0]["pseudonymization_cache"] is shared_protection_cache()
 
 
 async def test_alternative_edit_patch_repair_retains_original_failure(monkeypatch):

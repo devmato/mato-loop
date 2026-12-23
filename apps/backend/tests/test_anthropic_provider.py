@@ -101,11 +101,33 @@ async def test_anthropic_messages_round_trip(monkeypatch, stream):
     assert anthropic.messages_body(request)["messages"][1]["content"] == blocks[1:]
 
 
-async def test_anthropic_truncated_stream_does_not_return_tool_calls():
-    async def events():
-        yield {"type": "message_start", "message": {}}
-        yield {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "input": {}}}
-        yield {"type": "content_block_stop", "index": 0}
+@pytest.mark.parametrize("value", [False, 0, []])
+def test_anthropic_non_object_input_is_not_a_valid_empty_call(value):
+    result = anthropic._result({"stop_reason": "tool_use", "content": [
+        {"type": "tool_use", "id": "a", "name": "probe", "input": value},
+    ]})
+    call, = result.tool_calls
+    assert (call.arguments_status, call.arguments) == ("non_object", {})
 
-    with pytest.raises(ProviderError, match="ended before completion"):
+
+@pytest.mark.parametrize("case", ["truncated", "gap", "conflict", "wrong_stop", "changed_stop"])
+async def test_anthropic_incomplete_or_conflicting_stream_does_not_return_tool_calls(case):
+    async def events():
+        index = 1 if case == "gap" else 0
+        block = {"type": "tool_use", "id": "a", "name": "probe", "input": {"value": 1}}
+        yield {"type": "message_start", "message": {}}
+        yield {"type": "content_block_start", "index": index, "content_block": block}
+        if case == "conflict":
+            yield {"type": "content_block_delta", "index": index,
+                   "delta": {"type": "input_json_delta", "partial_json": '{"value":true}'}}
+        yield {"type": "content_block_stop", "index": index}
+        if case != "truncated":
+            if case in ("wrong_stop", "changed_stop"):
+                yield {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}
+            if case != "wrong_stop":
+                yield {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}
+            yield {"type": "message_stop"}
+
+    with pytest.raises(ProviderError) as error:
         await anthropic._stream_result(events(), ProviderRequest("claude", []), None, None)
+    assert error.value.public_code == ("provider.connectionInterrupted" if case == "truncated" else "provider.invalidResponse")

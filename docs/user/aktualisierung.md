@@ -9,6 +9,8 @@ Wenn du das statische Teams-Relay direkt aus dem Repository startest, liegen die
 
 ## Update durchführen
 
+Das Backend übernimmt beim Update ältere Chat-Metadaten einmalig. Nachrichten und bereits übermittelte Inhalte bleiben erhalten. Bei alten Skill-Dateikopien oder nicht eindeutig zuordenbaren MCP-Tools musst du den Skill gegebenenfalls neu laden oder das Tool erneut suchen. Ein Rollback aktiviert solche alten Zuordnungen nicht automatisch wieder.
+
 Öffne im Benutzermenü unten links **Changelog**:
 
 - **Seit dem letzten Update** zeigt die Release Notes zwischen der vorher installierten und der jetzt installierten Version. MatoLoop merkt sich diese Stände ab dem ersten Start mit dieser Funktion. Bis zum nächsten Update gibt es deshalb noch keinen Vergleich.

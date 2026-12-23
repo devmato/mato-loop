@@ -59,14 +59,7 @@ def _mentioned_memory_names(records: list[Message], known_names: tuple[str, ...]
 
 
 def _episode_reference_request_text(records: list[Message]) -> str:
-    current = next(
-        (
-            item.content.casefold()
-            for item in reversed(records)
-            if item.role == "user"
-        ),
-        "",
-    )
+    current = next((item.content.casefold() for item in reversed(records) if is_current_user_record(item)), "")
     return re.sub(r"\s+", " ", current).strip()
 
 
@@ -85,18 +78,15 @@ def _recent_episode_overview_requested(records: list[Message]) -> bool:
 
 def _session_bootstrap_requested(records: list[Message]) -> bool:
     return bool(_episode_reference_request_text(records)) and sum(
-        item.role == "user" for item in records
+        is_current_user_record(item) for item in records
     ) == 1 and not any(item.role == "assistant" for item in records)
 
 
-def _memory_overview_requested(records: list[Message]) -> bool:
-    current_index = next(
-        (index for index in range(len(records) - 1, -1, -1) if records[index].role == "user"),
-        None,
-    )
-    if current_index is None:
-        return False
-    current = re.sub(r"\s+", " ", records[current_index].content.casefold()).strip()
+def _memory_overview(records: list[Message]) -> tuple[bool, dict[str, Any] | None]:
+    """A follow-up continues the page attached to the preceding request, not the last reply."""
+    from mato_loop_backend.agent.context import saved_memory_context
+
+    current = _episode_reference_request_text(records)
     direct_patterns = (
         r"\bwas (?:hast|weißt|weisst|kennst) du .*\b(?:erinner|gedächtnis|über mich|ueber mich)",
         r"\bwas (?:weißt|weisst|kennst) du (?:alles )?(?:über|ueber|von) mir\b",
@@ -104,77 +94,24 @@ def _memory_overview_requested(records: list[Message]) -> bool:
         r"\bwhat (?:else )?do you (?:remember|know) (?:about me)?\b",
         r"\bwhat (?:memories|information) do you have (?:about me)?\b",
     )
-    if any(re.search(pattern, current) for pattern in direct_patterns):
-        return True
-    follow_up = bool(
-        re.search(
-            r"\b(?:was|welche|und)?\s*(?:noch|sonst|mehr)\b|\b(?:what|anything) else\b|\bmore\b",
-            current,
-        )
-    )
-    if not follow_up:
-        return False
-    previous_user_index = next(
-        (
-            index
-            for index in range(current_index - 1, -1, -1)
-            if records[index].role == "user"
-        ),
-        -1,
-    )
-    return any(
-        (call.get("name") == "memory_browse" or (
-            call.get("name") == "memory_retrieve"
-            and (call.get("arguments") or {}).get("mode") == "browse"
-        ))
-        for item in records[previous_user_index + 1 : current_index]
-        if item.role == "assistant"
-        for call in (item.tool_calls or [])
-        if isinstance(call, dict)
-    ) or any(
-        isinstance(item.provider_data, dict)
-        and isinstance(item.provider_data.get("_matoloop"), dict)
-        and isinstance(item.provider_data["_matoloop"].get("memoryOverview"), dict)
-        for item in records[previous_user_index + 1 : current_index]
-        if item.role == "assistant"
-    )
-
-
-def _memory_overview_continuation(records: list[Message]) -> dict[str, Any] | None:
-    current_index = next(
-        (index for index in range(len(records) - 1, -1, -1) if records[index].role == "user"),
-        None,
-    )
-    if current_index is None:
-        return None
-    current = re.sub(r"\s+", " ", records[current_index].content.casefold()).strip()
+    direct = any(re.search(pattern, current) for pattern in direct_patterns)
     if not re.search(
         r"\b(?:was|welche|und)?\s*(?:noch|sonst|mehr)\b|\b(?:what|anything) else\b|\bmore\b",
         current,
     ):
-        return None
-    previous_user_index = next(
-        (
-            index
-            for index in range(current_index - 1, -1, -1)
-            if records[index].role == "user"
-        ),
-        -1,
+        return direct, None
+    users = (i for i in reversed(range(len(records))) if is_current_user_record(records[i]))
+    end, start = next(users, 0), next(users, -1)
+    if start >= 0 and (snapshot := saved_memory_context(records[start])) and snapshot.overview is not None:
+        return True, snapshot.overview
+    browsed = any(
+        call.get("name") == "memory_browse" or (
+            call.get("name") == "memory_retrieve" and (call.get("arguments") or {}).get("mode") == "browse"
+        )
+        for item in records[start + 1:end] if item.role == "assistant"
+        for call in item.tool_calls or () if isinstance(call, dict)
     )
-    for item in reversed(records[previous_user_index + 1 : current_index]):
-        runtime_state = (
-            item.provider_data.get("_matoloop")
-            if item.role == "assistant" and isinstance(item.provider_data, dict)
-            else None
-        )
-        overview = (
-            runtime_state.get("memoryOverview")
-            if isinstance(runtime_state, dict)
-            else None
-        )
-        if isinstance(overview, dict):
-            return overview
-    return None
+    return direct or browsed, None
 
 
 def _automatic_context_character_budget(

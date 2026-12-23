@@ -265,8 +265,9 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
             return next(responses)
 
         monkeypatch.setattr(provider_service, "chat_completions", complete)
+        fixture = case if wrong_key else replace(case, compacted_summary="Earlier transcript research was inconclusive.")
         raw, result, failures, messages, _tools, rounds = await prompt_eval._request_case(
-            args, case, "eval-model", "production", "current",
+            args, fixture, "eval-model", "production", "current",
         )
         if wrong_key:
             assert any(wrong_key in failure for failure in failures)
@@ -275,6 +276,7 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
             assert failures == evaluate(case, result) == []
             assert len(rounds) == 3
             assert raw.usage["input_tokens"] == 20
+            assert fixture.compacted_summary in sent[0][0]["content"]
             assert all(right[:len(left)] == left for left, right in zip(sent, sent[1:], strict=False))
             # The live report fingerprints all projected messages, including fresh readbacks.
             json.dumps(messages, sort_keys=True)

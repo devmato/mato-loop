@@ -5,6 +5,7 @@ import json
 import math
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -14,11 +15,11 @@ from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.agent.context import (
     DISCOVERED_TOOLS_CONTEXT,
+    ContextHistory,
     ContextManager,
     ContextObservations,
     SkillResultsLoader,
 )
-from mato_loop_backend.agent.interaction_context import is_current_user_record
 from mato_loop_backend.agent.memory_context import MemoryContextSnapshot, MemoryTurn
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.projection import (
@@ -32,16 +33,24 @@ from mato_loop_backend.agent.prompts import memory_context_prompt
 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
-from mato_loop_backend.models import AgentRun, ChatSession, Message
-from mato_loop_backend.providers.adapters import native_modalities
+from mato_loop_backend.models import AgentRun, ChatSession
+from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
+from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
 from mato_loop_backend.settings.models import (
     ModelConfig,
     TrustLevel,
     effective_model_pseudonymization,
 )
+
+
+@dataclass(slots=True)
+class TurnCounts:
+    """One limit for the entire model request, including changes to the discovery set."""
+    remaining: int = 3
+    counts: dict[str, int] = field(default_factory=dict)
 
 
 async def build_turn_context(
@@ -55,8 +64,7 @@ async def build_turn_context(
     trust_level: TrustLevel,
     settings: AgentRuntimeSettings,
     instance_limits: InstanceLimits,
-    records: list[Message],
-    canonical_records: list[Message] | None = None,
+    history: ContextHistory,
     system_prompt: str,
     user_profile: dict[str, Any] | None = None,
     runtime_instructions: str,
@@ -66,9 +74,9 @@ async def build_turn_context(
     request_options: dict[str, Any],
     attachment_service: type[AttachmentService],
     session_automations: list[dict[str, Any]] | None = None,
-    repository_context_loader: Callable[..., Awaitable[str]] | None = None,
+    repository_context_loader: Callable[[], Awaitable[tuple[list[dict], bool]]] | None = None,
     tool_context: str = "",
-    discovered_tools: dict[str, str] | None = None,
+    discovered_tools: dict[str, str | None] | None = None,
     available_dispatch_names: frozenset[str] | None = None,
     round_context: str = "",
     host_context: dict[str, str] | None = None,
@@ -82,6 +90,7 @@ async def build_turn_context(
     preview_cache: ToolPreviewCache | None = None,
     force_checkpoint: bool = False,
     turn_metadata: dict[UUID, dict] | None = None,
+    counts: TurnCounts | None = None,
 ) -> tuple[ContextProjection, int, int]:
     user_id, session_id, run_id = session.user_id, session.id, run.id
     diagnostics = getattr(run, "_diagnostics_active", False) is True
@@ -133,12 +142,11 @@ async def build_turn_context(
     if pseudonymization_enabled is None:
         pseudonymization_enabled = effective_model_pseudonymization(request_options["provider"], model)
 
-    server_counts: dict[str, int] = {}
+    counts = counts or TurnCounts()
+    initial_history = history
     counting_available: bool | None = None
     prepared_request = None
-    media_evictions: set[str] = set()
     native_documents: dict[str, int] = {}
-    modalities = native_modalities(request_options["provider"], model)
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -146,12 +154,8 @@ async def build_turn_context(
         nonlocal prepared_request
         started = time.monotonic()
         previous = prepared_request
-        media_evictions.clear()
-        messages, selected_media = ContextManager.provider_inputs(
-            messages, modalities=modalities, evicted=media_evictions, active_run_id=str(run_id),
-        )
         prepared_request = await ProviderService.prepare_request(
-            messages=messages, selected_media=selected_media,
+            messages=messages, chat=True, run_id=run_id,
             prepared_request=prepared_request, **request_options,
         )
         native_documents.clear()
@@ -160,18 +164,24 @@ async def build_turn_context(
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
         return prepared_request
 
-    async def count_request(prepared) -> int | None:
+    async def count_request(prepared, *, optional=False) -> int | None:
         nonlocal token_ratio
-        fingerprint = await prepared.token_fingerprint() if counting_available else None
-        if fingerprint in server_counts:
-            return server_counts[fingerprint]
+        fingerprint = await prepared.token_fingerprint() if counts.counts else None
+        if fingerprint in counts.counts:
+            counted = counts.counts[fingerprint]
+            token_ratio = counted / max(1, prepared.estimated_input_tokens)
+            return counted
+        # Reserve the last probe for the final candidate, not another catalog size.
+        if counts.remaining <= int(optional):
+            return None
+        counts.remaining -= 1
         counted = await ProviderService.count_input_tokens(
             db, provider=request_options["provider"], prepared=prepared,
         )
         if counted is not None:
             fingerprint = fingerprint or await prepared.token_fingerprint()
             if fingerprint is not None:
-                server_counts[fingerprint] = counted
+                counts.counts[fingerprint] = counted
                 token_ratio = counted / max(1, prepared.estimated_input_tokens)
         return counted
 
@@ -200,9 +210,10 @@ async def build_turn_context(
                 return counted
         if counting_available:
             fingerprint = await prepared.token_fingerprint()
-            if fingerprint in server_counts:
-                return server_counts[fingerprint]
-            return math.ceil(prepared.estimated_input_tokens * token_ratio)
+            if fingerprint in counts.counts:
+                return counts.counts[fingerprint]
+            ratio = token_ratio if counts.remaining else max(1.0, token_ratio)
+            return math.ceil(prepared.estimated_input_tokens * ratio)
         return usage_estimate(prepared)
 
     scope_payload = (
@@ -210,7 +221,7 @@ async def build_turn_context(
         if memory_turn.scope is not None else None
     )
     compacted_summary = None
-    selected_memory_snapshot = None
+    current_user = history.current_user
     round_observations = {
         "tool guidance": tool_context,
         "round guidance": round_context,
@@ -232,9 +243,9 @@ async def build_turn_context(
     async def estimate_base(messages: list[dict[str, Any]]) -> int:
         return await estimate_request(messages) + optional_headroom
 
-    async def estimate_automation(messages: list[dict[str, Any]]) -> int:
+    async def estimate_automation(messages: list[dict[str, Any]], options_left: bool) -> int:
         estimated = await estimate_request(messages)
-        counted = await count_request(prepared_request) if counting_available else None
+        counted = await count_request(prepared_request, optional=options_left) if counting_available else None
         return estimated if counted is None else counted
 
     for attempt in range(2):
@@ -255,12 +266,15 @@ async def build_turn_context(
                 memory_overview_has_more=memory_turn.overview_has_more,
                 offered_tool_names=offered_tool_names,
             )
+            snapshots = ContextManager.turn_snapshots(turn_metadata, current_user, MemoryContextSnapshot(
+                content=memory_context, memory_count=candidate_memory_count, episode_count=candidate_episode_count,
+                overview=memory_turn.overview_runtime_state,
+            ) if memory_turn.current_snapshot is None and turn_metadata is not None else None)
             try:
                 projection = await ContextManager.build(
                     db,
                     chat_session=session,
-                    records=records,
-                    canonical_records=canonical_records,
+                    history=history,
                     system_prompt=system_prompt,
                     user_profile=user_profile,
                     runtime_instructions=runtime_instructions,
@@ -286,12 +300,6 @@ async def build_turn_context(
                 )
                 memory_count = candidate_memory_count
                 episode_count = candidate_episode_count
-                if memory_turn.current_snapshot is None:
-                    # Preserve the absence of an envelope across later tool rounds, too.
-                    selected_memory_snapshot = MemoryContextSnapshot(
-                        content=memory_context, memory_count=memory_count, episode_count=episode_count,
-                        overview=memory_turn.overview_runtime_state,
-                    ).model_dump(mode="json")
                 break
             except ContextError as exc:
                 if exc.code != "agent.contextWindowExceeded" or candidate_index == len(memory_turn.candidates) - 1:
@@ -300,13 +308,14 @@ async def build_turn_context(
             raise ContextError("agent.contextWindowExceeded")
         if projection.compacted:
             compacted_summary = projection.context_summary
+            history = history.advance(compacted_summary)
             force_checkpoint = False
         base_messages = projection.messages
-        context_updates = await ContextManager.fit_observations(
-            projection, records, observations, estimate_request,
+        await ContextManager.fit_observations(
+            projection, history.ordered, observations, estimate_request,
             exact_estimate=estimate_automation,
             repository_loader=repository_context_loader,
-            automations=session_automations,
+            automations=session_automations, snapshots=snapshots,
         )
         if projection.messages != base_messages and projection.estimated_input_tokens > projection.input_budget_tokens:
             if attempt == 0:
@@ -317,32 +326,26 @@ async def build_turn_context(
         prepared = prepared_request
         if counting_available:
             final_count = await count_request(prepared)
-            projection.input_token_source = "server-calibrated"
-            if final_count is not None:
-                if final_count > projection.input_budget_tokens:
-                    if attempt == 0:
-                        if projection.messages != base_messages:
-                            optional_headroom = max(0, final_count - await estimate_request(base_messages))
-                        # Refit with the exact base count even when there is no optional context.
-                        continue
+            if final_count is None:
+                final_count = math.ceil(prepared.estimated_input_tokens * max(1.0, token_ratio))
+                prepared = prepared.priced(final_count, "server-calibrated")
+            else:
+                prepared = prepared.priced(final_count, "server")
+            if final_count > projection.input_budget_tokens:
+                if attempt:
                     raise ContextError("agent.contextWindowExceeded")
-                projection.estimated_input_tokens = final_count
-                projection.input_token_source = "server"
-                projection.counted_input_fingerprint = await prepared.token_fingerprint()
-        elif usage_calibration == "applied" and projection.estimated_input_tokens != prepared.estimated_input_tokens:
-            # fit_observations already calibrated the final candidate, without the base headroom.
-            projection.input_token_source = "usage-calibrated"
-            projection.counted_input_fingerprint = await prepared.token_fingerprint()
-        projection.prepared_request = prepared
-        projection.media_evictions = set(media_evictions)
+                if projection.messages != base_messages:
+                    optional_headroom = max(0, final_count - await estimate_request(base_messages))
+                continue
+        elif usage_calibration == "applied":
+            prepared = prepared.priced(usage_estimate(prepared), "usage-calibrated")
+        projection.estimated_input_tokens = prepared.input_tokens
+        projection.input_token_source = prepared.count_source
+        projection.reserved_output_tokens = prepared.reserved_output_tokens
         projection.preparation.update(preparation, usageCalibration="server-count" if counting_available else usage_calibration)
         break
     projection.preparation["projectionMs"] = round((time.monotonic() - projection_started) * 1000)
     projection.preparation["projectionThreadCpuMs"] = round((time.thread_time() - projection_cpu) * 1000)
-    projection.context_updates = context_updates
-    current_user = next((item for item in reversed(records) if is_current_user_record(item) and item.error_code is None), None)
-    if current_user is not None and selected_memory_snapshot is not None and turn_metadata is not None:
-        turn_metadata.setdefault(current_user.id, {})["memoryContext"] = selected_memory_snapshot
     if compacted_summary is not None:
         projection.compacted = True
         projection.context_summary = summary = compacted_summary
@@ -357,4 +360,12 @@ async def build_turn_context(
                 "createdAt": summary.created_at.isoformat() if summary.created_at else None,
             },
         })
+        history.require_current_offers(initial_history)
+    noninteractive = noninteractive_policy(run)
+    usage = (UsageContext(user_id, noninteractive.usage_surface) if noninteractive else
+             UsageContext(user_id, "chat", session_id, run_id, session.parent_session_id))
+    await ContextManager.seal_chat(db, projection, prepared, usage, records=history.visible,
+                                   canonical_records=history.canonical, run_id=run_id,
+                                   safety_reserve_tokens=settings.safety_reserve_tokens,
+                                   max_output_tokens=output_token_limit(model, noninteractive.max_output_tokens) if noninteractive else None)
     return projection, memory_count, episode_count

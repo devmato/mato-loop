@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import Depends, FastAPI, Response
+from runtime_helpers import scripted_provider
 from sqlalchemy import create_engine, delete, select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -39,7 +40,6 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.permissions.policy import PermissionDecision, PermissionRequest
 from mato_loop_backend.providers.base import ProviderError, ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings.effective import (
     EffectiveAgentProfiles,
     apply_integration_permissions,
@@ -509,7 +509,7 @@ async def test_outlook_revision_uses_shared_runtime_and_removes_internal_session
         assert [(item["role"], item["content"]) for item in messages[:len(prefix)]] == prefix
         return ProviderResult(content="Hi there, thanks!")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     request = routes.OutlookInput(
         action="revise_reply",
         subject="Pilot",

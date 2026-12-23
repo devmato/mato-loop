@@ -30,7 +30,8 @@ from mato_loop_backend.settings.models import (
 
 
 def test_missing_settings_fields_use_defaults() -> None:
-    removed = {"max_steps": 7, "max_model_requests": 30, "max_tool_calls": 50, "max_research_tool_calls": 8}
+    removed = {"max_steps": 7, "max_model_requests": 30, "max_tool_calls": 50, "max_research_tool_calls": 8,
+               "historical_tool_output_tokens": 2_000}
     settings = AgentRuntimeSettings.model_validate(removed)
 
     assert not removed.keys() & settings.model_dump().keys()
@@ -40,7 +41,6 @@ def test_missing_settings_fields_use_defaults() -> None:
     assert settings.safety_reserve_tokens == 4_096
     assert settings.protected_recent_turns == 2
     assert settings.max_compaction_requests == 6
-    assert settings.historical_tool_output_tokens == 2_000
     assert ToolSettings().web_access.public_addresses_only is True
     assert ToolSettings().default_calendar is None
     assert ToolSettings().default_task_list is None

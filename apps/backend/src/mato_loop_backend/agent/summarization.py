@@ -6,10 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     CompactionError,
     SummaryResult,
-    compaction_messages,
     valid_compaction_summary,
 )
 from mato_loop_backend.agent.run_support import _OUTPUT_LIMIT_REASONS, _provider_for_model, logger
@@ -28,7 +28,10 @@ from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings
 from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort
 
 _SHRINK_STEPS = (0.85, 0.7, 0.5, 0.35)
-_REMINDER = "Return the complete summary as text with every requested heading and its contents. Do not call tools."
+_REMINDER = (
+    "Return the complete summary as text with every requested heading and its contents. Do not call tools. "
+    "Use one short bullet per section. Combine repeated work into a single outcome and omit routine details."
+)
 
 
 async def summarize(
@@ -83,31 +86,28 @@ async def summarize(
             excerpt = None
             while attempts < runtime_settings.max_compaction_requests:
                 if use_prefix:
-                    messages = list(prefix or ())
                     options = dict(request_options or {})
                 else:
                     if excerpt is None:
                         excerpt = source(target) if callable(source) else source
-                    messages = compaction_messages(excerpt)
                     profile = reasoning_profile(model.model_id, model.discovery_metadata)
                     options = dict(
                         provider=provider, model=model, tools=[], pseudonymization_enabled=pseudonymization_enabled,
                         timeout=runtime_settings.request_timeout_seconds,
                         reasoning_effort=ReasoningEffort.NONE if profile and ReasoningEffort.NONE in profile.options else None,
                     )
-                if reminder:
-                    messages.append({"role": "user", "content": _REMINDER})
+                options["messages"] = ContextManager.summary_messages(prefix if use_prefix else None, excerpt, _REMINDER if reminder else None)
                 await reset()
                 attempts += 1
                 started = time.monotonic()
                 outcome = "cancelled"
                 try:
                     if use_prefix and token_ratio != 1.0:
-                        prepared = await ProviderService.prepare_request(messages=messages, **options)
-                        options["estimated_input_tokens"] = math.ceil(prepared.estimated_input_tokens * token_ratio)
-                        options["prepared_request"] = prepared
+                        prepared = await ProviderService.prepare_request(**options)
+                        options = {"prepared_request": prepared,
+                                   "estimated_input_tokens": math.ceil(prepared.estimated_input_tokens * token_ratio)}
                     result = await ProviderService.complete(
-                        db, **options, messages=messages, max_output_tokens=limit,
+                        db, **options, max_output_tokens=limit,
                         reserved_output_tokens=min(256, limit), safety_reserve_tokens=safety,
                         usage_context=UsageContext(user_id, "compaction", session_id, run_id) if user_id else None,
                         on_delta=on_delta, on_retry=reset,
@@ -134,16 +134,15 @@ async def summarize(
                         break
                 else:
                     content = result.content.strip()
-                    if result.finish_reason in _OUTPUT_LIMIT_REASONS:
-                        failure = outcome = "output-limit"
-                        break
-                    if not result.tool_calls and valid_compaction_summary(content):
+                    truncated = result.finish_reason in _OUTPUT_LIMIT_REASONS
+                    if not truncated and not result.tool_calls and valid_compaction_summary(content):
                         outcome = "completed"
                         if on_update:
                             await on_update(content, False)
                         return SummaryResult(content, model.id, used_prefix=use_prefix,
                                              cached_input_tokens=result.usage.get("cached_input_tokens"))
-                    failure = outcome = "tool-call" if result.tool_calls else "invalid-format" if content else "empty"
+                    failure = outcome = ("output-limit" if truncated else "tool-call" if result.tool_calls
+                                         else "invalid-format" if content else "empty")
                     if reminder:
                         break
                     reminder = True

@@ -68,7 +68,7 @@ async def test_model_failure_records_only_safe_details_when_debugging(monkeypatc
         response = httpx.Response(status, json={"error": {"type": error_type, "message": "private provider message"}})
         await _ensure_success(response, redact_errors=True)
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(fail))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(fail))
     with pytest.raises(ProviderError):
         await AgentRuntime._execute_loop(db, run)
 
@@ -80,7 +80,7 @@ async def test_model_failure_records_only_safe_details_when_debugging(monkeypatc
 @pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("debug", [True, False])
 async def test_chat_transport_records_safe_abort_for_openai_compatible(monkeypatch, debug):
-    complete = ProviderService.complete
+    complete = ProviderService.complete_chat
     db, run, *_ = await _runtime_setup(monkeypatch, [])
     record = Mock()
     client = httpx.AsyncClient
@@ -88,7 +88,7 @@ async def test_chat_transport_records_safe_abort_for_openai_compatible(monkeypat
         "error": {"type": "invalid_request_error", "code": "UpstreamBusy", "param": "model",
                   "message": "private provider message"},
     }))
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(complete))
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs))
     monkeypatch.setattr(provider_service, "start_attempt", AsyncMock(return_value=None))
     monkeypatch.setattr(model_turn, "diagnostic_access_active", AsyncMock(return_value=debug))

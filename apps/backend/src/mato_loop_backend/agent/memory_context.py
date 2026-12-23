@@ -8,12 +8,10 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent.context import _model_order, latest_checkpoint
-from mato_loop_backend.agent.interaction_context import is_current_user_record
-from mato_loop_backend.agent.projection import CHECKPOINT_HEADER, checkpoint_header
+from mato_loop_backend.agent.context import ContextHistory, saved_memory_context
 from mato_loop_backend.agent.run_support import (
     AUTOMATIC_EPISODE_EXCERPT_MAX_CHARACTERS,
     AUTOMATIC_EPISODE_MAX_DISTANCE,
@@ -26,8 +24,7 @@ from mato_loop_backend.agent.runtime_memory import (
     _cross_session_context_text,
     _current_memory_query,
     _durable_memory_payload,
-    _memory_overview_continuation,
-    _memory_overview_requested,
+    _memory_overview,
     _memory_rag_query,
     _mentioned_memory_names,
     _recent_episode_overview_requested,
@@ -44,7 +41,7 @@ from mato_loop_backend.memory.retrieval import (
     MemoryRetrieveMode,
 )
 from mato_loop_backend.memory.service import MemoryScope, MemoryService
-from mato_loop_backend.models import ChatSession, ContextSummary, Message
+from mato_loop_backend.models import ChatSession
 from mato_loop_backend.settings import AgentRuntimeSettings, MemorySettings
 from mato_loop_backend.settings.models import ModelConfig, TrustLevel
 
@@ -54,40 +51,6 @@ class MemoryContextSnapshot(BaseModel):
     memory_count: int = 0
     episode_count: int = 0
     overview: dict[str, Any] | None = None
-
-
-def _saved_memory_context(record: Message) -> MemoryContextSnapshot | None:
-    try:
-        value = (record.provider_data or {}).get("_matoloop", {}).get("memoryContext")
-        return MemoryContextSnapshot.model_validate(value) if value is not None else None
-    except ValidationError:
-        return None
-
-
-async def _historical_memory_contexts(
-    db: AsyncSession, session: ChatSession, records: list[Message], current_index: int,
-) -> dict[UUID, str]:
-    if not any(index != current_index and item.role == "user" for index, item in enumerate(records)):
-        return {}
-    checkpoint = await db.scalar(latest_checkpoint(session.id).where(ContextSummary.content.startswith(CHECKPOINT_HEADER)))
-    covered_id = checkpoint.covered_through_message_id if checkpoint is not None else None
-    boundary = next((index + 1 for index, item in enumerate(records) if item.id == covered_id), 0)
-    anchor_id = checkpoint_header(checkpoint.content).get("anchorMessageId") if boundary else None
-    return {
-        item.id: snapshot.content for index, item in enumerate(records)
-        if index != current_index and item.role == "user" and (index >= boundary or (anchor_id and str(item.id) == anchor_id))
-        and (snapshot := _saved_memory_context(item)) is not None and snapshot.content is not None
-    }
-
-
-def _saved_overview_state(records: list[Message]) -> dict[str, Any] | None:
-    # Older snapshots only recorded the cursor on the assistant message.
-    for item in reversed(records):
-        if item.role == "assistant":
-            state = (item.provider_data or {}).get("_matoloop", {}).get("memoryOverview")
-            if isinstance(state, dict):
-                return state
-    return None
 
 
 @dataclass
@@ -104,7 +67,7 @@ class MemoryTurn:
 async def prepare_memory_context(
     db: AsyncSession,
     session: ChatSession,
-    records: list[Message],
+    history: ContextHistory,
     *,
     model: ModelConfig,
     trust_level: TrustLevel,
@@ -121,20 +84,19 @@ async def prepare_memory_context(
             timings[key] = round((time.monotonic() - started) * 1000)
 
     started = time.monotonic()
-    ordered = _model_order([item for item in records if item.error_code is None])
-    current_index = next((i for i in range(len(ordered) - 1, -1, -1) if is_current_user_record(ordered[i])), len(ordered))
-    turn = MemoryTurn(candidates=[], historical_contexts=await _historical_memory_contexts(db, session, ordered, current_index))
+    current = history.current_user
+    turn = MemoryTurn(candidates=[], historical_contexts=history.memory_contexts())
     mark("memoryHistoryReplayMs", started)
-    if current_index < len(ordered) and (snapshot := _saved_memory_context(ordered[current_index])) is not None:
+    if current is not None and (snapshot := saved_memory_context(current)) is not None:
         turn.current_snapshot = snapshot
         turn.candidates.append((None, snapshot.memory_count, snapshot.episode_count))
         turn.overview_runtime_state = snapshot.overview
-        if snapshot.overview is None and snapshot.content and '"memoryOverview":' in snapshot.content:
-            turn.overview_runtime_state = _saved_overview_state(ordered[current_index + 1:])
         turn.overview_prefetched = turn.overview_runtime_state is not None
         turn.overview_has_more = bool((turn.overview_runtime_state or {}).get("hasMore"))
         return turn
     if memory_state.read_enabled:
+        records = history.owned()
+        overview_requested, continuation = _memory_overview(records)
         turn.scope = await MemoryService.scope(
             db, owner_id=session.user_id, readable_by=trust_level,
             excluded_content_hashes=excluded_content_hashes,
@@ -174,8 +136,7 @@ async def prepare_memory_context(
                 turn.candidates.append((
                     _cross_session_context_text(pinned_references, []), len(pinned_references), 0,
                 ))
-        elif _memory_overview_requested(records):
-            continuation = _memory_overview_continuation(records)
+        elif overview_requested:
             should_retrieve = continuation is None or bool(continuation.get("hasMore"))
             cursor_updated_at = None
             cursor_id = None

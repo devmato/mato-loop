@@ -20,7 +20,7 @@ from jsonschema import FormatChecker, ValidationError
 from jsonschema.validators import validator_for
 from sqlalchemy import select, text
 
-from mato_loop_backend.agent.run_support import _safe_provider_data
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.db.session import AsyncSessionFactory, engine
 from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
 from mato_loop_backend.models import ChatSession, DiagnosticEvent, Message, UserAccount
@@ -204,7 +204,7 @@ async def trial(row, catalog, original_names, provider, model, deadline, save, *
                     row.update(status="completed", passed=passed(case, state, result.content))
                     break
                 messages.append({"role": "assistant", "content": result.content, "tool_calls": step["toolCalls"],
-                                 "provider_data": _safe_provider_data(result.provider_data, result.tool_calls)})
+                                 "provider_data": ContextManager.response_data(result.provider_data, hide_draft=False, content=result.content)})
                 step["toolResults"] = []
                 available = {tool["name"]: tool for tool in offered}
                 discovered_this_step = set()

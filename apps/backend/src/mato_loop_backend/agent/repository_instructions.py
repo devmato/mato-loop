@@ -109,26 +109,24 @@ async def repository_boundary(
     return ancestors, "limit_reached"
 
 
-async def repository_instructions_prompt(
+async def repository_rules(
     client: ExecutionClient,
     records: list[Message],
     authorize: RepositoryAuthorizer | None = None,
     *,
     authorize_block: RepositoryAuthorizationBlock | None = None,
-    fits_context: Callable[[str], Awaitable[bool]] | None = None,
     target_paths: tuple[str, ...] = (),
     checked_entries: dict[str, dict] | None = None,
     discovery_scope: tuple[UUID, UUID] | None = None,
     before_remote_io: Callable[[], Awaitable[None]] | None = None,
     read_cache: RepositoryReadCache | None = None,
     timings: dict[str, int] | None = None,
-    check_only: bool = False,
-) -> str:
+) -> tuple[list[dict], bool]:
     if checked_entries is not None:
         checked_entries.clear()
     cwd = client.current_directory
     if not cwd:
-        return ""
+        return [], False
     started = time.monotonic()
     authorization = io = 0.0
     in_flight = 0
@@ -405,7 +403,16 @@ async def repository_instructions_prompt(
                 entry["status"] = exc.code
         entries.append(entry)
 
-    def render() -> str:
+    if checked_entries is not None:
+        checked_entries.update({entry["path"]: entry for entry in entries})
+    if timings is not None:
+        for name, duration in (("repositoryAuthorizationMs", authorization), ("repositoryIoMs", io),
+                               ("repositoryInstructionsMs", time.monotonic() - started)):
+            timings[name] = timings.get(name, 0) + round(duration * 1000)
+    return entries, incomplete
+
+
+def render_rules(entries: list[dict], incomplete: bool) -> str:
         loaded = [
             {key: entry[key] for key in ("path", "directory", "content", "patterns") if key in entry}
             for entry in entries if "content" in entry
@@ -437,29 +444,6 @@ async def repository_instructions_prompt(
             + "\nEnd of repository instructions."
             + ("\n" + notice if notice else "")
         )
-
-    if checked_entries is not None:
-        # Pre-effect checks need the observed baseline, not a rendered prompt.
-        checked_entries.update({entry["path"]: entry for entry in entries})
-    if check_only:
-        return ""
-    if fits_context is None:
-        return render()
-    fitting = time.monotonic()
-    context = render()
-    optional = [i for i, entry in enumerate(entries) if "content" in entry or entry["status"] == "available"]
-    while context and not await fits_context(context):
-        if not optional:
-            context = ""
-            break
-        entries[optional.pop()] = {"status": "context_budget_exceeded"}
-        context = render()
-    if timings is not None:
-        end = time.monotonic()
-        for name, duration in (("repositoryAuthorizationMs", authorization), ("repositoryIoMs", io),
-                               ("repositoryFitMs", end - fitting), ("repositoryInstructionsMs", end - started)):
-            timings[name] = timings.get(name, 0) + round(duration * 1000)
-    return context
 
 
 async def check_repository_instruction_targets(
@@ -505,8 +489,8 @@ async def check_repository_instruction_targets(
         return None, False
     current_entries: dict[str, dict] = {}
     # Preserve the model snapshot's aggregate file budget when comparing instruction state.
-    await repository_instructions_prompt(
-        client, records, authorize, target_paths=paths, checked_entries=current_entries, check_only=True,
+    await repository_rules(
+        client, records, authorize, target_paths=paths, checked_entries=current_entries,
         authorize_block=authorize_block,
         discovery_scope=discovery_scope, before_remote_io=before_remote_io, read_cache=read_cache,
     )

@@ -166,7 +166,7 @@ def test_responses_result_exposes_summary_but_not_encrypted_state() -> None:
     assert result.reasoning is not None
     assert result.reasoning.text == "Kurz begründet."
     assert "opaque-secret-state" not in result.reasoning.text
-    assert result.provider_data["reasoning_encrypted_content"] == "opaque-secret-state"
+    assert result.provider_data["responses_output_items"][0]["encrypted_content"] == "opaque-secret-state"
     assert result.provider_data["responses_output_items"][0]["summary"] == [
         {"type": "summary_text", "text": "Kurz begründet."}
     ]
@@ -180,7 +180,9 @@ def test_tagged_responses_reasoning_keeps_content_kind() -> None:
                 {
                     "type": "message",
                     "content": [
-                        {"type": "output_text", "text": "<think>Plan</think>Antwort"}
+                        {"type": "output_text", "text": "<thi"},
+                        {"type": "output_text", "text": "nk>Plan</thi"},
+                        {"type": "output_text", "text": "nk>Antwort"},
                     ],
                 }
             ],
@@ -189,7 +191,7 @@ def test_tagged_responses_reasoning_keeps_content_kind() -> None:
 
     assert result.content == "Antwort"
     assert result.reasoning is not None
-    assert result.reasoning.kind == "content"
+    assert (result.reasoning.text, result.reasoning.kind) == ("Plan", "content")
 
 
 def test_responses_summary_request_and_scoped_replay() -> None:
@@ -213,7 +215,7 @@ def test_responses_summary_request_and_scoped_replay() -> None:
         "role": "assistant",
         "content": "Antwort",
         "provider_data": {
-            "reasoning_encrypted_content": "encrypted",
+            "responses_output_items": [{"type": "reasoning", "encrypted_content": "encrypted"}],
             "continuation_scope": scope,
         },
     }
@@ -339,7 +341,8 @@ async def test_chat_stream_routes_tagged_reasoning_separately(monkeypatch, expli
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
 @pytest.mark.parametrize(("argument_parts", "status", "arguments"), [
-    ([], "missing", {}), ([""], "empty", {}), (["{"], "invalid_json", {"_raw": "{"}),
+    ([], "missing", {}), ([""], "empty", {}), (["{"], "invalid_json", {}), (["false"], "non_object", {}),
+    (['{"value":1,"value":2}'], "invalid_json", {}), (['{"value":1e999}'], "invalid_json", {}),
     (['{"path":', '"README.md"}'], "parsed", {"path": "README.md"}),
 ])
 async def test_stream_records_argument_status_before_normalization(monkeypatch, api, argument_parts, status, arguments):
@@ -451,25 +454,27 @@ async def test_responses_stream_routes_summary_separately(monkeypatch) -> None:
     assert response_headers["x-codex-turn-state"] == "opaque-turn-token"
 
 
+@pytest.mark.parametrize("source", ["deltas", "partial", "whitespace", "terminal", "done", "subset"])
 async def test_responses_stream_stops_at_completed_without_waiting_for_eof(
-    monkeypatch,
+    monkeypatch, source,
 ) -> None:
-    event = {
-        "type": "response.completed",
-        "response": {
-            "status": "completed",
-            "output": [
-                {
-                    "type": "message",
-                    "content": [{"type": "output_text", "text": "Antwort"}],
-                }
-            ],
-        },
-    }
-    stream = _OpenAfterTerminalEvent(
-        'data: {"type":"response.output_text.delta","delta":"Antwort"}\n\n'
-        f"data: {json.dumps(event)}\n\n"
-    )
+    parts = ["  <think>Plan</thi", "nk>Antwort"]
+    output = [{"type": "message", "content": [{"type": "output_text", "text": part}]} for part in parts]
+    output.append({"type": "function_call", "call_id": "c", "name": "lookup", "arguments": "{}"})
+    events = []
+    if source == "deltas":
+        events = [{"type": "response.output_text.delta", "delta": part} for part in parts]
+    elif source in ("partial", "whitespace"):
+        events = [{"type": "response.output_text.delta", "delta": "  <think>Pl" if source == "partial" else "  "}]
+    elif source == "done":
+        events = [{"type": "response.output_item.done", "output_index": i, "item": output[i]} for i in (2, 1, 0)]
+    elif source == "subset":
+        output.append({**output[-1], "call_id": "d"})
+        events = [{"type": "response.output_item.done", "output_index": i, "item": output[i]} for i in (3, 1)]
+    events.append({"type": "response.completed", "response": {
+        "status": "completed", "output": [] if source == "done" else output,
+    }})
+    stream = _OpenAfterTerminalEvent("".join(f"data: {json.dumps(event)}\n\n" for event in events))
     real_client = httpx.AsyncClient
     transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=stream))
     monkeypatch.setattr(
@@ -477,15 +482,21 @@ async def test_responses_stream_stops_at_completed_without_waiting_for_eof(
         lambda **kwargs: real_client(transport=transport, **kwargs),
     )
 
+    received = []
+
+    async def receive(text, kind="answer"):
+        received.append((kind, text))
+
     result = await responses_api(
-        url="https://provider.test/v1/responses",
-        headers={},
-        request=ProviderRequest(model="reasoning", messages=[]),
-        on_delta=None,
+        url="https://provider.test/v1/responses", headers={},
+        request=ProviderRequest(model="reasoning", messages=[]), on_delta=receive, on_reasoning=receive,
     )
 
-    assert result.content == "Antwort"
-    assert result.finish_reason == "stop"
+    reasoning = [("content", "Pl"), ("content", "an")] if source == "partial" else [("content", "Plan")]
+    assert received == [*reasoning, ("answer", "Antwort")]
+    assert (result.content, result.finish_reason, [call.id for call in result.tool_calls]) == (
+        "Antwort", "stop", ["c", "d"] if source == "subset" else ["c"],
+    )
 
 
 async def test_responses_stream_separates_summary_parts(monkeypatch) -> None:

@@ -251,7 +251,7 @@ async def _session_tool_result_read(
         results = await prepare_skill_context(
             context.db, records, run_id=context.run_id, user_id=context.session.user_id,
             root_files=context.root_files, state=context.skill_state, trust=context.model_trust_level,
-            authorize=context.check_permission, can_load=True, can_read=True,
+            authorize=context.check_permission, can_load=True,
             reuse_history=context.reuse_skill_history, computer_id=None, reference_ids={message.id},
         )
         replacement = results.get(message.id)

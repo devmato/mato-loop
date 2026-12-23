@@ -19,12 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
 from mato_loop_backend.agent.context import ContextManager
-from mato_loop_backend.agent.projection import message_dict
+from mato_loop_backend.agent.projection import ContextProjection, message_dict
+from mato_loop_backend.agent.run_contracts import _VisibleResponse
+from mato_loop_backend.agent.runtime import AgentRuntime
+from mato_loop_backend.events import run_events
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
 from mato_loop_backend.media.processing import document_mime_type
-from mato_loop_backend.models import ChatSession, Message
+from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.providers import anthropic, lemonade, openai_compatible, token_counting
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
@@ -150,20 +153,48 @@ async def test_stale_server_count_cannot_bypass_final_budget():
     assert error.value.code == "agent.contextWindowExceeded"
 
 
-async def test_chat_dispatch_rejects_changed_prepared_input():
+async def _chat_dispatch(db, prepared, usage):
+    projection = ContextProjection(
+        prepared.source_messages, prepared.input_tokens, 0, reserved_output_tokens=prepared.reserved_output_tokens,
+    )
+    sealed = await ContextManager.seal_chat(db, projection, prepared, usage, records=[])
+    return dict(prepared_request=sealed, usage_context=usage, before_transport=sealed.commit_context)
+
+
+@pytest.mark.parametrize("change, error", [
+    ("message", "unexpected keyword argument 'messages'"), ("unsealed", "sealed by ContextManager"),
+    ("owner", "Invalid chat dispatch"), ("missing", "required keyword-only argument: 'before_transport'"),
+    ("noop", "did not commit context"), ("reuse", "Invalid chat dispatch"),
+])
+async def test_chat_dispatch_rejects_changed_prepared_input(monkeypatch, change, error):
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="test")
     options = dict(provider=provider, model=model, tools=[])
     prepared = await ProviderService.prepare_request(
-        messages=[{"role": "user", "content": "Original"}], **options,
+        messages=[{"role": "user", "content": "Original"}], chat=True, **options,
     )
-    messages = prepared.source_messages
-    messages[0]["content"] = "Changed"
-    with pytest.raises(RuntimeError, match="Chat request inputs changed"):
-        await ProviderService.complete(
-            AsyncMock(spec=AsyncSession), messages=messages, prepared_request=prepared,
-            usage_context=UsageContext(uuid4(), "chat"), **options,
-        )
+    db = AsyncMock(spec=AsyncSession)
+    transport = AsyncMock(return_value=ProviderResult(content="OK"))
+    monkeypatch.setattr(type(prepared.adapter), "operation", AsyncMock(return_value=transport))
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+    dispatch = await _chat_dispatch(db, prepared, UsageContext(uuid4(), "chat"))
+    if change == "message":
+        dispatch["messages"] = [{"role": "user", "content": "Changed"}]
+    elif change == "unsealed":
+        dispatch["prepared_request"] = prepared
+    elif change == "owner":
+        dispatch["usage_context"] = UsageContext(uuid4(), "chat")
+    elif change == "missing":
+        dispatch.pop("before_transport")
+    elif change == "noop":
+        dispatch["before_transport"] = AsyncMock()
+    elif change == "reuse":
+        await ProviderService.complete_chat(db, **dispatch)
+        db.commit.assert_awaited_once()
+        transport.reset_mock()
+    with pytest.raises(TypeError if change in {"message", "missing"} else RuntimeError, match=error):
+        await ProviderService.complete_chat(db, **dispatch)
+    transport.assert_not_awaited()
 
 
 def _png_bytes() -> bytes:
@@ -501,7 +532,6 @@ async def test_public_complete_pseudonymizes_and_restores_request_scope(
             provider_data={
                 "responses_output_items": [{"type": "reasoning", "encrypted_content": "opaque"},
                                            {"type": "message", "content": [{"text": "not canonical"}]}],
-                "reasoning_encrypted_content": "opaque",
                 "chat_reasoning_details": [{"data": "opaque"}],
                 "chat_reasoning_content": "Private reasoning for " + pseudonym,
             },
@@ -574,7 +604,8 @@ async def test_responses_retries_once_without_rejected_encrypted_reasoning(monke
     first = await ProviderService.prepare_request(messages=messages, **options)
     messages += [
         {"role": "assistant", "content": "Answer", "provider_data": {
-            "continuation_scope": first.request.continuation_scope, "reasoning_encrypted_content": "opaque",
+            "continuation_scope": first.request.continuation_scope,
+            "responses_output_items": [{"type": "reasoning", "encrypted_content": "opaque"}],
         }},
         {"role": "user", "content": "Continue"},
     ]
@@ -647,7 +678,7 @@ async def test_run_privacy_keeps_serialized_prefix_and_request_scope(monkeypatch
     projection = AsyncMock(wraps=service_module._provider_projection)
     monkeypatch.setattr(service_module, "_provider_projection", projection)
     result = await ProviderService.complete(
-        AsyncMock(spec=AsyncSession), messages=source, prepared_request=first, **options,
+        AsyncMock(spec=AsyncSession), prepared_request=first,
     )
     assert projection.await_count == 0
     assert result.content == "anna@example.com"
@@ -900,18 +931,60 @@ async def test_codex_reasoning_changes_preserve_serialized_history_across_follow
                      message_dict(Message(id=uuid4(), role="assistant", content="Update", attachments=[],
                                           provider_data={"_matoloop": {"origin": "host", "subagentResults": {"tasks": []}}})),
                      {"role": "user", "content": "Continue"}]
+
+    async def prepare(effort):
+        return await ProviderService.prepare_request(provider=provider, model=model, messages=messages, tools=[],
+                                                     reasoning_effort=effort, pseudonymization_key=b"c" * 32)
+
+    # Neither a cancellation nor a correction during streaming has a completed provider result.
+    run = AgentRun(id=uuid4(), session_id=uuid4())
+    db.scalars.return_value = Mock(all=lambda: [])
+    monkeypatch.setattr(run_events, "publish", AsyncMock())
+    for effort, continuation in (("high", False), ("low", True)):
+        prepared = await prepare(effort)
+        bodies.append(_responses_body(prepared.request))
+        draft = _VisibleResponse(content_parts=["Partial"], reasoning_configuration=prepared.reasoning_configuration)
+        if continuation:
+            await AgentRuntime._resume_continuation(db, run, draft)
+            partial = db.add.call_args.args[0]
+            assert draft.reasoning_configuration is None
+        else:
+            partial = AgentRuntime._interrupted_message(run, draft)
+        partial.id = uuid4()
+        messages.extend([message_dict(partial), {"role": "user", "content": "Continue"}])
+    # Stopping before dispatch or after committing a tool call inserts only a
+    # host marker. Neither a fresh draft nor a reset one can supply a scope.
+    for stopped in (_VisibleResponse(), draft):
+        bodies.append(_responses_body((await prepare("low")).request))
+        marker = AgentRuntime._interrupted_message(run, stopped)
+        marker.id = uuid4()
+        messages.extend([message_dict(marker), {"role": "user", "content": "Continue"}])
+    bodies.append(_responses_body((await prepare("low")).request))
     assert all(after["reasoning"] == before["reasoning"] and
                json.dumps(after["input"][:len(before["input"])], sort_keys=True) == json.dumps(before["input"], sort_keys=True)
                for before, after in zip(bodies, bodies[1:], strict=False))
-    assert [item["reasoning"]["effort"] for item in bodies[-1]["input"] if item.get("type") == "configuration_update"] == ["high", "low"]
+    assert [item["reasoning"]["effort"] for item in bodies[-1]["input"] if item.get("type") == "configuration_update"] == [
+        "high", "low", "high", "low",
+    ]
+    original_credential = provider.credential_id
+    unknown = AgentRuntime._interrupted_message(run, _VisibleResponse(model_requested=True))
+    unknown.id = uuid4()
+    messages.append(message_dict(unknown))
+    assert not (await prepare("low")).request.configuration_updates
+    messages.pop()
     if changed_binding == "credential":
         provider.credential_id = uuid4()
     elif changed_binding == "model":
         model.model_id = "openai-codex/gpt-6-astra"
     else:
         model.discovery_metadata["service_tier"] = "priority"
-    prepared = await ProviderService.prepare_request(provider=provider, model=model, messages=messages, tools=[], reasoning_effort="high")
+    prepared = await prepare("high")
     assert (prepared.request.reasoning_effort, prepared.request.configuration_updates) == (ReasoningEffort.HIGH, {})
+    if changed_binding == "credential":
+        draft = _VisibleResponse(reasoning_configuration=prepared.reasoning_configuration)
+        messages.append(message_dict(AgentRuntime._interrupted_message(run, draft)))
+        provider.credential_id = original_credential
+        assert not (await prepare("high")).request.configuration_updates
 
 
 @pytest.mark.parametrize("role", ["user", "tool"])
@@ -2349,9 +2422,7 @@ def test_output_budget_estimates_framing_tools_and_replayed_continuation(seriali
         "provider_data": {
             "continuation_scope": request.continuation_scope,
             "chat_reasoning_details": [{"type": "reasoning.text", "text": "reason" * 1000}],
-            "responses_output_items": [{"role": "assistant", "content": [
-                {"type": "output_text", "text": "reason" * 1000}
-            ]}],
+            "responses_output_items": [{"type": "reasoning", "encrypted_content": "reason" * 1000, "summary": []}],
         },
     })
     assert estimate_request_input_tokens(serializer(request)) > with_tools + 1000
@@ -2369,7 +2440,7 @@ def test_output_budget_image_and_opaque_payloads_are_not_text(serializer):
     request.messages.append({
         "role": "assistant", "content": "", "provider_data": {
             "continuation_scope": {"providerId": "same"},
-            "reasoning_encrypted_content": "a" * 1_000_000,
+            "responses_output_items": [{"type": "reasoning", "encrypted_content": "a" * 1_000_000}],
             "chat_reasoning_details": [{"type": "reasoning.encrypted", "data": "a" * 1_000_000}],
         },
     })
@@ -2420,7 +2491,7 @@ async def test_output_budget_large_native_media_has_only_explicit_caps(
     )
 
 
-@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("usage,known", [
     ({"reasoning_tokens": 0, "output_tokens": 100}, True),
     ({"reasoning_tokens": 32, "output_tokens": 100}, True),
@@ -2433,15 +2504,11 @@ async def test_output_budget_large_native_media_has_only_explicit_caps(
     ({"reasoning_tokens": 32}, False),
     ({"reasoning_tokens": 101, "output_tokens": 100}, False),
 ])
-def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy, usage, known):
+def test_responses_opaque_usage_is_local_and_charged_per_source_response(count, usage, known):
     scope = {"providerId": "same"}
-    data = {"continuation_scope": scope, "usage": usage,
-            "reasoning_encrypted_content": "a" * 1200}
-    if not legacy:
-        data["responses_output_items"] = [
-            {"type": "reasoning", "encrypted_content": "a" * size}
-            for size in (1200, 1600)
-        ]
+    data = {"continuation_scope": scope, "usage": usage, "responses_output_items": [
+        {"type": "reasoning", "encrypted_content": "a" * size} for size in (1200, 1600)[:count]
+    ]}
     request = ProviderRequest(
         model="test", continuation_scope=scope,
         messages=[{"role": "system", "content": "Host"}, {"role": "user", "content": "Inspect"}, {
@@ -2455,7 +2522,6 @@ def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy,
     body = _responses_body(request, reasoning_token_estimates=estimates)
     assert body == _responses_body(request)
     assert request == original
-    count = 1 if legacy else 2
     if known:
         reserve = (usage["reasoning_tokens"] + 256 + count - 1) // count
         assert list(estimates.values()) == [reserve] * count
@@ -2465,7 +2531,7 @@ def test_responses_opaque_usage_is_local_and_charged_per_source_response(legacy,
     without_payload = {**body, "input": [
         {key: value for key, value in item.items() if key != "encrypted_content"} for item in body["input"]
     ]}
-    fallback = 319 if legacy else 319 + 394
+    fallback = 319 if count == 1 else 319 + 394
     assert estimate_request_input_tokens(body, reasoning_token_estimates=estimates) == (
         estimate_request_input_tokens(without_payload) + (sum(estimates.values()) if known else fallback)
     )
@@ -2509,7 +2575,8 @@ async def test_long_responses_tool_chain_uses_same_estimate_before_transport(mon
         )).estimated_input_tokens
 
     projection = await ContextManager.build(
-        db, chat_session=session, records=records, system_prompt="Use the browser",
+        db, chat_session=session, history=await ContextManager.history(db, session.id, records),
+        system_prompt="Use the browser",
         model=model, settings=AgentRuntimeSettings(), summarize=summarize, estimate_request=estimate,
     )
     summarize.assert_not_awaited()
@@ -2699,6 +2766,13 @@ async def test_prepare_is_local_and_matches_transmitted_request(monkeypatch, ada
     settings.assert_not_awaited()
     assert (messages, tools) == original
 
+    # A key replaced after preparation must not result in an anonymous retry.
+    load.return_value = None
+    with pytest.raises(ProviderError) as error:
+        await ProviderService.complete(AsyncMock(spec=AsyncSession), prepared_request=prepared, safety_reserve_tokens=0)
+    assert error.value.code == "provider.notConnected"
+    operation.assert_awaited_once()
+
 
 @pytest.mark.parametrize("route", ["/chat/completions", "/responses"])
 async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplog):
@@ -2790,9 +2864,11 @@ async def test_github_copilot_discovery_and_tool_round(monkeypatch, route, caplo
     async def complete(purpose="chat", parent_session_id=None, reasoning_effort=None):
         options = dict(provider=provider, model=model, messages=messages, tools=tools, prompt_cache_key=session_key,
                        reasoning_effort=reasoning_effort)
-        prepared = await ProviderService.prepare_request(**options)
-        return await ProviderService.complete(db, **options, prepared_request=prepared,
-            usage_context=UsageContext(user_id, purpose, parent_session_id=parent_session_id))
+        prepared = await ProviderService.prepare_request(**options, chat=purpose == "chat")
+        usage = UsageContext(user_id, purpose, parent_session_id=parent_session_id)
+        if purpose != "chat":
+            return await ProviderService.complete(db, prepared_request=prepared, usage_context=usage)
+        return await ProviderService.complete_chat(db, **await _chat_dispatch(db, prepared, usage))
 
     result = await complete()
     assert (result.reported_usage.unit, result.reported_usage.nano_units) == (
@@ -2873,19 +2949,27 @@ async def test_responses_final_phase_survives_user_followup(monkeypatch, adapter
     options = dict(provider=provider, model=model, tools=[], messages=messages, prompt_cache_key=str(session_id),
                    pseudonymization_key=b"p" * 32,
                    replay_binding=ProviderService.context_destination(provider, TrustLevel.PUBLIC, protected))
-    prepared = await ProviderService.prepare_request(**options)
-    result = await ProviderService.complete(
-        AsyncMock(spec=AsyncSession), **options, prepared_request=prepared, turn_state=ProviderTurnState(),
-        usage_context=UsageContext(uuid4(), "chat", session_id=session_id),
+    prepared = await ProviderService.prepare_request(**options, chat=True)
+    db = AsyncMock(spec=AsyncSession)
+    result = await ProviderService.complete_chat(
+        db, turn_state=ProviderTurnState(),
+        **await _chat_dispatch(db, prepared, UsageContext(uuid4(), "chat", session_id=session_id)),
     )
     messages.extend([{"role": "assistant", "content": result.content,
                       "provider_data": json.loads(json.dumps(result.provider_data))},
                      {"role": "user", "content": "Next"}])
     replay = await ProviderService.prepare_request(**options)
     assert _responses_body(replay.request)["input"][-2] == openai_compatible._responses_replay_items([answer])[0]
+    renamed = model.model_copy(update={"model_id": "other-wire-model"})
+    changed = await ProviderService.prepare_request(**(options | {"model": renamed}))
+    assert _responses_body(changed.request)["input"][-2] == {"role": "assistant", "content": answer["content"]}
     provider.credential_id = uuid4()
     changed = await ProviderService.prepare_request(**options)
     assert "phase" not in _responses_body(changed.request)["input"][-2]
+    if adapter == "openai-codex":
+        messages[-2]["provider_data"] = {"codex_final_answer": True}
+        legacy = await ProviderService.prepare_request(**options)
+        assert _responses_body(legacy.request)["input"][-2] == {"role": "assistant", "content": answer["content"]}
 
 
 @pytest.mark.usefixtures("skip_provider_backoff")
@@ -2942,9 +3026,9 @@ async def test_github_copilot_reuses_socket_and_falls_back_with_full_input(monke
             tools=[{"name": "lookup", "parameters": {"type": "object"}}],
             prompt_cache_key=str(session_id),
         )
-        prepared = await ProviderService.prepare_request(**options)
-        return await ProviderService.complete(
-            db, **options, prepared_request=prepared, usage_context=usage,
+        prepared = await ProviderService.prepare_request(**options, chat=True)
+        return await ProviderService.complete_chat(
+            db, **await _chat_dispatch(db, prepared, usage),
             on_transport_event=lambda event, data: timeline.append((event, data)),
         )
 

@@ -248,7 +248,8 @@ async def test_compaction_sends_adaptive_output_budget_and_rejects_truncation(mo
         )
 
     assert error.value.code == "agent.compactionFailed"
-    transport.assert_awaited_once()
+    assert transport.await_count == 2
+    assert "one short bullet" in transport.await_args.kwargs["request"].messages[-1]["content"]
     assert transport.await_args.kwargs["request"].max_output_tokens == 32_000
 
 

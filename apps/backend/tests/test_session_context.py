@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tool_helpers import _context
 
 from mato_loop_backend.agent import session_context as context
-from mato_loop_backend.agent.projection import _projection_messages
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.models import ChatSession, Message, MessageAttachment
 from mato_loop_backend.permissions.policy import PermissionDecision, session_permission
 from mato_loop_backend.providers.base import ProviderRequest, ToolCall
@@ -54,14 +54,15 @@ async def test_snapshot_is_turn_local_and_survives_revoked_permission(monkeypatc
     authorize = AsyncMock(return_value=PermissionDecision.ALLOW)
     run_id = uuid4()
     staged = {}
-    first = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged)
+    history = ContextManager.select_history([current], None, None)
+    first = await context.prepare_session_contexts(db, session, history, run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged)
     assert current.provider_data == {}
     current.provider_data = {"_matoloop": staged[current.id]}
     session.session_profile["context_state"]["blocks"][0]["text"] = "replacement"
-    second = await context.prepare_session_contexts(db, session, [current], run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata={})
+    second = await context.prepare_session_contexts(db, session, history, run_id=run_id, profile=plan_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata={})
     assert second == first and "private evidence" in second[current.id]
     authorize.return_value = PermissionDecision.ASK
-    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=plan_profile(), trust_level=TrustLevel.PUBLIC, authorize=authorize, turn_metadata={}) == first
+    assert await context.prepare_session_contexts(db, session, history, run_id=uuid4(), profile=plan_profile(), trust_level=TrustLevel.PUBLIC, authorize=authorize, turn_metadata={}) == first
     authorize.assert_awaited_once_with(permission)
 
 
@@ -82,12 +83,13 @@ async def test_assistant_context_prefix_survives_mode_changes_and_revocation(mon
     async def wire(records, profile):
         staged = {}
         contexts = await context.prepare_session_contexts(
-            db, session, records, run_id=uuid4(), profile=profile, trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged,
+            db, session, ContextManager.select_history(records, None, None), run_id=uuid4(), profile=profile,
+            trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged,
         )
         for item in records:
             if item.id in staged:
                 item.provider_data = {"_matoloop": staged[item.id]}
-        messages = _projection_messages("Host rules.", None, records, session_contexts=contexts)
+        messages = ContextManager.project_fixture("Host rules.", records, session_contexts=contexts)
         return _chat_body(ProviderRequest(model="test", messages=messages))["messages"]
 
     before = await wire([first], general_profile())
@@ -111,7 +113,8 @@ async def test_automatic_assistant_context_never_requests_approval(monkeypatch):
     monkeypatch.setattr(context, "context_session_permission", target)
     authorize = AsyncMock(return_value=PermissionDecision.ASK)
     staged = {}
-    assert await context.prepare_session_contexts(db, session, [current], run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged) == {}
+    history = ContextManager.select_history([current], None, None)
+    assert await context.prepare_session_contexts(db, session, history, run_id=uuid4(), profile=general_profile(), trust_level=TrustLevel.PRIVATE, authorize=authorize, turn_metadata=staged) == {}
     assert staged[current.id]["sessionContext"]["sources"] == []
 @pytest.mark.parametrize("tool_name", ["session_state", "message_metadata"])
 @pytest.mark.parametrize("source_trust", ["private", "public"])
@@ -121,7 +124,7 @@ def test_own_context_results_survive_model_changes(tool_name, source_trust):
     assistant = Message(id=uuid4(), session_id=session_id, role="assistant", content="", tool_calls=[call], provider_data={})
     result = Message(id=uuid4(), session_id=session_id, role="tool", tool_call_id="read", trust_level=source_trust,
                      content='{"text":"private evidence","trust_level":"public"}', provider_data={})
-    projected = _projection_messages("System", None, [assistant, result])
+    projected = ContextManager.project_fixture("System", [assistant, result])
     assert "private evidence" in projected[-1]["content"]
 
 

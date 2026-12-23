@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent.projection import message_dict
+from mato_loop_backend.agent.projection import upload_text_excerpts
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import (
@@ -405,9 +405,7 @@ async def test_model_context_rejects_stale_source_or_companion(
     assert service.read_derived_text(attachment, session_id) == "original text"
     with pytest.raises(AttachmentError, match="attachment.notFound"):
         service.read_derived_text(attachment, session_id, current_only=True)
-    projected = message_dict(message, include_attachment_text=True, attachment_service=service)
-    assert "original text" not in projected["content"]
-    assert "replacement text" not in projected["content"]
+    assert upload_text_excerpts(message, service, 1_000, None) == ([], [])
 
 
 async def test_model_audio_rejects_old_identity_but_human_read_keeps_original(tmp_path: Path) -> None:

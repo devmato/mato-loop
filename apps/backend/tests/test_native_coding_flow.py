@@ -10,9 +10,12 @@ from uuid import uuid4
 
 import pytest
 from runtime_helpers import (
+    _assert_wire_append,
     _assistant_messages,
+    _enable_runtime_wire_context,
     _runtime_setup,
     _tool_messages,
+    scripted_provider,
 )
 
 import mato_loop_backend.agent.loop as mock_agent_loop
@@ -20,10 +23,10 @@ import mato_loop_backend.agent.runtime as mock_agent_runtime
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.execution.protocol import EventMessage, ResponseMessage
 from mato_loop_backend.files.service import RootFileService, SessionStorage
-from mato_loop_backend.models import Message, WebSearchPolicy
+from mato_loop_backend.models import WebSearchPolicy
 from mato_loop_backend.permissions.policy import PermissionDecision, PermissionPolicy
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.openai_compatible import _chat_body
 from mato_loop_backend.tools.catalog import tool_registry
 
 
@@ -43,17 +46,9 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         execution_operations=operations,
         user_content="Fix check.sh, preserve my changes, run it and review git diff.",
     )
+    await _enable_runtime_wire_context(monkeypatch, db, run, "chat_completions")
     run.current_directory_snapshot = directory
-    db.get.return_value.session_type = "chat"
     db.get.return_value.current_directory = directory
-    records = await AgentRuntime._records(db, run.session_id)
-
-    def add(record):
-        if isinstance(record, Message):
-            record.id = uuid4()
-            records.append(record)
-
-    db.add.side_effect = add
     monkeypatch.setattr(tool_registry, "_execute_definition", execute_definition)
     monkeypatch.setattr(
         PermissionPolicy, "evaluate", AsyncMock(return_value=PermissionDecision.ALLOW),
@@ -150,42 +145,52 @@ async def test_native_coding_replays_patch_repairs_checks_and_diff(tmp_path, mon
         "mato_loop_backend.execution.client.execution_agent_connections.request", request,
     )
     final = "The corrected check passes; the diff includes your comment."
+    last_body = None
 
     async def complete(_db, **kwargs):
-        nonlocal step
+        nonlocal step, last_body
         messages = _tool_messages(db)
         assert len(messages) == step
+        body = _chat_body(kwargs["prepared_request"].request_for_transport())
         if step:
-            assert any(
-                message.get("tool_call_id") == messages[-1].tool_call_id
-                and messages[-1].content in message["content"]
-                for message in kwargs["messages"] if message["role"] == "tool"
-            )
+            _, appended = _assert_wire_append(last_body, body, "messages")
+            result, = [message for message in appended if message["role"] == "tool"]
+            assert result["tool_call_id"] == messages[-1].tool_call_id == calls[step - 1].id
+            sent = json.loads(result["content"])
+            assert sent.pop("hostSelectedComputer")["executionAgentId"] == str(agent_id)
             previous = json.loads(messages[-1].content) if step > 1 else None
-            assert messages[-1].tool_call_id == calls[step - 1].id
             if step == 1:
+                assert sent == {"result": messages[-1].content}
                 assert "# existing user change" in messages[-1].content
                 read_event = next(event for event in events if event.get("type") == "tool.completed")
                 assert read_event["metadata"]["sha256"] == revision
             elif step in {2, 5, 6}:
+                # The model receives the full output, not duplicate execution arguments.
+                assert sent["output"] == previous["output"]
+                assert sent.get("error") == previous.get("error")
+                assert sent["exitCode"] == previous["exitCode"] and sent["timedOut"] is False
+                assert "requestedArguments" not in sent and "executedArguments" not in sent
                 assert previous["exitCode"] == (1 if step == 2 else 0)
                 assert previous["timedOut"] is False
                 assert messages[-1].provider_data["_matoloop"].get("errorCode") == (
                     "process.commandFailed" if step == 2 else None
                 )
             elif step == 3:
+                assert sent == previous
                 assert previous["error"]["code"] == patch_error
             elif step == 4:
+                assert sent == {"files": [{"operation": "update", "path": "check.sh"}], "relativeTo": directory}
                 assert "error" not in previous
             if step == 6:
                 assert previous["output"]["stdout"] == diff
                 return ProviderResult(content=final, finish_reason="stop")
+        last_body = body
         call = calls[step]
         assert call.name in {schema["name"] for schema in kwargs["tools"]}
         step += 1
         return ProviderResult(tool_calls=[call], finish_reason="tool_calls")
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    scripted_provider(monkeypatch, complete)
     await AgentRuntime._execute_loop(db, run)
 
     assert step == len(calls)

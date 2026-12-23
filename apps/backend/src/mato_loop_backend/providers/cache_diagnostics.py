@@ -4,9 +4,9 @@ import hashlib
 import json
 import secrets
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
-from mato_loop_backend.providers.base import PROJECTED_CONTEXT_UPDATE
+from mato_loop_backend.providers.base import PROJECTED_CONTEXT_UPDATE, TOOL_DIAGNOSTIC
 
 _key = secrets.token_bytes(32)
 _recent = OrderedDict()
@@ -16,6 +16,21 @@ _ASSISTANT_FIELDS = ("content", "tool_calls", "reasoning_content", "reasoning_de
 def _digest(value, *, sort_keys=False):
     wire = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=sort_keys).encode()
     return hashlib.blake2b(wire, digest_size=16, key=_key).digest()
+
+
+def tool_sources(messages: list[dict]) -> dict[tuple[str, int], dict]:
+    """Only record provenance from the already paired projection, never from result text."""
+    names = {}
+    occurrences = Counter()
+    sources = {}
+    for row in messages:
+        if row.get("role") == "assistant":
+            names = {call["id"]: call["name"] for call in row.get("tool_calls") or ()}
+        if row.get("role") == "tool" and (key := row.get("tool_call_id")):
+            occurrences[key] += 1
+            if source := row.get("source_message_id"):
+                sources[key, occurrences[key]] = {"messageId": source, "toolName": names.get(key), **row.get(TOOL_DIAGNOSTIC, {})}
+    return sources
 
 
 def fingerprint(body, tool_results=None, *, moving_tail=False, projected_messages=()):
@@ -29,6 +44,8 @@ def fingerprint(body, tool_results=None, *, moving_tail=False, projected_message
         # Anthropic matches content blocks; adjacent messages of the same role may grow in place.
         history = [{"role": message["role"], "block": {k: v for k, v in block.items() if k != "cache_control"}}
                    for message in history for block in message["content"]]
+
+    occurrences = Counter()
 
     def item_fingerprint(item):
         kind = item.get('role') or item.get('type') if isinstance(item, dict) else None
@@ -50,7 +67,10 @@ def fingerprint(body, tool_results=None, *, moving_tail=False, projected_message
         if kind not in {"tool", "function_call_output"}:
             return _digest(item), kind, None
         call_id = item.get("tool_call_id", item.get("call_id"))
-        source = (tool_results or {}).get(call_id) if isinstance(call_id, str) else None
+        source = None
+        if tool_results and isinstance(call_id, str):
+            occurrences[call_id] += 1
+            source = tool_results.get((call_id, occurrences[call_id]))
         output = item.get("content", item.get("output"))
         return _digest(item), kind, (source, len(output) if isinstance(output, str) else None)
 

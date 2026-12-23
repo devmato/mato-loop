@@ -18,10 +18,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 import mato_loop_backend.tools.interaction as mock_tools_interaction
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.question_decisions import answer_question
 from mato_loop_backend.agent.repository_instructions import (
     check_repository_instruction_targets,
-    repository_instructions_prompt,
+    render_rules,
+    repository_rules,
 )
 from mato_loop_backend.agent.run_contracts import AgentRunError, ApprovalResolution
 from mato_loop_backend.agent.run_support import _external_working_directory_policy, _tool_policy
@@ -112,6 +114,10 @@ from mato_loop_backend.tools.computer import _authorize_shell, _run_process, _sh
 from mato_loop_backend.tools.context import ToolContext
 from mato_loop_backend.tools.process_output import redact_process_output
 from mato_loop_backend.tools.shell_job import _shell_job
+
+
+async def repository_instructions_prompt(*args, **kwargs):
+    return render_rules(*await repository_rules(*args, **kwargs))
 
 
 class FakeExecutionClient:
@@ -625,7 +631,7 @@ async def test_repository_prefetch_overlaps_authorized_instruction_stats(suffixe
     await repository_instructions_prompt(
         client, [], AsyncMock(return_value=PermissionDecision.ALLOW),
         target_paths=("/work/a/main.py", "/work/b/main.py"),
-        timings=timings, fits_context=AsyncMock(return_value=True),
+        timings=timings,
     )
     assert maximum == expected
     assert timings["repositoryIoMs"] == expected * 1000
@@ -758,16 +764,17 @@ async def test_repository_prefetch_reports_partial_context_budget_omission() -> 
             lines_read=1, has_more=False, truncated_lines=[], sha256="a" * 64,
         )
 
-    fits = AsyncMock(side_effect=lambda context: len(context) < 2_500)
-
     client = FakeExecutionClient({"filesystem.stat": stat, "filesystem.read": read},
                                  {"filesystem.stat", "filesystem.read"}, "/work")
-    prompt = await repository_instructions_prompt(
+    data = await repository_rules(
         client, [], AsyncMock(return_value=PermissionDecision.ALLOW),
-        target_paths=("/work/src/main.py",), fits_context=fits,
+        target_paths=("/work/src/main.py",),
     )
+    candidates = ContextManager.repository_candidates(*data)
+    assert len(next(candidates)) >= 2_500
+    prompt = next(candidates)
     assert "Some repository instructions could not be loaded." in prompt
-    assert fits.await_count == 2
+    assert len(prompt) < 2_500
     assert "Root rules." in prompt and "/work/src/AGENTS.md" not in prompt
 
 

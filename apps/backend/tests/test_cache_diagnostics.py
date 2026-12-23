@@ -1,16 +1,29 @@
 from mato_loop_backend.providers import cache_diagnostics
 
 
+def test_repeated_call_ids_identify_the_changed_occurrence():
+    scope = object()
+    rows = []
+    for name in ("read", "glob"):
+        rows.extend([{"role": "assistant", "tool_calls": [{"id": "same", "name": name}]},
+                     {"role": "tool", "tool_call_id": "same", "source_message_id": name + "-result", "content": "ok"}])
+    sources = cache_diagnostics.tool_sources(rows)
+    for text in ("ok", "changed"):
+        rows[1]["content"] = text
+        result = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint({"messages": rows}, sources), {})
+    assert result["firstDifference"]["current"] == {"toolName": "read", "messageId": "read-result", "characters": 7}
+
+
 def test_cache_change_identifies_first_changed_item_without_exposing_text():
     first = {"messages": [{"content": "sensitive"}, {"role": "tool", "tool_call_id": "a", "content": "original"}]}
     scope = object()
     request_ref = {"runId": "previous", "modelRequest": 4}
     source = {"messageId": "result", "toolName": "read"}
-    cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(first, {"a": source}),
+    cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(first, {("a", 1): source}),
                               {"input_tokens": 24000}, request_ref=request_ref)
     first["messages"][1]["content"] = "short"
     preview = {**source, "representation": "preview", "reason": "output-budget"}
-    result = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(first, {"a": preview}),
+    result = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(first, {("a", 1): preview}),
                                        {"input_tokens": 24500, "cached_input_tokens": 1024})
     assert (result["previousRequest"], result["prefixChanged"], result["firstDifference"]) == (
         request_ref, True, {"section": "history", "position": 2,

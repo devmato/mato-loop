@@ -1,13 +1,15 @@
 """Shared scripted-provider setup for runtime orchestration tests."""
 
+import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.context import ContextManager
-from mato_loop_backend.agent.projection import ContextProjection, message_dict
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.automations import AutomationService
 from mato_loop_backend.events import run_events
@@ -77,6 +79,39 @@ async def _mock_turn_settings(db, user_id):
     )
 
 
+def scripted_provider(monkeypatch, respond):
+    """Give scripts only the selected chat inputs, never the protection key or cache."""
+    async def complete_chat(db, *, prepared_request, usage_context, before_transport, **kwargs):
+        candidate = prepared_request._claim(usage_context, before_transport)
+        await before_transport()
+        assert prepared_request.committed
+        inputs = candidate._inputs
+        if prepared_request.max_output_tokens is not None:
+            kwargs["max_output_tokens"] = prepared_request.max_output_tokens
+        return await respond(
+            db, prepared_request=prepared_request, usage_context=usage_context,
+            messages=candidate.source_messages, tools=inputs.tools, model=inputs.model, provider=inputs.provider,
+            tool_choice=inputs.tool_choice, timeout=inputs.timeout, target_trust_level=inputs.trust,
+            pseudonymization_enabled=inputs.protected, prompt_cache_key=inputs.cache_key, reasoning_effort=inputs.effort,
+            estimated_input_tokens=candidate.input_tokens, reserved_output_tokens=prepared_request.reserved_output_tokens,
+            safety_reserve_tokens=prepared_request.safety_reserve_tokens, **kwargs,
+        )
+
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(complete_chat))
+
+
+def observe_context(monkeypatch):
+    build = ContextManager.build
+    projections = []
+
+    async def observe(*args, **kwargs):
+        projections.append(kwargs)
+        return await build(*args, **kwargs)
+
+    monkeypatch.setattr(ContextManager, "build", staticmethod(observe))
+    return projections
+
+
 async def _runtime_setup(
     monkeypatch,
     results: list[ProviderResult],
@@ -100,7 +135,6 @@ async def _runtime_setup(
     reasoning_effort: str | None = None,
     model_id: str = "local-model",
     safety_reserve_tokens: int = 4_096,
-    input_budget_tokens: int = 1_000,
     integration_tool_loading: str = "all",
 ):
     provider = LlmProviderConfig(
@@ -186,12 +220,18 @@ async def _runtime_setup(
             for position in range(user_image_count)
         ]
     if downloaded_image:
+        records.append(Message(
+            id=uuid4(), session_id=session.id, role="assistant", content="",
+            tool_calls=[{"id": "fetch", "name": "read", "arguments": {"root": "session", "path": "drawing.pdf", "pdf_pages": [2]}}],
+            provider_data={"_matoloop": {"runId": str(run.id)}},
+        ))
         tool_message = Message(
             id=uuid4(),
             session_id=session.id,
             role="tool",
             content='{"attachments":[{"filename":"drawing-page-2.jpg","pageNumber":2}]}',
             tool_call_id="fetch",
+            provider_data={"_matoloop": {"runId": str(run.id), "toolName": "read"}},
             trust_level=TrustLevel.PUBLIC.value,
         )
         tool_message.attachments = [
@@ -216,6 +256,13 @@ async def _runtime_setup(
         records.append(tool_message)
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = session
+    # Mirror SQLAlchemy's insert defaults before the next turn pairs messages by ID.
+    def flush():
+        for call in db.add.call_args_list:
+            if isinstance(row := call.args[0], Message) and row.id is None:
+                row.id = uuid4()
+
+    db.flush.side_effect = flush
     if execution_agent_id is not None:
         db.scalars.return_value = SimpleNamespace(all=lambda: [execution_agent_id])
 
@@ -246,32 +293,13 @@ async def _runtime_setup(
             }})
         return model_defaults if settings_type is ModelDefaultsSettings else None
 
-    projections = []
-
-    async def build_context(*_args, **kwargs):
-        projections.append(kwargs)
-        messages = [
-            {"role": "system", "content": kwargs["system_prompt"]},
-            *[
-                message_dict(record, include_attachment_markers=False)
-                for record in records
-            ],
-        ]
-        if observations := kwargs.get("observations"):
-            messages, _ = observations._project(messages, records)
-        return ContextProjection(
-            messages=messages,
-            estimated_input_tokens=await kwargs["estimate_request"](messages),
-            input_budget_tokens=input_budget_tokens,
-        )
+    projections = observe_context(monkeypatch)
 
     requests = []
     queue = list(results)
     streamed_queue = list(streamed_contents) if streamed_contents is not None else None
 
     async def complete(_db, **kwargs):
-        if before_transport := kwargs.get("before_transport"):
-            await before_transport()
         requests.append(kwargs)
         result = queue.pop(0)
         streamed_content = (
@@ -292,7 +320,8 @@ async def _runtime_setup(
     monkeypatch.setattr(AgentRuntime, "_records", AsyncMock(return_value=records))
     monkeypatch.setattr(AutomationService, "session_definitions", AsyncMock(return_value=[]))
     monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock())
-    monkeypatch.setattr(ContextManager, "build", build_context)
+    scripted_provider(monkeypatch, complete)
+    # Media helper requests share this fixture's response queue with chat.
     monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
     monkeypatch.setattr(
         tool_registry,
@@ -301,6 +330,52 @@ async def _runtime_setup(
     )
     monkeypatch.setattr(run_events, "publish", publish)
     return db, run, requests, projections, events
+
+
+async def _enable_runtime_wire_context(monkeypatch, db, run, api_type):
+    """Keep every scripted exchange in the chat for provider serialization tests."""
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    db.get.return_value.session_type = "chat"
+    records = await AgentRuntime._records(db, run.session_id)
+
+    def add(item):
+        if isinstance(item, Message):
+            item.id = item.id or uuid4()
+            item.created_at = item.created_at or datetime.now(UTC)
+            records.append(item)
+
+    db.add.side_effect = add
+    settings = await SettingsStore.load(db, AiProviderSettings)
+    provider = settings.providers[0]
+    provider.config["api_type"] = api_type
+    provider.pseudonymization_enabled = False
+    if api_type == "messages":
+        provider.adapter_type = "anthropic"
+        provider.credential_id = uuid4()
+        settings.models[0].model_id = "claude-haiku-5-5"
+
+
+def _assert_wire_append(before, after, history_key):
+    def history(body):
+        if "system" not in body:
+            return body[history_key]
+        # Anthropic can grow a same-role message and moves its conversation cache breakpoint.
+        return [(message["role"], {key: value for key, value in block.items() if key != "cache_control"})
+                for message in body[history_key] for block in message["content"]]
+
+    retained, current = history(before), history(after)
+    if tuple(before) != tuple(after):
+        pytest.fail("Wire envelope keys or their order changed")
+    for key in (before.keys() | after.keys()) - {history_key}:
+        if key not in before or key not in after or json.dumps(before[key]) != json.dumps(after[key]):
+            pytest.fail(f"Wire prefix changed in {key}")
+    if len(current) <= len(retained):
+        pytest.fail(f"Expected append at {history_key}[{len(retained) + 1}]")
+    for position, (original, replay) in enumerate(zip(retained, current, strict=False), 1):
+        if json.dumps(original) != json.dumps(replay):
+            kind = original[0] if isinstance(original, tuple) else original.get("role") or original.get("type")
+            pytest.fail(f"Wire history changed at {history_key}[{position}] ({kind})")
+    return retained, current[len(retained):]
 
 
 def _assistant_messages(db) -> list[Message]:

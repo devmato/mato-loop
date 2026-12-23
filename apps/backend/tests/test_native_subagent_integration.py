@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from runtime_helpers import scripted_provider
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -54,7 +55,6 @@ from mato_loop_backend.personal_variables import (
     update_personal_variable,
 )
 from mato_loop_backend.providers.base import ProviderResult, ToolCall
-from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import (
     AiSettings,
@@ -198,7 +198,7 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
             }})])
         return ProviderResult(content="Done.", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     monkeypatch.setattr(session_handoff, "AsyncSessionFactory", fixture.factory, raising=False)
     async with fixture.factory() as db:
         private_model = fixture.model.model_copy(update={"id": uuid4(), "trust_level": TrustLevel.PRIVATE})
@@ -371,7 +371,7 @@ async def test_direct_message_during_model_response(native_database, monkeypatch
             await asyncio.Future()
         return ProviderResult(content="Updated answer", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     async with fixture.factory() as db:
         project = None
         ai = await SettingsStore.load(db, AiSettings)
@@ -478,7 +478,7 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         assert "Corrected result" in str(kwargs["messages"])
         return ProviderResult(content="Follow-up result", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     async with fixture.factory() as db:
         parent = ChatSession(id=parent_id, user_id=fixture.user.id, title="Interactive delegation",
                              title_generation_status="skipped", agent_profile_id=BUILD_PROFILE_ID,
@@ -573,7 +573,7 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
             return ProviderResult(content="All done.", finish_reason="stop")
         return ProviderResult(tool_calls=[ToolCall("delegate", "task", {"tasks": tasks})], finish_reason="tool_calls")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     async with fixture.factory() as db:
         parent = ChatSession(id=parent_id, user_id=fixture.user.id, title="Concurrent slots",
                              title_generation_status="skipped", agent_profile_id=BUILD_PROFILE_ID,
@@ -663,7 +663,7 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
             assert any(item["role"] == "tool" for item in kwargs["messages"])
         return ProviderResult(content="first result" if session.spawn_index == 0 else "second result", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     async with fixture.factory() as db:
         parent = ChatSession(id=parent_id, user_id=fixture.user.id, title="Native integration",
                              title_generation_status="skipped", agent_profile_id=profile_id,
@@ -797,7 +797,7 @@ async def test_webfetch_dispatch_cannot_bypass_spawn_ask_after_live_auto(native_
             })], finish_reason="tool_calls")
         return ProviderResult(content="No fetch performed.", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    scripted_provider(monkeypatch, complete)
     monkeypatch.setattr(mock_tools_web, 'fetch_web', fetch)
     async with fixture.factory() as db:
         await SettingsStore.save(db, ToolSettings(public_permissions={"policies": {"network.fetch": "ask"}}))

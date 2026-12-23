@@ -16,7 +16,7 @@ The owner-local composer selection is separate from message and run profiles. Se
 
 A profile change invalidates the current profile/tool/model preparation and provider-turn state. It does not rewrite [retained session history](harness.md#model-selection-and-session-history) or hide delivered tool, shell or child results when model trust changes. Earlier profile instructions no longer govern the run. New actions use the current executable offers and permissions.
 
-When runs overlap, each run keeps its sent order even after the other run finishes. Newly visible messages from another run are context, not a new task; an incomplete foreign tool batch waits until the call and its results can be added together. The stored transcript remains chronological.
+When runs overlap, pending-review guidance identifies other runs' requests as context, not new tasks or approvals. The host records gaps in the sent history, not a second transcript. A deferred tool batch joins the model history when complete, after the already visible exchanges. The same order applies after reload and in later runs. The stored transcript and checkpoint coverage remain chronological.
 
 A failed-turn retry preserves any workspace snapshot already saved on its input as history. Current Computer Guidance describes the retry's actual computer and directory; it does not replace that snapshot. The retry uses the current model trust and pseudonymization settings for the selected destination.
 

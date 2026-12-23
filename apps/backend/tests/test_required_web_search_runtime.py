@@ -19,6 +19,7 @@ from runtime_helpers import (
     _search_call,
     _search_result,
     _tool_messages,
+    scripted_provider,
 )
 
 import mato_loop_backend.agent.loop as mock_agent_loop
@@ -30,7 +31,6 @@ import mato_loop_backend.agent.video_analysis as video_analysis
 import mato_loop_backend.memory as memory
 import mato_loop_backend.permissions.requests as mock_permissions_requests
 from mato_loop_backend.agent.audio_analysis import prepare_audio
-from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.research import _linked_research_source_ids
 from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
@@ -95,7 +95,6 @@ async def test_session_automation_context_refreshes_between_model_requests(monke
         monkeypatch,
         [ProviderResult(content="", tool_calls=[ToolCall("quiet", "silence", {})]), ProviderResult(content="Logged")],
         search_policy=WebSearchPolicy.DISABLED,
-        input_budget_tokens=100_000,
     )
     db.get.return_value.session_type = "chat"
     run.automation_origin = True
@@ -154,7 +153,6 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
         search_policy=WebSearchPolicy.DISABLED, execution_agent_id=uuid4(),
         execution_operations=("filesystem.stat", "filesystem.read", "filesystem.write", "filesystem.patch", "filesystem.move",
                               "shell.inspect", "shell.run", "shell.run.chat"),
-        input_budget_tokens=100_000,
     )
     load_settings = SettingsStore.load
 
@@ -185,15 +183,17 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
     if creates_rules:
         files.pop("/work/src/AGENTS.md")
 
+    def wire(index):
+        return _chat_body(requests[index]["prepared_request"].request)["messages"]
+
+    effects = []
+
     async def remote(_client, operation, arguments, result_model, **_kwargs):
         if operation == "shell.inspect":
             return result_model.model_validate({"requiredCategories": ["write"], "targets": [{"path": "/work/src/AGENTS.md" if creates_rules else "/work/src/new.py", "kind": "output", "access": "write"}],
                                                 "classification": "write", "analysisComplete": True, "commands": [], "inspectionRevision": "b" * 64})
         if operation not in {"filesystem.stat", "filesystem.read"}:
-            if enabled and not creates_rules:
-                assert "Use backend conventions." in requests[-1]["messages"][0]["content"]
-                if operation in {"filesystem.patch", "filesystem.move"}:
-                    assert "Use destination conventions." in requests[-1]["messages"][0]["content"]
+            effects.append((operation, len(requests) - 1))
             if operation == "filesystem.patch":
                 return result_model.model_validate({"files": [
                     {"operation": "add", "path": "/work/src/new.py", "sha256": "b" * 64, "size": 4},
@@ -220,13 +220,17 @@ async def test_repository_rules_arrive_before_model_and_follow_successful_reads(
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == (3 if deferred else 2)
-    assert requests[0]["messages"][0] == requests[1]["messages"][0]
-    reminders = ["\n".join(m["content"] for m in r["messages"] if m["role"] == "user") for r in requests]
+    assert wire(0) == wire(1)[:len(wire(0))]
+    reminders = ["\n".join(m["content"] for m in wire(i) if m["role"] == "user") for i in range(len(requests))]
     assert ("Use project conventions." in reminders[0]) == enabled
     assert "Use backend conventions." not in reminders[0]
     assert reminders[1].count("Use backend conventions.") == int(enabled)
     if deferred:
         assert all(json.loads(message.content)["executed"] is False for message in _tool_messages(db)[:len(calls)])
+        assert effects and all("Use backend conventions." in reminders[index] for _, index in effects)
+        for action, index in effects:
+            if action in {"filesystem.patch", "filesystem.move"}:
+                assert "Use destination conventions." in reminders[index]
 
 
 async def test_completed_response_persists_canonical_markdown(monkeypatch) -> None:
@@ -369,9 +373,9 @@ async def test_runtime_rebinds_computer_after_exclusive_switch_without_new_run(m
     await AgentRuntime._execute_loop(db, run)
 
     assert len(requests) == 4
-    initial_prompt = requests[0]["messages"][0]["content"]
+    initial, next_request = (_chat_body(req["prepared_request"].request)["messages"] for req in requests[:2])
     assert any("No MatoLoop Agent is selected" in (message.get("content") or "") for message in requests[0]["messages"])
-    assert initial_prompt == requests[1]["messages"][0]["content"]
+    assert initial == next_request[:len(initial)]
     before, after = ({tool["name"]: tool for tool in request["tools"]} for request in requests[:2])
     assert set(computer_tools).isdisjoint(before) and before == after
     assert "call_tool" in before
@@ -537,7 +541,6 @@ async def test_child_reuses_context_and_only_inherited_computer_files(
     ("apply_patch", {}, {"patchText": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch\n"}),
 ])
 async def test_runtime_replays_stored_file_text(monkeypatch, tool, location, text) -> None:
-    build = ContextManager.build
     arguments = {**location, **text}
     db, run, requests, _projections, events = await _runtime_setup(
         monkeypatch,
@@ -551,7 +554,6 @@ async def test_runtime_replays_stored_file_text(monkeypatch, tool, location, tex
         search_policy=WebSearchPolicy.AVAILABLE,
     )
 
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     records = await AgentRuntime._records(db, run.session_id)
 
@@ -583,7 +585,6 @@ async def test_runtime_replays_stored_file_text(monkeypatch, tool, location, tex
 
 @pytest.mark.parametrize("integration_tool_loading", ["all", "on_demand"])
 async def test_generated_openscad_source_requires_a_successful_render(monkeypatch, integration_tool_loading) -> None:
-    build = ContextManager.build
     agent_id = uuid4()
     integration = IntegrationInstance(
         name="OpenSCAD",
@@ -672,7 +673,6 @@ async def test_generated_openscad_source_requires_a_successful_render(monkeypatc
         execution_operations=("integration.openscad.render", "cache.export"),
     )
 
-    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     records = await AgentRuntime._records(db, run.session_id)
 
@@ -838,10 +838,7 @@ async def test_openscad_contact_sheet_is_required_for_active_vision_model(monkey
     )
     generated_id = uuid4()
 
-    class FakeAttachmentService:
-        def __init__(self, **_kwargs):
-            pass
-
+    class FakeAttachmentService(SimpleNamespace):
         async def create_attachment(self, _db, _message, _data, _mime_type, **kwargs):
             return SimpleNamespace(id=generated_id, kind=kwargs["kind"])
 
@@ -1020,10 +1017,7 @@ async def test_text_model_marks_or_runs_openscad_visual_verification(
     )
     generated_id = uuid4()
 
-    class FakeAttachmentService:
-        def __init__(self, **_kwargs):
-            pass
-
+    class FakeAttachmentService(SimpleNamespace):
         async def create_attachment(self, _db, _message, _data, _mime_type, **kwargs):
             return SimpleNamespace(id=generated_id, kind=kwargs["kind"])
 
@@ -1156,10 +1150,7 @@ async def test_openscad_uses_current_request_with_public_active_vision_model(mon
     records.append(Message(id=uuid4(), session_id=run.session_id, role="user", content="Independent review",
                            trust_level=review_trust.value, provider_data={"_matoloop": {"requestId": str(uuid4())}}))
 
-    class FakeAttachmentService:
-        def __init__(self, **_kwargs):
-            pass
-
+    class FakeAttachmentService(SimpleNamespace):
         async def create_attachment(self, _db, _message, _data, _mime_type, **kwargs):
             return SimpleNamespace(id=uuid4(), kind=kwargs["kind"])
 
@@ -1215,10 +1206,7 @@ async def test_failed_active_openscad_verifier_does_not_fallback_and_counts_budg
     )
     generated_id = uuid4()
 
-    class FakeAttachmentService:
-        def __init__(self, **_kwargs):
-            pass
-
+    class FakeAttachmentService(SimpleNamespace):
         async def create_attachment(self, _db, _message, _data, _mime_type, **kwargs):
             return SimpleNamespace(id=generated_id, kind=kwargs["kind"])
 
@@ -1242,6 +1230,7 @@ async def test_failed_active_openscad_verifier_does_not_fallback_and_counts_budg
     _mock_value = FakeAttachmentService
     for _mock_target in (mock_agent_runtime, mock_agent_loop, mock_agent_titles,):
         monkeypatch.setattr(_mock_target, 'AttachmentService', _mock_value)
+    scripted_provider(monkeypatch, complete)
     monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
     monkeypatch.setattr(
         tool_registry,
@@ -1333,10 +1322,7 @@ async def test_each_successful_openscad_preview_runs_a_verifier(monkeypatch) -> 
         execution_operations=("integration.openscad.render", "cache.export"),
     )
 
-    class FakeAttachmentService:
-        def __init__(self, **_kwargs):
-            pass
-
+    class FakeAttachmentService(SimpleNamespace):
         async def create_attachment(self, _db, _message, _data, _mime_type, **kwargs):
             return SimpleNamespace(id=uuid4(), kind=kwargs["kind"])
 
@@ -1844,7 +1830,7 @@ async def test_direct_message_restarts_only_model_request_inside_same_run(monkey
             await asyncio.Future()
         return ProviderResult(content="Updated answer", finish_reason="stop")
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    scripted_provider(monkeypatch, complete)
     db.scalars.return_value = SimpleNamespace(all=lambda: [])
     task = asyncio.create_task(AgentRuntime._execute_loop(db, run))
     AgentRuntime._tasks[run.id] = task
@@ -1909,7 +1895,7 @@ async def test_direct_message_reloads_expired_memories_after_rollback(monkeypatc
         memories[0].__dict__.pop("id", None)
         memories[0]._sa_instance_state.expired_attributes.add("id")
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(complete))
+    scripted_provider(monkeypatch, complete)
     db.rollback.side_effect = rollback
     task = asyncio.create_task(AgentRuntime._execute_loop(db, run))
     AgentRuntime._tasks[run.id] = task
@@ -2470,7 +2456,7 @@ async def test_response_streams_and_persists_after_failed_webfetch(monkeypatch, 
         ToolResult.error("webfetch.requestFailed", params={"statusCode": 404}),
         ToolResult.json({"next": ["Eine andere Quelle"]}),
     ]
-    complete = ProviderService.complete
+    complete = ProviderService.complete_chat
 
     async def assert_streaming(_db, **kwargs):
         result = await complete(_db, **kwargs)
@@ -2478,7 +2464,7 @@ async def test_response_streams_and_persists_after_failed_webfetch(monkeypatch, 
             assert any(event.get("delta") == answer for event in events)
         return result
 
-    monkeypatch.setattr(ProviderService, "complete", staticmethod(assert_streaming))
+    monkeypatch.setattr(ProviderService, "complete_chat", staticmethod(assert_streaming))
 
     await AgentRuntime._execute_loop(db, run)
 
