@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated
@@ -62,6 +63,33 @@ class _PushBatch:
 _push_batches: dict[UUID, _PushBatch] = {}
 _push_syncs: dict[UUID, asyncio.Task] = {}
 _sync_needed: set[UUID] = set()
+_desktop_clients: dict[UUID, set[asyncio.Queue[WebPushPayload]]] = {}
+
+
+@asynccontextmanager
+async def desktop_pushes(user_id: UUID) -> AsyncIterator[asyncio.Queue[WebPushPayload]]:
+    # Live only: preview contents must not enter the change stream replay history.
+    queue: asyncio.Queue[WebPushPayload] = asyncio.Queue(maxsize=32)
+    clients = _desktop_clients.setdefault(user_id, set())
+    clients.add(queue)
+    try:
+        yield queue
+    finally:
+        clients.remove(queue)
+        if not clients:
+            del _desktop_clients[user_id]
+
+
+async def _send_desktop_push(user_id: UUID, payload: WebPushPayload) -> bool:
+    # Silent corrections cannot replace a native toast without alerting again.
+    if payload.notification.silent or push_pause_remaining(user_id):
+        return False
+    clients = _desktop_clients.get(user_id, ())
+    for queue in clients:
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(payload)
+    return bool(clients)
 
 
 def _batch_for(user_id: UUID) -> _PushBatch:
@@ -113,7 +141,7 @@ async def _send_pending_push(
     web, native = await asyncio.gather(
         WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
     )
-    has_delivery = web is not None or native is not None
+    has_delivery = web is not None or native is not None or user_id in _desktop_clients
     items = []
     if has_delivery:
         async with AsyncSessionFactory() as db:
@@ -139,13 +167,16 @@ async def _send_pending_push(
         silent = all(pending[item.id] for item in items)
         center_target = WebPushNotificationCenterTarget(type="actions")
         sends = []
-        if web is not None:
+        if web is not None or user_id in _desktop_clients:
             payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
                 title=f"{len(items)} neue Session-Hinweise",
                 body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
                 tag="session-responses", target=center_target, silent=silent,
             )
-            sends.append(WebPushService.send(web, payload))
+            if web is not None:
+                sends.append(WebPushService.send(web, payload))
+            if user_id in _desktop_clients:
+                sends.append(_send_desktop_push(user_id, payload))
         if native is not None:
             groups: dict[UUID | None, list[Notification]] = {}
             for item in items:
@@ -171,7 +202,7 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
     web, native = await asyncio.gather(
         WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
     )
-    if web is None and native is None:
+    if web is None and native is None and user_id not in _desktop_clients:
         batch.requests.difference_update(pending)
         return
     available = ~deleted_session_clause()
@@ -199,11 +230,15 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
 
     sends = []
     target = destination(next(iter(groups)) if len(groups) == 1 else None)
-    if web is not None:
-        sends.append(WebPushService.send(web, web_push_payload(
+    if web is not None or user_id in _desktop_clients:
+        payload = web_push_payload(
             title="MatoLoop wartet auf dich", body="Prüfe deine offenen Freigaben und Rückfragen.",
             tag="pending-requests", target=target,
-        )))
+        )
+        if web is not None:
+            sends.append(WebPushService.send(web, payload))
+        if user_id in _desktop_clients:
+            sends.append(_send_desktop_push(user_id, payload))
     if native is not None:
         sends.append(NativePushService.send(native, target, requests=set().union(*groups.values())))
     if await _send_pushes(user_id, sends):

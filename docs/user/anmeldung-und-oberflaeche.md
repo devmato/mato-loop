@@ -97,6 +97,16 @@ Mit `notify` erstellt der Agent höchstens einen gezielten Hinweis pro Lauf. Wei
 
 Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer und Arbeitsverzeichnis haben eigene Auswahlfelder im Sessionbereich.
 
+## Desktop-App verbinden
+
+Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die App lädt dieselbe Oberfläche wie dein Browser. Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
+
+Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Bestätige die Installation nur für einen vertrauenswürdigen Server: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Erstelle unter **Einstellungen > Computer** den Computer und gib ID und Einmaltoken nur im geöffneten Terminal ein. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend, ob der Computer verbunden ist.
+
+Aktiviere unter **Control Center > Benachrichtigungen** die **Push-Benachrichtigungen**, wenn du Vorschauen im Betriebssystem sehen möchtest. Dazu muss die Desktop-App laufen, verbunden sein und Mitteilungen anzeigen dürfen. Inhalte können auf dem Sperrbildschirm erscheinen. Die Aktivitätspause gilt auch hier. Andere Geräte und separat abonnierte Browser behalten ihre eigenen Benachrichtigungen.
+
+Mit dem Symbol im Infobereich kannst du das geschlossene Fenster wieder öffnen. **Bei Anmeldung starten** schaltet den Autostart der installierten App um. **Beenden** beendet die App und ihre [lokalen Browser-Tabs](browser.md#desktop-ansicht), nicht den Agent-Dienst. Die Desktop-Testpakete aktualisieren sich nicht automatisch. Updates der Weboberfläche sind davon unabhängig.
+
 ## App und Push verwenden
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.

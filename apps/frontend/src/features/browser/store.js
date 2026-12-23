@@ -80,18 +80,36 @@ export const useBrowserStore = defineStore('browser', {
         && this.agentId === context.agentId && this.integrationId === context.integrationId) return
       this.connect(context)
     },
-    connect({ integrationId, sessionId, agentId }, { resume = false, eligible = this.reconnectEligible } = {}) {
+    async connect({ integrationId, sessionId, agentId }, { resume = false, eligible = this.reconnectEligible } = {}) {
       if (!integrationId || !sessionId || !agentId || sessionId !== this.displayedSessionId) return
       if (!resume && this.status !== 'closed' && this.integrationId === integrationId
         && this.sessionId === sessionId && this.agentId === agentId) return
       const expectedBrowserId = resume ? this.browserId : null
       if (!resume) this.release({ keepPreviews: true })
       const generation = this.generation
+      Object.assign(this, { integrationId, sessionId, agentId, status: 'connecting', stoppedContext: null, reconnectEligible: eligible })
+      if (!resume && eligible && !document.hidden && window.matoDesktop?.prepareBrowser) {
+        // A local preference is only a hint. Never depend on desktop IPC to open the relay.
+        let timer
+        try {
+          await Promise.race([
+            window.matoDesktop.prepareBrowser({ sessionId, agentId }),
+            new Promise(resolve => { timer = setTimeout(resolve, 3000) })
+          ])
+        } catch { /* Continue with the normal browser connection. */ }
+        finally { clearTimeout(timer) }
+        if (generation !== this.generation || this.socket || this.reconnectTarget) return
+        if (!this.ownsDisplay || !this.reconnectEligible || document.hidden) {
+          this.status = 'closed'
+          this.activationAttempted = false
+          return
+        }
+      }
       const socket = markRaw(new WebSocket(browserSocketUrl(integrationId, '', {
         sessionId, colorScheme: Dark.isActive ? 'dark' : 'light',
         ...(expectedBrowserId ? { expectedBrowserId } : {})
       })))
-      Object.assign(this, { integrationId, sessionId, agentId, status: 'connecting', socket, stoppedContext: null, reconnectEligible: eligible })
+      this.socket = socket
       const current = () => this.generation === generation && this.socket === socket
       socket.onmessage = (event) => {
         if (!current() || typeof event.data !== 'string') return
@@ -365,10 +383,11 @@ export const useBrowserStore = defineStore('browser', {
       if (!this.manual) this.viewer.releaseInput()
       this.viewer.readOnly = !this.manual
       this.viewer.dialogEnabled = Boolean(this.dialog) && this.canRespondDialog
-      this.viewer.watchFrame?.(this.ownsDisplay && this.viewVisible && !document.hidden)
+      this.viewer.watchFrame?.(this.ownsDisplay && this.viewVisible && !document.hidden, this.viewParent)
     },
     resize(width, height) {
       if (!this.ownsDisplay || !this.viewVisible || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+      this.viewer?.native?.sync()
       this.resizeTarget = {
         width: Math.min(3840, Math.max(320, Math.floor(width))),
         height: Math.min(2160, Math.max(240, Math.floor(height)))

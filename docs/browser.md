@@ -1,9 +1,38 @@
 # Browser Architecture and Operations
 
-The optional personal Browser integration runs Playwright-managed Chromium on the
-selected owner-bound MatoLoop Agent. Native Linux, native Windows, Apple Silicon macOS, and Linux container agents use the same
-headless runtime, private viewer relay, and manual controls. No VNC or desktop server
-is used. Website traffic originates on the Agent, not the backend or the user's browser.
+The optional personal Browser integration uses the selected owner-bound MatoLoop Agent.
+By default, native Linux, native Windows, Apple Silicon macOS and Linux container agents
+use the same headless runtime and private viewer relay. No VNC server is used.
+Website traffic originates on the selected computer, not the backend.
+
+## Native desktop views
+
+When a visible desktop client opens a chat browser, it advertises a single-use
+loopback endpoint for 30 seconds in the user's home directory. The private file
+name is bound to the HTTPS origin, Agent ID and chat ID. Only a native non-root
+Agent under the same account looks for this offer. The Playwright worker supplies
+a random bearer token and checks the independent reply proof before opening any
+chat URLs. Neither value goes through the frontend or backend. The listener closes
+on connection. There is no application-wide remote debugging port. The OS account
+is trusted, including processes with `browser.code` access; this is not an OS sandbox.
+
+The desktop adapter implements the subset of CDP used by the worker, mapping each
+page to an isolated `WebContentsView`. No PWA or other chat target is advertised.
+The normal authorized viewer relay conveys a per-view identifier and state. A
+matching desktop confirms display through that relay to suppress JPEG frames for
+that viewer only. A worker control change fences native input before model actions;
+previews are read-only. Other viewers still use the stream. Downloads enter the
+private Playwright staging directory, subject to a best-effort progress limit and
+the worker's final size check, not the worker's POSIX process limit.
+
+A running browser never migrates. Existing headless browsers, absent or expired
+offers, and container Agents keep using headless Chromium. Desktop tabs share
+one **in-memory** partition per worker, separate from the persistent headless
+profile. The URL checkpoint is shared, but website logins are not transferred.
+Quitting the desktop ends its native browser contexts, not the Agent service.
+Native pages deny popups, device permissions and non-web top-level navigation.
+Browser-wide CDP operations are not a supported part of the native adapter.
+The headless profile and viewer details below describe the default runtime.
 
 ## Availability and Setup
 

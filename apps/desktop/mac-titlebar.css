@@ -1,0 +1,47 @@
+/* Loaded only in the macOS shell. The native controls stay at the window's
+   left edge, independently of the drawer and the server's theme. */
+:root {
+  --mac-controls: 96px;
+  --mac-bar: 44px;
+  --app-top-session-tabs-height: var(--mac-bar);
+}
+
+.app-shell .drawer-toolbar {
+  padding-left: var(--mac-controls);
+  min-height: var(--mac-bar);
+}
+
+.drawer-toolbar .app-brand {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.drawer-toolbar .app-logo { width: 28px; height: 28px; }
+.app-shell .session-tabs--top { min-height: var(--mac-bar); }
+.drawer-toolbar, .session-tabs--top { -webkit-app-region: drag; }
+.drawer-toolbar :is(a, button), .session-tabs--top .session-tabs__tab { -webkit-app-region: no-drag; }
+
+/* A margin, not padding: the tab count uses the observed bar width. */
+.app-shell:has(#app-navigation-toggle) .session-tabs--top { margin-left: var(--mac-controls); }
+.app-shell:has(#app-navigation-toggle)::before,
+.auth-shell::before, body:not(:has(#q-app))::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--mac-bar);
+  -webkit-app-region: drag;
+  z-index: 1;
+}
+.app-shell:has(#app-navigation-toggle)::before {
+  width: var(--mac-controls);
+  background: var(--app-shell-bg);
+}
+.app-shell:has(#app-navigation-toggle):not(:has(.session-tabs--top)) #app-navigation-toggle {
+  margin-left: var(--mac-controls);
+}
+
+@media (display-mode: fullscreen) {
+  :root { --mac-controls: 8px; }
+  .app-shell:has(#app-navigation-toggle)::before { display: none; }
+}

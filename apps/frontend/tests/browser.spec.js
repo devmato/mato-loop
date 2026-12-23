@@ -107,6 +107,19 @@ function transferConfig() {
     signal: expect.any(AbortSignal), suppressErrorToast: true }
 }
 
+it('only prepares an eligible desktop view and falls back to the control socket on failure', async () => {
+  vi.useFakeTimers()
+  const prepareBrowser = vi.fn().mockRejectedValue(new Error('Unavailable'))
+  vi.stubGlobal('matoDesktop', { prepareBrowser })
+  browser.activate('browser', context, false)
+  expect(prepareBrowser).not.toHaveBeenCalled()
+  browser.activate('browser', context, true)
+  expect(browser.socket).toBeNull()
+  expect(prepareBrowser).toHaveBeenCalledWith({ sessionId: context.sessionId, agentId: context.agentId })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(browser.socket.url).toContain('sessionId=session-1')
+})
+
 it('binds a viewer without a model attachment handshake', async () => {
   const viewer = await open()
   expect(viewer.url).toContain('sessionId=session-1&browserId=runtime-1&viewId=view-1')

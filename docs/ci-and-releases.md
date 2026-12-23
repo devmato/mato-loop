@@ -34,6 +34,14 @@ The verification path also includes migration and source-version jobs; "checks a
 
 Pull requests run the main CI checks and production-image builds, but registry login, publication, and release creation are disabled. Repository secrets must not be passed to pull request jobs. This applies to same-repository and fork pull requests.
 
+## Desktop test packages
+
+Run `./scripts/dev.sh test desktop` for the Node tests. This uses the frontend development image without installing dependencies or launching Electron. After changing `apps/desktop/package.json` dependencies, run `./scripts/dev.sh lock desktop` and review `package-lock.json`.
+
+The separate **Desktop** workflow runs for pull requests and `develop` pushes affecting the desktop client, bundled Agent installers or workflow, and on manual dispatch. It uses `npm ci`, runs the tests on each native runner and smoke-tests sandboxed Electron under Xvfb on Linux. It retains Windows NSIS, macOS DMG and ZIP, and Linux deb and AppImage test artifacts for seven days. It does not publish releases, create tags, receive signing secrets or gate image publication.
+
+Treat these artifacts as untrusted test builds, not updates. The npm version is a placeholder, not a release sequence. No update feed is configured, and the client neither checks for nor automatically installs updates. Before enabling updates, require a trusted release job, monotonically increasing package versions mapped to the existing release revisions, authenticated metadata and verified platform signatures (including a pinned signing key for Linux). Never take an update URL or signing identity from the connected server.
+
 ## Runner Requirements
 
 GitHub CI uses GitHub-hosted `ubuntu-latest` runners, plus `windows-latest` for the `windows-agent` job. That job tests the native Windows runtime and browser, including setup, automation, authenticated streaming, file staging, and chat isolation. It gates publication alongside the Linux jobs. Linux native test jobs keep the same pinned toolchains and system packages as the Forgejo jobs. The migration job publishes its PostgreSQL service port and connects through `localhost`; Forgejo job containers use the `db` hostname.

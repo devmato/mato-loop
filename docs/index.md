@@ -30,6 +30,7 @@ Begin with the [architecture overview](architecture.md) and [module ownership](m
 | Messaging channels and MatoLoop Relay | [Channel handbook](user/kanaele.md), [relay protocol](../apps/matoloop-relay/README.md) |
 | Web retrieval and networking | [Webfetch](webfetch.md) |
 | Browser isolation, permissions and viewer | [Browser](browser.md), [Agent browser runtime](../apps/matoloop-agent/BROWSER.md) |
+| Desktop client, local browser and packaging | [Desktop](../apps/desktop/README.md), [test packages](ci-and-releases.md#desktop-test-packages) |
 | Instance branding and themes | [Appearance](appearance.md) |
 
 Component entry points: [backend](../apps/backend/README.md), [frontend](../apps/frontend/README.md), [MatoLoop Agent](../apps/matoloop-agent/README.md). Repository contribution rules, including documentation style, live in [AGENTS.md](../AGENTS.md).

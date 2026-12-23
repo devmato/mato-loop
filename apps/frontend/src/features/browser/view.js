@@ -1,3 +1,5 @@
+import { attachNativeBrowser } from './native'
+
 // The private relay carries length-prefixed JSON, not a public CDP connection.
 // Opening a relay can wait for a browser tool holding the action lock.
 const STREAM_OPEN_TIMEOUT = 200000
@@ -9,6 +11,7 @@ export class BrowserView extends EventTarget {
   constructor(host, url) {
     super()
     this.readOnly = true
+    this.host = host
     this._fit = true
     this.state = null
     this.pending = null
@@ -85,6 +88,7 @@ export class BrowserView extends EventTarget {
           this.frameTimer = null
         }
         const { data: jpeg, type, ...state } = message
+        if (this.nativeActive && state.nativeView !== this.nativeActive) return this.disconnect(true)
         const previous = this.state
         if (previous?.inputEpoch !== state.inputEpoch || previous?.tabId !== state.tabId) this.releaseInput()
         if ('tabs' in state || !previous || Object.keys(state).some((key) => key === 'dialog'
@@ -103,7 +107,7 @@ export class BrowserView extends EventTarget {
             this.drawn = message
             this.dispatchEvent(new Event('ready'))
           }
-        } else if (type === 'frame') {
+        } else if (type === 'frame' && !this.nativeActive) {
           if (typeof jpeg !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/u.test(jpeg)) throw new Error('Invalid browser image')
           this.pending = { ...state, data: jpeg }
           this.draw()
@@ -123,7 +127,7 @@ export class BrowserView extends EventTarget {
     this.drawing = true
     const image = new Image()
     image.onload = () => {
-      const current = !this.closed && this.state.inputEpoch === frame.inputEpoch && this.state.tabId === frame.tabId
+      const current = !this.closed && !this.nativeActive && this.state.inputEpoch === frame.inputEpoch && this.state.tabId === frame.tabId
       if (current && this.visible === false) this.pending ??= frame
       if (current && this.visible !== false) {
         if (this.canvas.width !== image.naturalWidth) this.canvas.width = image.naturalWidth
@@ -139,13 +143,24 @@ export class BrowserView extends EventTarget {
       this.drawing = false
       this.draw()
     }
-    image.onerror = () => { this.drawing = false; this.disconnect(true) }
+    image.onerror = () => { this.drawing = false; if (!this.nativeActive) this.disconnect(true) }
     image.src = `data:image/jpeg;base64,${frame.data}`
   }
 
-  watchFrame(visible = this.visible) {
+  watchFrame(visible = this.visible, host = this.host) {
     const restored = this.visible === false && visible === true
     this.visible = visible
+    this.host = host
+    const { nativeView, tabId, inputEpoch } = this.state ?? {}
+    if (this.native && (!visible || host !== this.native.host || this.native.nativeView !== nativeView
+      || this.native.tabId !== tabId || this.native.inputEpoch !== inputEpoch)) {
+      this.native.detach()
+      this.native = null
+    }
+    if (!this.native && visible && host && tabId && typeof nativeView === 'string' && nativeView
+      && window.matoDesktop?.showBrowser && window.matoDesktop.hideBrowser) {
+      this.native = attachNativeBrowser(host, this.state, key => this.useNative(key))
+    }
     if (!visible) this.flushMotion(true)
     // Keep only the latest encoded frame while hidden; the remote page and
     // control connection stay alive, including on idle/static pages.
@@ -164,7 +179,19 @@ export class BrowserView extends EventTarget {
     }
   }
 
+  useNative(nativeView) {
+    if (this.closed || this.nativeActive) return
+    if (!this.sendPacket({ kind: 'native', nativeView })) return this.disconnect(true)
+    this.nativeActive = nativeView
+    this.pending = this.drawn = null
+    this.canvas.width = 0
+    this.input.disabled = true
+    this.watchFrame()
+    this.dispatchEvent(new Event('ready'))
+  }
+
   get hasCurrentFrame() {
+    if (this.nativeActive) return true
     return this.drawn && this.drawn.tabId === this.state?.tabId
       && this.drawn.inputEpoch === this.state?.inputEpoch
   }
@@ -175,6 +202,7 @@ export class BrowserView extends EventTarget {
   }
 
   sendInput(event) {
+    if (this.nativeActive && event.kind !== 'dialog') return
     if (this.closed || !this.state?.manual || !this.state.tabId || this.socket.readyState !== 1) return
     if (event.kind === 'dialog' ? (!this.state.dialog || (this.readOnly && !this.dialogEnabled))
       : this.readOnly || !this.hasCurrentFrame) return

@@ -7,6 +7,21 @@ DEFAULT_ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/matoloop-agent
 if [ "$PLATFORM" = Darwin ]; then
     DEFAULT_ROOT="$HOME/Library/Application Support/MatoLoop Agent"
 fi
+DESKTOP_REVISION=
+desktop_done() {
+    printf '\nEnter zum Schließen. '
+    read -r answer || true
+}
+case "${1:-}" in
+    --desktop-install|--desktop-pair)
+        # A terminal server may have a different environment from the desktop app.
+        [ -t 0 ] && [ "$#" -eq 4 ] || exit 1
+        unset MATOLOOP_AGENT_PAIRING_TOKEN MATOLOOP_AGENT_ID MATOLOOP_AGENT_BACKEND_URL \
+            MATOLOOP_AGENT_SOURCE_URL MATOLOOP_AGENT_WRAPPER_PATH MATOLOOP_AGENT_INSTALL_LOCK_FD
+        MATOLOOP_AGENT_INSTALL_ROOT=$2
+        trap desktop_done EXIT
+        ;;
+esac
 INSTALL_ROOT=${MATOLOOP_AGENT_INSTALL_ROOT:-$DEFAULT_ROOT}
 # BSD readlink has neither -f nor -m. Resolve the command without GNU utilities.
 RESOLVED_SCRIPT=$0
@@ -133,6 +148,36 @@ while [ "$PARENT" != / ]; do
     [ ! -L "$PARENT" ] || fail "Managed installation paths must not contain symlinks."
     PARENT=$(dirname "$PARENT")
 done
+case "${1:-}" in
+    --desktop-install)
+        [ ! -e "$INSTALL_ROOT" ] || fail "An Agent installation already exists."
+        DESKTOP_REVISION=$4
+        [ "${#DESKTOP_REVISION}" = 40 ] || fail "Invalid backend commit."
+        case "$DESKTOP_REVISION" in *[!0-9a-f]*) fail "Invalid backend commit." ;; esac
+        ROOT=  # Never deploy the desktop development checkout.
+        set -- --instance-url "$3"
+        ;;
+    --desktop-pair)
+        [ -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ] || fail "Installation marker missing."
+        # Serialize with native maintenance and other desktop pairing prompts.
+        "$PYTHON" -I -c '
+import fcntl, json, os, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit("Another installation or pairing is in progress.")
+if json.loads((root / "install.json").read_text())["instanceUrl"] != sys.argv[2]:
+    raise SystemExit("The installed Agent belongs to a different instance.")
+if os.path.lexists(root / "data/agent-state/credential.json"):
+    raise SystemExit("Pairing already exists.")
+raise SystemExit(subprocess.call([root / "bin/matoloop-agent", "pair", "--backend-url", sys.argv[3]]))
+' "$INSTALL_ROOT" "$3" "ws${3#http}/api/execution-agents/connect"
+        exit
+        ;;
+esac
 if [ ! -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ] &&
     { [ -e "$WRAPPER" ] || [ -L "$WRAPPER" ] || [ -e "$SERVICE" ] || [ -L "$SERVICE" ] ||
       [ -e "$LEGACY_SERVICE" ] || [ -L "$LEGACY_SERVICE" ]; }; then
@@ -141,6 +186,10 @@ fi
 if [ -d "$INSTALL_ROOT" ] && [ ! -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ] &&
     [ -n "$(ls -A "$INSTALL_ROOT")" ]; then
     fail "The installation root is not empty and is not managed by MatoLoop."
+fi
+if [ -n "$DESKTOP_REVISION" ]; then
+    mkdir -p "$(dirname "$INSTALL_ROOT")"
+    mkdir -m 700 "$INSTALL_ROOT"
 fi
 mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/python" "$INSTALL_ROOT/cache/uv"
 chmod 700 "$INSTALL_ROOT" "$TOOLS_DIR"
@@ -222,8 +271,10 @@ case "$INSTANCE_URL" in
     http://*|https://*) ;;
     *) fail "A MatoLoop instance URL is required." ;;
 esac
-REVISION=$(curl --fail --silent --show-error --max-time 30 --proto '=https,http' \
-    -- "$INSTANCE_URL/api/execution-agents/installation-target" | "$BOOTSTRAP_PYTHON" -c '
+REVISION=$DESKTOP_REVISION
+if [ -z "$REVISION" ]; then
+    REVISION=$(curl --fail --silent --show-error --max-time 30 --proto '=https,http' \
+        -- "$INSTANCE_URL/api/execution-agents/installation-target" | "$BOOTSTRAP_PYTHON" -c '
 import json, re, sys
 try:
     target = json.loads(sys.stdin.read(4097))
@@ -237,8 +288,16 @@ except (ValueError, KeyError, TypeError):
     raise SystemExit("The backend has no reproducible Agent installation target.")
 print(revision)
 ')
+fi
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/matoloop-agent-source.XXXXXX")
-trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
+cleanup() {
+    rm -rf "$STAGE"
+    if [ -n "$DESKTOP_REVISION" ]; then
+        desktop_done
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 git init --quiet "$STAGE/source"
 git -C "$STAGE/source" remote add -- origin "${MATOLOOP_AGENT_SOURCE_URL:-https://github.com/devmato/mato-loop.git}"
 GIT_TERMINAL_PROMPT=0 git -C "$STAGE/source" fetch --depth=1 --no-tags origin "$REVISION"

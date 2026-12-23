@@ -5,6 +5,7 @@ import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { applicationServerKey } from 'src/features/notifications/push'
 import { device } from 'src/mobile/client'
+import { desktopBridge } from './desktop'
 import {
   playNewNotificationSound,
   readNotificationSoundSetting,
@@ -14,11 +15,12 @@ import {
 
 const PAGE_SIZE = 20
 const DEVICE_ID_KEY = 'matoLoopPushDeviceId'
+const DESKTOP_PUSH_KEY = 'matoLoopDesktopPush:'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 let activeServiceWorkerRegistration = null
 
 function pushSupported() {
-  return !device && typeof window !== 'undefined'
+  return !device && !desktopBridge() && typeof window !== 'undefined'
     && window.isSecureContext !== false
     && Boolean(window.navigator?.serviceWorker && window.PushManager && window.Notification)
 }
@@ -79,6 +81,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
     deletingId: null,
     soundEnabled: readNotificationSoundSetting(),
     latestSoundPage: null,
+    desktopOwner: null,
     pushSupported: pushSupported(),
     pushLoaded: false,
     pushLoadFailed: false,
@@ -92,9 +95,35 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
     revision: 0
   }),
   getters: {
+    desktopPushOwner: ({ desktopOwner, pushSubscribed }) => pushSubscribed ? desktopOwner : null,
     visibleItems: ({ items, deletingId }) => deletingId ? items.filter(({ id }) => id !== deletingId) : items
   },
   actions: {
+    setDesktopOwner(owner) {
+      const bridge = desktopBridge()
+      if (!bridge) return
+      bridge.setAuthenticated(Boolean(owner))
+      if (owner === this.desktopOwner) return
+      this.desktopOwner = owner
+      this.pushSubscribed = false
+      if (owner) {
+        try {
+          this.pushSubscribed = window.localStorage.getItem(DESKTOP_PUSH_KEY + owner) === 'true'
+        } catch {
+          // A desktop preview requires an explicit opt-in.
+        }
+      }
+    },
+    setDesktopPush(enabled) {
+      if (!this.desktopOwner) return
+      try {
+        window.localStorage.setItem(DESKTOP_PUSH_KEY + this.desktopOwner, String(enabled))
+      } catch {
+        notifyError({}, 'Die Einstellung konnte nicht gespeichert werden.')
+        return
+      }
+      this.pushSubscribed = enabled
+    },
     setSoundEnabled(enabled) {
       this.soundEnabled = enabled
       saveNotificationSoundSetting(enabled)
@@ -126,7 +155,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
             ids: new Set(this.items.map((item) => item.id)),
             boundary: this.nextCursor ? this.items.at(-1) : null
           }
-          if (this.soundEnabled) {
+          if (this.soundEnabled && (!this.desktopPushOwner || document.hasFocus())) {
             void playNewNotificationSound(newUnreadIds(previous, this.items), () => this.soundEnabled,
               () => !this.pushSubscribed || document.hasFocus())
           }
@@ -210,7 +239,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       }
     },
     async reconcilePush(config = {}) {
-      if (device || this.pushLoading) return
+      if (device || desktopBridge() || this.pushLoading) return
       this.pushLoading = true
       this.pushLoadFailed = false
       try {
@@ -310,7 +339,7 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       this.pushSubscribed = false
     },
     async removePushForLogout() {
-      if (device) return
+      if (device || desktopBridge()) return
       const id = deviceId()
       if (id) {
         try {

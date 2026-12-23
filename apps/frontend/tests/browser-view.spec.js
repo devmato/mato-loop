@@ -25,7 +25,63 @@ beforeEach(() => {
   view.socket.open()
   view.readOnly = false
 })
-afterEach(() => { view.disconnect(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { view.disconnect(); view.host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+function nativeViewport() {
+  const desktop = { showBrowser: vi.fn().mockResolvedValue(true), hideBrowser: vi.fn() }
+  vi.stubGlobal('matoDesktop', desktop)
+  const host = document.createElement('div')
+  document.body.append(host)
+  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 900, 600))
+  view.watchFrame(true, host)
+  return desktop
+}
+
+it('switches once to native state-only viewing, without relaying input or waiting for images', async () => {
+  vi.useFakeTimers()
+  const desktop = nativeViewport()
+  const state = { ...frame, type: 'state', nativeView: 'local-view' }
+  const ready = vi.fn()
+  view.addEventListener('ready', ready)
+  view.receive(packet(state).buffer)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ready).toHaveBeenCalledOnce()
+  view.receive(packet({ ...state, tabId: 'tab-2', inputEpoch: 'epoch-2' }).buffer)
+  await vi.advanceTimersByTimeAsync(9000)
+  expect(desktop.showBrowser).toHaveBeenLastCalledWith({ nativeView: 'local-view', tabId: 'tab-2', inputEpoch: 'epoch-2',
+    x: 100, y: 50, width: 900, height: 600 })
+  expect(view.closed).toBe(false)
+  view.send({ kind: 'text', text: 'not relayed' })
+  expect(view.socket.send.mock.calls.map(([bytes]) => JSON.parse(new TextDecoder().decode(bytes.subarray(4)))))
+    .toEqual([{ kind: 'native', nativeView: 'local-view' }])
+})
+
+it('keeps JPEG input usable when a desktop reply is stale and the current view is refused', async () => {
+  const desktop = nativeViewport()
+  view.receive(packet({ ...frame, nativeView: 'other-view' }).buffer)
+  view.watchFrame(false)
+  desktop.showBrowser.mockResolvedValue(false)
+  view.watchFrame(true)
+  await Promise.resolve()
+  images[0].onload()
+  view.send({ kind: 'text', text: 'relayed' })
+  expect(view.socket.send.mock.calls.map(([bytes]) => JSON.parse(new TextDecoder().decode(bytes.subarray(4))).kind)).toEqual(['text'])
+})
+
+it('hides the native surface for Quasar popups and restores it without renegotiating', async () => {
+  const desktop = nativeViewport()
+  view.receive(packet({ ...frame, type: 'state', nativeView: 'local-view' }).buffer)
+  await Promise.resolve()
+  const menu = document.createElement('div')
+  menu.id = 'q-portal--menu--2'
+  document.body.append(menu)
+  await Promise.resolve()
+  menu.remove()
+  expect(desktop.hideBrowser).toHaveBeenCalledWith('local-view')
+  await Promise.resolve()
+  expect(desktop.showBrowser).toHaveBeenCalledTimes(2)
+  expect(view.socket.send).toHaveBeenCalledOnce()
+})
 
 it('retries a missing expected image, not an idle static page', () => {
   vi.useFakeTimers()

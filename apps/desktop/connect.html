@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>MatoLoop · Server verbinden</title>
+  <link rel="stylesheet" href="connect.css">
+</head>
+<body>
+  <main>
+    <img src="logo.png" alt="" width="64" height="64">
+    <h1>MatoLoop</h1>
+    <form novalidate>
+      <label for="server">Adresse deiner MatoLoop-Instanz</label>
+      <input id="server" name="server" type="url" placeholder="https://mato.example.org" autofocus maxlength="2048" spellcheck="false">
+      <small>Verbinde dich nur mit einem Server, dem du vertraust.</small>
+      <button>Verbinden</button>
+      <p role="status"></p>
+    </form>
+  </main>
+</body>
+</html>

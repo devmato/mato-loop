@@ -1,0 +1,52 @@
+{
+  "name": "matoloop-desktop",
+  "version": "0.1.0",
+  "description": "Desktop client for self-hosted MatoLoop instances",
+  "author": "MatoLoop contributors",
+  "homepage": "https://github.com/devmato/mato-loop",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "main.cjs",
+  "desktopName": "matoloop-desktop.desktop",
+  "scripts": {
+    "test": "node --test *.test.cjs",
+    "smoke": "electron . --smoke-test",
+    "dist": "electron-builder --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "semver@7": "7.8.6",
+    "minimatch@9 - 10": "11.0.22",
+    "tar@7": "8.1.12"
+  },
+  "build": {
+    "appId": "com.devmato.matoloop.desktop",
+    "productName": "MatoLoop",
+    "icon": "logo.png",
+    "publish": null,
+    "files": ["*.cjs", "*.html", "*.css", "*.js", "logo.png", "!*.test.cjs"],
+    "extraResources": [
+      {
+        "from": "../../scripts",
+        "to": "installers",
+        "filter": ["install-matoloop-agent.ps1", "install-matoloop-agent.sh", "matoloop-agent-installer.py"]
+      }
+    ],
+    "win": { "target": "nsis" },
+    "mac": { "target": ["dmg", "zip"] },
+    "linux": {
+      "target": ["deb", "AppImage"],
+      "syncDesktopName": true,
+      "category": "Network",
+      "maintainer": "MatoLoop contributors",
+      "executableArgs": []
+    }
+  }
+}

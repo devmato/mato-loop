@@ -5,7 +5,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from functools import partial
 from typing import Annotated
 from uuid import UUID
@@ -32,8 +32,10 @@ from mato_loop_backend.change_events import (
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.models import Project, UserAccount
+from mato_loop_backend.notifications import desktop_pushes
 from mato_loop_backend.project_status import project_status_rows
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.sessions.service import list_sessions
 
 router = APIRouter(prefix="/events")
@@ -150,14 +152,15 @@ async def stream_changes(
     is_admin = user.is_admin
     token = request.cookies.get(get_runtime_config().session_cookie_name)
     cursor = request.headers.get("last-event-id") or request.query_params.get("cursor")
+    desktop = request.query_params.get("desktopOwner") == str(user_id)
     await db.rollback()
 
     async def events():
         next_auth_check = time.monotonic() + 15
 
-        async def authorized() -> bool:
+        async def authorized(*, force: bool = False) -> bool:
             nonlocal next_auth_check, is_admin
-            if time.monotonic() < next_auth_check:
+            if not force and time.monotonic() < next_auth_check:
                 return True
             async with AsyncSessionFactory() as auth_db:
                 try:
@@ -168,8 +171,11 @@ async def stream_changes(
             is_admin = current_user.is_admin
             return current_user.id == user_id
 
-        async with aclosing(change_events.subscribe(user_id, cursor, is_admin=is_admin)) as stream:
+        async with aclosing(change_events.subscribe(user_id, cursor, is_admin=is_admin)) as stream, (
+            desktop_pushes(user_id) if desktop else nullcontext()
+        ) as previews:
             next_batch = asyncio.ensure_future(anext(stream))
+            next_push = asyncio.create_task(previews.get()) if previews is not None else None
             projecting: tuple[ChangeDelivery, asyncio.Task[ChangeSummaries]] | None = None
             discarded = False
             queued: ChangeDelivery | None = None
@@ -181,11 +187,17 @@ async def stream_changes(
             try:
                 while next_batch is not None or projecting is not None:
                     await asyncio.wait(
-                        [task for task in (next_batch, projecting[1] if projecting else None) if task is not None],
+                        [task for task in (next_batch, next_push, projecting[1] if projecting else None) if task is not None],
                         return_when=asyncio.FIRST_COMPLETED,
                     )
-                    if not await authorized():
+                    pushing = next_push is not None and next_push.done()
+                    if not await authorized(force=pushing):
                         return
+                    if pushing:
+                        payload = next_push.result()
+                        next_push = asyncio.create_task(previews.get())
+                        if not push_pause_remaining(user_id):
+                            yield f"event: desktop-push\ndata: {payload.model_dump_json(by_alias=True)}\n\n"
                     if discarded and projecting is not None and projecting[1].done():
                         previous, task = projecting
                         previous.changes.release_projection(task)
@@ -249,6 +261,9 @@ async def stream_changes(
                 if next_batch is not None:
                     next_batch.cancel()
                 pending = [next_batch] if next_batch is not None else []
+                if next_push is not None:
+                    next_push.cancel()
+                    pending.append(next_push)
                 if projecting is not None:
                     delivery, result = projecting
                     if delivery.changes.release_projection(result):

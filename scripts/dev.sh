@@ -219,10 +219,10 @@ usage() {
         "  compose [args]      Run Docker Compose with development configuration" \
         "  doctor              Check instance ownership, readiness, pgvector and embeddings" \
         "  db [args]           Run Alembic" \
-        "  lock <target>       Update the backend, frontend, or MatoLoop Agent lockfile" \
+        "  lock <target>       Update the backend, frontend, desktop, MatoLoop Agent, or relay lockfile" \
         "  format <target>     Format backend or MatoLoop Agent code" \
         "  check [target]      Check backend, frontend, MatoLoop Agent, or relay" \
-        "  test [target]       Test backend, frontend, MatoLoop Agent, relay, or RAG" \
+        "  test [target]       Test backend, frontend, desktop, MatoLoop Agent, relay, or RAG" \
         "  teams-package ...   Generate a personal Teams app ZIP; pass --help for options" \
         "" \
         "Evaluations: ./scripts/eval.sh help"
@@ -326,9 +326,10 @@ run_target() {
         check:frontend) check_frontend ;;
         check:matoloop-agent) check_matoloop_agent ;;
         check:relay) run_relay "uv sync --frozen && uv run --no-sync ruff check src tests /workspace/libs/python/relay/src" ;;
-        test:all) test_backend; test_frontend; test_matoloop_agent; run_target test relay ;;
+        test:all) test_backend; test_frontend; run_target test desktop; test_matoloop_agent; run_target test relay ;;
         test:backend) test_backend "${@:3}" ;;
         test:frontend) test_frontend ;;
+        test:desktop) compose run --rm --no-deps --workdir /workspace/apps/desktop frontend npm test ;;
         test:matoloop-agent) test_matoloop_agent ;;
         test:relay) run_relay "uv sync --frozen && uv run --no-sync pytest" ;;
         test:rag) test_rag ;;
@@ -398,6 +399,8 @@ case "${1:-}" in
         case "${2:-}" in
             backend) compose run --rm --no-deps backend uv lock ;;
             frontend) run_frontend "yarn install --mode=update-lockfile" ;;
+            desktop) compose run --rm --no-deps --workdir /workspace/apps/desktop \
+                --user "$(id -u):$(id -g)" --env HOME=/tmp frontend npm install --package-lock-only --ignore-scripts ;;
             matoloop-agent) run_matoloop_agent "uv lock" ;;
             relay) run_relay "uv lock" ;;
             *) printf 'Unbekanntes Lock-Target: %s\n' "${2:-}" >&2; exit 1 ;;

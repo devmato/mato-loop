@@ -63,6 +63,7 @@ export const useAuthStore = defineStore('auth', {
       })
     },
     async clearIdentityState() {
+      useInAppNotificationStore().setDesktopOwner(null)
       this.setPerformanceDiagnosticsEnabled(false)
       useUserPreferencesStore().$reset()
       await endVoice({ localOnly: true })
@@ -92,6 +93,7 @@ export const useAuthStore = defineStore('auth', {
       )
       const clearing = accountChanged ? this.clearIdentityState() : null
       Object.assign(this, next)
+      if (!accountChanged) useInAppNotificationStore().setDesktopOwner(next.authenticated ? next.userId : null)
       this.setPerformanceDiagnosticsEnabled(!accountChanged && next.performanceDiagnosticsEnabled)
       useChatStore().setDraftOwner(next.authenticated ? next.userId : null)
       if (accountChanged) {

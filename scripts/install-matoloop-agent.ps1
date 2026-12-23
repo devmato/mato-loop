@@ -7,10 +7,23 @@ param(
     [string] $Revision,
     [string] $Source,
     [switch] $Purge,
-    [switch] $Yes
+    [switch] $Yes,
+    [switch] $Desktop
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Desktop) {
+    $Command = $env:MATOLOOP_DESKTOP_ACTION
+    $InstanceUrl = $env:MATOLOOP_DESKTOP_ORIGIN
+    $Revision = $env:MATOLOOP_DESKTOP_REVISION
+    if ($Command -notin @('install', 'pair') -or -not $InstanceUrl -or
+        ($Command -eq 'install' -and $Revision -cnotmatch '\A[0-9a-f]{40}\z') -or
+        [Console]::IsInputRedirected) { throw 'Invalid desktop setup request.' }
+    $env:MATOLOOP_AGENT_PAIRING_TOKEN = $null
+    $env:MATOLOOP_AGENT_ID = $null
+    $env:MATOLOOP_AGENT_BACKEND_URL = $null
+    $env:MATOLOOP_AGENT_SOURCE_URL = $null
+}
 $root = Join-Path $env:LOCALAPPDATA 'matoloop-agent'
 if ($PSCommandPath -and (Split-Path -Leaf $PSCommandPath) -eq 'installer.ps1') {
     $root = $PSScriptRoot
@@ -206,7 +219,7 @@ function Register-AgentTasks {
 }
 
 $installerMutex = $null
-if ($Command -in @('install', 'update', 'uninstall', 'maintenance-run')) {
+if ($Desktop -or $Command -in @('install', 'update', 'uninstall', 'maintenance-run')) {
     $normalizedRoot = ([IO.Path]::GetFullPath($root)).ToLowerInvariant().TrimEnd('\', '/')
     $hash = [Security.Cryptography.SHA256]::Create()
     try { $suffix = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($normalizedRoot))).Replace('-', '').ToLowerInvariant() }
@@ -271,6 +284,20 @@ if ($Command -eq 'run') {
 }
 if ($Command -eq 'pair') {
     $state = State
+    if ($Desktop) {
+        if ($state.instanceUrl -cne $InstanceUrl -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $data 'agent-state\credential.dat'))) {
+            Fail 'The installation or pairing state has changed.'
+        }
+        $venvs = Join-Path $root 'venvs'
+        $active = [IO.Path]::GetFullPath($state.activeVenv)
+        if ((Split-Path -Parent $active) -ine $venvs) { Fail 'Invalid installed runtime.' }
+        foreach ($path in @($venvs, $active, (Join-Path $active 'Scripts'), (Runtime $state))) {
+            if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                Fail 'Invalid installed runtime.'
+            }
+        }
+    }
     $env:MATOLOOP_AGENT_CONFIG = Join-Path $data 'config.json'
     $websocket = $state.instanceUrl.TrimEnd('/') -replace '^https:', 'wss:' -replace '^http:', 'ws:'
     & (Runtime $state) pair --backend-url ($websocket + '/api/execution-agents/connect')
@@ -315,6 +342,7 @@ if ($Command -eq 'uninstall') {
 }
 
 if ($Command -eq 'update' -and -not (State)) { Fail 'The agent is not installed.' }
+if ($Desktop -and (Test-Path -LiteralPath $root)) { Fail 'An Agent installation already exists.' }
 $existing = State
 if ($existing -and -not (Test-Path -LiteralPath $marker -PathType Leaf)) { Fail 'Installation marker is missing.' }
 if (-not $existing -and -not (Test-Path -LiteralPath $marker) -and ((Test-Path -LiteralPath $root) -and
@@ -337,7 +365,7 @@ if ($instance.Scheme -notin @('https', 'http') -or -not $instance.Host -or $inst
 $websocket = $InstanceUrl.TrimEnd('/') -replace '^https:', 'wss:' -replace '^http:', 'ws:'
 $websocket += '/api/execution-agents/connect'
 
-$checkout = if ($Command -eq 'update') { $null } elseif ($Source) {
+$checkout = if ($Desktop -or $Command -eq 'update') { $null } elseif ($Source) {
     (Resolve-Path -LiteralPath $Source).Path
 } elseif ($PSCommandPath -and (Split-Path -Leaf $PSCommandPath) -ne 'installer.ps1') {
     $candidate = Join-Path (Split-Path -Parent $PSScriptRoot) 'apps\matoloop-agent\pyproject.toml'
@@ -625,4 +653,5 @@ if ($Command -eq 'install' -and -not $Yes -and [Environment]::UserInteractive -a
         $installerMutex.ReleaseMutex()
         $installerMutex.Dispose()
     }
+    if ($Desktop) { [void](Read-Host 'Enter zum Schliessen') }
 }

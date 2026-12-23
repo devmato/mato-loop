@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
@@ -28,6 +28,7 @@ import { dispatchResourceChanges } from 'src/app/resource-changes'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
+import { listenForDesktopPush } from 'src/features/notifications/desktop'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
 const PRESENCE_REFRESH_MS = 5000
@@ -37,6 +38,7 @@ const ACTIVITY_EVENTS = ['keydown', 'pointerdown', 'wheel']
 export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const $q = useQuasar()
   const route = useRoute()
+  const router = useRouter()
   const identity = useAgentIdentityStore()
   const approvals = useApprovalStore()
   const automations = useAutomationStore()
@@ -65,6 +67,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const terminalContextState = computed(() => terminalControlCenterState(chat.current, executionAgents))
   let presenceTimer = null
   let changeSource = null
+  let desktopPush = null
   let changeCursor = ''
   let heartbeatTimer = null
   let homeRefreshTimer = null
@@ -377,12 +380,29 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     retryDelay = retry ? Math.min(retryDelay * 2, 30_000) : 1000
   }
 
+  watch(() => notifications.desktopPushOwner, () => {
+    desktopPush?.dispose()
+    desktopPush = null
+    if (changeSource && notifications.desktopOwner) connectChanges()
+  })
+
   function connectChanges() {
     if (disposed) return
     chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
-    const source = new EventSource(changeCursor ? `/api/events?cursor=${encodeURIComponent(changeCursor)}` : '/api/events')
+    const params = new URLSearchParams()
+    if (changeCursor) params.set('cursor', changeCursor)
+    if (notifications.desktopPushOwner) {
+      desktopPush ??= listenForDesktopPush(router, notifications)
+      params.set('desktopOwner', notifications.desktopPushOwner)
+    }
+    const query = params.toString()
+    const source = new EventSource(query ? `/api/events?${query}` : '/api/events')
     changeSource = source
+    if (desktopPush) source.addEventListener('desktop-push', event => {
+      if (disposed || source !== changeSource || suspended || Date.now() - lastInteraction < IDLE_AFTER_MS) return
+      desktopPush?.show(JSON.parse(event.data))
+    })
     const heartbeat = () => {
       if (disposed || changeSource !== source) return
       window.clearTimeout(heartbeatTimer)
@@ -508,6 +528,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   onBeforeUnmount(() => {
     disposed = true
+    desktopPush?.dispose()
     chat.setSessionHistorySyncInterrupted(true)
     changeSource?.close()
     window.clearTimeout(heartbeatTimer)

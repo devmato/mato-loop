@@ -12,6 +12,8 @@ vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 vi.mock('src/mobile/client', () => ({ get device() { return device } }))
 
 import NotificationCenterApp from '../src/features/notifications/NotificationCenterApp.vue'
+import { listenForDesktopPush } from '../src/features/notifications/desktop'
+import { useAuthStore } from '../src/stores/auth'
 import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
 import { api } from 'src/boot/axios'
 
@@ -34,6 +36,8 @@ beforeEach(() => {
 
 afterEach(() => {
   app?.unmount()
+  delete window.matoDesktop
+  window.localStorage.removeItem('matoLoopDesktopPush:owner')
   device = null
   root?.remove()
 })
@@ -60,6 +64,36 @@ async function mountCenter(dark = false) {
 }
 
 describe('notification center', () => {
+  it('opts into desktop previews without Web Push and only follows issued click IDs', async () => {
+    const bridge = window.matoDesktop = {
+      setAuthenticated: vi.fn(), notify: vi.fn(), onNotificationClick: vi.fn(() => vi.fn())
+    }
+    await useAuthStore().applyIdentity({ userId: 'owner' }, true)
+    expect(bridge.setAuthenticated).toHaveBeenCalledWith(true)
+    const store = useInAppNotificationStore()
+    await store.reconcilePush()
+    expect(api.get).not.toHaveBeenCalledWith('/notifications/push/config', expect.anything())
+    const router = await mountCenter()
+    expect(store.desktopPushOwner).toBeNull()
+    root.querySelector('[aria-label="Push-Benachrichtigungen aktivieren"]').click()
+    const listener = listenForDesktopPush(router, store)
+    const click = bridge.onNotificationClick.mock.calls[0][0]
+    const notificationId = crypto.randomUUID()
+    const sessionId = crypto.randomUUID()
+    const payload = { version: 1, notification: { notificationId, title: 'Neu', target: { type: 'session', sessionId } } }
+    listener.show(payload)
+    listener.show(payload)
+    expect(bridge.notify.mock.calls).toEqual([[{ id: notificationId, title: 'Neu', body: '' }]])
+    await click('/?session=unknown')
+    expect(router.currentRoute.value.query).toEqual({})
+    await click(notificationId)
+    expect(router.currentRoute.value.query).toEqual({ session: sessionId })
+    expect(api.post).toHaveBeenCalledWith(`/notifications/${notificationId}/read`)
+    store.setDesktopOwner(null)
+    expect(bridge.setAuthenticated).toHaveBeenLastCalledWith(false)
+    listener.dispose()
+  })
+
   it('uses a single native push switch without a preview opt-in', async () => {
     device = {
       addListener: vi.fn().mockResolvedValue(null),

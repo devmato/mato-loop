@@ -1,6 +1,7 @@
 import asyncio
 import json
 import runpy
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -9,6 +10,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import Request
 from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -72,6 +74,38 @@ async def test_mark_notification_presence_is_user_scoped(monkeypatch) -> None:
 
     assert response.status_code == 204
     mark.assert_called_once_with(user.id)
+
+
+async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeypatch) -> None:
+    from mato_loop_backend.api.routes import events
+
+    user = _user()
+    item = _notification(user.id)
+    item.session_id = uuid4()
+    db = AsyncMock(spec=AsyncSession)
+    db.__aenter__.return_value = db
+    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[item]))
+    for service in (notifications.WebPushService, notifications.NativePushService):
+        monkeypatch.setattr(service, "prepare_delivery", AsyncMock(return_value=None))
+    for module in (notifications, events):
+        monkeypatch.setattr(module, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(events, "require_user", AsyncMock(side_effect=[user, ApiError(401, "auth.sessionExpired")]))
+    request = Request({"type": "http", "headers": [], "query_string": f"desktopOwner={user.id}".encode()})
+    response = await events.stream_changes(request, user, db)
+    async with asyncio.timeout(2), aclosing(response.body_iterator) as stream, notifications.desktop_pushes(uuid4()) as other:
+        await anext(stream)  # Initial reconciliation
+        await notifications._send_pending_push(user.id, {item.id: True})
+        await notifications._send_pending_push(user.id, {item.id: False})
+        frame = await anext(stream)
+        assert other.empty()
+        assert frame.startswith("event: desktop-push\ndata: ")
+        payload = json.loads(frame.split("data: ")[1])["notification"]
+        assert (payload["notificationId"], payload["target"]["sessionId"], payload["silent"]) == (
+            str(item.id), str(item.session_id), False,
+        )
+        await notifications._send_pending_push(user.id, {item.id: False})
+        assert await anext(stream, None) is None
+    assert user.id not in notifications._desktop_clients
 
 
 @pytest.mark.parametrize("focused", [False, True])

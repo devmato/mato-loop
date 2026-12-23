@@ -2,7 +2,7 @@
 
 Native Linux, native Windows, Apple Silicon macOS, and Linux container Agents expose the same
 `integration.browser.*` operations. Chromium
-runs headless with its renderer sandbox enabled and selects its own graphics backend. There is no X11 desktop, VNC process or
+runs headless by default with its renderer sandbox enabled and selects its own graphics backend. See [native desktop views](../../docs/browser.md#native-desktop-views) for the optional Electron transport, temporary website storage and download limits. The default runtime uses no X11 desktop, VNC process or
 public debugging listener. The backend owns authorization and chat bindings; the Agent
 owns browser processes, website traffic, local profiles and page input.
 On Linux, the user agent uses the installed Chromium major version with the regular `Chrome`

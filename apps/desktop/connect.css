@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center }
+main { width: min(25rem, 90vw); text-align: center }
+form { display: grid; gap: .75rem; text-align: left }
+input, button { font: inherit; border: 1px solid GrayText; border-radius: .6rem; padding: .7rem; min-width: 0 }
+button { cursor: pointer; background: #1462bc; color: white; border: none }
+p { min-height: 3em; margin: 0; font-size: .9rem }

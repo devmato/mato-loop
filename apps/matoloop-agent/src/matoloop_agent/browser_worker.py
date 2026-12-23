@@ -120,6 +120,9 @@ class BrowserWorker:
         self.viewers = set()
         self.input_writer = None
         self.view_tabs: dict[object, str] = {}
+        self.desktop = None
+        self.native_views: dict[object, str] = {}
+        self.native_writers: set[object] = set()
         self.dialogs = {}
         self.held_keys = {}
         self.held_buttons = {}
@@ -155,6 +158,7 @@ class BrowserWorker:
         *,
         color_scheme: Literal["light", "dark"] = "light",
         session_id: str | None = None,
+        desktop: dict | None = None,
     ) -> dict:
         self.startup_stage = "storage"
         try:
@@ -178,6 +182,38 @@ class BrowserWorker:
         }
         self.startup_stage = "chromium"
         self.playwright = await async_playwright().start()
+        if desktop:
+            await self.connect_desktop(desktop)
+        if self.context is None:
+            missing = await self.launch_headless(live, color_scheme, session_id)
+            if missing:
+                return missing
+        return await self.start_view(live)
+
+    async def connect_desktop(self, offer: dict) -> None:
+        browser = None
+        try:
+            async with asyncio.timeout(6):
+                browser = await self.playwright.chromium.connect_over_cdp(
+                    f"ws://127.0.0.1:{offer['port']}",
+                    headers={"Authorization": f"Bearer {offer['token']}"},
+                    is_local=True,
+                    timeout=5000,
+                )
+                channel = await browser.new_browser_cdp_session()
+                result = await channel.send("MatoLoop.proof")
+                if result.get("proof") != offer["proof"] or len(browser.contexts) != 1:
+                    raise fail("notReady")
+                self.context = browser.contexts[0]
+                self.desktop = channel
+                await channel.send("MatoLoop.lock", {"locked": False})
+        except (TimeoutError, PlaywrightError, AgentError):
+            self.context = self.desktop = None
+            if browser:
+                with contextlib.suppress(PlaywrightError):
+                    await browser.close()
+
+    async def launch_headless(self, live, color_scheme, session_id) -> dict | None:
         executable = self.playwright.chromium.executable_path
         if not Path(executable).is_file():
             return BrowserStatus(
@@ -226,6 +262,9 @@ class BrowserWorker:
         except Exception as exc:
             # Classify locally; raw Playwright errors can contain profile data and secrets.
             raise fail(launch_error_code(exc)) from None
+        return None
+
+    async def start_view(self, live) -> dict:
         self.startup_stage = "page"
         self.context.set_default_timeout(8000)
         self.context.on(
@@ -326,8 +365,11 @@ class BrowserWorker:
         geometry = BrowserResizeResult(width=width, height=height).model_dump()
         async with self.input_lock:
             await self.release_input()
-            for page in list(self.tabs.values()):
-                await self.dispatch_input(page, page.set_viewport_size(geometry))
+            if self.desktop:
+                await self.desktop.send("MatoLoop.resize", geometry)
+            else:
+                for page in list(self.tabs.values()):
+                    await self.dispatch_input(page, page.set_viewport_size(geometry))
             self.geometry = geometry
             self.input_epoch = str(uuid4())
         return self.geometry
@@ -361,10 +403,14 @@ class BrowserWorker:
             if not manual and self.dialogs:
                 raise fail("busy")
             if manual != self.manual:
+                if self.desktop and not manual:
+                    await self.desktop.send("MatoLoop.lock", {"locked": True})
                 self.manual = False
                 self.input_epoch = str(uuid4())
                 self.pending_choosers.clear()
                 await self.release_input()
+                if self.desktop and manual:
+                    await self.desktop.send("MatoLoop.lock", {"locked": False})
             self.manual = manual
         return {"ok": True}
 
@@ -587,6 +633,10 @@ class BrowserWorker:
         ready = asyncio.Event()
         previous = latest = None
         previous_tabs = None
+        native_view = self.native_views.get(writer)
+        # Send only state until the local view has had time to claim this viewer.
+        cast_after = monotonic() + 0.6 if native_view else 0
+        streaming = False
         cursor = "default"
         cursor_sampled = 0
 
@@ -608,7 +658,14 @@ class BrowserWorker:
                 page = self.tabs.get(tab_id)
                 document = self.document_ids.get(page)
                 geometry = self.geometry
-                if page is not current or document != cast_document or geometry != cast_geometry:
+                cast = writer not in self.native_writers and monotonic() >= cast_after
+                if (
+                    page is not current
+                    or document != cast_document
+                    or geometry != cast_geometry
+                    or streaming != cast
+                ):
+                    streaming = cast
                     if session is not None:
                         session.remove_listener("Page.screencastFrame", frame)
                         with contextlib.suppress(PlaywrightError):
@@ -621,7 +678,7 @@ class BrowserWorker:
                     cast_document = document
                     cast_geometry = geometry
                     cursor = "default"
-                    if page is not None:
+                    if page is not None and streaming:
                         try:
                             session = await self.context.new_cdp_session(page)
                             session.on("Page.screencastFrame", frame)
@@ -665,6 +722,7 @@ class BrowserWorker:
                 ):
                     cursor = "default"
                 state = {
+                    **({"nativeView": native_view} if native_view else {}),
                     "tabId": tab_id,
                     "activeTabId": self.active_tab_id,
                     "preview": preview is not None,
@@ -701,6 +759,22 @@ class BrowserWorker:
                     # Only the current document and geometry can supply a reusable image.
                     image = latest
                 if image is not None or state != previous or tabs != previous_tabs:
+                    if native_view and state != previous:
+                        target = None
+                        if page:
+                            channel = await self.page_sessions[page]
+                            info = await channel.send("Target.getTargetInfo")
+                            target = info["targetInfo"]["targetId"]
+                        await self.desktop.send(
+                            "MatoLoop.view",
+                            {
+                                "nativeView": native_view,
+                                "tabId": tab_id,
+                                "targetId": target,
+                                "inputEpoch": state["inputEpoch"],
+                                "manual": state["manual"] and not dialog,
+                            },
+                        )
                     payload = json.dumps(
                         {
                             **state,
@@ -753,6 +827,8 @@ class BrowserWorker:
 
     async def view_client(self, reader, writer) -> None:
         self.viewers.add(writer)
+        if self.desktop:
+            self.native_views[writer] = str(uuid4())
         sender = asyncio.create_task(self.stream_view(writer))
         task = asyncio.current_task()
         self.tasks.add(task)
@@ -772,7 +848,12 @@ class BrowserWorker:
                 async with asyncio.timeout(5):
                     data = await reader.readexactly(size)
                     event = json.loads(data)
-                    if isinstance(event, dict) and event.get("kind") == "watch":
+                    if self.desktop and event == {
+                        "kind": "native",
+                        "nativeView": self.native_views[writer],
+                    }:
+                        self.native_writers.add(writer)
+                    elif isinstance(event, dict) and event.get("kind") == "watch":
                         watch = BrowserWatch.model_validate(event)
                         if watch.tab_id is None or watch.tab_id in self.tabs:
                             async with self.input_lock:
@@ -798,6 +879,11 @@ class BrowserWorker:
             self.view_tabs.pop(writer, None)
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
+            self.native_writers.discard(writer)
+            if native_view := self.native_views.pop(writer, None):
+                with contextlib.suppress(PlaywrightError, TimeoutError):
+                    async with asyncio.timeout(1):
+                        await self.desktop.send("MatoLoop.drop", {"nativeView": native_view})
             if header is not None:
                 header.cancel()
                 await asyncio.gather(header, return_exceptions=True)
@@ -2081,6 +2167,7 @@ async def serve(root: Path) -> None:
                     result = await worker.start(
                         color_scheme=request.get("colorScheme", "light"),
                         session_id=session_id if request.get("persistProfile") is True else None,
+                        desktop=request.get("desktop"),
                     )
                     if result["state"] == "ready":
                         result["viewEndpoint"] = worker.view_endpoint

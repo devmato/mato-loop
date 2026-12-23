@@ -55,7 +55,7 @@
           </q-item-section>
           <q-item-section side>
             <q-btn
-              v-if="!device && (!notifications.pushConfigured || !notifications.pushServerEnabled) && auth.isAdmin"
+              v-if="!device && !notifications.desktopOwner && (!notifications.pushConfigured || !notifications.pushServerEnabled) && auth.isAdmin"
               flat
               no-caps
               color="primary"
@@ -64,10 +64,10 @@
               :to="{ name: 'admin-notifications' }"
             />
             <q-toggle dense
-              v-else-if="device || (notifications.pushConfigured && notifications.pushServerEnabled)"
+              v-else-if="device || notifications.desktopOwner || (notifications.pushConfigured && notifications.pushServerEnabled)"
               color="primary"
               :model-value="device ? Boolean(state?.pushEnabled) : notifications.pushSubscribed"
-              :disable="device ? !state || saving || deviceFailed : pushToggleDisabled"
+              :disable="device ? !state || saving || deviceFailed : !notifications.desktopOwner && pushToggleDisabled"
               aria-label="Push-Benachrichtigungen aktivieren"
               @update:model-value="setPushEnabled"
             />
@@ -196,6 +196,9 @@ const pushToggleDisabled = computed(() => (
   || notifications.pushLoading
 ))
 const pushStatus = computed(() => {
+  if (notifications.desktopOwner) return notifications.pushSubscribed
+    ? 'Die laufende Desktop-App zeigt Vorschauen an, sofern das Betriebssystem dies zulässt.'
+    : 'Vorschauen in der Desktop-App sind ausgeschaltet.'
   if (device) {
     if (deviceFailed.value) return 'Die iOS-Einstellungen konnten nicht geladen werden.'
     if (!state.value) return 'Push-Einstellungen werden geladen.'
@@ -218,6 +221,7 @@ const pushStatus = computed(() => {
 let timestampTimer = null
 
 async function setPushEnabled(enabled) {
+  if (notifications.desktopOwner) return notifications.setDesktopPush(enabled)
   if (device) return change(() => device.setPush({ enabled }))
   try {
     if (enabled) await notifications.enablePush()

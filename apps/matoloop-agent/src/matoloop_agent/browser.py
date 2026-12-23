@@ -17,6 +17,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from urllib.parse import urlsplit
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -58,6 +59,39 @@ BROWSER_PATH = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
 
 def browser_command(command: str) -> list[str]:
     return [sys.executable, "-m", "matoloop_agent", command]
+
+
+def desktop_offer(config, session_id: str) -> dict | None:
+    # Only the native account may opt its own instance, computer and chat in.
+    if sys.platform != "win32" and os.getuid() == 0:
+        return None
+    url = urlsplit(config.backend_url or "")
+    if url.scheme != "wss" or not config.agent_id:
+        return None
+    origin = f"https://{url.netloc.lower().removesuffix(':443')}"
+    binding = hashlib.sha256(f"{origin}\n{config.agent_id}\n{session_id}".encode()).hexdigest()
+    path = Path.home() / f".matoloop-view-{binding}"
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 512:
+            return None
+        if sys.platform != "win32" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            return None
+        with browser_file(path) as stream:
+            data = json.loads(stream.read(513))
+        if not isinstance(data, dict) or set(data) != {"port", "token", "proof"}:
+            return None
+        if type(data["port"]) is not int or not 1024 <= data["port"] <= 65535:
+            return None
+        for field in ("token", "proof"):
+            value = data[field]
+            if not isinstance(value, str) or len(value) != 64:
+                return None
+            if bytes.fromhex(value).hex() != value:
+                return None
+        return data
+    except (OSError, AgentError, ValueError):
+        return None
 
 
 class BrowserRuntime:
@@ -692,8 +726,12 @@ class BrowserRuntime:
                         if args.persist_profile:
                             self.runtime_directory(session_profile(worker_root, args.session_id))
                         await self.spawn(worker_root)
+                        offer = None
+                        if restore and not self.container:
+                            offer = desktop_offer(self.config, args.session_id)
                         started = await self.rpc(
                             "start",
+                            **({"desktop": offer} if offer else {}),
                             colorScheme=args.color_scheme,
                             sessionId=args.session_id,
                             persistProfile=args.persist_profile,

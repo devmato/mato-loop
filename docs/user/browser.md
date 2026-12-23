@@ -13,6 +13,12 @@ Browser-Tools starten die Laufzeit auch ohne geöffnete App. Beim ersten Einsatz
 
 Bei nativen Agent-Updates bleibt die eingerichtete Browser-Unterstützung erhalten. Das Update prüft die passende Chromium-Version vor der Aktivierung. Fehlen zusätzliche Systempakete, bleibt die bisherige Agent-Version aktiv. Kläre die fehlenden Pakete vor einem erneuten Update und bestätige ihre Installation ausdrücklich.
 
+## Desktop-Ansicht
+
+Öffnest du den Browser in der Desktop-App mit dem lokalen Agent unter demselben Benutzerkonto, kann die Webseite direkt im Fenster laufen. Mit einem entfernten Computer, Docker oder einem bereits ohne Desktop gestarteten Browser bleibt es bei der Bildübertragung. Eine laufende Sitzung wechselt nicht zwischen beiden Varianten.
+
+Die Desktop-Ansicht teilt sich die Tabs mit dem Agenten, aber nicht die Website-Anmeldungen des normalen Agent-Browsers. Die Adressen können wiederhergestellt werden. Nach dem Beenden der Desktop-App oder Schließen des Chat-Browsers musst du dich auf Webseiten gegebenenfalls neu anmelden. Pop-ups und Gerätezugriffe sind in der Desktop-Ansicht gesperrt.
+
 ## Webseiten bedienen
 
 Adressfeld, Tabs, Zurück, Vorwärts und Neuladen funktionieren wie in einem Browser. Native Browsermenüs und DevTools sind nicht enthalten. Die blaue Linie markiert den angezeigten Tab. Im Adressfeld siehst du **Du steuerst** oder **Agent steuert**. Solange der Agent arbeitet, markiert ein Punkt seinen Arbeitstab. Klicken auf der Webseite, Tippen, Neuladen und Schließen sind dann gesperrt.
