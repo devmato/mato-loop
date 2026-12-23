@@ -27,6 +27,7 @@ AUDIO_SEGMENT_SECONDS = 120
 PROVIDER_VIDEO_MIMES = {"video/mp4", "video/mpeg", "video/quicktime", "video/webm"}
 MediaKind = Literal["image", "audio", "video", "pdf", "office"]
 HOST_RUNTIME_CONTEXT = "_matoloopRuntimeContext"
+PROJECTED_CONTEXT_UPDATE = "_host_projected_context_update"
 
 # Provider fields are untrusted; even a code or parameter can contain user text.
 _DIAGNOSTIC_ERROR_FIELDS = {

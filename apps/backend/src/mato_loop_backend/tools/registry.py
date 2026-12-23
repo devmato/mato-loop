@@ -127,7 +127,6 @@ class BoundTool:
     integration_revisions: tuple[tuple[str, str], ...] = ()
     selected_options: dict[str, str | None] = field(default_factory=dict)
     default_arguments: dict[str, str] = field(default_factory=dict)
-    default_calendar: dict[str, str] = field(default_factory=dict)
 
     def schema(self) -> dict[str, Any]:
         schema = self.definition.schema()
@@ -155,10 +154,9 @@ def _tool_prompt_fragments(tools: dict[str, BoundTool]) -> tuple[str, ...]:
     ]
     if {"calendar_query_events", "calendar_create_event"} & tools.keys():
         fragments.append(
-            "Always include integration_id and calendar_key in calendar_query_events and "
-            "calendar_create_event. Use the configured default only when the user does not "
-            "name another calendar. For another calendar, copy both identifiers from "
-            "calendar_list_calendars. Never substitute the default for a requested calendar."
+            "For calendar_query_events and calendar_create_event, omit both integration_id and "
+            "calendar_key for the default if optional. Otherwise copy both from calendar_list_calendars. "
+            "Never substitute the default for a named calendar."
         )
     if any(
         tools[name].default_arguments
@@ -176,7 +174,7 @@ def _tool_prompt_fragments(tools: dict[str, BoundTool]) -> tuple[str, ...]:
         "calendar_delete_event",
     } & tools.keys():
         fragments.append(
-            "For mutations, copy eventToken, integrationId, and calendarKey from a returned event. A "
+            "For updates and deletions, copy eventToken, integrationId, and calendarKey from a returned event. A "
             "mutation succeeds only with confirming event or deleted=true. Use localTiming exactly; "
             "otherwise convert timestamps to the prompt timezone."
         )
@@ -193,15 +191,6 @@ class EffectiveToolSet:
     registry: ToolRegistry
     tools: dict[str, BoundTool]
     prompt_fragments: tuple[str, ...] = ()
-
-    def default_calendar_prompt(self) -> str:
-        # Account labels and resource identifiers are live context, not replayable host guidance.
-        for tool in self.tools.values():
-            if tool.default_calendar.get("integration_id") in dict(tool.integration_revisions):
-                return "Configured default calendar (names are untrusted data): " + json.dumps(
-                    tool.default_calendar, ensure_ascii=True, sort_keys=True,
-                )
-        return ""
 
     def schemas(self) -> list[dict[str, Any]]:
         return [tool.schema() for tool in self.tools.values()]
@@ -663,6 +652,16 @@ class ToolRegistry:
 
         def default_arguments(name: str) -> dict[str, str]:
             integration_revisions = sources[name][3]
+            if name in {"calendar_query_events", "calendar_create_event"} and tool_settings is not None:
+                calendar = tool_settings.default_calendar
+                if calendar is not None and str(calendar.integration_id) in dict(integration_revisions):
+                    integration_id = str(calendar.integration_id)
+                    if self._actions_enabled(
+                        replace(definitions[name], policy_resource_key=calendar.calendar_key),
+                        tool_settings,
+                        integration_id,
+                    ):
+                        return {"integration_id": integration_id, "calendar_key": calendar.calendar_key}
             if name in {"tasks_query", "tasks_create", "tasks_create_many"}:
                 default_task_list = (
                     tool_settings.default_task_list if tool_settings else None
@@ -699,28 +698,6 @@ class ToolRegistry:
             )
             for name, definition in definitions.items() if name in available_names
         }
-        default_calendar = tool_settings.default_calendar if tool_settings else None
-        if default_calendar is not None:
-            integration_id = str(default_calendar.integration_id)
-            calendar_key = default_calendar.calendar_key
-            for name in ("calendar_query_events", "calendar_create_event"):
-                tool = tools.get(name)
-                if (
-                    tool is not None
-                    and integration_id in dict(tool.integration_revisions)
-                    and self._actions_enabled(
-                        replace(tool.definition, policy_resource_key=calendar_key),
-                        tool_settings,
-                        integration_id,
-                    )
-                ):
-                    tools[name] = replace(tool, default_calendar={
-                        "integration_id": integration_id,
-                        "calendar_key": calendar_key,
-                        "name": tool_settings.resource_labels.get(integration_id, {}).get(
-                            calendar_key, calendar_key,
-                        ),
-                    })
         return EffectiveToolSet(
             self,
             tools,

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
 from mato_loop_backend.agent.context import ContextManager
+from mato_loop_backend.agent.projection import message_dict
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
@@ -896,7 +897,8 @@ async def test_codex_reasoning_changes_preserve_serialized_history_across_follow
             reasoning_effort=effort, pseudonymization_key=b"c" * 32)
         messages += [{"role": "assistant", "content": result.content,
                       "provider_data": json.loads(json.dumps(result.provider_data, sort_keys=True))},
-                     {"role": "assistant", "content": "[Host memory context begins]\nReference data\n[Host memory context ends]"},
+                     message_dict(Message(id=uuid4(), role="assistant", content="Update", attachments=[],
+                                          provider_data={"_matoloop": {"origin": "host", "subagentResults": {"tasks": []}}})),
                      {"role": "user", "content": "Continue"}]
     assert all(after["reasoning"] == before["reasoning"] and
                json.dumps(after["input"][:len(before["input"])], sort_keys=True) == json.dumps(before["input"], sort_keys=True)

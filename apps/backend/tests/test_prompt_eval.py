@@ -276,6 +276,8 @@ async def test_transcript_recovery_checks_reference_offset_and_final_roles(monke
             assert len(rounds) == 3
             assert raw.usage["input_tokens"] == 20
             assert all(right[:len(left)] == left for left, right in zip(sent, sent[1:], strict=False))
+            # The live report fingerprints all projected messages, including fresh readbacks.
+            json.dumps(messages, sort_keys=True)
             last_result = next(message for message in reversed(messages) if message["role"] == "tool")
             assert json.loads(last_result["content"]) == second
 
@@ -520,14 +522,13 @@ def test_eval_cases_reuse_runtime_prompts_and_schemas() -> None:
     assert "Timed events require start and end" in calendar_tools[1]["description"]
     wire = openai_compatible._chat_messages(calendar_messages)
     assert "Missing-information contract" not in wire[0]["content"]
-    assert "Configured default calendar" not in wire[0]["content"]
+    assert prompt_eval.CALENDAR_KEY not in json.dumps(wire)
     assert wire[-2]["role"] == wire[-1]["role"] == "user"
-    assert "Missing-information contract" in wire[-3]["content"]
-    assert "Recipe clarification:" not in wire[-2]["content"]
-    assert "Configured default calendar" in wire[-1]["content"]
+    assert "Missing-information contract" in wire[-2]["content"]
+    assert "omit both integration_id and calendar_key" in wire[-2]["content"]
+    assert "Recipe clarification:" not in wire[-1]["content"]
     create_required = calendar_tools[1]["parameters"]["required"]
-    assert "integration_id" in create_required
-    assert "calendar_key" in create_required
+    assert set(create_required) == {"summary", "timing"}
 
 
 def test_schema_ab_groups_full_tool_families_without_changing_production_registry() -> None:
@@ -564,7 +565,7 @@ def test_grouped_schema_keeps_required_action_and_resolvable_definitions() -> No
     assert all(reference.removeprefix("#/$defs/") in parameters["$defs"] for reference in refs)
     assert parameters["required"] == ["action"]
     assert parameters["additionalProperties"] is False
-    assert "Required fields: integration_id, calendar_key, summary, timing" in (
+    assert "Required fields: summary, timing" in (
         parameters["properties"]["action"]["description"]
     )
 
@@ -1159,8 +1160,6 @@ def test_question_evaluator_checks_selection_payload_and_continuation() -> None:
                 "calendar",
                 "calendar_create_event",
                 {
-                    "integration_id": str(prompt_eval.CALENDAR_INTEGRATION_ID),
-                    "calendar_key": prompt_eval.CALENDAR_KEY,
                     "summary": "Zahnarzt",
                     "_reason": "Den gewünschten Termin erstellen.",
                     "timing": {
@@ -1174,15 +1173,6 @@ def test_question_evaluator_checks_selection_payload_and_continuation() -> None:
     )
 
     assert evaluate(complete_case, valid_create) == []
-    omitted_target = replace(valid_create, tool_calls=[ToolCall(
-        "calendar", "calendar_create_event", {
-            key: value for key, value in valid_create.tool_calls[0].arguments.items()
-            if key not in {"integration_id", "calendar_key"}
-        },
-    )])
-    assert "calendar_create_event returned invalid arguments" in evaluate(
-        complete_case, omitted_target,
-    )
     invalid_create = replace(
         valid_create,
         tool_calls=[
@@ -1190,8 +1180,6 @@ def test_question_evaluator_checks_selection_payload_and_continuation() -> None:
                 "calendar",
                 "calendar_create_event",
                 {
-                    "integration_id": str(prompt_eval.CALENDAR_INTEGRATION_ID),
-                    "calendar_key": prompt_eval.CALENDAR_KEY,
                     "summary": "Zahnarzt",
                     "_reason": "Den gewünschten Termin erstellen.",
                     "timing": {

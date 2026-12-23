@@ -97,6 +97,7 @@ from mato_loop_backend.models import (
     WebSearchPolicy,
 )
 from mato_loop_backend.permissions.policy import PermissionDecision, execution_directory_permission
+from mato_loop_backend.providers import cache_diagnostics
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.anthropic import messages_body
 from mato_loop_backend.providers.base import (
@@ -1433,7 +1434,7 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
             db, chat_session=session, records=records, system_prompt="Stable instructions", tool_schemas=tools,
             model=model, settings=_settings(), summarize=AsyncMock(), attachment_service=attachments,
             replay_destination=destination,
-            observations=ContextObservations({"computer": ("Selected computer context", destination)}, destination),
+            observations=ContextObservations({"computer": "Selected computer context"}, destination),
         )
         prepared = await ProviderService.prepare_request(
             provider=provider, model=model, tools=tools, messages=projection.messages, pseudonymization_enabled=False,
@@ -4256,6 +4257,12 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
     load_results.return_value = {}
     _, followup = await build(reloaded, {})
     prefix = body[history_key][:-1]  # The expired, request-only repair hint is not history.
+    scope = object()
+    cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(
+        body, projected_messages=first.prepared_request.request.messages,
+    ), {})
+    difference = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(followup), {})["firstDifference"]
+    assert difference == {"section": "history", "position": len(prefix) + 1, "previous": {"contextSource": "model repair"}}
     assert (followup[history_key][:len(prefix)], followup["tools"]) == (prefix, body["tools"])
     tail = json.dumps(followup[history_key][len(prefix):])
     assert "previous skill catalog context no longer applies" in tail
@@ -4529,7 +4536,7 @@ async def test_context_raw_budget_boundary_fits_provider_allocation(manual, prom
     kwargs = dict(
         chat_session=session, records=[current], system_prompt="System", tool_schemas=[],
         model=model, settings=settings, summarize=summarize,
-        observations=ContextObservations({"round guidance": ("Tool budget exhausted.", {})}),
+        observations=ContextObservations({"round guidance": "Tool budget exhausted."}),
     )
     projection = await _build_context(db, **kwargs)
     assert all(projection.messages[-1][key] == value for key, value in reminder.items())
@@ -4894,7 +4901,7 @@ async def test_large_current_tool_output_does_not_compact_older_history() -> Non
         model=_model(context_window_tokens=5_000),
         settings=_settings(),
         summarize=summarize,
-        observations=ContextObservations({"round guidance": ("Remaining tool calls: 2.", {})}),
+        observations=ContextObservations({"round guidance": "Remaining tool calls: 2."}),
     )
 
     summarize.assert_not_awaited()

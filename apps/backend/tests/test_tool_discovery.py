@@ -591,14 +591,16 @@ async def test_runtime_accepts_direct_session_read_with_or_without_upload(monkey
     ]
 
 
-async def test_runtime_supplies_default_calendar_after_dispatch_discovery(monkeypatch, skill_library):
+async def test_runtime_describes_default_calendar_without_exposing_its_key(monkeypatch, skill_library):
     from runtime_helpers import _runtime_setup
 
     instance = calendar()
     key = f"calendar:{'a' * 32}"
     execute = tool_registry._execute_definition
+    build = ContextManager.build
     db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
         ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "calendar_query_events"})]),
+        ProviderResult(tool_calls=[ToolCall("next", "search_tools", {"query": "calendar_list_calendars"})]),
         ProviderResult(content="Done", finish_reason="stop"),
     ], integration_settings=IntegrationSettings(instances=[instance]), integration_tool_loading="on_demand")
     db.get.return_value.session_type = "chat"
@@ -619,12 +621,20 @@ async def test_runtime_supplies_default_calendar_after_dispatch_discovery(monkey
             records.append(item)
 
     db.add.side_effect = add
+    db.scalar.side_effect = lambda statement: (
+        None if statement.column_descriptions[0]["entity"] is ContextSummary else "delete_at" not in str(statement)
+    )
+    monkeypatch.setattr(ContextManager, "build", staticmethod(build))
     monkeypatch.setattr(SettingsStore, "load", with_calendar)
     monkeypatch.setattr(tool_registry, "_execute_definition", execute)
     await AgentRuntime._execute_loop(db, run)
 
-    assert [any(key in (message.get("content") or "") for message in request["messages"])
-            for request in requests] == [False, True]
+    for serialize, history in ((_chat_body, "messages"), (_responses_body, "input")):
+        initial, before, after = [serialize(request["prepared_request"].request) for request in requests]
+        guidance = "omit both integration_id and calendar_key"
+        assert guidance not in json.dumps(initial) and guidance in json.dumps(before)
+        assert key not in json.dumps(after)
+        assert json.dumps({**after, history: after[history][:len(before[history])]}) == json.dumps(before)
 
 
 async def test_youtube_research_discovers_transcript_tool(monkeypatch, skill_library):

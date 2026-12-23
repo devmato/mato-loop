@@ -17,7 +17,6 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from mato_loop_backend.agent.context import (
-    DESTINATION_CONTEXT,
     ContextManager,
     ContextObservations,
     transmitted_context_updates,
@@ -1207,9 +1206,7 @@ CASES = (
         calendar_fixture=True,
         expected_tool="calendar_create_event",
         expected_tool_call_count=1,
-        expected_arguments={
-            "integration_id": str(CALENDAR_INTEGRATION_ID), "calendar_key": CALENDAR_KEY,
-        },
+        expected_arguments={"integration_id": None, "calendar_key": None},
         argument_contains={"summary": ("Zahnarzt",)},
         forbidden_tools=("question",),
     ),
@@ -1271,9 +1268,7 @@ CASES = (
         ),
         expected_tool="calendar_create_event",
         expected_tool_call_count=1,
-        expected_arguments={
-            "integration_id": str(CALENDAR_INTEGRATION_ID), "calendar_key": CALENDAR_KEY,
-        },
+        expected_arguments={"integration_id": None, "calendar_key": None},
         argument_contains={"summary": ("Zahnarzt",)},
         forbidden_tools=("question",),
     ),
@@ -4654,9 +4649,7 @@ SCHEMA_AB_CASES = tuple(_SCHEMA_AB_CASES_BY_ID[case_id] for case_id in _SCHEMA_A
         kind="general",
         user="Welche Termine stehen morgen in meinem Standardkalender an?",
         expected_tool="calendar_query_events",
-        expected_arguments={
-            "integration_id": str(CALENDAR_INTEGRATION_ID), "calendar_key": CALENDAR_KEY,
-        },
+        expected_arguments={"integration_id": None, "calendar_key": None},
         argument_contains={
             "start": ("2026-07-28",),
         },
@@ -5807,7 +5800,7 @@ def _startup_prompt_parts(effective: EffectiveToolSet) -> tuple[str, str, str]:
         execution_agent_platform="linux" if len(offered_names) > 50 else None,
         execution_agent_connected=len(offered_names) > 50,
         current_directory="." if len(offered_names) > 50 else None,
-    ), _local_time_prompt(FIXED_NOW), effective.default_calendar_prompt())
+    ), _local_time_prompt(FIXED_NOW))
     return system, "\n\n".join(filter(None, runtime_parts)), "\n\n".join(tool_parts)
 
 
@@ -6888,8 +6881,6 @@ def _general_case(
 
     tool_guidance = tool_guidance_prompt(candidate("\n\n".join(tool_parts)).split("\n\n"))
     host_context = {key: candidate(text) for key, text in host_context.items()}
-    if calendar := effective.default_calendar_prompt():
-        host_context["calendar"] = candidate(calendar)
     prompt = candidate(prompt)
     memory_prompt = memory_context_prompt(
         memory_text=memory_text,
@@ -6915,13 +6906,11 @@ def _general_case(
         system_options.get("agent_profile"), model_id=model_id,
         delegated=bool(system_options.get("delegated")),
     )
-    observations = {"tool guidance": (tool_guidance, {})}
+    observations = {"tool guidance": tool_guidance}
     if computer_options:
-        observations["computer"] = (computer_runtime_prompt(session.id, **computer_options), {})
-    observations.update((key, (text, {})) for key, text in host_context.items())
+        observations["computer"] = computer_runtime_prompt(session.id, **computer_options)
+    observations.update(host_context)
     if message_layout == "current":
-        observations = {key: (text, destination if key in DESTINATION_CONTEXT else binding)
-                        for key, (text, binding) in observations.items()}
         records = _eval_chat_records(session, [*case.history, {
             "role": "user", "content": case.user, "created_at": FIXED_NOW,
         }, *case.continuation])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from mato_loop_backend.providers.base import HOST_RUNTIME_CONTEXT
 from mato_loop_backend.settings.models import ReasoningEffort
 
 
@@ -16,8 +17,10 @@ def reasoning_configuration(
             continue
         provider_data = message.get("provider_data") or {}
         saved = provider_data.get("reasoning_configuration")
-        if saved is None and not message.get("source_message_id") and not provider_data.get("continuation_scope"):
-            # Host Memory/checklist envelopes are not model responses or lineage changes.
+        if saved is None and not provider_data.get("continuation_scope") and (
+            not message.get("source_message_id") or message.get(HOST_RUNTIME_CONTEXT)
+        ):
+            # Persisted host deliveries have IDs but are not model responses.
             continue
         if not isinstance(saved, dict) or saved.get("scope") != scope:
             # Model/auth/privacy changes start a new lineage, never revive an older one.

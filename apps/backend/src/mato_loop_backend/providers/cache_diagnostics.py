@@ -6,6 +6,8 @@ import secrets
 import time
 from collections import OrderedDict
 
+from mato_loop_backend.providers.base import PROJECTED_CONTEXT_UPDATE
+
 _key = secrets.token_bytes(32)
 _recent = OrderedDict()
 _ASSISTANT_FIELDS = ("content", "tool_calls", "reasoning_content", "reasoning_details", "block")
@@ -16,7 +18,12 @@ def _digest(value, *, sort_keys=False):
     return hashlib.blake2b(wire, digest_size=16, key=_key).digest()
 
 
-def fingerprint(body, tool_results=None, *, moving_tail=False):
+def fingerprint(body, tool_results=None, *, moving_tail=False, projected_messages=()):
+    # Serializers reuse the projected text objects but may expand one message
+    # into several items. Attribute only those exact objects, never parse a
+    # source name out of user text. Only the host's fixed label survives here.
+    sources = {id(message["content"]): message[PROJECTED_CONTEXT_UPDATE]
+               for message in projected_messages if PROJECTED_CONTEXT_UPDATE in message}
     history = body.get("input", body.get("messages", []))
     if moving_tail:
         # Anthropic matches content blocks; adjacent messages of the same role may grow in place.
@@ -25,7 +32,13 @@ def fingerprint(body, tool_results=None, *, moving_tail=False):
 
     def item_fingerprint(item):
         kind = item.get('role') or item.get('type') if isinstance(item, dict) else None
-        kind = kind if kind in ('user', 'assistant', 'tool', 'system', 'developer', 'function_call', 'function_call_output', 'reasoning') else 'other'
+        kind = kind if kind in ('user', 'assistant', 'tool', 'system', 'developer', 'function_call',
+                                'function_call_output', 'reasoning', 'configuration_update') else 'other'
+        if kind == "user" and sources:
+            text = item["block"].get("text") if moving_tail else item.get("content")
+            if isinstance(text, list) and len(text) == 1 and isinstance(text[0], dict):
+                text = text[0].get("text")
+            return _digest(item), kind, sources.get(id(text))
         if kind == "assistant":
             # Keep the order-sensitive wire digest. Compare values separately, without
             # retaining arbitrary provider field names or parsing opaque JSON strings.
@@ -79,7 +92,11 @@ def observe(scope, current, usage, *, compaction=False, request_ref=None, checkp
             difference["changedFields"] = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
             difference["keyOrderOnly"] = not difference["changedFields"]
         for side, entries in (("previous", items), ("current", current[2])):
-            if common < len(entries) and entries[common][1] in {"tool", "function_call_output"}:
+            if common >= len(entries):
+                continue
+            if entries[common][1] == "user" and entries[common][2]:
+                difference[side] = {"contextSource": entries[common][2]}
+            elif entries[common][1] in {"tool", "function_call_output"}:
                 source, size = entries[common][2]
                 difference[side] = {**(source or {}), "characters": size}
         result["firstDifference"] = difference

@@ -59,6 +59,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     answer = f"Antwort {SOURCE_CITATION}"
     reasoning = {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque",
                  "summary": [{"type": "summary_text", "text": "Source selection"}]}
+    after_commentary = {"type": "reasoning", "id": "rs_2", "encrypted_content": "opaque-2", "summary": []}
     completed_call = {"type": "function_call", "id": "completed", "call_id": "completed",
                       "name": "web_search", "arguments": '{"query":"test"}'}
     commentary = {"type": "message", "role": "assistant", "phase": "commentary",
@@ -78,6 +79,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
                     await socket.send_json({"type": "response.output_item.done", "item": reasoning})
                     await socket.send_json({"type": "response.output_text.delta", "delta": "Checking sources."})
                     await socket.send_json({"type": "response.output_item.done", "item": commentary})
+                    if outcome == "disconnect":
+                        await socket.send_json({"type": "response.output_item.done", "item": after_commentary})
                 if len(requests) == 1 or outcome in {"disconnect", "incomplete", "unclassified_after_tool"}:
                     await socket.send_json({"type": "response.output_item.done", "item": call})
                 if len(requests) == 2:
@@ -126,8 +129,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     assert [body.get("client_metadata") for body in requests] == [None, routing, routing]
     replay = {**reasoning, "summary": []} if pseudonymization else reasoning
     completed_call = {**completed_call, "arguments": json.dumps({"query": "test"})}
+    output = [commentary, after_commentary, completed_call] if outcome == "disconnect" else [commentary, completed_call]
     assert requests[2]["input"] == (
-        requests[0]["input"] + [replay] + _responses_replay_items([commentary, completed_call]) + requests[1]["input"]
+        requests[0]["input"] + [replay] + _responses_replay_items(output) + requests[1]["input"]
     )
     assert any(event.get("providerAttempt") == 2 and event.get("modelRequest") == 2 for event in events)
     assert [msg.content for msg in _assistant_messages(db) if msg.content] == ["Checking sources.", answer]
@@ -256,12 +260,14 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         old = [{"role": "user", "content": "then-visible evidence"}]
         latest = [{"role": "user", "content": "next"}]
         after_answer = old + _responses_replay_items([answer])
+        edited = latest + _responses_replay_items([{**answer, "content": [{"type": "output_text", "text": "changed"}]}])
         for index, (history, tier) in enumerate((
             (old, None), (after_answer + latest, None),
             (after_answer + latest + _responses_replay_items([answer]), None),
             (after_answer + latest + _responses_replay_items([answer]) * 2, "priority"),
-            (latest, "priority"),
+            (latest, "priority"), (edited, "priority"),
         )):
+            diagnostic = {}
             stream = codex_socket.events(
                 url=f"http://127.0.0.1:{unused_tcp_port}/responses",
                 headers={"x-codex-turn-state": "previous-turn"} if index == 0 else {},
@@ -270,19 +276,24 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
                 timeout=5,
                 replay=_responses_replay_items,
                 on_rate_limits=receive_limits,
+                diagnostic=diagnostic,
             )
             assert [event["type"] async for event in stream] == ["response.output_item.done", "response.completed"]
-        assert received_limits == [limits] * 5
+        assert (diagnostic["continuationBlockedBy"], diagnostic["outputDifference"]) == (
+            "outputChanged", {"position": 1, "previousItemKind": "assistant", "currentItemKind": "assistant"},
+        )
+        assert received_limits == [limits] * 6
         assert [(body.get("previous_response_id"), body["input"]) for body in sent] == [
             (None, old),
             ("r", latest),
             ("r", []),
             (None, after_answer + latest + _responses_replay_items([answer]) * 2),
             (None, latest),
+            (None, edited),
         ]
         assert [body["client_metadata"] for body in sent] == [
             {"request": "0", "x-codex-turn-state": "previous-turn"},
-            *({"request": str(index)} for index in range(1, 5)),
+            *({"request": str(index)} for index in range(1, 6)),
         ]
         assert len(connections) == 1
     finally:

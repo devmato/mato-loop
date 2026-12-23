@@ -1064,6 +1064,7 @@ class ProviderService:
                 nonlocal snapshot, replayed_thinking_blocks
                 snapshot = await asyncio.to_thread(
                     cache_diagnostics.fingerprint, body, cache_tool_results, moving_tail=prepared.api_type == "messages",
+                    projected_messages=request.messages,
                 )
                 if prepared.api_type == "messages":
                     replayed_thinking_blocks = sum(

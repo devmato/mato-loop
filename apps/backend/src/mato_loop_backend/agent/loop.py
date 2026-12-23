@@ -733,10 +733,6 @@ async def execute_loop_body(
                                    if turn_tools.known_dispatch_toolset and not live_voice else ()),
             profile_tool_context(inactive_capability_groups, None),
         ))
-        for current_toolset in (effective_toolset, turn_tools.known_dispatch_toolset):
-            if current_toolset is not None and (calendar_context := current_toolset.default_calendar_prompt()):
-                host_context["calendar"] = calendar_context
-                break
         round_provider = provider
         if provider.adapter_type in {"openai-codex", "github-copilot"}:
             websocket_enabled = next((

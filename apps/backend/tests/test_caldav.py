@@ -356,7 +356,7 @@ def test_task_schemas_accept_dates_or_aware_datetimes_and_default_to_open() -> N
         )
 
 
-def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
+def test_default_calendar_is_bound_only_to_eligible_query_and_create_tools() -> None:
     account = _account()
     key = f"calendar:{'a' * 32}"
     settings = ToolSettings.model_validate(
@@ -374,21 +374,18 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
         tool_settings=settings,
     )
 
-    calendar_fragment = effective.default_calendar_prompt()
-    assert json.loads(calendar_fragment.split(": ", 1)[1]) == {
-        "integration_id": str(account.id), "calendar_key": key, "name": "Persönlich",
-    }
     instructions = "\n".join(effective.prompt_fragments)
-    assert "Always include integration_id and calendar_key" in instructions
+    assert "omit both integration_id and calendar_key" in instructions
+    assert key not in instructions and "Persönlich" not in instructions
     assert "copy eventToken, integrationId, and calendarKey" in instructions
     assert "mutation succeeds only" in instructions
     assert "copy taskToken, integrationId, and taskListKey" in instructions
     for name in ("calendar_query_events", "calendar_create_event"):
         tool = effective.tools[name]
-        assert tool.default_arguments == {}
+        assert tool.default_arguments == {"integration_id": str(account.id), "calendar_key": key}
         required = tool.schema()["parameters"]["required"]
-        assert "integration_id" in required
-        assert "calendar_key" in required
+        assert "integration_id" not in required
+        assert "calendar_key" not in required
     assert "offset times and an exclusive range end" in effective.tools[
         "calendar_query_events"
     ].definition.description
@@ -404,7 +401,8 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
     blocked = tool_registry.effective(
         IntegrationSettings(instances=[account]), tool_settings=settings,
     )
-    assert not blocked.default_calendar_prompt()
+    for name in ("calendar_query_events", "calendar_create_event"):
+        assert not blocked.tools[name].default_arguments
     settings.permissions.resource_availability.clear()
 
     settings.default_calendar.integration_id = uuid4()
@@ -417,7 +415,7 @@ def test_default_calendar_is_context_only_and_targets_remain_required() -> None:
     ]["required"]
     assert "integration_id" in required
     assert "calendar_key" in required
-    assert not without_active_default.default_calendar_prompt()
+    assert not without_active_default.tools["calendar_create_event"].default_arguments
     instructions = "\n".join(without_active_default.prompt_fragments)
     assert "copy eventToken, integrationId, and calendarKey" in instructions
     assert "copy taskToken, integrationId, and taskListKey" in instructions

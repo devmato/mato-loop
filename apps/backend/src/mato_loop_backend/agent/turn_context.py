@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.agent.context import (
-    DESTINATION_CONTEXT,
     DISCOVERED_TOOLS_CONTEXT,
     ContextManager,
     ContextObservations,
@@ -213,11 +212,11 @@ async def build_turn_context(
     compacted_summary = None
     selected_memory_snapshot = None
     round_observations = {
-        "tool guidance": (tool_context, {}),
-        "round guidance": (round_context, {}),
-        DISCOVERED_TOOLS_CONTEXT: (json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "", {}),
+        "tool guidance": tool_context,
+        "round guidance": round_context,
+        DISCOVERED_TOOLS_CONTEXT: json.dumps(discovered_tools, sort_keys=True) if discovered_tools else "",
+        **(host_context or {}),
     }
-    host_context = host_context or {}
     if replay_binding is None:
         replay_binding = ProviderService.context_destination(
             request_options["provider"], trust_level, pseudonymization_enabled,
@@ -226,8 +225,6 @@ async def build_turn_context(
     background_enabled = (ai_settings._background_compaction_enabled and session.parent_session_id is None
                           and session.session_type == "chat" and not run.automation_origin)
 
-    round_observations.update((key, (host_context.get(key, ""), replay_binding)) for key in sorted(DESTINATION_CONTEXT))
-    round_observations.update((key, (text, replay_binding)) for key, text in host_context.items())
     projection_started = time.monotonic()
     projection_cpu = time.thread_time()
     optional_headroom = 0

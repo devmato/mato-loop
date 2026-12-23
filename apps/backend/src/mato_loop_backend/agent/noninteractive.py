@@ -39,7 +39,7 @@ class NoninteractiveRun:
             and tool.definition.authorization_factory is not None
             and [(action.capability, action.category) for action in tool.definition.actions]
             == [(capability, "read")]
-            and (name not in self.default_calendar_only or tool.default_calendar)
+            and (name not in self.default_calendar_only or "calendar_key" in tool.default_arguments)
         ))
 
     def schemas(self, tools: EffectiveToolSet) -> list[dict[str, Any]]:

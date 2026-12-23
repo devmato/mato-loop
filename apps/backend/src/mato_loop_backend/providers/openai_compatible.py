@@ -514,16 +514,23 @@ def _responses_input(
                 content_type = "output_text" if role == "assistant" else "input_text"
                 if content:
                     item = {"role": role, "content": [{"type": content_type, "text": content}]}
+                    position = len(items)
                     if role == "assistant":
                         phase = "commentary" if has_tool_calls else "final_answer"
                         legacy = ((continuation_scope or {}).get("adapterType") == "openai-codex"
                                   and message.get(f"codex_{phase}") is True)
-                        if saved_data.get("responses_phase") == phase or legacy or any(
+                        saved_phase = saved_data.get("responses_phase")
+                        if isinstance(saved_phase, dict):
+                            before = saved_phase.get("reasoningBefore")
+                            saved_phase = saved_phase.get("phase")
+                            if saved_phase == phase and type(before) is int and 0 <= before < len(replayed_reasoning):
+                                position = first_item + before
+                        if saved_phase == phase or legacy or any(
                             saved.get("role") == "assistant" and saved.get("phase") == phase
                             and saved.get("content") == item["content"] for saved in replay_items
                         ):
                             item["phase"] = phase
-                    items.append(item)
+                    items.insert(position, item)
                 for call in message.get("tool_calls") or []:
                     items.append(
                         {
@@ -1341,13 +1348,18 @@ async def responses_api(
     ]
     if replay_items:
         provider_data["responses_output_items"] = replay_items
-        # Preserve only the phase of a single matching message when privacy strips its raw text.
+        # Keep the phase and its place among reasoning items, never a copy of the message.
         if responses_websocket or (codex and tool_calls):
             messages = [item for item in replay_items if item.get("role") == "assistant"]
             phase = "commentary" if tool_calls else "final_answer"
             if (len(messages) == 1 and messages[0].get("phase") == phase
                     and messages[0]["content"] == [{"type": "output_text", "text": final_content}]):
                 provider_data["responses_phase"] = phase
+                position = replay_items.index(messages[0])
+                if (responses_websocket and position + 1 < len(replay_items)
+                        and replay_items[position + 1].get("type") == "reasoning"
+                        and all(item.get("type") == "reasoning" for item in replay_items[:position])):
+                    provider_data["responses_phase"] = {"phase": phase, "reasoningBefore": position}
     reasoning_text = "\n\n".join(
         item for item in ("".join(reasoning_parts), tagged_reasoning) if item.strip()
     )

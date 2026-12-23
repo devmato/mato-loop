@@ -60,7 +60,7 @@ Nenne bei ähnlichen Werkzeugen den gewünschten Dienst, etwa „Nutze MatoLoop 
 
 Nach dem Verbindungstest wähle unter **Standardressourcen dieses Kontos** einen Standardkalender und eine Standard-Aufgabenliste. Unspezifische Anfragen nutzen diese Auswahl; eine ausdrücklich benannte Ressource hat Vorrang.
 
-Den Standardkalender bekommt das Modell als Hinweis mit, sofern die Berechtigungen ihn für die jeweilige Kalenderaktion zulassen. Deaktivierte Kalender werden nicht als Hinweis mitgegeben. Das Modell muss den Zielkalender bei jedem Terminaufruf ausdrücklich angeben; MatoLoop ergänzt ihn nicht automatisch. Prüfe bei einer Freigabe den angezeigten Kalender und das Konto, bevor du zustimmst.
+Wenn du keinen Kalender nennst, kann MatoLoop beim Abfragen und Anlegen von Terminen deinen Standardkalender einsetzen. Dafür muss die jeweilige Aktion dort erlaubt sein. Zum Ändern und Löschen gilt der Kalender des ausgewählten Termins. Prüfe bei einer Freigabe den angezeigten Kalender und das Konto, bevor du zustimmst.
 
 Bitte beispielsweise: „Lege morgen um 10 Uhr einen Termin im Kalender an.“ Termine unterstützen bis zu zehn Erinnerungen. Wiederkehrende Termine und solche mit Einladungen oder nicht unterstützten Eigenschaften lassen sich lesen, aber nicht verändern.
 

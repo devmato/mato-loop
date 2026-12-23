@@ -1057,6 +1057,7 @@ def message_dict(
         "role": message.role,
         **({"image_attachment": True} if any(item.kind == "image" for item in visible_attachments) else {}),
         **({"source_message_id": str(message.id)} if message.role in {"assistant", "user"} else {}),
+        **({HOST_RUNTIME_CONTEXT: True} if message.role == "assistant" and runtime_data.get("origin") == "host" else {}),
         "content": content,
         "tool_call_id": message.tool_call_id,
         "tool_calls": _model_tool_calls(tool_calls, tool_results),

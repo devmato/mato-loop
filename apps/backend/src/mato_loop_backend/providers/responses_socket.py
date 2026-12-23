@@ -62,13 +62,18 @@ def _output_fingerprint(item: dict) -> bytes:
     return _digest(item)
 
 
+def _item_kind(item: dict) -> str:
+    kind = item.get("role") or item.get("type")
+    return kind if kind in ("assistant", "user", "developer", "reasoning", "function_call", "function_call_output") else "other"
+
+
 @dataclass
 class Channel:
     client: aiohttp.ClientSession
     ws: aiohttp.ClientWebSocketResponse
     invariant: bytes
     prefix: list[bytes]
-    output: list[bytes]
+    output: list[tuple[bytes, str]]
     response_id: str | None
     opened_at: float
     expiry: asyncio.TimerHandle | None = None
@@ -85,7 +90,14 @@ class Channel:
             return "prefixChanged"
         # Only the last generated output can need projection. Earlier input must match as sent.
         if history[start:end] != self.prefix[start:]:
-            if [_output_fingerprint(item) for item in items[start:end]] != self.output:
+            for index, (fingerprint, kind) in enumerate(self.output):
+                item = items[start + index]
+                if _output_fingerprint(item) == fingerprint:
+                    continue
+                if diagnostic is not None:
+                    diagnostic["outputDifference"] = {
+                        "position": index + 1, "previousItemKind": kind, "currentItemKind": _item_kind(item),
+                    }
                 return "outputChanged"
             if diagnostic is not None:
                 diagnostic["replayEncodingChanged"] = True
@@ -402,7 +414,7 @@ async def events(
                             ws,
                             invariant,
                             history + [_digest(x) for x in items] if replayable else [],
-                            [_output_fingerprint(x) for x in items] if replayable else [],
+                            [(_output_fingerprint(x), _item_kind(x)) for x in items] if replayable else [],
                             response["id"] if replayable else None,
                             opened_at,
                         )
