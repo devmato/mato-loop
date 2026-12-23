@@ -9,8 +9,8 @@ from mato_loop_backend.sessions.command_contracts import Command, CommandProvide
 from mato_loop_backend.skills import SkillError
 
 ASSISTANT_INIT_COMMAND = Command(
-    "assistant-init", "Assistent einrichten",
-    "Persönlichen Assistenten und seine Quellen einrichten.",
+    "assistant-init", "Proaktive Assistenz einrichten",
+    "Quellen für regelmäßige Prüfungen auswählen und die Automation einrichten.",
     "Set up the user's personal assistant through normal tools and current profile rules. "
     "Load skill 00000000-0000-4000-8000-000000000103 and follow its setup workflow. "
     "Save preferences in the personal skill's references/preferences.json using edit_skill "

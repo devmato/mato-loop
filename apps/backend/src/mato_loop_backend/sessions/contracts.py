@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -10,6 +10,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    StringConstraints,
     model_validator,
 )
 
@@ -254,23 +255,55 @@ class ActiveOneDriveFileRequest(BaseModel):
 ActiveFileContext = ActiveFileRequest | ActiveOneDriveFileRequest
 
 
-class SendMessageRequest(BaseModel):
+class _MessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(max_length=200_000)
-    enqueue: StrictBool = False
-    after_run_id: UUID | None = None
-    expected_worktree_path: str | None = Field(default=None, min_length=1, max_length=4096)
     voice_attachment_indices: list[StrictInt] = Field(
         default_factory=list, alias="voiceAttachmentIndices"
     )
-    run_id: UUID | None = None
     agent_profile_id: UUID | None = Field(
         default=None, validation_alias=AliasChoices("agentProfileId", "agent_profile_id")
     )
     active_file: ActiveFileContext | None = Field(
         default=None, validation_alias=AliasChoices("active_file", "activeFile")
     )
+
+
+class ContinueRunRequest(_MessageInput):
+    message_id: UUID
+
+
+class SendMessageRequest(_MessageInput):
+    enqueue: StrictBool = False
+    after_run_id: UUID | None = None
+    expected_worktree_path: str | None = Field(default=None, min_length=1, max_length=4096)
+    run_id: UUID | None = None
+
+
+class SessionUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_template_id: UUID | None = None
+    session_profile: SessionProfileSnapshot | None = None
+    title: str | None = Field(default=None, max_length=240)
+    pinned: bool | None = None
+    todos_collapsed: StrictBool | None = None
+    project_id: UUID | None = None
+    new_project_name: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=240)] | None = None
+    apply_project_defaults: StrictBool = False
+    model_id: UUID | None = None
+    agent_profile_id: UUID | None = Field(
+        default=None,
+        validation_alias=AliasChoices("agentProfileId", "agent_profile_id"),
+    )
+    reasoning_effort: ReasoningEffort | None = None
+    memory_mode: MemoryMode | None = None
+    trust_level: TrustLevel | None = None
+    web_search_policy: WebSearchPolicy | None = None
+    preferred_execution_agent_id: UUID | None = None
+    current_directory: str | None = Field(default=None, max_length=4_096)
+    control_center: ControlCenterState = Field(default=None)
+    browser_tab_action: Literal["add", "remove"] | None = None
 
 
 class SessionOptionsRequest(BaseModel):

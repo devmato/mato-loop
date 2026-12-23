@@ -121,6 +121,10 @@ _SESSION_SEARCH = ToolAction(
     "session.search", "Sessions durchsuchen", category="read"
 )
 
+_SESSION_HANDOFF_RELEASE = ToolAction(
+    "session.handoff_release", "Private Übergaben an öffentliche Ziele freigeben", category="write", mutates=True,
+)
+
 _AUTOMATION_READ = ToolAction(
     "automation.read", "Automationen lesen", category="read"
 )

@@ -85,14 +85,16 @@
             <div v-if="definition && savedState.effectiveState?.nextRunAt" class="text-caption app-muted q-mt-sm">{{ automationTiming(savedState) }}</div>
 
             <q-separator class="q-my-md" />
-            <h3 class="text-subtitle2 text-weight-bold q-mt-none q-mb-xs">Auslöser</h3>
-            <div class="text-caption app-muted q-mb-sm">Ereignisse in deinen Sessions. Optionale Bedingungen stehen im Auftrag.</div>
-            <div v-for="trigger in triggerOptions" :key="trigger.value">
-              <q-checkbox v-model="form.triggers" :val="trigger.value" :label="trigger.label" :disable="archived" dense class="q-my-xs" />
-            </div>
-            <q-btn v-if="definition" flat dense no-caps color="primary" icon="webhook" label="Webhook konfigurieren" class="q-mt-xs"
+            <h3 class="text-subtitle2 text-weight-bold q-mt-none q-mb-xs">Webhook</h3>
+            <div class="text-caption app-muted q-mb-sm">Externe Dienste können den Agenten starten oder dich direkt benachrichtigen.</div>
+            <q-btn v-if="definition" outline no-caps color="primary" icon="webhook" label="Webhook konfigurieren"
               :disable="archived || saving || conflict" @click="webhookOpen = true" />
             <div v-else class="text-caption app-muted q-mt-xs">Nach dem Speichern kannst du einen Webhook einrichten.</div>
+
+            <q-separator class="q-my-md" />
+            <AppSelect v-model="form.notificationMode" outlined emit-value map-options label="Benachrichtigung"
+              :options="notificationOptions" :disable="archived"
+              hint="Gilt für Agentenläufe. Die Webhook-Aktion „Nur benachrichtigen“ ist davon unabhängig." />
             <q-expansion-item v-model="optionsOpen" :duration="0" dense label="Weitere Optionen" class="q-mt-md">
               <div class="q-pa-sm q-gutter-sm">
                 <AppSelect v-model="form.modelId" outlined dense emit-value map-options label="Ausführungsmodell" :options="modelOptions" :disable="archived" hint="Aktuelles Sessionmodell wird bei jedem Start neu bestimmt. Eine feste Auswahl gilt nur für diese Automation." />
@@ -167,7 +169,7 @@ const webhookOpen = ref(false)
 const editingTask = ref(false)
 const taskExpanded = ref(false)
 const expandedSchedule = ref(null)
-const form = reactive({ name: '', task: '', modelId: null, enabled: true, schedules: [], triggers: [] })
+const form = reactive({ name: '', task: '', modelId: null, enabled: true, schedules: [], notificationMode: 'agent' })
 const modelOptions = computed(() => {
   const options = providers.selectionOptions(true)
   if (definition.value?.modelSelectionRequired) return options
@@ -176,7 +178,11 @@ const modelOptions = computed(() => {
     ...options
   ]
 })
-const triggerOptions = [{ value: 'agent_response', label: 'Agent hat geantwortet' }, { value: 'agent_error', label: 'Agent-Auftrag fehlgeschlagen' }]
+const notificationOptions = [
+  { value: 'always', label: 'Immer' },
+  { value: 'agent', label: 'Nach Einschätzung des Agenten' },
+  { value: 'errors_only', label: 'Nur bei Fehlern' }
+]
 const summaries = computed(() => new Map(automations.items.map((item) => [item.id, item])))
 const entries = computed(() => automations.visibleSessionItems
   .filter((item) => item.executionSessionId === sessionId.value)
@@ -193,7 +199,7 @@ const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtf
 let version = 0
 
 function timingLabel(item) {
-  if (!item.schedules.length) return item.triggers?.length ? item.triggers.map((id) => triggerOptions.find((option) => option.value === id)?.label).join(' · ') : 'Ohne Zeitplan'
+  if (!item.schedules.length) return 'Ohne Zeitplan'
   return scheduleSummary(scheduleDraft(item.schedules[0])) + (item.schedules.length > 1 ? ` · +${item.schedules.length - 1} weitere` : '')
 }
 
@@ -203,7 +209,7 @@ function assign(value) {
     name: value?.name || '', task: value?.task || '', enabled: value?.enabled ?? true,
     modelId: value?.modelId ?? null,
     schedules: value?.schedules?.map(scheduleDraft) || [],
-    triggers: [...(value?.triggers || [])]
+    notificationMode: value?.notificationMode ?? 'agent'
   })
   savedDraft.value = draftSignature()
   validationAttempted.value = false
@@ -265,7 +271,7 @@ function payload() {
     name: form.name.trim(), task: form.task.trim(), sessionId: sessionId.value,
     modelId: form.modelId,
     enabled: form.enabled, schedules: form.schedules.map(schedulePayload),
-    triggers: form.triggers
+    notificationMode: form.notificationMode
   }
 }
 
@@ -316,7 +322,7 @@ async function toggleEnabled(item = definition.value) {
       name: saved.name, task: saved.task, enabled: !item.enabled,
       modelId: saved.modelId ?? null,
       schedules: saved.schedules.map((schedule) => schedulePayload(scheduleDraft(schedule))),
-      triggers: saved.triggers || [], expectedRevision: saved.revision
+      notificationMode: saved.notificationMode ?? 'agent', expectedRevision: saved.revision
     })
     if (current === version && definition.value?.id === item.id) assign(value)
   } catch {

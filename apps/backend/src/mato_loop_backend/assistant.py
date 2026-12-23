@@ -84,7 +84,7 @@ class AssistantService:
         settings = await SettingsStore.load(db, AssistantSettings, user_id=user.id, for_update=True)
         if settings.automation_id is None:
             automation = await AutomationService.create(
-                db, user_id=user.id, session_id=item.id, name="Persönlicher Assistent",
+                db, user_id=user.id, session_id=item.id, name="Proaktive Assistenz",
                 task=ASSISTANT_TASK, enabled=False,
                 schedules=[{"cron": "*/15 * * * *", "timezone": "UTC", "enabled": True}],
             )
@@ -157,7 +157,7 @@ async def ensure_personal_chat(
     settings.session_id = UUID(created["session"]["id"])
     item = await db.get(ChatSession, settings.session_id)
     assert item is not None
-    item.title = "Chat"
+    item.title = "Assistent"
     item.title_generation_status = "skipped"
     await SettingsStore.save(db, settings, user_id=user_id)
     return item

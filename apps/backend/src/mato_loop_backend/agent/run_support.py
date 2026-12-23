@@ -28,7 +28,11 @@ from mato_loop_backend.integrations.youtube_transcript.client import (
     canonicalize_youtube_video_url,
 )
 from mato_loop_backend.models import AgentRun, ApprovalRequest, Message, QuestionRequest
-from mato_loop_backend.permissions.policy import PermissionRequest, shell_prefix_allowed
+from mato_loop_backend.permissions.policy import (
+    EXACT_WORK_ORDERS,
+    PermissionRequest,
+    shell_prefix_allowed,
+)
 from mato_loop_backend.permissions.resolution import resolve_tool_execution_policy
 from mato_loop_backend.providers.base import (
     ProviderError,
@@ -263,6 +267,12 @@ def _tool_policy(
             ),
             resource_key=resource_key,
         ).policy
+        # A release and its handoff share one exact approval. Re-evaluate both
+        # policies on every check, including the check after the decision.
+        if request.capability == "session.handoff" and (request.approval_details or {}).get("privateRelease"):
+            release = resolve_tool_execution_policy(tool_settings, "session.handoff_release").policy
+            policies = (ToolExecutionPolicy.AUTO, ToolExecutionPolicy.ASK, ToolExecutionPolicy.DISABLED)
+            policy = max((policy, release), key=policies.index)
     if (
         policy == ToolExecutionPolicy.ASK
         and request.resource_type == "shell_command"
@@ -563,12 +573,18 @@ def _tool_call_signature(call: ToolCall, *, include_reason: bool = False) -> str
 
 def _run_action_scope(request: PermissionRequest, call: ToolCall) -> str:
     """Bind narrow run consent to the action, arguments, target and content revision."""
-    return hashlib.sha256(json.dumps([
+    scope = [
         _tool_call_signature(call), _argument_edit_permission_binding(request),
         request.capability, request.resource_scope, request.sensitive_access,
         request.approval_details, request.administrator_paths,
         request.administrator_analysis_complete,
-    ], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    ]
+    if request.capability in EXACT_WORK_ORDERS or call.name == "get_automation":
+        # Single-use decisions can be presented outside the web UI. Bind its
+        # actual fields so other channels need not reconstruct the tool's UI.
+        scope.extend((call.id, request.title, request.summary, request.resource_display,
+                      [(item.label, item.value, item.format) for item in request.display_items]))
+    return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _retryable_transient_read(

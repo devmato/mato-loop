@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from io import BytesIO
 from typing import Any
@@ -28,6 +28,7 @@ from mato_loop_backend.settings import (
     AiSettings,
     load_effective_ai,
 )
+from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.settings.models import (
     LlmProviderConfig,
     ModelAvailability,
@@ -283,22 +284,43 @@ def _voice_timeout_error() -> ProviderError:
     )
 
 
-async def transcribe_voice_turn(target: ResolvedMediaModel, wav: bytes) -> str:
+async def _transcribe(
+    resolved: ResolvedMediaModel, audio: bytes, language: str | None, timeout: float,
+    *, prompt: str | None = None,
+) -> str:
+    transcribe = (
+        azure_speech.transcribe_audio
+        if resolved.provider.adapter_type == "azure-speech"
+        else lemonade.transcribe_audio
+    )
+    return await transcribe(
+        base_url=resolved.base_url,
+        api_key=resolved.api_key,
+        model=resolved.model.model_id,
+        audio=audio,
+        language=language,
+        timeout=timeout,
+        **({"prompt": prompt} if prompt and resolved.provider.adapter_type == "lemonade" else {}),
+    )
+
+
+async def transcribe_voice_turn(
+    target: ResolvedMediaModel, wav: bytes, *, language: str | None,
+    prompt: str | None = None, force_pseudonymization: bool = False,
+) -> str:
     if not voice_target_supports(target.model, target.provider, ModelCapability.AUDIO_TRANSCRIPTION):
         raise _voice_target_unavailable()
     if not isinstance(wav, bytes) or not wav or len(wav) > lemonade.MAX_AUDIO_BYTES:
         raise ProviderError("Invalid audio input", code="provider.configurationInvalid")
-    adapter_type = target.provider.adapter_type
-    base_url = _voice_media_endpoint(target.base_url, adapter_type)
-    transcribe = (
-        azure_speech.transcribe_audio if adapter_type == "azure-speech" else lemonade.transcribe_audio
-    )
+    endpoint = _voice_media_endpoint(target.base_url, target.provider.adapter_type)
     try:
         async with asyncio.timeout(_VOICE_MEDIA_TIMEOUT):
-            return await transcribe(
-                base_url=base_url, api_key=target.api_key, model=target.model.model_id,
-                audio=wav, timeout=_VOICE_MEDIA_TIMEOUT,
-            )
+            if prompt:
+                # Never teach Whisper to reproduce privacy placeholders.
+                protected = await _protected_text(target.provider, target.model, prompt, force=force_pseudonymization)
+                if protected != prompt:
+                    prompt = None
+            return await _transcribe(replace(target, base_url=endpoint), wav, language, _VOICE_MEDIA_TIMEOUT, prompt=prompt)
     except TimeoutError:
         raise _voice_timeout_error() from None
     except ProviderError as exc:
@@ -342,23 +364,49 @@ def _check_pcm_headers(response: httpx.Response) -> None:
         raise ProviderError("Speech provider returned invalid PCM", code="provider.invalidResponse")
 
 
+def speech_segments(text: str, limit: int = 480) -> Iterator[str]:
+    """Split protected speech at sentence or word boundaries, not inside a marker."""
+    start = 0
+    while len(text) - start > limit:
+        stop = start + limit
+        boundary = max(text.rfind(mark, start, stop) for mark in (". ", "! ", "? ", "\n"))
+        if boundary < start + limit // 2:
+            boundary = text.rfind(" ", start, stop)
+        end = boundary + 1 if boundary > start else stop
+        if chunk := text[start:end].strip():
+            yield chunk
+        start = end
+    if chunk := text[start:].strip():
+        yield chunk
+
+
 async def stream_voice_pcm(
     target: ResolvedMediaModel, text: str, voice: str, *, force_pseudonymization: bool = False,
+    on_segment: Callable[[str], None] | None = None,
 ) -> AsyncIterator[bytes]:
     """Stream raw 24 kHz mono PCM16 LE, preserving sample boundaries."""
     if not voice_target_supports(target.model, target.provider, ModelCapability.SPEECH_GENERATION):
         raise _voice_target_unavailable()
-    text = _require_text(text, max_length=100_000)
+    if not isinstance(text, str) or not text.strip():
+        raise ProviderError("Invalid media request", code="provider.configurationInvalid")
     voice = _require_text(voice, max_length=500)
+    target = replace(target, base_url=_voice_media_endpoint(target.base_url, target.provider.adapter_type))
+    protected = await _protected_text(target.provider, target.model, text, force=force_pseudonymization)
+    for segment in speech_segments(protected):
+        async with aclosing(_stream_segment(target, segment, voice, on_segment)) as chunks:
+            async for chunk in chunks:
+                yield chunk
+
+
+async def _stream_segment(
+    target: ResolvedMediaModel, protected: str, voice: str, on_segment: Callable[[str], None] | None,
+) -> AsyncIterator[bytes]:
     deadline = asyncio.get_running_loop().time() + _VOICE_MEDIA_TIMEOUT
     adapter_type = target.provider.adapter_type
-    target = replace(target, base_url=_voice_media_endpoint(target.base_url, adapter_type))
     try:
         async with AsyncExitStack() as stack:
             # Do not keep a timeout context active while yielding to the caller.
             async with asyncio.timeout_at(deadline):
-                protected = await _protected_text(target.provider, target.model, text, force=force_pseudonymization)
-                protected = _require_text(protected, max_length=100_000)
                 request = (
                     azure_speech.open_speech_pcm(
                         base_url=target.base_url, api_key=target.api_key, model=target.model.model_id,
@@ -368,6 +416,8 @@ async def stream_voice_pcm(
                     else _open_compatible_pcm(target, protected, voice)
                 )
                 response = await stack.enter_async_context(request)
+                if on_segment:
+                    on_segment(protected)
                 _check_pcm_headers(response)
             chunks = response.aiter_bytes()
             total = 0
@@ -900,8 +950,6 @@ class MediaService:
             raise ProviderError("Invalid audio input", code="provider.configurationInvalid")
         language = _optional_language(language)
         if language is None:
-            from mato_loop_backend.settings.language import preferred_language
-
             language = await preferred_language(db, user_id)
         resolved = await cls.resolve_model(
             db,
@@ -918,17 +966,5 @@ class MediaService:
                 "Audio transcription target changed", code="provider.modelCapabilityUnavailable",
             )
         await db.commit()
-        transcribe = (
-            azure_speech.transcribe_audio
-            if resolved.provider.adapter_type == "azure-speech"
-            else lemonade.transcribe_audio
-        )
-        text = await transcribe(
-            base_url=resolved.base_url,
-            api_key=resolved.api_key,
-            model=resolved.model.model_id,
-            audio=audio,
-            language=language,
-            timeout=timeout,
-        )
+        text = await _transcribe(resolved, audio, language, timeout)
         return TranscriptionResult(text)

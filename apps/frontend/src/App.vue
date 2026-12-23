@@ -74,6 +74,17 @@ let startupTimer = null
 let updateTimer = null
 let stopToastSwipe
 
+if (device) {
+  watch(() => auth.authenticated && auth.userId && route.matched.length > 0, async (ready, _, onCleanup) => {
+    if (!ready) return
+    let disposed = false, stop
+    onCleanup(() => { disposed = true; stop?.() })
+    const { useVoiceStore } = await import('src/features/voice/store')
+    const { observeNativeVoice } = await import('src/features/voice/native')
+    if (!disposed) stop = observeNativeVoice(useVoiceStore(), router)
+  }, { immediate: true })
+}
+
 watch(backendUnavailable, (unavailable) => {
   if (!unavailable) outageDismissed.value = false
 })

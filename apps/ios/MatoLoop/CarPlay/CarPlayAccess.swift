@@ -1,15 +1,7 @@
 import AVFoundation
 import Foundation
 import Security
-import Speech
 import UIKit
-
-private final class CarPlayTransport: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
 
 @MainActor
 enum CarPlayAccess {
@@ -18,8 +10,8 @@ enum CarPlayAccess {
 
         var errorDescription: String? {
             switch self {
-            case .permission: "Mikrofon und Spracherkennung müssen erlaubt sein."
-            case .unavailable: "CarPlay benötigt iOS 26.4 und deutsche Spracherkennung auf diesem Gerät."
+            case .permission: "Erlaube den Mikrofonzugriff auf dem iPhone."
+            case .unavailable: "CarPlay benötigt iOS 26.4 und ein internes Echtzeitmodell als Standard."
             case .disabled: "CarPlay ist nicht eingerichtet oder die Anmeldung ist abgelaufen."
             case .busy: "Der persönliche Chat ist gerade nicht verfügbar."
             case .network: "Die Verbindung zu MatoLoop ist unterbrochen."
@@ -30,6 +22,7 @@ enum CarPlayAccess {
     private struct Access: Codable {
         let token: String
         let expiresAt: TimeInterval
+        let navigation: Bool?
     }
 
     private struct Binding: Codable {
@@ -38,8 +31,7 @@ enum CarPlayAccess {
         let id: UUID
     }
 
-    private struct Accepted: Decodable { let runId: UUID }
-    private struct Result: Decodable { let status: String; let answer: String? }
+    private struct Start: Decodable { let sessionId: UUID; let connectionId: UUID; let transport: String }
 
     static let changed = Notification.Name("MatoLoop.carPlayAccessChanged")
     private static let preference = "MatoLoop.carPlayBinding.v1"
@@ -57,7 +49,7 @@ enum CarPlayAccess {
         config.httpCookieStorage = nil
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config, delegate: CarPlayTransport(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
     private static var current: Binding? {
@@ -73,13 +65,14 @@ enum CarPlayAccess {
     }
 
     static var isEnabled: Bool { current != nil }
+    static var navigationEnabled: Bool { current?.access.navigation == true }
     static var isAvailable: Bool {
         guard #available(iOS 26.4, *) else { return false }
         return UIDevice.current.userInterfaceIdiom == .phone
     }
 
     // Called only from explicit opt-in on the unlocked phone. Never prompt from a car scene.
-    static func enable() async throws {
+    static func enable(navigation: Bool) async throws {
         guard isAvailable, let instance = InstanceStore.current, instance.origin.scheme == "https" else {
             throw Failure.unavailable
         }
@@ -89,26 +82,22 @@ enum CarPlayAccess {
         let attempt = UUID()
         generation = attempt
         let api = APIClient(origin: instance.origin)
-        let authorized = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
-        }
-        guard generation == attempt, authorized, await AVAudioApplication.requestRecordPermission() else {
+        guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure.permission
         }
-        guard SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))?.supportsOnDeviceRecognition == true,
-              AVSpeechSynthesisVoice(language: "de-DE") != nil else { throw Failure.unavailable }
         try Task.checkCancellation()
         guard generation == attempt, UIApplication.shared.applicationState != .background,
               UIApplication.shared.isProtectedDataAvailable, SessionCookie.read(instance) == login else { throw Failure.disabled }
         let access: Access
         do {
-            let data = try await api.post("/api/carplay/access", body: ["enabled": true])
+            let data = try await api.post("/api/carplay/access", body: ["enabled": true, "navigation": navigation])
             access = try JSONDecoder().decode(Access.self, from: data)
         } catch { throw Failure.network }
         guard access.token.range(of: #"\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}\z"#,
                                  options: .regularExpression) != nil else { throw Failure.disabled }
         let binding = Binding(instance: instance, access: access, id: attempt)
         guard !Task.isCancelled, generation == attempt, InstanceStore.current == instance,
+              (access.navigation == true) == navigation,
               UIApplication.shared.isProtectedDataAvailable, SessionCookie.read(instance) == login,
               access.expiresAt > Date().timeIntervalSince1970 else {
             revoke(binding)
@@ -140,7 +129,7 @@ enum CarPlayAccess {
         Task { _ = try? await transmit(binding, "access", method: "DELETE") }
     }
 
-    private static func transmit(_ binding: Binding, _ path: String, method: String, body: Data? = nil) async throws -> Data {
+    private static func transmit(_ binding: Binding, _ path: String, method: String) async throws -> Data {
         try Task.checkCancellation()
         let instance = binding.instance
         let url = instance.origin.appendingPathComponent("api/carplay/\(path)")
@@ -148,9 +137,7 @@ enum CarPlayAccess {
               method == "DELETE" || current?.id == binding.id else { throw Failure.disabled }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
-        request.httpBody = body
         request.setValue("CarPlay \(binding.access.token)", forHTTPHeaderField: "Authorization")
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         let (data, response) = try await network.data(for: request)
         try Task.checkCancellation()
         guard let response = response as? HTTPURLResponse, response.url == url else { throw Failure.network }
@@ -160,37 +147,21 @@ enum CarPlayAccess {
         case 200...299: return data
         case 401: disable(); throw Failure.disabled
         case 409: throw Failure.busy
+        case 422: throw Failure.unavailable
         default: throw Failure.network
         }
     }
 
-    static func ask(_ content: String) async throws -> NativeAssistant.Outcome {
+    static func startVoice(visible: @escaping () -> Bool) async throws -> VoiceCall {
+        guard visible(), VoiceCall.current == nil else { throw Failure.busy }
+        guard AVAudioApplication.shared.recordPermission == .granted else { throw Failure.permission }
         guard let binding = current else { throw Failure.disabled }
-        let body = try JSONEncoder().encode(["content": content])
-        // Never replay an ambiguous send, even after connectivity returns.
-        let accepted = try await transmit(binding, "turns", method: "POST", body: body)
-        let id = try JSONDecoder().decode(Accepted.self, from: accepted).runId
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(45)
-        while clock.now < deadline {
-            try await Task.sleep(for: .seconds(1))
-            let data = try await transmit(binding, "turns/\(id.uuidString.lowercased())", method: "GET")
-            let result = try JSONDecoder().decode(Result.self, from: data)
-            switch result.status {
-            case "pending": continue
-            case "approval": return .approval
-            case "input": return .input
-            case "unspoken": return .longAnswer
-            case "answer":
-                // Skip phone hand-offs and sensitive prompts, even if returned as ordinary answer text.
-                let excluded = ["phone", "handy", "telefon", "öffne die app", "open the app", "freigabe",
-                                "approval", "passwort", "password", "einmalcode", "zugangsdaten"]
-                guard let answer = result.answer, !answer.isEmpty, answer.count <= 800,
-                      !excluded.contains(where: { answer.localizedCaseInsensitiveContains($0) }) else { return .longAnswer }
-                return .answer(answer)
-            default: return .failed
-            }
+        let data = try await transmit(binding, "voice", method: "POST")
+        let start = try JSONDecoder().decode(Start.self, from: data)
+        guard start.transport == "pcm", visible() else { throw Failure.unavailable }
+        return try VoiceCall(instance: binding.instance, session: start.sessionId, connection: start.connectionId,
+                             carPlayToken: binding.access.token, navigation: binding.access.navigation == true) { [id = binding.id] in
+            visible() && current?.id == id
         }
-        return .continuing
     }
 }

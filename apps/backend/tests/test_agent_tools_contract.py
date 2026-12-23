@@ -41,7 +41,11 @@ from mato_loop_backend.agent.projection import (
     _tool_result_reference,
     message_dict,
 )
-from mato_loop_backend.agent.run_support import _argument_edit_payload, _tool_policy
+from mato_loop_backend.agent.run_support import (
+    _argument_edit_payload,
+    _run_action_scope,
+    _tool_policy,
+)
 from mato_loop_backend.agent.turn_tools import select_turn_tools
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.files.search import MAX_MATCH_TEXT, MAX_SEARCH_RESULTS, RootFileSearch
@@ -103,7 +107,12 @@ from mato_loop_backend.settings import (
     UserIntegrationSettings,
     UserProfileSettings,
 )
-from mato_loop_backend.settings.models import GITHUB_REPO_OPS_SKILL_ID, ModelConfig, plan_profile
+from mato_loop_backend.settings.models import (
+    GITHUB_REPO_OPS_SKILL_ID,
+    ModelConfig,
+    build_profile,
+    plan_profile,
+)
 from mato_loop_backend.skill_packages import (
     MAX_SKILL_BYTES,
     SkillFile,
@@ -121,6 +130,7 @@ from mato_loop_backend.tools.arguments import (
     PersonalSettingsArguments,
     ReadArguments,
     TaskArguments,
+    TaskStopArguments,
     UpdateUserProfileArguments,
 )
 from mato_loop_backend.tools.catalog import ToolRegistry, tool_registry
@@ -195,32 +205,32 @@ async def test_sqlalchemy_tool_errors_reach_runtime_rollback() -> None:
 
 
 async def test_task_tool_has_bounded_prompt_and_delegates(tmp_path) -> None:
-    for tasks in ([], [{"description": "Inspect", "prompt": "x"}] * 5,
-                  [{"description": "Inspect", "prompt": " "}],
-                  [{"description": " ", "prompt": "Inspect"}],
-                  [{"description": "Inspect", "prompt": "x" * 8_001}],
-                   [{"description": "Inspect", "prompt": "x", "session_id": str(uuid4())}] * 2,
-                   [{"description": "Stop", "stop": True}],
-                   [{"description": "Inspect"}],
-                  [{"description": "Inspect", "prompt": "x", "type": "explore"}]):
+    child = str(uuid4())
+    start = {"description": "Translate", "prompt": " Translate this text "}
+    for args in ({"tasks": [start]}, {"prompt": "Inspect"}, {"description": "Inspect"},
+                 {**start, "prompt": " "}, {**start, "description": " "}, {**start, "prompt": "x" * 8_001},
+                 {**start, "session_id": child}, {"session_id": child, "prompt": "Continue", "stop": False}):
         with pytest.raises(ValidationError):
-            TaskArguments(tasks=tasks)
-
-    stop = {"description": "Stop", "session_id": str(uuid4()), "stop": True, "prompt": ""}
-    call = ToolCall("task-1", "task", {"tasks": [{"description": "Translate", "prompt": " Translate this text "}, stop]})
+            TaskArguments(**args)
+    call = ToolCall("task-1", "task", start)
     context = _context(tmp_path, call)
     context.task_handler = AsyncMock(return_value=ToolResult("findings", {}))
-
+    rejected = await tool_registry.execute(ToolCall("bad", "task_stop", {"session_id": child, "prompt": "x"}), context)
+    assert rejected.is_error
+    context.task_handler.assert_not_awaited()
     result = await tool_registry.execute(call, context)
-
     assert result.content == "findings"
-    context.task_handler.assert_awaited_once_with(TaskArguments(tasks=[
-        {"description": "Translate", "prompt": "Translate this text"}, stop
-    ]))
-    schema = next(item for item in tool_registry.schemas(IntegrationSettings()) if item["name"] == "task")
-    assert set(schema["parameters"]["properties"]) == {"tasks"}
-    assert schema["parameters"]["properties"]["tasks"]["maxItems"] == 4
-    assert schema["parameters"]["$defs"]["DelegatedTask"]["properties"]["prompt"]["maxLength"] == 8_000
+    context.task_handler.assert_awaited_once_with(TaskArguments(description="Translate", prompt="Translate this text"))
+    await tool_registry.execute(ToolCall("again", "task", {"session_id": child, "prompt": "Continue"}), context)
+    context.task_handler.assert_awaited_with(TaskArguments(session_id=child, prompt="Continue"))
+    await tool_registry.execute(ToolCall("stop", "task_stop", {"session_id": child}), context)
+    context.task_handler.assert_awaited_with(TaskStopArguments(session_id=child))
+    schemas = {item["name"]: item["parameters"] for item in tool_registry.schemas(IntegrationSettings())}
+    assert set(schemas["task"]["properties"]) == {"description", "prompt", "session_id", "input_files"}
+    assert schemas["task"]["properties"]["prompt"]["maxLength"] == 8_000
+    assert schemas["task"]["required"] == ["prompt"]
+    assert set(schemas["task_stop"]["properties"]) == {"session_id"}
+    assert schemas["task_stop"]["required"] == ["session_id"]
 
 
 @pytest.mark.parametrize("trust", [TrustLevel.PRIVATE, TrustLevel.PUBLIC])
@@ -1793,6 +1803,20 @@ def test_tool_catalog_exposes_types_but_model_schemas_do_not() -> None:
     )
 
 
+@pytest.mark.parametrize("trust", [TrustLevel.PRIVATE, TrustLevel.PUBLIC])
+def test_build_work_policies_follow_presets_and_overrides(trust):
+    settings = ToolSettings().select_trust(trust)
+    settings._agent_profile = build_profile()
+    capabilities = ("session.read", "session.search", "session.handoff", "project.create", "automation.read",
+                    "automation.create", "automation.update", "automation.run")
+    assert all(tool_execution_policy(settings, key) == "auto" for key in capabilities)
+    assert all(tool_execution_policy(settings, key) == "ask" for key in ("session.handoff_release", "automation.delete"))
+    setattr(settings, f"{trust.value}_permission_preset", "ask_all")
+    assert all(tool_execution_policy(settings, key) == "ask" for key in capabilities)
+    settings.permissions.policies.update(dict.fromkeys(capabilities, ToolExecutionPolicy.DISABLED))
+    assert all(tool_execution_policy(settings, key) == "disabled" for key in capabilities)
+
+
 def test_automation_tools_have_bounded_schemas_catalog_and_policy_defaults() -> None:
     definitions = {
         name: tool_registry._definitions[name]
@@ -1848,7 +1872,8 @@ def test_automation_tools_have_bounded_schemas_catalog_and_policy_defaults() -> 
     create = definitions["create_automation"].schema()["parameters"]
     assert "source_session_id" not in create["properties"]
     assert "output_session_id" not in create["properties"]
-    assert "triggers" in create["properties"]
+    assert "triggers" not in create["properties"]
+    assert create["properties"]["notification_mode"]["enum"] == ["always", "agent", "errors_only"]
     schedule_schema = create["properties"]["schedules"]["items"]
     schedule_schema = create["$defs"][schedule_schema["$ref"].rsplit("/", 1)[-1]]
     assert "run_at" in schedule_schema["properties"]
@@ -1971,6 +1996,32 @@ def test_automation_schedule_arguments_accept_one_time_schedule() -> None:
         )
 
 
+@pytest.mark.parametrize("sensitive, recheck", [("deny", "allow"), ("allow", "deny"), ("allow", "allow")])
+async def test_public_get_automation_requires_both_permissions(tmp_path, monkeypatch, sensitive, recheck):
+    call = ToolCall("get", "get_automation", {"automation_id": str(uuid4())})
+    context = _context(tmp_path, call)
+    context.model_trust_level = TrustLevel.PUBLIC
+    target = ChatSession(id=uuid4(), user_id=context.session.user_id, trust_level="private")
+    automation = Automation(id=UUID(call.arguments["automation_id"]), execution_session_id=target.id,
+                            name="Report", revision=1, task="Private job", schedules=[])
+    monkeypatch.setattr(mock_tools_automations.AutomationService, "owned", AsyncMock(return_value=automation))
+    context.db.scalar.return_value = target
+
+    async def authorize(request, *, check_only=False):
+        if request.capability == "session.read_sensitive":
+            assert request.resource_scope == str(target.id)
+            return PermissionDecision(sensitive)
+        assert request.capability == "automation.read"
+        return PermissionDecision(recheck) if check_only else PermissionDecision.ALLOW
+
+    context.ask_handler = authorize
+    result = await tool_registry.execute(call, context)
+    if sensitive == recheck == "allow":
+        assert result.trust_level == TrustLevel.PRIVATE and json.loads(result.content)["task"] == "Private job"
+    else:
+        assert result.metadata.get("errorCode") == "permission.denied" and "Private job" not in result.content
+
+
 @pytest.mark.parametrize("manual", [False, True])
 async def test_create_automation_approval_uses_current_session_boundaries(
     tmp_path, monkeypatch, manual
@@ -1994,6 +2045,8 @@ async def test_create_automation_approval_uses_current_session_boundaries(
         },
     )
     context = _context(tmp_path, call)
+    context.session.session_type = "chat"
+    context.db.get.return_value = AgentRun(id=context.run_id, session_id=context.session.id)
     created = Automation(
         id=uuid4(),
         user_id=context.session.user_id,
@@ -2011,6 +2064,8 @@ async def test_create_automation_approval_uses_current_session_boundaries(
     assert not result.is_error
     permission = context.ask_handler.await_args.args[0]
     assert permission.capability == "automation.create"
+    assert _run_action_scope(permission, call) != _run_action_scope(permission, ToolCall("again", call.name, call.arguments))
+    assert permission.approval_details["destinationApproval"] == manual
     assert permission.title == "Automation erstellen?"
     assert next(item.value for item in permission.display_items if item.label == "Status") == "Wird aktiviert."
     assert next(item.format for item in permission.display_items if item.label == "Aufgabe") == "text"
@@ -2027,7 +2082,7 @@ async def test_create_automation_approval_uses_current_session_boundaries(
             2026, 8, 28, 6, tzinfo=UTC
         )
     assert create.await_args.kwargs["session_id"] == context.session.id
-    assert create.await_args.kwargs["triggers"] == []
+    assert create.await_args.kwargs["notification_mode"] == "agent"
     assert create.await_args.kwargs["model_id"] == model_id
 
 
@@ -2038,9 +2093,11 @@ async def test_edit_automation_approval_labels_removing_schedules_as_manual(tmp_
         "name": "Manual", "task": "Do work", "schedules": [],
     })
     context = _context(tmp_path, call)
+    context.session.session_type = "chat"
+    context.db.get.return_value = AgentRun(id=context.run_id, session_id=context.session.id)
     automation = Automation(
-        id=automation_id, user_id=context.session.user_id, revision=1, name="Manual",
-        task="Do work", enabled=True,
+        id=automation_id, user_id=context.session.user_id, revision=1, name="Manual", execution_session_id=context.session.id,
+        task="Do work", enabled=True, notification_mode="errors_only",
         model_id=uuid4(),
         schedules=[AutomationSchedule(
             cron_expression="0 8 * * *", timezone="UTC", enabled=True,
@@ -2057,6 +2114,7 @@ async def test_edit_automation_approval_labels_removing_schedules_as_manual(tmp_
     assert any(change.endswith(" -> Keine Zeitpläne") for change in changes)
     assert any(change.endswith(" -> Aktuelles Sessionmodell") for change in changes)
     assert replace.await_args.kwargs["schedules"] == []
+    assert replace.await_args.kwargs["notification_mode"] == "errors_only"
     assert replace.await_args.kwargs["expected_revision"] == 1
     assert replace.await_args.kwargs["model_id"] is None
 
@@ -2071,6 +2129,8 @@ async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
         {"automation_id": str(automation_id), "expected_revision": 3},
     )
     context = _context(tmp_path, call)
+    context.session.session_type = "chat"
+    context.db.get.return_value = AgentRun(id=context.run_id, session_id=context.session.id)
     automation = Automation(
         id=automation_id,
         user_id=context.session.user_id,
@@ -2098,7 +2158,16 @@ async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
 
     assert not result.is_error
     assert context.ask_handler.await_args.args[0].resource_type == "automation"
+    assert context.ask_handler.await_args.args[0].approval_details["destinationApproval"]
     assert enqueue.await_args.kwargs["expected_revision"] == 3
+
+    context.db.get.return_value.automation_origin = True
+    assert (await tool_registry.execute(call, context)).is_error
+    context.model_trust_level = TrustLevel.PUBLIC
+    automation.revision += 1
+    stale = await tool_registry.execute(call, context)
+    assert stale.metadata.get("errorCode") == "automation.changed" and "currentRevision" not in stale.content
+    enqueue.assert_awaited_once()
 
 
 async def test_delete_automation_approval_calls_central_revision_checked_service(
@@ -4003,6 +4072,7 @@ async def test_tool_registry_returns_stable_errors_for_unknown_tools_and_invalid
     [
         ("session_read", {}, "session"),
         ("session_browse", {}, "session_collection"),
+        ("session_browse", {"view": "work"}, "session_collection"),
         ("session_search", {"query": "vertraulich"}, "session_collection"),
     ],
 )
@@ -4018,6 +4088,7 @@ async def test_session_tools_require_permission_before_reading_session_data(
     request = context.ask_handler.await_args.args[0]
     assert request.resource_type == resource_type
     context.db.get.assert_not_awaited()
+    context.db.execute.assert_not_awaited()
     context.db.scalars.assert_not_awaited()
     context.db.scalar.assert_not_awaited()
 
@@ -4343,6 +4414,23 @@ async def test_session_discovery_returns_private_anchor_for_direct_read(
     # Project membership participates in trash filtering, not discovery scoping.
     assert "chat_sessions.project_id =" not in str(statement.whereclause)
     assert "projects.delete_at IS NOT NULL" in str(statement.whereclause)
+
+
+async def test_session_browse_work_uses_visible_run_state_without_messages(tmp_path):
+    call = ToolCall(id="work", name="session_browse", arguments={"view": "work"})
+    context = _context(tmp_path, call)
+    context.model_trust_level = TrustLevel.PUBLIC
+    session_id, run_id, now = uuid4(), uuid4(), datetime.now(UTC)
+    context.db.execute.return_value = Mock(all=lambda: [(session_id, "A", run_id, "waiting_input", now, None)])
+    data = json.loads((await tool_registry.execute(call, context)).content)
+    assert data["sessions"] == [{"id": str(session_id), "title": "A", "runId": str(run_id),
+                                 "status": "waiting_input", "createdAt": now.isoformat(), "completedAt": None}]
+    statement = context.db.execute.await_args.args[0].compile()
+    assert context.session.user_id in statement.params.values()
+    sql = str(statement)
+    assert "chat_sessions.id !=" in sql and "chat_sessions.trust_level =" in sql
+    assert "agent_runs.parent_run_id IS NULL" in sql and "chat_sessions.parent_session_id IS NULL" in sql
+    assert "messages" not in sql and "notifications" not in sql
 
 
 async def test_session_browse_shows_public_derived_titles_to_public_models(

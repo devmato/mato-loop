@@ -15,7 +15,7 @@ from mato_loop_backend.change_events import PROJECT_RESOURCES, change_events
 
 _PENDING = "change_events"
 _PUSH_SYNC = "_push_sync"
-_VOICE_TASK_FIELDS = {"source_session_id", "work_session_id", "run_id", "status", "active"}
+_VOICE_TASK_FIELDS = {"source_session_id", "run_id", "status", "active"}
 _AGENT_RUNTIME_FIELDS = {"last_connected_at", "updated_at", "operations", "revision"}
 _CODING_BINDING_FIELDS = {"coding_workspace_key", "coding_integration_id", "coding_project_key"}
 _CODING_MODEL_FIELDS = {

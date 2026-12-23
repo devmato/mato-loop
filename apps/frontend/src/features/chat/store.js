@@ -254,8 +254,8 @@ export const useChatStore = defineStore('chat', {
       }
       if (unavailable.has(this.sessionStatistics?.sessionId)) this.sessionStatistics = null
     },
-    async ensurePersonalChat() {
-      if (this.personalChatSessionId) return this.personalChatSessionId
+    async ensurePersonalChat({ refresh = false } = {}) {
+      if (!refresh && this.personalChatSessionId) return this.personalChatSessionId
       const owner = this.draftOwnerUserId
       const { data } = await api.post('/assistant/chat')
       if (this.draftOwnerUserId !== owner) return null

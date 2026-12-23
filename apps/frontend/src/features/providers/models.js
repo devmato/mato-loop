@@ -1,5 +1,18 @@
 const unavailableStates = new Set(['missing', 'unavailable'])
 
+export const adaptiveFields = [
+  { key: 'classifier', label: 'Klassifikationsmodell' },
+  { key: 'fast', label: 'Schnell' },
+  { key: 'thorough', label: 'Gründlich' },
+  { key: 'expert', label: 'Experte' }
+]
+
+export const internalModelFields = [
+  { key: 'asrModelId', label: 'Transkriptionsmodell', capability: 'audio_transcription' },
+  { key: 'chatModelId', label: 'Chatmodell', capability: 'chat' },
+  { key: 'ttsModelId', label: 'Sprachausgabemodell', capability: 'speech_generation' }
+]
+
 export const MODEL_CAPABILITY_OPTIONS = Object.freeze([
   { label: 'Chat', value: 'chat', icon: 'chat' },
   {
@@ -48,7 +61,7 @@ export function isModelEffective(model, provider) {
   return isProviderEffective(provider)
 }
 
-function effectiveTrustLevel(model, provider) {
+export function effectiveTrustLevel(model, provider) {
   const trustLevel = model?.effectiveTrustLevel
     ?? model?.effective_trust_level
     ?? model?.trustLevel

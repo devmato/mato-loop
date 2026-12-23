@@ -28,7 +28,7 @@ export function preparePcmAudio() {
   }
 }
 
-export function createPcmTransport(audio, { onMicFrame, onPlaybackDone, onError }) {
+export function createPcmTransport(audio, { onMicFrame, onPlaybackDone, onError, playbackAnalyser }) {
   const { context } = audio
   const playback = new Set()
   let closed = false, capturing = false, epoch = 0, source, capture
@@ -106,6 +106,7 @@ export function createPcmTransport(audio, { onMicFrame, onPlaybackDone, onError 
       const node = context.createBufferSource()
       node.buffer = buffer
       node.connect(context.destination)
+      if (playbackAnalyser) node.connect(playbackAnalyser)
       node.onended = () => {
         if (!playback.delete(node)) return
         node.disconnect()
@@ -114,6 +115,12 @@ export function createPcmTransport(audio, { onMicFrame, onPlaybackDone, onError 
       node.start(when)
       playback.add(node)
       nextStart = when + buffer.duration
+      return when
+    },
+    hasRendered(when) {
+      // Prefer the device output clock. Without it, only the graph render position is observable.
+      return when != null && context.state === 'running'
+        && (context.getOutputTimestamp?.().contextTime ?? context.currentTime) > when
     },
     clear,
     done(id) {

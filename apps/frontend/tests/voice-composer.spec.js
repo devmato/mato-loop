@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ notify: vi.fn(), copyToClipboard: vi.fn(), api: { post: vi.fn(), get: vi.fn(), patch: vi.fn(), delete: vi.fn() }, recorder: null, mobile: false, ipad: false, touch: false }))
 vi.mock('src/boot/axios', () => ({ api: mocks.api }))
-vi.mock('quasar', () => ({ Screen: { lt: { get md() { return mocks.mobile } } }, copyToClipboard: mocks.copyToClipboard, useQuasar: () => ({ notify: mocks.notify, platform: { is: { mobile: mocks.mobile, get ipad() { return mocks.ipad } }, has: { get touch() { return mocks.touch } } }, screen: { gt: { xs: !mocks.mobile, sm: !mocks.mobile }, lt: { sm: mocks.mobile } } }) }))
+vi.mock('quasar', () => ({ Dialog: { create: mocks.notify }, Screen: { lt: { get md() { return mocks.mobile } } }, copyToClipboard: mocks.copyToClipboard, useQuasar: () => ({ notify: mocks.notify, platform: { is: { mobile: mocks.mobile, get ipad() { return mocks.ipad } }, has: { get touch() { return mocks.touch } } }, screen: { gt: { xs: !mocks.mobile, sm: !mocks.mobile }, lt: { sm: mocks.mobile } } }) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
 vi.mock('src/features/chat/audio-recorder', () => ({
   useAudioRecorder: (options) => { mocks.onAutoStopped = options.onAutoStopped; return mocks.recorder },
@@ -46,9 +46,7 @@ vi.mock('src/features/chat/components/MessageContent.vue', () => ({ default: {
 vi.mock('src/features/chat/components/ChatFiles.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/questions/QuestionDock.vue', () => ({ default: { render: () => null } }))
 vi.mock('src/features/subagents/SubagentInspector.vue', () => ({ default: { render: () => null } }))
-vi.mock('src/features/voice/VoicePanel.vue', () => ({ default: { methods: { start: vi.fn() }, render: () => null } }))
 
-import VoicePanel from '../src/features/voice/VoicePanel.vue'
 import { useVoiceStore } from '../src/features/voice/store'
 import { voiceShortcut } from '../src/mobile/client'
 import ChatComposer from '../src/features/chat/components/ChatComposer.vue'
@@ -223,7 +221,7 @@ it('submits a fully typed bare command directly but only completes an unfinished
 describe('voice attachment composer', () => {
   it('only starts a fresh voice shortcut once, after verifying the target chat and owner', async () => {
     const request = { session: 'session-1', owner: 'owner', expires: Date.now() + 15000 }
-    const start = VoicePanel.methods.start
+    const start = vi.spyOn(useVoiceStore(), 'start').mockResolvedValue()
     chat.outboxLoaded = true
     voiceShortcut.value = { ...request, owner: 'other' }
     await nextTick()
@@ -386,6 +384,79 @@ describe('voice attachment composer', () => {
     voice.disposeLocal()
     await nextTick()
     expect(dock.closest('.chat-transcript')).not.toBeNull()
+  })
+
+  it.each(['', 'Entwurf'])('starts voice from Home only if the fresh personal chat is ready (draft=%s)', async draft => {
+    const start = vi.spyOn(useVoiceStore(), 'start').mockResolvedValue()
+    chat.personalChatSessionId = 'outdated'
+    chat.outboxLoaded = true
+    chat.setDraft(draft, { sessionId: 'personal' })
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/personal'
+      ? { id: 'personal', messages: [] } : { items: [] } }))
+    await router.push('/')
+    showPage.value = true
+    await nextTick()
+    mocks.api.post.mockResolvedValueOnce({ data: { sessionId: 'personal' } })
+    await click('Sprachmodus starten')
+    await vi.waitFor(() => expect(chat.current?.id).toBe('personal'))
+    expect(start.mock.calls.map(([id]) => id)).toEqual(draft ? [] : ['personal'])
+  })
+
+  it('switches the live voice session in both directions without echoing a server navigation', async () => {
+    mocks.api.get.mockImplementation(async url => ({ data: /^\/sessions\/session-\d$/.test(url)
+      ? { id: url.split('/').at(-1), projectId: url.endsWith('session-3') ? 'project-3' : null,
+          messages: [] } : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(chat.current?.id).toBe('session-1'))
+    const voice = useVoiceStore()
+    voice.$patch({ sessionId: 'session-1', connectionId: 'live', phase: 'listening' })
+    const send = vi.spyOn(voice, 'sendControl').mockResolvedValue()
+    await router.push('/?session=session-2')
+    await nextTick()
+    voice.receiveControl({ type: 'session.changed', sessionId: 'session-2' })
+    await nextTick()
+    voice.receiveControl({ type: 'session.changed', sessionId: 'session-3', projectId: 'project-3' })
+    await vi.waitFor(() => expect(chat.current?.id).toBe('session-3'))
+    expect(router.currentRoute.value.query).toMatchObject({ session: 'session-3', project: 'project-3' })
+    expect(voice.connectionId).toBe('live')
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'session.switch', sessionId: 'session-2' })
+    await router.push('/?new=1')
+    await vi.waitFor(() => expect(voice.active).toBe(false))
+  })
+
+  it.each([false, true])('restores the session profile and lets voice rejoin without cancelling work (already running=%s)', async (running) => {
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    chat.outboxLoaded = true
+    const { providers, models } = useProviderStore()
+    let data = { id: 'session-1', messages: [], agentProfileId: 'agent-a' }
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1' ? data
+      : url === '/providers' ? { providers, models } : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript')).not.toBeNull())
+    chat.drafts.sessionAgentProfiles[data.id] = 'agent-a'
+    if (running) chat.watchRun(data.id, 'run', { status: 'running', agentProfileId: 'agent-a' })
+    await nextTick()
+    const voice = useVoiceStore()
+    const launch = vi.spyOn(voice, 'start').mockResolvedValue()
+    await click('Sprachmodus starten')
+    expect(launch).toHaveBeenCalledOnce()
+    voice.$patch({ sessionId: data.id, connectionId: 'live', phase: 'listening' })
+    await nextTick()
+    data = { id: data.id, agentProfileId: 'agent-b', messages: [{ id: 'spoken', role: 'user', content: 'Meine Frage', voice: true }],
+      activeRun: { id: 'run', status: 'running', agentProfileId: 'agent-b', modelName: 'Neues Modell' } }
+    await voice.end()
+    await nextTick()
+    expect([chat.activeAgentProfileId, chat.runAgentProfileId]).toEqual(['agent-b', 'agent-b'])
+    expect(root.querySelector('.chat-transcript').textContent).toContain('Meine Frage')
+    expect(root.querySelector('[aria-label="Agent-Anfrage stoppen"]').disabled).toBe(false)
+    const start = root.querySelector('[aria-label="Sprachmodus starten"]')
+    expect(start.disabled).toBe(false)
+    chat.current.activeRun.id = 'stale-run'
+    await nextTick()
+    expect(start.disabled).toBe(true)
+    expect(mocks.api.post).not.toHaveBeenCalledWith('/sessions/session-1/runs/run/cancel')
+    await click('Agent-Anfrage stoppen')
+    expect(mocks.api.post).toHaveBeenCalledWith('/sessions/session-1/runs/run/cancel')
   })
 
   it('keeps the composer available while a question is pending', async () => {
@@ -1135,6 +1206,21 @@ describe('voice attachment composer', () => {
     })
     await click('Shell-Befehl stoppen: sleep 10')
     expect(mocks.api.post).toHaveBeenCalledWith('/sessions/session-1/shell-jobs/job/stop')
+  })
+
+  it('reads the work overview without sending a chat message', async () => {
+    chat.outboxLoaded = true
+    const send = vi.spyOn(chat, 'send').mockResolvedValue()
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] } : url === '/sessions/work' ? 'Coding: Abgeschlossen' : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(chat.selectedSessionId).toBe('session-1'))
+    await chat.sessionLoadPromise
+    chat.setDraft('/work')
+    await nextTick()
+    await click('Befehl ausführen')
+    await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'Coding: Abgeschlossen' })))
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('runs /stop during a non-queued response without sending or consuming attached draft material', async () => {

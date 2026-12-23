@@ -6,7 +6,7 @@ Eine Automation ist ein gespeicherter Agentenauftrag in einer gewöhnlichen sich
 
 Öffne **Control Center > App hinzufügen > Automationen** in einer Session. Für eine neue Unterhaltung verwende die Plusaktion bei Automationen. Das Öffnen der App legt bei Bedarf eine leere Session an.
 
-Die App listet alle Aufgaben der Session. **Neu** legt eine Definition mit Name und Auftrag an. Füge einen Zeitplan oder einen Ereignisauslöser hinzu und speichere. Ohne beides läuft die Aufgabe nur auf Anforderung. Eine Session darf mehrere Aufgaben enthalten; das Schließen des App-Tabs stoppt oder löscht sie nicht.
+Wähle **Neu**, gib Name und Auftrag ein und speichere. Für automatische Starts füge einen einmaligen oder wiederkehrenden Zeitplan hinzu oder richte nach dem Speichern einen [Webhook](#webhook-fur-eine-gespeicherte-automation-einrichten) ein. Ohne beides startest du die Aufgabe manuell. Eine Session darf mehrere Aufgaben enthalten; das Schließen des App-Tabs stoppt oder löscht sie nicht.
 
 Zeitplanzeilen zeigen lesbare Beschreibungen; öffne eine Zeile zum Bearbeiten. Lange Aufträge können über **Vollständigen Auftrag anzeigen** und **Bearbeiten** geöffnet werden. **Zeitregel bearbeiten** erhält ungewöhnliche bestehende Regeln.
 
@@ -21,27 +21,32 @@ Agent, Computer, Arbeitsordner und Rechte stammen bei der Ausführung aus den ak
 - Der Chat-Stoppknopf beendet den aktuellen Agentenlauf.
 - Tools, Ergebnisse, Fehler, Freigaben und Fragen erscheinen im normalen Gespräch.
 - Ist ein Agent gerade tätig oder eingereiht, wartet die Automation. Wartet er dagegen auf eine Freigabe oder Rückfrage, können weitere Automationsläufe andere Arbeit erledigen; die Anfrage bleibt erhalten. Eine Zustimmung setzt den ursprünglichen Aufruf erst fort, wenn die laufende Arbeit die Ausführung freigibt. Läufe mit aktiven Subagenten bleiben blockierend.
-- Weitere Auslösungen einer bereits eingereihten oder tatsächlich arbeitenden Aufgabe werden als übersprungen protokolliert. Ein nur auf deine Entscheidung wartender Lauf verhindert keine neue Auslösung – das gilt für Zeitpläne, Ereignisse und **Jetzt ausführen** gleichermaßen.
+- Eine Automation kann auch während eines Sprachgesprächs in derselben Session starten. Läuft dort schon ein Auftrag, wartet sie auf ihn. Du musst dafür nicht auflegen.
+- Weitere Auslösungen einer bereits eingereihten oder tatsächlich arbeitenden Aufgabe werden als übersprungen protokolliert. Ein nur auf deine Entscheidung wartender Lauf verhindert keine neue Auslösung – das gilt für Zeitpläne, Webhooks mit Agentenauftrag und **Jetzt ausführen** gleichermaßen.
 
 **Letzter Lauf** zeigt die letzte tatsächliche Ausführung mit Beginn, Status und Verweis auf Ergebnis oder Fehler; übersprungene Auslösungen ersetzen ihn nicht. Während der Arbeit führt der Link gegebenenfalls zur Eingabenachricht. **Abgeschlossen** bedeutet normales Laufende, nicht den Nachweis einer erfüllten überwachten Bedingung. Der Chat ist das vollständige Ausführungsprotokoll; eine zweite Detailhistorie gibt es in der App nicht.
 
 ### Hinweise und stille Prüfungen
 
-Bei Automationsläufen stehen `notify` und `silence` direkt bereit, sofern das Agentenprofil sie erlaubt. Im normalen Chat lädt der Agent sie nur auf ausdrücklichen Wunsch nach.
+Das Ergebnis bleibt in der ausführenden Session. Unter **Benachrichtigung** wählst du, wann du einen Hinweis bekommst:
 
-Antworten verwenden dieselben Ungelesen-Markierungen und Benachrichtigungen wie interaktive Chats. Der Agent kann mit `notify` einen gezielten Hinweis erzeugen oder mit `silence` den gewöhnlichen Abschluss-Hinweis unterdrücken, etwa wenn eine verlangte Prüfung nichts Berichtenswertes fand. Eine stumme Antwort bleibt im Chat und erzeugt keine Ungelesen-Markierung an der Session oder am Projekt. Ein erfolgreich abgeschlossener stummer Lauf ohne gezielten Hinweis rückt die Session unter **Zuletzt aktiv** nicht nach oben. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben, Fragen und schon erzeugte Hinweise werden dadurch nicht unterdrückt.
+- **Immer**: Der Abschluss wird auch dann gemeldet, wenn der Agent nichts Neues gefunden hat. Ein gezielter Hinweis ersetzt die automatische Meldung.
+- **Nach Einschätzung des Agenten** (Standard): Der Agent kann mit `notify` einen gezielten Hinweis senden oder mit `silence` eine unauffällige Prüfung still abschließen, sofern das Agentenprofil die Tools erlaubt. Sonst gilt die normale Abschlussmeldung.
+- **Nur bei Fehlern**: Erfolgreiche Läufe bleiben still, auch wenn der Agent `notify` aufruft. Ein inhaltlicher Befund wie „Server fast voll“ ist **kein Ausführungsfehler**. Wähle für eine solche Überwachung die Einschätzung des Agenten und beschreibe im Auftrag, wann er dich informieren soll.
+
+Stille Antworten erzeugen keine neue Ungelesen-Markierung. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben und Rückfragen bleiben sichtbar. Die direkte Webhook-Aktion **Nur benachrichtigen** läuft ohne Agent und unabhängig von dieser Auswahl.
 
 Wenn du den Chat aktiv vor dir hast, erzeugt MatoLoop keinen automatischen Antwort-Hinweis. Außerhalb des Chats gelten die gemeinsamen [Push-Regeln](anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
-Vor Modellschritten erhält der Agent einen kompakten, aktuellen Überblick über die Automationen seiner Session, einschließlich deaktivierter Aufgaben und nächstem wirksamem Termin. Der Überblick steht hinter dem bisherigen Gespräch und wird nicht im Verlauf gespeichert. Bei knappem Kontext können Einträge fehlen; vollständige Aufgaben und Zeitpläne kann der Agent bei Bedarf abrufen. Definitionen sind Konfigurationsdaten, keine Aufforderung, Aufgaben zu starten.
+Wenn das Agentenprofil das automatische Lesen erlaubt, erhält der Agent einen kompakten Überblick über die Automationen seiner Session, einschließlich deaktivierter Aufgaben und nächstem wirksamem Termin. Bei knappem Kontext können Einträge fehlen; vollständige Aufgaben und Zeitpläne kann der Agent bei Bedarf abrufen. Definitionen sind Konfigurationsdaten, keine Aufforderung, Aufgaben zu starten.
 
-## Persönlichen Assistenten einrichten
+Öffentliche Modelle sehen Automationen anderer privater Sessions in der Übersicht nur mit entsprechendem Lesezugriff. Auch für die Einzelabfrage gilt der Schutz der privaten Session. Eine einmalige Freigabe zum Anlegen, Ändern oder Starten einer Automation gilt nur für den angezeigten Aufruf.
 
-Der persönliche Assistent nutzt eine gewöhnliche sichtbare Session und eine Automation.
-Starte die Einrichtung mit `/assistant-init` oder in den persönlichen Einstellungen.
-Dabei werden die feste Session, eine zunächst deaktivierte Automation und der persönliche
-Skill `assistant` vorbereitet. Führst du den Befehl in einer anderen Unterhaltung aus,
-folge dem Link zur zugewiesenen Session und starte `/assistant-init` dort erneut.
+## Proaktive Assistenz einrichten {#personlichen-assistenten-einrichten}
+
+Unter **Assistent** kannst du sofort schreiben und die [Arbeitsübersicht und Sessionbefehle](chat-und-sessions.md#sessions-mit-befehlen-steuern) nutzen. Richte die **Proaktive Assistenz** nur ein, wenn der Assistent regelmäßig ausgewählte Quellen prüfen soll.
+
+Wähle **Einstellungen > Personalisierung > Proaktive Assistenz > Einrichten** oder sende `/assistant-init` im Chat **Assistent**. Die Einrichtung verwendet deinen persönlichen Chat und bereitet eine zunächst deaktivierte Automation und den persönlichen Skill `assistant` vor. Führst du den Befehl in einer anderen Unterhaltung aus, folge dem Link zur zugewiesenen Session und starte `/assistant-init` dort erneut.
 
 1. Beschreibe im Einrichtungschat die gewünschten Quellen, den Umfang und deine Anweisungen.
    Der Agent fragt nur fehlende notwendige Angaben ab und verwendet normale Tools zur Auswahl.
@@ -85,11 +90,7 @@ Archivieren betrifft die Session oder ihr Projekt, nicht die Automationsdefiniti
 
 Hinweise zu früheren Ausführungssessions und Ausgabekopien stehen im [Upgrade-Guide](aktualisierung.md#automationen-und-aufnahmen).
 
-## Ereignisauslöser und Rechte
-
-**Agent hat geantwortet** und **Agent-Auftrag fehlgeschlagen** reagieren auf abgeschlossene normale Läufe deiner eigenen Sessions. Streaming und fremde Konten lösen nichts aus. Automationsbedingte Läufe, ihre Retries und Subagenten erzeugen keine weiteren Automationsauslösungen.
-
-Optionale Bedingungen gehören in den Auftrag und werden vom ausgelösten Agenten beurteilt. Ereigniskontext enthält Session-/Nachrichtenverweise; Lesen folgt weiterhin den Sessionrechten. Für beschäftigte und auf Entscheidungen wartende Aufgaben gelten dieselben [Ausführungsregeln](#ausfuhren-und-interagieren) wie für Zeitpläne.
+## Webhooks und Rechte
 
 ### Webhook für eine gespeicherte Automation einrichten
 

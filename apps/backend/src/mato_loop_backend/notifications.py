@@ -10,10 +10,10 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import String, and_, delete, func, or_, select, update
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from mato_loop_backend.apns import NativePushResult, NativePushService
 from mato_loop_backend.db.changes import record_change
@@ -32,7 +32,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.notification_content import NotificationPriority, notification_title
 from mato_loop_backend.sessions.presence import push_pause_remaining, session_is_present
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
 from mato_loop_backend.web_push import (
     WebPushMemoryApprovalTarget,
     WebPushNotificationCenterTarget,
@@ -303,7 +303,68 @@ class NotificationError(ValueError):
         self.code = code
 
 
+def run_notification_mode(run_id, session_id):
+    # Read the accepted policy from the host input. It survives retries and
+    # deleting the automation, which also deletes its AutomationRun rows.
+    run = aliased(AgentRun, name="notification_run")
+    prompt = aliased(Message, name="automation_input")
+    return (
+        select(prompt.provider_data["_matoloop"]["source"]["notificationMode"].as_string())
+        .join(run, run.input_message_id == prompt.id)
+        .where(run.id == run_id, run.session_id == session_id, run.automation_origin.is_(True))
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionNotice:
+    id: UUID | None
+    kind: str
+    title: str
+    session_id: UUID
+    message_id: UUID | None
+
+
 class NotificationService:
+    @staticmethod
+    async def session_notices(
+        db: AsyncSession, user_id: UUID, current_id: UUID, *scope,
+        limit: int, since: datetime | None = None, through: datetime | None = None,
+    ) -> list[SessionNotice]:
+        """Unread references, never notification bodies or obsolete decisions."""
+        approval = select(ApprovalRequest.id).where(
+            ApprovalRequest.id == Notification.approval_id, ApprovalRequest.status == 'pending',
+            ApprovalRequest.session_id == Notification.session_id, ApprovalRequest.user_id == user_id,
+        ).exists()
+        question = select(QuestionRequest.id).where(
+            Notification.deduplication_key == 'question:' + cast(QuestionRequest.id, String),
+            QuestionRequest.status == 'pending', QuestionRequest.session_id == Notification.session_id,
+        ).exists()
+        query = select(Notification.id, Notification.kind, ChatSession.title, Notification.session_id,
+                       Notification.deduplication_key).join(ChatSession, ChatSession.id == Notification.session_id).where(
+            Notification.user_id == user_id, ChatSession.user_id == user_id,
+            Notification.session_id != current_id, ChatSession.parent_session_id.is_(None),
+            ChatSession.session_type == 'chat', ~archived_session_clause(), ~deleted_session_clause(), *scope,
+            Notification.kind.in_((*READ_ONCE_KINDS, 'agent.notice', 'automation.webhook')),
+            (Notification.kind != 'approval.requested') | approval,
+            (Notification.kind != 'question.requested') | question,
+            Notification.read_at.is_(None),
+        )
+        if since is not None:
+            query = query.where(Notification.created_at > since)
+        if through is not None:
+            query = query.where(Notification.created_at <= through)
+        rows = await db.execute(query.order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit))
+        notices = []
+        for notice_id, kind, title, session_id, key in rows:
+            message_id = None
+            if kind == 'session.response' and key.startswith('message:'):
+                try:
+                    message_id = UUID(key.removeprefix('message:'))
+                except ValueError:
+                    pass  # A legacy notice still identifies the session, never guess its message.
+            notices.append(SessionNotice(notice_id, kind, title, session_id, message_id))
+        return notices
+
     @staticmethod
     async def create(
         db: AsyncSession, draft: NotificationDraft, *, created_at: datetime | None = None,
@@ -408,11 +469,19 @@ class NotificationService:
         run_id = runtime_data.get("runId") if isinstance(runtime_data, dict) else None
         if message.error_code or run_id is None:
             return False
+        try:
+            agent_run_id = UUID(str(run_id))
+        except ValueError:
+            agent_run_id = None
+        mode = await db.scalar(run_notification_mode(agent_run_id, message.session_id)) if agent_run_id else None
+        if mode == "errors_only":
+            return True
+        suppressors = ("notify",) if mode == "always" else ("notify", "silence")
         return await db.scalar(select(Message.id).where(
             Message.session_id == message.session_id,
             Message.role == "tool",
             Message.provider_data["_matoloop"]["runId"].as_string() == run_id,
-            Message.provider_data["_matoloop"]["toolName"].as_string().in_(("notify", "silence")),
+            Message.provider_data["_matoloop"]["toolName"].as_string().in_(suppressors),
             Message.provider_data["_matoloop"]["suppressResponseNotification"].as_boolean().is_(True),
         ).limit(1)) is not None
 

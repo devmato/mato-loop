@@ -40,6 +40,7 @@ dependencies = [
     "pwdlib[argon2]>=0.2.1",
     "sqlalchemy[asyncio]>=2.0.41",
     "uvicorn[standard]>=0.35.0",
+    "webrtcvad-wheels>=2.0.14,<3",
     "yarl>=1.20.0",
     "zxing-cpp>=3.1.1,<4.0.0",
     "presidio-analyzer>=2.2.0",

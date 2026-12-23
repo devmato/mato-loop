@@ -9,7 +9,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
     private var controller: CPInterfaceController?
     private var control: CPVoiceControlTemplate?
     private var request: Task<Void, Never>?
-    private let voice = CarPlayVoice()
+    private var voice: VoiceCall?
     private let start = CPListItem(text: "Gespräch starten", detailText: nil, image: UIImage(systemName: "mic.fill"))
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
@@ -77,7 +77,8 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
     private func begin() {
         guard let controller, controller.presentedTemplate == nil, control == nil,
               scene?.activationState == .foregroundActive, CarPlayAccess.isEnabled else { refresh(); return }
-        let states = [("speaking", "MatoLoop spricht"), ("listening", "Ich höre zu"), ("waiting", "Bitte warten")]
+        let states = [("waiting", "Bitte warten"), ("speaking", "MatoLoop spricht"),
+                      ("listening", "Ich höre zu"), ("muted", "Mikrofon stumm")]
         let template = CPVoiceControlTemplate(voiceControlStates: states.map { id, title in
             CPVoiceControlState(identifier: id, titleVariants: [title], image: nil, repeats: false)
         })
@@ -93,58 +94,31 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
                 return
             }
             guard shown, visible else { stop(); return }
-            speak("Wie kann ich dir helfen? Sag Stopp zum Beenden.", followUp: true)
+            connect()
         }
     }
 
-    private func listen() {
-        guard visible, CarPlayAccess.isEnabled else { stop(); return }
-        control?.activateVoiceControlState(withIdentifier: "listening")
-        do {
-            try voice.listen { [weak self] phrase in
-                guard let self else { return }
-                guard let phrase, visible else { stop(); return }
-                let command = phrase.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
-                if ["stopp", "stop", "beenden", "abbrechen", "gespräch beenden", "tschüss", "danke das war's"].contains(command) {
-                    stop()
-                } else {
-                    ask(phrase)
-                }
-            }
-        } catch { stop("Spracherkennung nicht verfügbar") }
-    }
-
-    private func ask(_ phrase: String) {
+    private func connect() {
         control?.activateVoiceControlState(withIdentifier: "waiting")
         request = Task { [weak self] in
             do {
-                let outcome = try await CarPlayAccess.ask(phrase)
-                guard !Task.isCancelled, let self else { return }
-                switch outcome {
-                case .answer(let answer):
-                    speak(answer, followUp: true)
-                case .approval: speak("Eine Freigabe ist nötig. Das Gespräch endet hier.")
-                case .input: speak("Eine persönliche Eingabe ist nötig. Das Gespräch endet hier.")
-                case .longAnswer: speak("Diese Antwort wird im Auto nicht vorgelesen.")
-                case .continuing: speak("Die Anfrage läuft noch. Ich beende das Gespräch.")
-                case .accepted, .statusUnknown, .cancelled, .failed, .notConfirmed: speak("Ich konnte die Anfrage nicht abschließen.")
+                let call = try await CarPlayAccess.startVoice { [weak self] in self?.visible == true }
+                guard !Task.isCancelled, let self, visible else { call.stop(); return }
+                voice = call
+                call.onPhase = { [weak self] phase in
+                    guard let self, self.visible else { self?.stop(); return }
+                    let state = self.voice?.muted == true ? "muted" : (phase == "thinking" ? "waiting" : phase)
+                    self.control?.activateVoiceControlState(withIdentifier: state)
+                }
+                call.onEnd = { [weak self] failed in
+                    self?.stop(failed ? "Verbindung unterbrochen" : nil)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 let issue = error as? CarPlayAccess.Failure ?? .network
-                self?.speak(issue.errorDescription ?? "Verbindung unterbrochen.")
+                self?.stop(issue.errorDescription)
             }
         }
-    }
-
-    private func speak(_ text: String, followUp: Bool = false) {
-        guard visible, CarPlayAccess.isEnabled else { stop(); return }
-        control?.activateVoiceControlState(withIdentifier: "speaking")
-        do {
-            try voice.speak(text) { [weak self] finished in
-                if finished && followUp { self?.listen() } else { self?.stop() }
-            }
-        } catch { stop("Sprachausgabe nicht verfügbar") }
     }
 
     private func stop(_ status: String? = nil, dismiss: Bool = true) {
@@ -152,7 +126,8 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
         control = nil
         request?.cancel()
         request = nil
-        voice.stop()
+        voice?.stop()
+        voice = nil
         if dismiss, controller?.presentedTemplate === template {
             controller?.dismissTemplate(animated: false, completion: nil)
         }

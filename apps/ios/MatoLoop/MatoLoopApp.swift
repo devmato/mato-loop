@@ -89,6 +89,7 @@ import SwiftUI
     private func replace(_ next: Instance) async {
         ShareAccess.clear()
         if let old = instance {
+            VoiceCall.current?.stop()
             CarPlayAccess.disable()
             await push.disconnect()
             _ = try? await APIClient(origin: old.origin).post("/api/auth/logout", body: [:])

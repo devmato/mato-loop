@@ -355,6 +355,18 @@ async def test_service_discovery_uses_owner_bound_credential(monkeypatch):
     discover.assert_awaited_once_with(base_url=ENDPOINT, api_key="test-key", timeout=30)
 
 
+async def test_speech_file_preserves_requested_text(monkeypatch):
+    user_id, db = uuid4(), AsyncMock(spec=AsyncSession)
+    provider = LlmProviderConfig(name='Speech', adapter_type='azure-speech', pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id='speech')
+    target = media.ResolvedMediaModel(provider, model, ENDPOINT, None)
+    monkeypatch.setattr(media.MediaService, 'resolve_model', AsyncMock(return_value=target))
+    send = AsyncMock(return_value=b'RIFFaudio')
+    monkeypatch.setattr(azure_speech, 'generate_speech', send)
+    await media.MediaService.generate_speech(db, text='21 Uhr', user_id=user_id)
+    assert send.await_args.kwargs['text'] == '21 Uhr'
+
+
 @pytest.mark.parametrize("speech", [False, True])
 @pytest.mark.parametrize("adapter_type", ["azure-speech", "lemonade"])
 async def test_media_service_resolves_default_and_dispatches(monkeypatch, speech, adapter_type):

@@ -51,7 +51,15 @@ Diese Profilregeln können vom Grundstandard abweichen. Plan, Build und Interact
 
 **Plan implementiert nicht**, auch wenn eine Tool-Freigabe vorliegt. Wechsle für eine gewünschte Umsetzung zu Build oder Interactive und beauftrage sie ausdrücklich.
 
-**Interactive** verbindet Besprechung und Umsetzung ohne Profilwechsel: Es analysiert standardmäßig und setzt erst einen ausdrücklichen Auftrag wie „Setz das um“ um, einschließlich passender Prüfungen. Ein „Passt“ zu einem Vorschlag genügt nicht. Danach kehrt es zur Analyse zurück. Das ist eine Prompt-Regel, **keine technische Schreibsperre**; die Tool-Rechte entsprechen Build. Wähle Interactive in einer Session mit der aktuellen Coding-Vorlage. Bestehende Sessions behalten ihre Agentenauswahl; erneutes Auswählen der Coding-Vorlage übernimmt auch deren Modell-, Reasoning- und Memory-Vorgaben.
+**Interactive** verbindet Besprechung und Umsetzung ohne Profilwechsel: Es analysiert standardmäßig und setzt erst einen ausdrücklichen Auftrag wie „Setz das um“ um, einschließlich passender Prüfungen. Ein „Passt“ zu einem Vorschlag genügt nicht. Danach kehrt es zur Analyse zurück. Das ist eine Prompt-Regel, **keine technische Schreibsperre**; die Datei- und Shell-Rechte entsprechen Build. Wähle Interactive in einer Session mit der aktuellen Coding-Vorlage. Bestehende Sessions behalten ihre Agentenauswahl; erneutes Auswählen der Coding-Vorlage übernimmt auch deren Modell-, Reasoning- und Memory-Vorgaben.
+
+### Aufgaben mit Build übergeben
+
+Für deinen Auftrag darf **Build** eine passende bestehende oder neue Session wählen. Projekte legt Build nur auf ausdrücklichen Wunsch an. Mit den Standardvorgaben braucht es dafür keine zusätzliche Bestätigung. Das gilt auch beim Lesen, Erstellen, Aktivieren, Ändern und manuellen Starten von Automationen. Vor dem Löschen fragt Build nach. Mit **Alles bestätigen** oder eigenen Aktionsregeln kannst du diese Vorgaben ändern.
+
+Prüfe bei einer Rückfrage das Ziel und den Auftrag. Ein Start mit anderen Rechten, etwa mit zusätzlichen Freigaben oder Zugangsdaten der Ziel-Session, braucht eine einmalige Bestätigung. Das gilt auch für Änderungen und Starts von Automationen in anderen Sessions oder mit einem anderen Ausführungsmodell.
+
+**Private Übergaben an öffentliche Ziele freigeben** steht unabhängig vom Lesen privater Sessions auf **Nachfragen**. Stellst du dieses Zusatzrecht auf **Automatisch**, kann Build den Übergabetext ohne gesonderte Rückfrage an eine öffentliche Session oder ein öffentliches Modell senden. Der Verlauf, Dateien und Freigaben der ursprünglichen Session werden nicht übertragen.
 
 ### Eine eigene Aktionsregel speichern
 

@@ -87,51 +87,81 @@ async function selectProvider(label) {
   await vi.waitFor(() => expect(field('Name')).toBeDefined())
 }
 
-const adaptive = { id: 'adaptive', name: 'MatoLoop Adaptive', adapterType: 'adaptive', enabled: true }
-const direct = { id: 'direct', name: 'Team', adapterType: 'openai-compatible', enabled: true }
+const adaptive = { id: 'adaptive', name: 'MatoLoop Adaptive', adapterType: 'adaptive', enabled: true, trustLevel: 'private' }
+const direct = { id: 'direct', name: 'Team', adapterType: 'openai-compatible', enabled: true, trustLevel: 'private' }
 const classifier = { id: 'small', name: 'Klein', providerId: direct.id, enabled: true, adaptiveTarget: true, supportsTools: false, reasoningEfforts: ['low'] }
-const decision = { ...classifier, id: 'decision', name: 'SystemOne', capabilities: ['decision'], supportsTools: true }
+const decision = { ...classifier, id: 'decision', name: 'SystemOne', capabilities: ['decision'], supportsTools: true, effectiveTrustLevel: 'public' }
+const chat = { ...classifier, id: 'chat', name: 'Chat', supportsTools: true, reasoningEfforts: ['high'] }
 
-it('creates a personal Adaptive provider with a shared classifier and no transport settings', async () => {
-  const { store, createProvider } = await mountDialog()
-  store.$patch({ scope: 'personal', availableProviders: [direct], availableModels: [classifier] })
-  await selectProvider('MatoLoop Adaptive')
+it.each([
+  ['MatoLoop Adaptive', 'adaptive'],
+  ['Interner Sprachstack', 'internal-realtime']
+])('creates %s directly with provider policy and no transport or model configuration', async (name, type) => {
+  const { createProvider } = await mountDialog()
+  await selectProvider(name)
+  expect(field('Dienst')).toBeUndefined()
   expect(field('Base URL')).toBeUndefined()
-  expect(field('API-Key (optional)')).toBeUndefined()
-  await selectOption('Klassifikationsmodell', 'Klein')
-  await selectOption('Reasoning-Stufe', 'Niedrig')
+  expect(document.querySelector('.provider-dialog input[type="password"]')).toBeNull()
+  expect(field('Klassifikationsmodell')).toBeUndefined()
+  expect(field('Transkriptionsmodell')).toBeUndefined()
+  await selectOption('Vertrauenslevel', 'Privat')
+  await selectOption('Memory-Policy', 'Sperren')
+  for (const toggle of document.querySelectorAll('.provider-dialog .q-toggle')) toggle.click()
   save()
-  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('adaptive', {
-    name: 'MatoLoop Adaptive', enabled: true, classifier: { model_id: 'small', reasoning_effort: 'low' }
+  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith(type, {
+    name, enabled: false, trust_level: 'private', pseudonymization_enabled: false, memory_policy: 'deny'
   }))
 })
 
-it('drops reasoning when switching from a chat classifier to a decision model', async () => {
-  const { store, updateProvider } = await mountDialog(ProviderConfigDialog, {
-    provider: { ...adaptive, config: { classifier: { model_id: classifier.id, reasoning_effort: 'low' } } }
+it('shows affected model roles when changing the provider trust level', async () => {
+  const { updateProvider } = await mountDialog(ProviderConfigDialog, { provider: adaptive }, {
+    providers: [direct, adaptive], models: [decision, chat, {
+      id: 'virtual', providerId: adaptive.id, name: 'Teamchat',
+      config: { classifier: { model_id: decision.id }, fast: { model_id: chat.id } }
+    }]
   })
-  store.$patch({ providers: [direct], models: [classifier, decision] })
-  await nextTick()
+  const banner = document.querySelector('.provider-dialog .q-banner')
+  expect(banner.textContent).toContain('Teamchat: Klassifikationsmodell (SystemOne)')
+  await selectOption('Vertrauenslevel', 'Öffentlich')
+  expect(banner.textContent).toContain('Teamchat: Schnell (Chat)')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith(adaptive.id, {
+    name: adaptive.name, enabled: true, trust_level: 'public', pseudonymization_enabled: true, memory_policy: 'inherit'
+  }))
+})
+
+it('requires a classifier per model and drops reasoning when switching to a public decision model', async () => {
+  const { createModel } = await mountDialog(ModelConfigDialog, { provider: adaptive }, {
+    scope: 'personal', availableProviders: [direct], availableModels: [classifier, decision, chat]
+  })
+  await fill('Anzeigename', 'Persönlich')
+  for (const tier of ['Schnell', 'Gründlich', 'Experte']) await selectOption(tier, 'Chat')
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(field('Klassifikationsmodell').textContent).toContain('Wähle ein verfügbares Chat- oder Entscheidungsmodell aus.'))
+  await selectOption('Klassifikationsmodell', 'Klein')
+  await selectOption('Reasoning-Stufe', 'Niedrig')
   await selectOption('Klassifikationsmodell', 'SystemOne')
   expect(field('Reasoning-Stufe')).toBeUndefined()
-  save('Änderungen speichern')
-  await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith(adaptive.id, expect.objectContaining({
-    classifier: { model_id: decision.id, reasoning_effort: null }
+  expect(document.querySelector('.provider-dialog .q-banner').textContent).toContain('Abweichende öffentliche Ziele: Klassifikationsmodell (SystemOne)')
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(createModel).toHaveBeenCalledWith(adaptive.id, expect.objectContaining({
+    config: expect.objectContaining({ classifier: { model_id: decision.id, reasoning_effort: null } })
   })))
 })
 
 it('requires direct tool-capable targets and keeps the technical ID and per-tier reasoning on rename', async () => {
   const fast = { model_id: 'chat', reasoning_effort: null }
   const thorough = { model_id: 'chat', reasoning_effort: 'high' }
+  const config = { classifier: { model_id: classifier.id, reasoning_effort: 'low' }, fast, thorough }
   const { store, updateModel } = await mountDialog(ModelConfigDialog, {
     provider: adaptive,
-    model: { id: 'virtual', modelId: 'stable', name: 'Alt', enabled: true, config: { fast, thorough } }
+    model: { id: 'virtual', modelId: 'stable', name: 'Alt', enabled: true, config }
   })
   store.providers = [direct, adaptive]
   store.models = [
     classifier,
     decision,
-    { ...classifier, id: 'chat', name: 'Chat', supportsTools: true, reasoningEfforts: ['high'] },
+    chat,
     { ...classifier, id: 'virtual', name: 'Alt', providerId: adaptive.id, supportsTools: true }
   ]
   expect(field('Modellfähigkeiten')).toBeUndefined()
@@ -146,27 +176,27 @@ it('requires direct tool-capable targets and keeps the technical ID and per-tier
   await nextTick()
   save('Änderungen speichern')
   await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('virtual', {
-    model_id: 'stable', name: 'Mein Modell', enabled: true, config: { fast, thorough, expert: fast }
+    model_id: 'stable', name: 'Mein Modell', enabled: true, config: { ...config, expert: fast }
   }))
 })
 
 const copilot = { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot' }
-const internalProvider = { id: 'internal', name: 'Interner Sprachmodus', adapterType: 'internal-realtime', config: {} }
+const internalProvider = { id: 'internal', name: 'Interner Sprachmodus', adapterType: 'internal-realtime', trustLevel: 'private', config: {} }
 
 const internalInventory = {
   scope: 'personal',
   availableProviders: [
-    { id: 'lemonade', name: 'Lemonade', adapterType: 'lemonade', enabled: true },
+    { id: 'lemonade', name: 'Lemonade', adapterType: 'lemonade', enabled: true, trustLevel: 'private' },
     { id: 'azure', name: 'Azure Speech', adapterType: 'azure-speech', enabled: true, hasCredential: true },
     { id: 'anthropic', name: 'Anthropic', adapterType: 'anthropic', enabled: true, hasCredential: true },
-    { id: 'compatible', name: 'Compatible', adapterType: 'openai-compatible', enabled: true }
+    { id: 'compatible', name: 'Compatible', adapterType: 'openai-compatible', enabled: true, trustLevel: 'public' }
   ],
   availableModels: [
     { id: 'asr', name: 'Lemonade ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: ['audio_transcription'] },
     { id: 'azure-asr', name: 'Azure ASR', providerId: 'azure', enabled: true, capabilities: ['audio_transcription'] },
     { id: 'wrong-asr', name: 'Compatible ASR', providerId: 'compatible', enabled: true, capabilities: ['audio_transcription'] },
     { id: 'broken-asr', name: 'Unavailable ASR', providerId: 'lemonade', enabled: true, capabilities: ['audio_transcription'], executableCapabilities: [] },
-    { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: true, adaptiveTarget: true },
+    { id: 'chat', name: 'Streaming Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: true, adaptiveTarget: true, reasoningEfforts: ['low', 'high'], reasoningEffort: 'high' },
     { id: 'no-tools', name: 'Nur Text', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: true, supportsTools: false, adaptiveTarget: true },
     { ...decision, providerId: 'compatible', supportsStreaming: true },
     { id: 'batch', name: 'Batch Chat', providerId: 'compatible', enabled: true, capabilities: ['chat'], supportsStreaming: false, supportsTools: true, adaptiveTarget: true },
@@ -179,20 +209,6 @@ const internalInventory = {
 }
 const internalConfig = { asr_model_id: 'asr', chat_model_id: 'chat', tts_model_id: 'tts', voice: 'alloy' }
 
-it('creates an empty Internal Realtime provider without a URL, key, or model configuration', async () => {
-  const { createProvider } = await mountDialog()
-  await selectProvider('Realtime')
-  await selectOption('Dienst', 'Interner Sprachstack')
-  expect(field('Base URL')).toBeUndefined()
-  expect(document.querySelector('.provider-dialog input[type="password"]')).toBeNull()
-  expect(field('Transkriptionsmodell')).toBeUndefined()
-  await fill('Name', internalProvider.name)
-  save()
-  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('internal-realtime', {
-    name: internalProvider.name, trust_level: 'public', pseudonymization_enabled: true, memory_policy: 'inherit'
-  }))
-})
-
 it('adds a named Internal Realtime model using eligible existing models and no client-generated ID', async () => {
   const { createModel } = await mountDialog(ModelConfigDialog, { provider: internalProvider }, internalInventory)
   expect(field('Modell-ID')).toBeUndefined()
@@ -203,11 +219,13 @@ it('adds a named Internal Realtime model using eligible existing models and no c
   expect(createModel).not.toHaveBeenCalled()
   await selectOption('Transkriptionsmodell', 'Lemonade ASR', { also: ['Azure ASR'], excluded: ['Compatible ASR', 'Unavailable ASR'] })
   await selectOption('Chatmodell', 'Streaming Chat', { excluded: ['Nur Text', 'Batch Chat', 'Virtueller Chat', 'Messages Chat', 'SystemOne'] })
+  await selectOption('Reasoning-Stufe', 'Niedrig', { also: ['Modellstandard (Hoch)'], excluded: ['Mittel'] })
   await selectOption('Sprachausgabemodell', 'Compatible TTS', { also: ['Azure TTS'], excluded: ['Audio Only'] })
+  expect(document.querySelector('.provider-dialog .q-banner').textContent).toContain('Abweichende öffentliche Ziele: Chatmodell (Streaming Chat), Sprachausgabemodell (Compatible TTS)')
   await fill('Stimme', ' alloy ')
   save('Modell hinzufügen')
   await vi.waitFor(() => expect(createModel).toHaveBeenCalledWith(internalProvider.id, {
-    name: 'Sprachmodell', ...internalConfig
+    name: 'Sprachmodell', enabled: true, ...internalConfig, reasoning_effort: 'low'
   }))
 })
 
@@ -223,6 +241,18 @@ it('offers the discovered speech voices and preselects the provider default', as
   expect(field('Stimme').textContent).toContain('anna')
 })
 
+it('saves discovered speech models without the retired pronunciation override', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: direct,
+    model: { id: 'tts', modelId: 'voice', enabled: true, origin: 'discovered', capabilities: ['speech_generation'],
+      discoveryMetadata: { capabilities_authoritative: true }, speechNormalization: 'user_language' }
+  })
+  expect(field('Textnormalisierung')).toBeUndefined()
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('tts', expect.any(Object)))
+  expect(updateModel.mock.calls[0][1]).not.toHaveProperty('speech_normalization')
+})
+
 it('edits the voice of an existing Internal Realtime model without losing its referenced models', async () => {
   const { updateModel } = await mountDialog(ModelConfigDialog, {
     provider: internalProvider,
@@ -231,10 +261,29 @@ it('edits the voice of an existing Internal Realtime model without losing its re
       config: { asrModelId: 'asr', chatModelId: 'chat', ttsModelId: 'tts', voice: 'alloy' }
     }
   }, internalInventory)
+  expect(field('Reasoning-Stufe').textContent).toContain('Modellstandard (Hoch)')
   await fill('Stimme', 'nova')
   save('Änderungen speichern')
   await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('virtual', {
-    name: 'Sprachmodell', ...internalConfig, voice: 'nova'
+    name: 'Sprachmodell', enabled: false, ...internalConfig, voice: 'nova'
+  }))
+})
+
+it('loads instance voice reasoning and drops it when switching to a model without levels', async () => {
+  const { availableModels, availableProviders } = internalInventory
+  const plain = { ...availableModels.find(model => model.id === 'chat'), id: 'plain', name: 'Direkt', reasoningEfforts: [] }
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: internalProvider,
+    model: { id: 'virtual', name: 'Stimme', config: {
+      asrModelId: 'asr', chatModelId: 'chat', reasoningEffort: 'low', ttsModelId: 'tts', voice: 'alloy'
+    } }
+  }, { scope: 'instance', providers: availableProviders, models: [...availableModels, plain] })
+  expect(field('Reasoning-Stufe').textContent).toContain('Niedrig')
+  await selectOption('Chatmodell', 'Direkt')
+  expect(field('Reasoning-Stufe')).toBeUndefined()
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('virtual', {
+    name: 'Stimme', enabled: true, ...internalConfig, chat_model_id: 'plain'
   }))
 })
 
@@ -325,11 +374,7 @@ it.each([
 ])('creates %s through the shared Realtime provider form', async (service, adapterType, endpoint) => {
   const { createProvider } = await mountDialog()
   await selectProvider('Realtime')
-  field('Dienst').querySelector('.q-field__native').click()
-  const option = await vi.waitUntil(() => [...document.querySelectorAll('.q-item__label')]
-    .find((element) => element.textContent === service))
-  option.closest('.q-item').click()
-  await nextTick()
+  await selectOption('Dienst', service, { excluded: ['Interner Sprachstack'] })
   await fill('Name', 'Meine Sprachverbindung')
   await fill('Base URL', endpoint)
   await fill('API-Key (optional)', 'test-key')

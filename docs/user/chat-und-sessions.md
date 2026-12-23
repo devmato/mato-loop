@@ -20,7 +20,7 @@ Mit **Einstellungen > Grundeinstellungen > Sessions pro Ladeschritt** legst du f
 
 ## Eine Session starten und organisieren
 
-**Chat** öffnet deinen festen persönlichen Gesprächsfaden. Er ist eine normale Session mit denselben Modellvorgaben, Freigaben, Kontextlimits und derselben Kompaktierung wie andere Sessions. Das erste Öffnen legt ihn an, startet aber weder einen Modelllauf noch die proaktive Assistenz. Dreaming-Vorschläge erscheinen hier als Freigabekarten; ihre Belegquellen bleiben getrennt erhalten.
+**Assistent** öffnet deinen persönlichen Chat. Er ist eine normale Session mit denselben Modellvorgaben, Freigaben, Kontextlimits und derselben Kompaktierung wie andere Sessions. Beim ersten Öffnen wird die Session angelegt, ohne einen Modelllauf zu starten. Die [Proaktive Assistenz](automationen.md#personlichen-assistenten-einrichten) für regelmäßige Prüfungen ist optional. Dreaming-Vorschläge erscheinen hier als Freigabekarten; ihre Belegquellen bleiben getrennt erhalten.
 
 Für ein eigenes Thema öffne eine **neue Session**, wähle die Startvorgaben und sende eine Nachricht. Erst das Senden oder Öffnen einer sessiongebundenen Control-Center-App speichert diese neue Session. Explizit ausgewählte Sessions und Projektentwürfe werden nicht durch den persönlichen Chat ersetzt.
 
@@ -71,7 +71,11 @@ Gib `/` ins Eingabefeld ein. Tippen filtert die Befehlspalette; mit den Pfeiltas
 
 Bei Agentenaufträgen zeigt die Benutzernachricht den aufgelösten Auftrag. Rückgängig stellt den ursprünglichen Befehlsaufruf wieder her. Nicht verfügbare Aktionen nennen ihre Voraussetzungen.
 
-Im Webchat öffnet `/new` einen neuen Chat, `/sessions` die Session-Suche und `/use <ID>` eine Session anhand ihrer vollständigen ID. `/current` zeigt Titel und ID, `/stop` stoppt die laufende Antwort und `/help` öffnet die Befehlsübersicht. Diese Befehle werden nicht an das Modell gesendet.
+### Sessions mit Befehlen steuern
+
+Mit `/sessions` öffnest du die Suche und mit `/use <ID>` eine Session über ihre vollständige ID. `/current` zeigt Titel und ID, `/new` beginnt einen neuen Chat. Mit `/personal` kehrst du zum **Assistenten** zurück. `/stop` stoppt die aktuelle Antwort, `/help` zeigt die Befehlsübersicht.
+
+`/work` zeigt bis zu zehn Aufträge: offene Entscheidungen zuerst, dann laufende Aufgaben und Ergebnisse der letzten 24 Stunden. Der aktuelle Chat bleibt geöffnet. Du kannst einen [Auftrag übergeben](#ein-vorhaben-an-eine-andere-session-ubergeben), ohne die Session zu wechseln.
 
 ### Planen, recherchieren und vergleichen
 
@@ -83,13 +87,17 @@ Der Zusatz ist optional: `/plan` allein greift das besprochene Vorhaben auf, `/c
 
 ### Ein Vorhaben an eine andere Session übergeben
 
-Sag zum Beispiel „Plane diese Idee in einer neuen Session weiter“ oder „Leg die Idee im Chat Voice-Prototyp ab“. In der Web-UI prüfst du Ziel, Aktion und den Übergabetext samt Quelllink. **Nur ablegen** speichert eine Notiz, **Dort weiterarbeiten** startet einen Auftrag. Läuft im Ziel bereits ein Auftrag, wartet der neue in der Warteschlange. Du bleibst im Ausgangschat und bekommst einen Ziellink. Verlauf, Dateien und Freigaben werden nicht kopiert.
+Sag zum Beispiel „Lass in der Session Infrastruktur nebenbei den Speicherplatz prüfen“ oder „Leg die Idee im Chat Voice-Prototyp ab“. **Nur ablegen** speichert eine Notiz, **Dort weiterarbeiten** startet einen Auftrag. Läuft im Ziel bereits ein Auftrag, wartet der neue in der Warteschlange. Du bleibst im Ausgangschat und bekommst einen Ziellink. Verlauf, Dateien und Freigaben werden nicht kopiert.
 
-Prüfe bei einer privaten Übergabe besonders den Text und das **Zielmodell**. Du kannst den angezeigten Text einmalig für eine bestehende öffentliche Session oder ein ausdrücklich gewähltes öffentliches Modell freigeben. **In einer öffentlichen Session ist dieser Text später wie der übrige Verlauf auffindbar**, auch bei einer Notiz. Der Quellchat bleibt privat. Lass Geheimnisse aus dem Text weg.
+Die [Tool-Rechte](tools-und-integrationen.md) bestimmen, ob eine Übergabe automatisch erfolgt. Bei einer Rückfrage prüfe Ziel, Aktion, Übergabetext und gegebenenfalls Zielmodell. Die andere Session arbeitet mit ihren eigenen Rechten. Für einen Wechsel in einen Arbeitsbereich mit anderen Rechten kann eine zusätzliche Bestätigung nötig sein.
+
+Das Ergebnis bleibt in der Zielsession. Unter **Assistent** kannst du etwa „Was kam bei der Speicherprüfung heraus?“ fragen. Soweit die Leserechte es erlauben, sieht der Assistent kurze Verweise auf ungelesene [Benachrichtigungen](anmeldung-und-oberflaeche.md#benachrichtigungen) und eigene Übergaben. Auch wenn du den Hinweis schon gelesen hast, bleibt der Auftragsstatus über `/work` abrufbar. Die Übersicht enthält aktive Aufträge und Ergebnisse der letzten 24 Stunden, keinen vollständigen Verlauf.
+
+Bei aktiver Modelltrennung fragt MatoLoop vor der Weitergabe privaten Textes an eine öffentliche Session oder ein öffentliches Zielmodell standardmäßig nach. Diese Freigabe kannst du unabhängig von normalen Übergaben konfigurieren. **In einer öffentlichen Session ist der Text später wie der übrige Verlauf auffindbar**, auch bei einer Notiz. Der Quellchat bleibt privat. Lass Geheimnisse aus dem Text weg.
 
 Neue Sessions entstehen standardmäßig im aktuellen Projekt. Du kannst ein anderes Projekt oder ausdrücklich „ohne Projekt“ wählen. Bei einer privaten Übergabe in eine neue Session kann MatoLoop das private Modell des Ausgangschats vorschlagen, aber nicht automatisch auf ein öffentliches Standardmodell ausweichen.
 
-Sag „Leg das Projekt Voice-Prototyp an“, um mit separater Freigabe ein Projekt ohne Rechner und Arbeitsverzeichnis anzulegen. „Bereite die Übergabe vor“ liefert nur einen Entwurf; im Plan-Profil bleibt es beim Entwurf.
+Sag „Leg das Projekt Voice-Prototyp an“, um ein Projekt ohne Rechner und Arbeitsverzeichnis anzulegen. Dafür gilt das eigene Tool-Recht zur Projekterstellung. „Bereite die Übergabe vor“ liefert nur einen Entwurf; im Plan-Profil bleibt es beim Entwurf.
 
 ### Eine Unterhaltung kopieren
 
@@ -172,9 +180,9 @@ Sind mehrere Freigaben oder Rückfragen offen, zeigt der Chat jeweils eine als *
 
 Kinder teilen den Computer-Arbeitsbereich, sind also nicht dateiseitig isoliert. Ein Stopp des Elternlaufs stoppt auch offene delegierte Arbeit.
 
-Pro Hauptsession können höchstens vier Subagenten gleichzeitig aktiv sein; wartende Freigaben und Rückfragen zählen mit. Subagenten starten selbst keine weiteren Subagenten. Der Hauptagent kann einem früheren Subagenten Folgeaufträge mit erhaltenem Verlauf geben oder einen laufenden Auftrag korrigieren. Bitte ihn beispielsweise: „Lass denselben Subagenten die überarbeitete Version prüfen.“
+Pro Hauptsession können höchstens vier Subagenten gleichzeitig aktiv sein; wartende Freigaben und Rückfragen zählen mit. Subagenten starten selbst keine weiteren Subagenten. Der Hauptagent kann einen einzelnen Auftrag korrigieren oder stoppen, während die anderen weiterlaufen. Auch Folgeaufträge mit erhaltenem Verlauf sind möglich. Bitte ihn beispielsweise: „Lass denselben Subagenten die überarbeitete Version prüfen.“
 
-Subagenten starten im Hintergrund. Der Hauptagent kann parallel an unabhängigen Schritten arbeiten. Hat er nichts Unabhängiges mehr zu tun, wartet er auf Ergebnisse und bleibt auch nach einer Zwischenantwort aktiv. Eine bestätigte Weitergabe ist noch kein abgeschlossenes Ergebnis: Korrekturen können einen laufenden Toolaufruf abwarten und bereits ausgeführte Änderungen nicht rückgängig machen. Die Vierergrenze begrenzt die Parallelität, nicht die Gesamtkosten aufeinanderfolgender Aufträge.
+Subagenten starten im Hintergrund. Ihre Ergebnisse erhält der Hauptagent automatisch. Er kann parallel an unabhängigen Schritten arbeiten und bleibt auch nach einer Zwischenantwort aktiv. Eine bestätigte Weitergabe ist noch kein Ergebnis. Korrekturen müssen unter Umständen warten, bis ein Toolaufruf endet. Weder eine Korrektur noch ein Stopp macht bereits ausgeführte Änderungen rückgängig. Die Vierergrenze begrenzt die Parallelität, nicht die Gesamtkosten aufeinanderfolgender Aufträge.
 
 ## Nachrichten erneut versuchen oder zurücknehmen
 

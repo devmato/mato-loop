@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
-from mato_loop_backend.agent.adaptive import apply_run_target
+from mato_loop_backend.agent.adaptive import apply_run_target, virtual_model_id, virtual_target
 from mato_loop_backend.agent.context import (
     ContextManager,
     RebuildTurn,
@@ -53,7 +53,11 @@ from mato_loop_backend.agent.run_support import (
     logger,
 )
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
-from mato_loop_backend.agent.session_context import prepare_session_contexts
+from mato_loop_backend.agent.session_context import (
+    assistant_review,
+    assistant_session_id,
+    prepare_session_contexts,
+)
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
 from mato_loop_backend.agent.shell_job_delivery import (
@@ -92,6 +96,7 @@ from mato_loop_backend.models import (
     Message,
     Project,
 )
+from mato_loop_backend.permissions.resolution import resolve_tool_execution_policy
 from mato_loop_backend.privacy import ProtectionCache, shared_protection_cache
 from mato_loop_backend.providers.adapters import native_modalities
 from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
@@ -102,6 +107,7 @@ from mato_loop_backend.sessions.state import is_session_deleted
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     SettingsStore,
+    ToolExecutionPolicy,
     UserProfileSettings,
     apply_session_ai,
     effective_model_pseudonymization,
@@ -222,6 +228,8 @@ async def execute_loop_body(
     input_metadata = (input_message.provider_data or {}).get("_matoloop", {}) if input_message else {}
     shell_continuation = is_shell_continuation(run, input_message)
     preserve_user_turn = shell_continuation
+    personal_chat = (not delegated and not noninteractive and not run.automation_origin
+                     and chat_session.session_type == "chat" and chat_session.id == await assistant_session_id(db, chat_session.user_id))
     budgets = input_metadata.get("maxToolCallsByRun", {})
     tool_call_limit = budgets.get(
         str(run.id), input_metadata.get(
@@ -234,12 +242,11 @@ async def execute_loop_body(
         agent_run_support._snapshot_tool_call_limit(input_message, run.id, tool_call_limit)
         run.input_message_id = input_message.id
         await db.commit()
-    model_protection = (
+    run_pseudonymization_enabled = (
         run.pseudonymization_enabled
         if run.pseudonymization_enabled is not None
         else effective_model_pseudonymization(provider, model)
     )
-    run_pseudonymization_enabled = model_protection or input_metadata.get("voiceProtection") is True
 
     memory_state: memory_policy.EffectiveMemory | None = None
 
@@ -255,7 +262,6 @@ async def execute_loop_body(
     simulated_tool_call_repair_used = False
     privacy_repair_used = False
     model_repair_hint: str | None = None
-    voice_repair_used = False
     privacy_repair_notice_pending = False
     openscad_render_pending = False
     openscad_render_retries = 0
@@ -337,8 +343,7 @@ async def execute_loop_body(
                 if provider is None or not model.supports_tools:
                     raise AgentRunError("session.modelUnavailable")
                 model_trust_level = TrustLevel(run.trust_level)
-                model_protection = run.pseudonymization_enabled
-                run_pseudonymization_enabled = model_protection or input_metadata.get("voiceProtection") is True
+                run_pseudonymization_enabled = run.pseudonymization_enabled
                 model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
                 can_disable_reasoning = model_reasoning_profile is not None and ReasoningEffort.NONE in model_reasoning_profile.options
                 agent_identity = await load_effective_agent_identity(db, chat_session.user_id, prompt_agent_profile)
@@ -419,14 +424,15 @@ async def execute_loop_body(
             integration_settings, _active_agent_profile, allowed_ids=integration_ceiling_ids(ceiling)
         )
         web_fetch_enabled = webfetch_available(tool_settings)
-        current_model = agent_run_support._model_for_id(ai_settings, model.id)
+        virtual_id = virtual_model_id(input_metadata)
+        current_model = virtual_target(ai_settings, virtual_id, agent_run_support._model_for_id(ai_settings, model.id))
         current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
         current_model_matches = (current_provider is not None and current_model is not None
                                  and current_provider.id == provider.id
                                  and effective_model_trust(current_provider, current_model) == model_trust_level)
-        if (delegated or input_metadata.get("adaptive")) and (
+        if (delegated or virtual_id) and (
             not current_model_matches or current_model.model_id != model.model_id
-            or effective_model_pseudonymization(current_provider, current_model) != model_protection
+            or effective_model_pseudonymization(current_provider, current_model) != run_pseudonymization_enabled
         ):
             raise AgentRunError("session.queueContextChanged")
         memory_state = memory_policy.effective_memory(
@@ -453,7 +459,6 @@ async def execute_loop_body(
         }
         current_user = history.current_user
         if current_user is not None and current_user.id != provider_turn_message_id:
-            voice_repair_used = False
             provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
             preview_cache.clear()
@@ -462,10 +467,7 @@ async def execute_loop_body(
             pdf_prepared = False
             provider_turn_message_id = current_user.id
         turn_metadata: dict[UUID, dict] = {}
-        live_voice = False
         if current_user is not None and not preserve_user_turn:
-            metadata = (current_user.provider_data or {}).get("_matoloop", {})
-            live_voice = not delegated and metadata.get("voice") is True
             label = selected_execution_agent.display_name if selected_execution_agent else None
             ContextManager.stage_workspace(history, run, label, turn_metadata)
         root_files = RootFileService(
@@ -512,7 +514,7 @@ async def execute_loop_body(
             model=model, ai_settings=ai_settings, tool_settings=tool_settings,
             integration_settings=integration_settings, project=project,
             skill_state=skill_state,
-            active_profile=_active_agent_profile, ceiling=ceiling, live_voice=live_voice,
+            active_profile=_active_agent_profile, ceiling=ceiling,
             delegated=delegated, memory_read_enabled=memory_state.read_enabled,
             memory_write_enabled=memory_state.write_enabled,
             web_fetch_enabled=web_fetch_enabled,
@@ -541,6 +543,14 @@ async def execute_loop_body(
         effective_tool_count = turn_tools.effective_count
         tool_schema_tokens = turn_tools.schema_tokens
         inactive_capability_groups = turn_tools.inactive_groups
+        show_automations = (not delegated and not noninteractive and "list_automations" in turn_tools.available_names
+                            and resolve_tool_execution_policy(tool_settings, "automation.read").policy == ToolExecutionPolicy.AUTO)
+        if personal_chat and not preserve_user_turn and "session_browse" in turn_tools.available_names:
+            feedback = await assistant_review(
+                db, chat_session, model_trust_level,
+                partial(cls._authorize, db, run, chat_session, root_files=root_files, check_only=True),
+            )
+            review_context = "\n".join(filter(None, (review_context, feedback)))
         load_skill_results = partial(
             prepare_skill_context,
             db, history.ordered, run_id=run.id, user_id=chat_session.user_id, root_files=root_files,
@@ -621,7 +631,6 @@ async def execute_loop_body(
             tool_context_parts=tool_context_parts,
             model_trust_level=model_trust_level,
             plain_text=bool(noninteractive and noninteractive.plain_text),
-            live_voice=live_voice,
             delegated=delegated,
             agent_identity=agent_identity,
             persona=agent_identity.persona,
@@ -637,18 +646,16 @@ async def execute_loop_body(
             openscad_source_review_pending=openscad_source_review_pending,
             memory_write_pending=memory_write_pending,
             memory_write_outcome=memory_write_outcome,
-            offered_tool_names=(frozenset({"task"} & offered_tool_names) if live_voice else
-                                frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools),
-            tool_instructions=effective_toolset.prompt_fragments if effective_toolset and not live_voice else (),
+            offered_tool_names=frozenset(effective_toolset.tools if effective_toolset else ()) | inactive_workflow_tools,
+            tool_instructions=effective_toolset.prompt_fragments if effective_toolset else (),
             skill_catalog=(
                 tuple(skill_state.catalog.values())
                 if effective_toolset is not None
                 and {"load_skill", "edit_skill"} & effective_toolset.tools.keys()
                 else ()
             ),
-            skill_context_enabled=not live_voice and "load_skill" in turn_tools.available_names,
-            discoverable_skill_tools=(frozenset() if live_voice else
-                                      frozenset({"edit_skill", "save_skill"} & turn_tools.discoverable_dispatch_names)),
+            skill_context_enabled="load_skill" in turn_tools.available_names,
+            discoverable_skill_tools=frozenset({"edit_skill", "save_skill"} & turn_tools.discoverable_dispatch_names),
             computer_switch_available=(
                 {"list_execution_agents", "select_execution_agent"} <= turn_tools.available_names
             ),
@@ -668,7 +675,7 @@ async def execute_loop_body(
             )))
         tool_context = tool_guidance_prompt((
             *tool_context_parts, *(turn_tools.known_dispatch_toolset.prompt_fragments
-                                   if turn_tools.known_dispatch_toolset and not live_voice else ()),
+                                   if turn_tools.known_dispatch_toolset else ()),
             profile_tool_context(inactive_capability_groups, None),
         ))
         round_provider = provider
@@ -757,7 +764,7 @@ async def execute_loop_body(
                     "model repair": model_repair_hint or "",
                 },
                 tool_context=tool_context,
-                discovered_tools=None if tool_budget_exhausted or live_voice else turn_tools.discovered_tool_catalog(),
+                discovered_tools=None if tool_budget_exhausted else turn_tools.discovered_tool_catalog(),
                 available_dispatch_names=turn_tools.dispatch_names,
                 round_context="\n\n".join(filter(None, (
                     disabled_hint,
@@ -771,7 +778,8 @@ async def execute_loop_body(
                 request_options=request_options,
                 previous_chat_usage=provider_turn_state.chat_usage,
                 attachment_service=AttachmentService,
-                session_automations=await AutomationService.session_definitions(db, chat_session) if not delegated and not noninteractive else None,
+                session_automations=(None if delegated or noninteractive else
+                                     await AutomationService.session_definitions(db, chat_session) if show_automations else []),
                 repository_context_loader=repository_context_loader,
                 available_secret_references=(await available_secret_references(db, chat_session, one_time_secrets)
                                              if not noninteractive else {}),
@@ -860,19 +868,6 @@ async def execute_loop_body(
         normalized_calls = list(result.tool_calls)
         if noninteractive and normalized_calls and (not schemas or tool_execution_stopped):
             raise AgentRunError("agent.toolCallLimitReached")
-        # Keep the native schema prefix and the child's permission ceiling intact.
-        # Reject the entire draft before resolving call_tool or starting any part of a mixed batch.
-        if live_voice and any(call.name != "task" for call in normalized_calls):
-            if voice_repair_used or tool_execution_stopped:
-                await discard_model_response()
-                raise AgentRunError("agent.repeatedToolCall")
-            voice_repair_used = True
-            await discard_model_response(retry_hint=(
-                "Nothing ran. In live voice only task can run. Delegate the work with task, including any skill lookup."
-                if "task" in offered_tool_names else
-                "Nothing ran. No delegation is available. Answer without tools and explain any limitation briefly."
-            ))
-            continue
         dispatch_toolset = turn_tools.dispatch_toolset
         dispatch_targets = frozenset(dispatch_toolset.tools if dispatch_toolset else ())
         rejected_dispatches: dict[int, tuple[ToolResult, str]] = {}
@@ -1051,7 +1046,7 @@ async def execute_loop_body(
         if not normalized_calls and not tool_repair_finalization and (
             openscad_render_pending
             or (
-                not live_voice and "render_openscad" in turn_tools.available_names
+                "render_openscad" in turn_tools.available_names
                 and _OPENSCAD_FENCE_PATTERN.search(assistant_content)
             )
         ):
@@ -1133,9 +1128,9 @@ async def execute_loop_body(
                 dispatch_toolset=dispatch_toolset,
                 rejected_dispatches=rejected_dispatches,
                 discoverable_dispatch_names=turn_tools.discoverable_dispatch_names,
-                delegation_tool_names=turn_tools.available_names, live_voice=live_voice,
+                delegation_tool_names=turn_tools.available_names,
                 media_question=(media_user.content or "")[:8_000] if media_user else None,
-                root_files=root_files, memory_state=memory_state,
+                root_files=root_files, memory_state=memory_state, virtual_id=virtual_id,
                 model=model, provider=provider, ai_settings=ai_settings,
                 runtime_settings=runtime_settings, tool_settings=tool_settings,
                 limits=instance_limits, integration_settings=integration_settings,

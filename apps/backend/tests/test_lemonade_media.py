@@ -51,6 +51,33 @@ async def test_voice_stream_only_plays_raw_pcm(monkeypatch, mime, data):
         assert error.value.code == "provider.invalidResponse"
 
 
+async def test_internal_long_speech_is_protected_before_splitting(monkeypatch):
+    provider = LlmProviderConfig(name="TTS", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="voice", capabilities={ModelCapability.SPEECH_GENERATION})
+    target = media_module.ResolvedMediaModel(provider, model, "https://speech.test/v1", None)
+    source = 'Ein Satz. ' * 500 + (
+        '1,48 Millionen, ab 21 Uhr. Um 01:05 Uhr sind es 1,5 %. Heute (20.12.2026) – Stand jetzt. '
+        'Am 01.03.2026 im 79-Tore-Krimi. Sportler des Jahres 2026: „Dune 3“. Am 3. Mai. Version 2.4.1.'
+    )
+    protect = AsyncMock(return_value=source)
+    monkeypatch.setattr(media_module, "_protected_text", protect)
+    parts = []
+
+    def handle(request):
+        parts.append(json.loads(request.content)["input"])
+        return httpx.Response(200, headers={"Content-Type": "audio/pcm"}, content=bytes(24))
+
+    _mock_client(monkeypatch, handle)
+    traced = []
+    chunks = [chunk async for chunk in media_module.stream_voice_pcm(
+        target, "Original", "nova", on_segment=traced.append,
+    )]
+    protect.assert_awaited_once()
+    assert traced == parts
+    assert len(chunks) == len(parts) > 1
+    assert ' '.join(parts) == source
+
+
 def _png() -> bytes:
     buffer = BytesIO()
     Image.new("RGB", (1, 1)).save(buffer, "PNG")
@@ -176,6 +203,7 @@ async def test_transcription_sends_wav_multipart_and_reads_text(monkeypatch) -> 
         assert b'filename="audio.wav"' in request.content
         assert b"RIFFaudio" in request.content
         assert b'name="language"\r\n\r\nde\r\n' in request.content
+        assert b'name="prompt"\r\n\r\nAscholding\r\n' in request.content
         return httpx.Response(200, json={"text": "Guten Morgen"})
 
     _mock_client(monkeypatch, handler)
@@ -186,6 +214,7 @@ async def test_transcription_sends_wav_multipart_and_reads_text(monkeypatch) -> 
         model="Whisper-Tiny",
         audio=b"RIFFaudio",
         language="de-DE",
+        prompt="Ascholding",
     )
 
     assert text == "Guten Morgen"

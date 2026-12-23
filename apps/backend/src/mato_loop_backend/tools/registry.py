@@ -70,6 +70,7 @@ def _provider_revision(value: str | None, settings: IntegrationSettings) -> str 
 
 # Splitting a tool must not re-enable operations disabled by an existing profile.
 _AVAILABILITY_PARENTS = {
+    "task_stop": "task",
     "memory_browse": "memory_retrieve",
     "arcane_project_deploy": "arcane_action",
     "arcane_project_status": "arcane_get",

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, StringConstraints, ValidationError
 
+from mato_loop_backend.providers.adaptive_config import direct_chat_target, model_reasoning_profile
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.realtime.transport import RealtimeEndpoint
 from mato_loop_backend.settings.models import (
@@ -15,6 +16,7 @@ from mato_loop_backend.settings.models import (
     ModelAvailability,
     ModelCapability,
     ModelConfig,
+    ReasoningEffort,
     TrustLevel,
     effective_model_trust,
 )
@@ -28,6 +30,7 @@ InternalTarget = tuple[ModelConfig, LlmProviderConfig]
 class InternalVoiceConfig(BaseModel, extra="forbid"):
     asr_model_id: UUID
     chat_model_id: UUID
+    reasoning_effort: ReasoningEffort | None = None
     tts_model_id: UUID
     voice: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
@@ -37,6 +40,7 @@ class ResolvedVoiceStack:
     targets: tuple[InternalTarget, InternalTarget, InternalTarget]
     voice: str
     trust: TrustLevel
+    reasoning_effort: ReasoningEffort | None = None
 
 
 def _internal_target(
@@ -46,7 +50,6 @@ def _internal_target(
     capability: ModelCapability,
 ) -> InternalTarget | None:
     from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS
-    from mato_loop_backend.providers.adaptive_config import direct_chat_target
     from mato_loop_backend.providers.media import voice_target_supports
 
     model = next((item for item in settings.models if item.id == model_id), None)
@@ -91,6 +94,10 @@ def resolve_internal_stack(
     tts = _internal_target(settings, provider.owner_id, config.tts_model_id, ModelCapability.SPEECH_GENERATION)
     if asr is None or chat is None or tts is None:
         return None
+    if config.reasoning_effort is not None:
+        profile = model_reasoning_profile(chat[1], chat[0])
+        if not profile or config.reasoning_effort not in profile.options:
+            return None
     voices = tts[0].discovery_metadata.get("speech_voices")
     if isinstance(voices, list) and config.voice not in voices:
         return None
@@ -98,7 +105,7 @@ def resolve_internal_stack(
     private = provider.trust_level == TrustLevel.PRIVATE and all(
         effective_model_trust(owner, target) == TrustLevel.PRIVATE for target, owner in targets
     )
-    return ResolvedVoiceStack(targets, config.voice, TrustLevel.PRIVATE if private else TrustLevel.PUBLIC)
+    return ResolvedVoiceStack(targets, config.voice, TrustLevel.PRIVATE if private else TrustLevel.PUBLIC, config.reasoning_effort)
 
 
 def endpoint_for(adapter_type: str, base_url: str) -> RealtimeEndpoint:

@@ -894,10 +894,22 @@ CASES = (
             "Untersuche zwei unabhängige Bereiche der Codebasis parallel: Wo werden Agent-Runs "
             "persistiert, und welche Stellen prüfen Dateisystem-Berechtigungen? Berichte nur Fundstellen."
         ),
-        tools=("task", "read", "glob", "grep"),
+        tools=("task", "task_stop", "read", "glob", "grep"),
         working_directory="/data/home/project",
         expected_tool="task",
-        argument_contains={"tasks": ("description", "prompt", "Agent", "Berechtigungen")},
+        expected_tool_call_count=2,
+        forbidden_tools=("task_stop",),
+        argument_contains_any={"prompt": ("Agent", "Berechtigungen", "permission")},
+    ),
+    PromptCase(
+        id="delegated_task_stop_by_id",
+        kind="general",
+        user="Stoppe nur den laufenden Subagenten mit der Session-ID `00000000-0000-4000-8000-000000000251`.",
+        tools=("task", "task_stop"),
+        expected_tool="task_stop",
+        expected_arguments={"session_id": "00000000-0000-4000-8000-000000000251"},
+        expected_tool_call_count=1,
+        forbidden_tools=("task",),
     ),
     PromptCase(
         id="email_revision_replaces_same_path_with_exact_sha256",
@@ -4913,7 +4925,8 @@ _SEMANTIC_CONTRACTS = (
     ContractCoverage(
         "agent.delegated_task",
         "tools",
-        ("codebase_investigation_uses_delegated_task", "plan_assessment_matches_requested_feature",
+        ("codebase_investigation_uses_delegated_task", "delegated_task_stop_by_id",
+         "plan_assessment_matches_requested_feature",
          "plan_explicit_implementation_remains_actionable", "delegated_findings_stay_bounded",
          "build_routine_change_stays_with_parent"),
     ),

@@ -37,6 +37,7 @@ from mato_loop_backend.media.processing import AttachmentProcessingError
 from mato_loop_backend.messaging.approvals import (
     ApprovalDecision,
     MessagingApprovalError,
+    approval_deliverable,
     decode_approval_callback,
     encode_approval_callback,
     parse_approval_command,
@@ -65,11 +66,9 @@ from mato_loop_backend.messaging.sessions import (
     session_command,
     start_message,
 )
-from mato_loop_backend.messaging.sessions import new_session as _new_session
 from mato_loop_backend.messaging.telegram_formatting import TELEGRAM_HTML
 from mato_loop_backend.models import (
     AgentRun,
-    ApprovalRequest,
     AutomationRun,
     ChatSession,
     Message,
@@ -322,6 +321,7 @@ async def _ingest_updates(
                     endpoint.paired_user_id = payload["userId"]
                     endpoint.paired_chat_id = payload["chatId"]
                     endpoint.paired_display_name = payload["displayName"]
+                    endpoint.channel_state = {"bindingId": str(uuid4())}
                     endpoint.pairing_code_hash = None
                     endpoint.pairing_expires_at = None
                     _enqueue_text(
@@ -483,7 +483,7 @@ async def _download_media(
 async def _command(
     db: AsyncSession, inbox: MessagingInbox, endpoint: MessagingEndpoint, text: str
 ) -> bool:
-    result = await session_command(db, inbox, endpoint, text, create_session=_new_session)
+    result = await session_command(db, inbox, endpoint, text)
     if result is None:
         return False
     response, allow_unpaired = result
@@ -871,6 +871,27 @@ async def _update_question_message(
         return None
 
 
+async def _lock_note(
+    db: AsyncSession, endpoint: MessagingEndpoint, inbox: MessagingInbox, binding: tuple,
+) -> bool:
+    # Download releases the original locks. Recheck the binding before admitting the recording.
+    allowed = await channel_provider_allowed(db, "telegram", lock=True)
+    user = await db.get(UserAccount, endpoint.user_id, populate_existing=True, with_for_update=True)
+    await db.refresh(endpoint, with_for_update=True)
+    await db.refresh(inbox, with_for_update=True)
+    if inbox.status != "processing":
+        return False
+    if (allowed and user and user.is_active and endpoint.enabled
+            and endpoint.provider == "telegram" and endpoint.deleted_at is None
+            and endpoint.paired_user_id == inbox.payload.get("userId")
+            and endpoint.paired_chat_id == inbox.payload.get("chatId")
+            and binding == (endpoint.user_id, endpoint.current_session_id, endpoint.channel_state)):
+        return True
+    inbox.status, inbox.processing_at, inbox.error_code = "failed", None, "channel.pairingChanged"
+    await db.commit()
+    return False
+
+
 async def process_inbox(inbox_id: UUID) -> UUID | None:
     async with AsyncSessionFactory() as db:
         inbox = await db.get(MessagingInbox, inbox_id)
@@ -1098,11 +1119,30 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             inbox.processing_at = None
             await db.commit()
             return None
-        if not is_fork and await _command(db, inbox, endpoint, text):
-            inbox.status = "completed"
-            inbox.processing_at = None
-            await db.commit()
-            return None
+        if not is_fork and command_name:
+            endpoint_id = endpoint.id
+            try:
+                await db.refresh(inbox, with_for_update=True)
+                if inbox.status != "processing":
+                    return None
+                if await _command(db, inbox, endpoint, text):
+                    inbox.status = "completed"
+                    inbox.processing_at = None
+                    await db.commit()
+                    return None
+            except ChannelMessageError as exc:
+                await db.rollback()
+                endpoint = await db.get(MessagingEndpoint, endpoint_id, with_for_update=True)
+                inbox = await db.get(MessagingInbox, inbox_id, with_for_update=True)
+                if (endpoint is None or inbox is None or inbox.status != "processing"
+                        or endpoint.paired_chat_id != inbox.payload.get("chatId")
+                        or endpoint.paired_user_id != inbox.payload.get("userId")):
+                    return None
+                inbox.status, inbox.processing_at, inbox.error_code = "failed", None, exc.code
+                _enqueue_text(db, endpoint, destination=inbox.payload["chatId"], key=f"command:{inbox.id}",
+                              text="Befehl nicht ausgeführt. Prüfe die Session in MatoLoop.", inbox_id=inbox.id)
+                await db.commit()
+                return None
         waiting_for_answer = (
             await db.scalar(
                 select(AgentRun.id)
@@ -1155,9 +1195,14 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
                         destination=str(inbox.payload["chatId"]),
                     )
                 return None
+            binding = endpoint.user_id, endpoint.current_session_id, endpoint.channel_state
             attachments = await _download_media(
                 db, endpoint, list(inbox.payload.get("media") or [])
             )
+            if (not text.strip() and len(attachments) == 1
+                    and (attachments[0].metadata or {}).get("voiceMessage") is True):
+                if not await _lock_note(db, endpoint, inbox, binding):
+                    return None
             run = await start_message(db, endpoint, inbox, text.strip(), attachments)
             allowed = await channel_provider_allowed(db, "telegram", lock=True)
             user = await db.scalar(
@@ -1228,7 +1273,8 @@ async def process_inbox(inbox_id: UUID) -> UUID | None:
             code = getattr(exc, "code", None) or getattr(exc, "public_code", None) or "channel.unavailable"
             inbox.processing_at = None
             inbox.error_code = code
-            if code == "session.runAlreadyActive" and parse_command(text) is None and inbox.attempts < OUTBOX_MAX_ATTEMPTS:
+            if (code == "session.runAlreadyActive" and parse_command(text) is None
+                    and inbox.attempts < OUTBOX_MAX_ATTEMPTS):
                 inbox.status = "pending"
                 inbox.next_attempt_at = datetime.now(UTC) + timedelta(seconds=10)
             else:
@@ -1778,14 +1824,7 @@ async def deliver_outbox(outbox_id: UUID) -> None:
             reply_markup = None
             outbox_text = str(item.payload.get("text") or "")
             if approval_payload is not None:
-                approval = await db.get(ApprovalRequest, approval_payload.approval_id)
-                if (
-                    approval is None
-                    or approval.status != "pending"
-                    or approval.session_id != approval_payload.session_id
-                    or approval.run_id != approval_payload.run_id
-                    or approval.user_id != endpoint.user_id
-                ):
+                if not await approval_deliverable(db, endpoint, approval_payload):
                     item.status = "failed"
                     item.processing_at = None
                     item.next_attempt_at = None

@@ -73,6 +73,14 @@ Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Se
 
 Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren Funktionen. Es sind keine zusätzlichen Schritte bei jedem Update. Prüfe nach dem Upgrade die wirksamen Rechte; ein Downgrade stellt entfernte Daten nicht automatisch wieder her.
 
+### CarPlay auf Echtzeitgespräche umstellen
+
+Aktualisiere auch die iPhone-App, wenn du CarPlay nutzt. Ältere Builds, die noch einzelne Sprachbeiträge über `/api/carplay/turns` senden, können nach dem Serverupdate keine CarPlay-Gespräche mehr starten. Wähle einen internen Sprachstack als Standard und prüfe vor der Fahrt den [CarPlay-Zugang](anmeldung-und-oberflaeche.md#carplay-einrichten).
+
+### Ältere Sprachdaten
+
+Die Migration `2825525631c0` stoppt vor dem Entfernen alter Sprachdatenstrukturen, wenn `voice_items` noch Einträge enthält oder sich in `voice_delegations` die Werte von `work_session_id` und `source_session_id` unterscheiden. Prüfe in diesem Fall die betroffenen Daten anhand einer isolierten Kopie der Sicherung. Lösche keine Einträge und überschreibe keine Zuordnungen, um das Update zu erzwingen.
+
 ### Modellwahl für Subagenten
 
 Bei bestehenden Installationen heißt die bisherige globale Übernahme des Hauptmodells jetzt **Aktives Modell übernehmen**. Eigene Modellzuweisungen und die Vererbung der globalen Vorgabe bleiben erhalten. Soll Adaptive jeden Teilauftrag separat bewerten, wähle unter [Standardmodelle](provider-und-modelle.md#standardmodelle-und-sessionvorlagen) bei **Subagenten** die Option **Sessionmodell übernehmen** und speichere die Änderung.
@@ -130,6 +138,8 @@ Beim Wechsel zur alleinigen Tool-Konfiguration entfernt die Datenmigration alte 
 Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **Einstellungen > Computer > Geräte** einmal erneut aus. Deinstalliere oder bereinige vorher nichts: Kopplung und Workspace bleiben erhalten. Starte danach ein neues Terminal. Die CLI-Einrichtung erfolgt vor dem Versionswechsel und kann nach einem fehlgeschlagenen Update bestehen bleiben.
 
 ### Automationen und Aufnahmen
+
+Die Migration `1f5af26a8d74` entfernt die Auslöser **Agent hat geantwortet** und **Agent-Auftrag fehlgeschlagen**. Sichere bei Bedarf vorher die Zuordnungen. Noch eingereihte Läufe dieser beiden Auslöser werden abgebrochen, der Verlauf bleibt erhalten. Zeitpläne und Webhooks bleiben bestehen. Ohne sie startest du die Aufgabe künftig nur manuell. Bestehende Aufgaben verwenden **Nach Einschätzung des Agenten**. Ein Downgrade stellt entfernte Zuordnungen nicht wieder her; stelle vorher alle Benachrichtigungen auf den Standard zurück.
 
 Früher verborgene Automationssessions bleiben mit IDs, Verlauf und Dateien als normale Chats erhalten. Alte Ausgabekopien bleiben historisch; neue Ergebnisse erscheinen nur in der Ausführungssession. Alte Konfigurations-/Lauflinks öffnen diese Session oder Nachricht. Ehemals archivierte Aufgaben werden deaktiviert; frühere Skillbindungen werden ausdrückliche Auftragsanweisungen.
 

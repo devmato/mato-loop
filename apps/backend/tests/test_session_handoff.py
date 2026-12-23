@@ -9,8 +9,10 @@ from pydantic import ValidationError
 
 from mato_loop_backend.agent.interaction_context import run_records
 from mato_loop_backend.agent.projection import message_dict
+from mato_loop_backend.agent.run_support import _tool_policy
 from mato_loop_backend.agent.runtime import AgentRuntime
-from mato_loop_backend.messaging.approvals import build_approval_actions, build_approval_prompt_text
+from mato_loop_backend.integrations.mcp.adapter import mcp_resource_key
+from mato_loop_backend.messaging.approvals import build_approval_payload
 from mato_loop_backend.models import (
     AgentRun,
     ApprovalRequest,
@@ -31,10 +33,13 @@ from mato_loop_backend.settings import AiSettings
 from mato_loop_backend.settings.models import (
     BUILD_PROFILE_ID,
     PLAN_PROFILE_ID,
+    IntegrationInstance,
+    IntegrationSettings,
     LlmProviderConfig,
     ModelConfig,
     ToolExecutionPolicy,
     ToolSettings,
+    build_profile,
 )
 from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID, SessionTemplatesSettings
 from mato_loop_backend.tools import access
@@ -47,14 +52,14 @@ from mato_loop_backend.tools.session_handoff import SessionHandoffArguments, _ha
 def handoff(monkeypatch):
     user_id = uuid4()
     session = ChatSession(id=uuid4(), user_id=user_id, session_type="chat")
-    run = AgentRun(id=uuid4(), session_id=session.id)
+    run = AgentRun(id=uuid4(), session_id=session.id, agent_profile_id=BUILD_PROFILE_ID, trust_level="private")
     user = UserAccount(id=user_id, is_active=True)
     project = Project(id=uuid4(), user_id=user_id, name="MatoLoop")
     db = AsyncMock()
     db.get.side_effect = lambda model, *_args, **_kwargs: run if model is AgentRun else user
     db.scalars.return_value = Mock(**{"all.return_value": [project]})
     context = SimpleNamespace(db=db, session=session, run_id=run.id, tool_call=SimpleNamespace(id="handoff"),
-                              tool_settings=ToolSettings())
+                              tool_settings=ToolSettings(), integration_settings=IntegrationSettings())
     allow = AsyncMock(return_value=True)
     create = AsyncMock(return_value={"session": {"id": str(uuid4())}})
     @asynccontextmanager
@@ -81,6 +86,7 @@ async def test_handoff_approves_the_exact_effect_and_reuses_project_session_crea
     result = await _handoff(arguments, context)
     request = allow.await_args.args[1]
     assert request.available_decisions == ("allow_once", "deny")
+    assert request.approval_details == {"privateRelease": False, "destinationApproval": False}
     assert [item.value for item in request.display_items][3:] == (
         ["Local", f"/chat?session={context.session.id}", brief] if brief else []
     )
@@ -104,10 +110,12 @@ async def test_handoff_creates_a_note_without_starting_work(handoff, default_pro
     assert kwargs["handoff_source_id"] == context.session.id
 
 
-@pytest.mark.parametrize("mode", ["note", "start", "changed", "reclassified", "denied"])
+@pytest.mark.parametrize("mode", ["note", "start", "changed", "reclassified", "denied", "grants_changed", "credentials"])
 async def test_private_handoff_to_public_chat_rechecks_target_and_only_queues_an_explicit_start(handoff, monkeypatch, mode):
-    context, run, _, allow, create = handoff
-    run.trust_level = "private"
+    context, _, _, allow, create = handoff
+    settings = context.tool_settings
+    settings._agent_profile = build_profile()
+    settings._agent_permissions = settings._agent_profile.private_permissions
     allow.return_value = mode != "denied"
     target = ChatSession(id=uuid4(), title="Target", agent_profile_id=BUILD_PROFILE_ID,
                          trust_level="private" if mode == "reclassified" else "public")
@@ -121,16 +129,27 @@ async def test_private_handoff_to_public_chat_rechecks_target_and_only_queues_an
     monkeypatch.setattr(service, "save_handoff_note", note)
     monkeypatch.setattr(handoff_tools, "enqueue", enqueue)
     monkeypatch.setattr(handoff_tools, "schedule_delivery", schedule)
+    additional = [("category.read_sensitive", "personal_secret", str(uuid4()))]
+    context.db.execute.side_effect = [additional if mode == "credentials" else [],
+                                      additional if mode in {"grants_changed", "credentials"} else []]
     result = await _handoff(SessionHandoffArguments(
-        session_id=target.id, mode="start" if mode == "start" else "note", brief="Idea",
+        session_id=target.id, mode="start" if mode in {"start", "grants_changed", "credentials"} else "note", brief="Idea",
     ), context)
     create.assert_not_awaited()
     request = allow.await_args.args[1]
     assert request.available_decisions == ("allow_once", "deny")
     assert [item.value for item in request.display_items[-2:]] == [f"/chat?session={context.session.id}", "Idea"]
+    assert request.approval_details["privateRelease"] == (mode != "reclassified")
+    if mode in {"start", "reclassified"}:
+        for release in ToolExecutionPolicy:
+            settings.permissions.policies["session.handoff_release"] = release
+            assert _tool_policy(settings, context.integration_settings, request) == (release if mode == "start" else "auto")
+    assert await PermissionPolicy.evaluate(context.db, context.session, request, Mock(), ToolExecutionPolicy.AUTO) == (
+        PermissionDecision.ASK if mode == "credentials" else PermissionDecision.ALLOW
+    )
     if mode != "denied":
         assert lookup.await_args.kwargs == {"for_update": True}
-    if mode in {"changed", "reclassified", "denied"}:
+    if mode in {"changed", "reclassified", "denied", "grants_changed"}:
         assert result.is_error
         note.assert_not_awaited()
         enqueue.assert_not_awaited()
@@ -147,6 +166,21 @@ async def test_private_handoff_to_public_chat_rechecks_target_and_only_queues_an
         assert enqueue.await_args.args[3]["_handoff_trust"] == "public"
         note.assert_not_awaited()
         schedule.assert_called_once_with(target.id)
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_public_handoff_only_requires_extra_approval_for_effective_resource_increase(available):
+    instance = IntegrationInstance(
+        name="Tasks", integration_type="mcp", adapter_type="mcp_streamable_http",
+        config={"endpoint": "https://example.org", "tools": [{"name": "list", "input_schema": {"type": "object"}}]},
+    )
+    key, resource = str(instance.id), mcp_resource_key("list")
+    settings = ToolSettings()
+    settings.private_permissions.integration_policies[key] = {"mcp.call": ToolExecutionPolicy.AUTO}
+    settings.private_permissions.resource_policies[key] = {resource: {"mcp.call": ToolExecutionPolicy.DISABLED}}
+    for branch in (settings.private_permissions, settings.public_permissions):
+        branch.resource_availability[key] = {resource: available}
+    assert handoff_tools._public_destination_expands_access(settings, IntegrationSettings(instances=[instance])) is available
 
 
 @pytest.mark.parametrize("blocked", ["denied", "ambiguous", "plan", "automation", "subagent"])
@@ -177,11 +211,11 @@ def test_handoff_does_not_allow_a_slash_command_as_its_first_message():
         SessionHandoffArguments(project="MatoLoop", title="Menu", mode="start", brief="  /git-publish")
 
 
-def test_model_sees_the_approved_handoff_as_such():
+def test_model_sees_the_handoff_without_claiming_user_approval():
     message = Message(role="user", content="Exact brief", provider_data={
         "_matoloop": {"source": {"type": "sessionHandoff"}},
     })
-    assert message_dict(message)["content"] == "[Agent-prepared session handoff approved by the user.]\n\nExact brief"
+    assert message_dict(message)["content"] == "[Agent-prepared session task. Follow the scope below; no additional permissions.]\n\nExact brief"
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -245,18 +279,21 @@ async def test_create_project_requires_approval_and_only_sets_name(handoff, allo
 
 
 @pytest.mark.parametrize("capability", ["session.handoff", "project.create"])
-async def test_management_requires_action_approval_even_with_automatic_policy(capability):
+@pytest.mark.parametrize("policy, decision", [("auto", "allow"), ("ask", "ask"), ("disabled", "deny")])
+async def test_management_respects_policy(capability, policy, decision):
     request = PermissionRequest(capability, "test", "scope", "test", "medium", "Title", "Summary")
     assert await PermissionPolicy.evaluate(
-        AsyncMock(), ChatSession(id=uuid4()), request, Mock(), ToolExecutionPolicy.AUTO,
-    ) == PermissionDecision.ASK
+        AsyncMock(), ChatSession(id=uuid4()), request, Mock(), ToolExecutionPolicy(policy),
+    ) == PermissionDecision(decision)
 
 
 def test_messenger_cannot_approve_a_truncated_handoff_brief():
-    approval = ApprovalRequest(request_type="agent_action", capability="session.handoff", payload={},
+    approval = ApprovalRequest(id=uuid4(), run_id=uuid4(), session_id=uuid4(), status="pending",
+                               request_type="agent_action", capability="session.handoff", payload={},
                                available_decisions=["allow_once", "deny"])
-    assert [action.decision for action in build_approval_actions(approval)] == ["deny"]
-    assert "vollständigen Startauftrag in MatoLoop" in build_approval_prompt_text(approval)
+    payload = build_approval_payload(approval)
+    assert [action.decision for action in payload.actions] == ["deny"]
+    assert "vollständigen Startauftrag in MatoLoop" in payload.text
 
 
 async def test_implementation_handoff_starts_with_build_instead_of_the_coding_templates_plan_profile(monkeypatch):

@@ -12,6 +12,7 @@ TRANSPORTS = {"providers/adapters.py", "providers/codex/adapter.py", "providers/
 HELPERS = {
     "agent/media_model_helpers.py", "agent/summarization.py", "agent/titles.py", "api/routes/providers.py",
     "memory/dreaming.py", "memory/session_summaries.py", "providers/adaptive_classifier.py", "browser_perf_eval.py",
+    "voice/controller.py",
 }
 CALLERS = {
     "ProviderService.complete_chat": {MODEL, EVAL},

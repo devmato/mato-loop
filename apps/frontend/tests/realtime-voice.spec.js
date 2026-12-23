@@ -1,18 +1,31 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createVoiceClient } from '../src/features/voice/client'
+import { observeNativeVoice } from '../src/features/voice/native'
 import VoicePanel from '../src/features/voice/VoicePanel.vue'
 import { useChatStore } from '../src/features/chat/store'
 import { useVoiceStore, voiceViewKey } from '../src/features/voice/store'
+import { useProviderStore } from '../src/stores/providers'
+import { useAgentProfileStore } from '../src/stores/agent-profiles'
 
-const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }))
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }))
+const native = vi.hoisted(() => ({
+  start: vi.fn().mockResolvedValue(), state: vi.fn().mockResolvedValue({ active: false }),
+  send: vi.fn().mockResolvedValue(), setMuted: vi.fn().mockResolvedValue(), stop: vi.fn().mockResolvedValue(),
+  addListener: vi.fn().mockResolvedValue({ remove: vi.fn() })
+}))
+vi.mock('@capacitor/core', () => ({ Capacitor: { isPluginAvailable: () => true }, registerPlugin: () => native }))
 vi.mock('src/boot/axios', () => ({ api }))
-vi.mock('quasar', () => ({ useQuasar: () => ({ screen: { lt: { sm: false } } }) }))
-vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
+vi.mock('quasar', () => ({ Notify: { create: vi.fn() }, useQuasar: () => ({ screen: { lt: { sm: false } } }) }))
+vi.mock('src/shared/ui/AppSelect.vue', () => ({ default: {
+  props: ['displayValue', 'options', 'disable'],
+  emits: ['update:modelValue'],
+  template: `<button :disabled="disable" @click="$emit('update:modelValue', options.at(-1).value)">{{ displayValue }}</button>`
+} }))
 
-let track, stream, peer, socket, audio, negotiate, onPhase, onError, onWakeLock, wakeLock, client
+let track, stream, peer, socket, audio, negotiate, onPhase, onError, wakeLock, client
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -51,8 +64,7 @@ beforeEach(() => {
   negotiate = vi.fn().mockResolvedValue({ connectionId: 'connection', sdpAnswer: 'v=0\r\nanswer' })
   onPhase = vi.fn()
   onError = vi.fn()
-  onWakeLock = vi.fn()
-  client = createVoiceClient({ negotiate, onPhase, onControl: vi.fn(), onError, onClose: vi.fn(), onWakeLock })
+  client = createVoiceClient({ negotiate, onPhase, onError, onClose: vi.fn() })
 })
 
 afterEach(() => {
@@ -68,6 +80,7 @@ describe('Internal Realtime PCM', () => {
     sources = []
     vi.stubGlobal('AudioContext', class {
       constructor() { context = this }
+      state = 'running'
       currentTime = 0
       outputLatency = 0.02
       destination = {}
@@ -75,7 +88,7 @@ describe('Internal Realtime PCM', () => {
       close = vi.fn().mockResolvedValue()
       audioWorklet = { addModule: vi.fn().mockResolvedValue() }
       createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
-      createAnalyser() { return { getFloatTimeDomainData: samples => samples.fill(.08) } }
+      createAnalyser() { return { amplitude: .08, getFloatTimeDomainData(samples) { samples.fill(this.amplitude) } } }
       createBuffer = vi.fn((_channels, size, rate) => ({
         duration: size / rate, getChannelData: () => new Float32Array(size)
       }))
@@ -97,27 +110,79 @@ describe('Internal Realtime PCM', () => {
   const control = (message) => socket.onmessage({ data: JSON.stringify(message) })
   const play = () => socket.onmessage({ data: new ArrayBuffer(960) }) // 20 ms at 24 kHz.
 
-  it.each(['pcm', 'webrtc'])('meters the existing %s mic only while listening and disconnects on close', async (transport) => {
-    setActivePinia(createPinia())
+  it.each(['pcm', 'webrtc'])('updates the orb on the first frame from the existing %s stream and disconnects on close', async (transport) => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
     const voice = useVoiceStore()
+    useChatStore().current = { id: 'chat', messages: [] }
+    const root = document.createElement('div')
+    const app = createApp(VoicePanel).use(pinia).component('QBtn', { render: () => null })
     api.post.mockResolvedValue({ data: { connectionId: 'connection', transport, sdpAnswer: 'answer' } })
-    await voice.start('chat')
+    await app.mount(root).start()
+    const orb = root.querySelector('.voice-orb')
+    const scale = () => Number(orb.style.scale)
     socket.onopen()
     if (transport === 'webrtc') {
       peer.connectionState = 'connected'
       peer.onconnectionstatechange()
     }
     control({ phase: 'listening' })
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(16)
+    expect(scale()).toBeGreaterThan(1)
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }, video: false
+    })
     expect(context.createMediaStreamSource).toHaveBeenCalledWith(stream)
-    expect(voice.micLevel).toBeGreaterThan(0)
+    if (transport === 'pcm') {
+      control({ phase: 'speaking' })
+      play()
+      expect(sources[0].connect).toHaveBeenCalledWith(context.destination)
+      const output = sources[0].connect.mock.calls.find(([node]) => node !== context.destination)[0]
+      output.amplitude = .2
+      await vi.advanceTimersByTimeAsync(100)
+      const peak = scale()
+      expect(peak).toBeGreaterThan(1.11)
+      output.amplitude = 0
+      await vi.advanceTimersByTimeAsync(100)
+      expect(scale()).toBeLessThan(peak)
+      expect(scale()).toBeGreaterThan(1 + (peak - 1) / 2)
+    }
     voice.toggleMute()
-    await vi.advanceTimersByTimeAsync(100)
-    expect(voice.micLevel).toBe(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(scale()).toBe(1)
     await voice.end()
+    app.unmount()
     for (const { value } of context.createMediaStreamSource.mock.results) expect(value.disconnect).toHaveBeenCalledOnce()
     expect(context.close).toHaveBeenCalledOnce()
+  })
+
+  it.each(['pcm', 'webrtc'])('keeps the active %s call and mute state across tab changes, not page exit', async transport => {
+    if (transport === 'webrtc') negotiate.mockResolvedValue({ connectionId: 'live', sdpAnswer: 'v=0\r\nanswer' })
+    await client.start('session')
+    socket.onopen()
+    if (transport === 'webrtc') {
+      peer.connectionState = 'connected'
+      peer.onconnectionstatechange()
+    }
+    control({ phase: 'listening' })
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(track.enabled).toBe(true)
+      expect(track.stop).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(socket.send).toHaveBeenCalledTimes(2)
+      client.mute(true)
+      wakeLock.dispatchEvent(new Event('release'))
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(navigator.wakeLock.request).toHaveBeenCalledTimes(2)
+      expect(track.enabled).toBe(false)
+      expect(socket.close).not.toHaveBeenCalled()
+      window.dispatchEvent(new Event('pagehide'))
+      expect(track.stop).toHaveBeenCalledOnce()
+    } finally { hidden.mockRestore() }
   })
 
   it.each([true, false])('uses binary PCM with or without a WebRTC offer (WebRTC=%s)', async (webRtc) => {
@@ -151,9 +216,46 @@ describe('Internal Realtime PCM', () => {
     expect(context.close).toHaveBeenCalledOnce()
   })
 
+  it('reports the first PCM output once, not the schedule, timer, or end of input', async () => {
+    await client.start('session')
+    const playbackId = 'a'.repeat(32)
+    const output = { contextTime: .03 }
+    context.getOutputTimestamp = () => output
+    control({ type: 'playback.trace', playbackId })
+    play()
+    play()
+    control({ audio: 'done', playbackId })
+    context.currentTime = .07
+    await vi.advanceTimersByTimeAsync(100)
+    expect(socket.send).not.toHaveBeenCalled()
+    output.contextTime = .05 // Past the first frame start, before the second.
+    await vi.advanceTimersByTimeAsync(30)
+    expect(socket.send.mock.calls).toEqual([[`playback_started:${playbackId}`]])
+  })
+
+  it('requires fresh non-silent WebRTC audio and advancing playback for a trace', async () => {
+    negotiate.mockResolvedValue({ connectionId: 'live', sdpAnswer: 'answer' })
+    await client.start('session')
+    const playbackId = 'b'.repeat(32)
+    const source = { timestamp: performance.now(), audioLevel: .2 }
+    const receiver = { track: { enabled: true }, getSynchronizationSources: () => [source] }
+    peer.ontrack({ streams: [stream], receiver })
+    Object.assign(audio, { volume: 1, currentTime: 1 })
+    control({ type: 'playback.trace', playbackId })
+    audio.currentTime = 1.01
+    await vi.advanceTimersByTimeAsync(20)
+    Object.assign(source, { timestamp: performance.now(), audioLevel: 0 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(socket.send).not.toHaveBeenCalled()
+    Object.assign(source, { timestamp: performance.now(), audioLevel: .2 })
+    await vi.advanceTimersByTimeAsync(30)
+    expect(socket.send.mock.calls).toEqual([[`playback_started:${playbackId}`]])
+  })
+
   it('cancels scheduled audio and a pending ACK on clear, then acknowledges the next turn after output drain', async () => {
     await client.start('session')
     socket.onopen()
+    control({ type: 'playback.trace', playbackId: '1'.repeat(32) })
     play()
     play()
     expect(context.createBuffer).toHaveBeenCalledWith(1, 480, 24_000)
@@ -209,7 +311,7 @@ describe('Realtime microphone and media lifecycle', () => {
       return chat.current
     })
     vi.spyOn(chat, 'refreshSession').mockResolvedValue()
-    api.get.mockResolvedValue({ data: { tasks: [] } })
+    api.get.mockClear()
     api.post.mockResolvedValue({ data: { connectionId: 'connection', sdpAnswer: 'v=0\r\nanswer' } })
     const root = document.createElement('div')
     const app = createApp(VoicePanel)
@@ -221,7 +323,6 @@ describe('Realtime microphone and media lifecycle', () => {
       const panel = app.mount(root)
       target.value = document.createElement('div')
       await nextTick()
-      api.get.mockClear()
       const start = panel.start()
       expect(resume).toHaveBeenCalledOnce()
       if (newChat) finishCreate()
@@ -235,67 +336,129 @@ describe('Realtime microphone and media lifecycle', () => {
     } finally { await voice.end(); app.unmount() }
   })
 
-  it('clears previous chat tasks before starting a new voice session', async () => {
-    setActivePinia(createPinia())
-    const voice = useVoiceStore()
-    voice.$patch({ sessionId: 'chat-a', tasks: [{ taskId: 'task-a', sessionId: 'chat-a', runId: 'run-a', active: true }] })
-    api.post.mockResolvedValue({ data: { connectionId: 'connection', sdpAnswer: 'v=0\r\nanswer' } })
+  it('saves the next voice selection without changing the running profile or an unrelated text draft', async () => {
+    const pinia = createPinia()
+    const chat = useChatStore(pinia), voice = useVoiceStore(pinia)
+    chat.selectedSessionId = 'chat'
+    chat.current = { id: 'chat', agentProfileId: 'work', sessionProfile: { agentModels: {} } }
+    chat.drafts.sessionAgentProfiles.chat = 'draft'
+    chat.$patch({ runSessionId: 'chat', runId: 'run', runAgentProfileId: 'work', streamModelName: 'Laufzeitmodell' })
+    useAgentProfileStore(pinia).agents = [{ id: 'work', name: 'Build' }, { id: 'next', name: 'Plan' }]
+    useProviderStore(pinia).$patch({ providers: [{ id: 'p', enabled: true }], models: [
+      { id: 'model', providerId: 'p', name: 'Modell A', enabled: true, capabilities: ['chat'], reasoningEfforts: ['high'] }
+    ] })
+    voice.$patch({ sessionId: 'chat', connectionId: 'connection', phase: 'listening' })
+    api.patch.mockImplementation(async (_, patch) => ({ data: {
+      id: 'chat', agentProfileId: patch.agent_profile_id ?? chat.current.agentProfileId,
+      sessionProfile: patch.session_profile ?? chat.current.sessionProfile
+    } }))
+    const root = document.createElement('div')
+    const app = createApp(VoicePanel).use(pinia).component('QBtn', { render: () => null })
     try {
-      await voice.start('chat-b')
-      expect(voice.tasks).toEqual([])
-    } finally { await voice.end() }
+      app.mount(root)
+      for (const field of ['agent-mode', 'model', 'reasoning']) {
+        root.querySelector(`.voice-settings .composer-${field}`).click()
+        await chat.sessionSettingsPromise
+        await nextTick()
+      }
+      expect(api.patch).toHaveBeenLastCalledWith('/sessions/chat', {
+        session_profile: { agentModels: { next: { modelId: 'model', reasoningEffort: 'high' } } }
+      }, { params: { voice_connection_id: 'connection' } })
+      expect([chat.current.agentProfileId, chat.runAgentProfileId, chat.activeAgentProfileId, voice.active])
+        .toEqual(['next', 'work', 'draft', true])
+    } finally { voice.disposeLocal(); app.unmount() }
   })
 
-  it('shows only actionable task hints and reloads the target chat on navigation', async () => {
+  it('filters brief voice phases without leaving the orb stuck on speaking', async () => {
+    const pinia = createPinia()
+    const voice = useVoiceStore(pinia)
+    useChatStore(pinia).current = { id: 'chat', messages: [] }
+    voice.$patch({ sessionId: 'chat', phase: 'listening' })
+    const root = document.createElement('div')
+    const app = createApp(VoicePanel).use(pinia).component('QBtn', { render: () => null })
+    const phase = async (value, ms = 0) => {
+      voice.phase = value
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(ms)
+      return root.querySelector('[role="status"]').textContent
+    }
+    try {
+      app.mount(root)
+      expect([
+        await phase('speaking'), await phase('listening', 100), await phase('thinking', 399),
+        await phase('thinking', 1), await phase('listening', 100), await phase('listening', 60)
+      ]).toEqual(['MatoLoop spricht', 'MatoLoop spricht', 'Ich höre zu', 'Ich denke nach', 'Ich denke nach', 'Ich höre zu'])
+    } finally { voice.disposeLocal(); app.unmount() }
+  })
+
+  it('keeps the transport open until hangup on the last acknowledged session and ignores stale focus', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
-    useChatStore().current = { id: 'chat', messages: [] }
-    const voice = useVoiceStore()
-    voice.$patch({
-      sessionId: 'chat', phase: 'listening', wakeLockActive: false,
-      tasks: [
-        { taskId: 'task', sessionId: 'chat', runId: 'run', status: 'waiting_approval', active: true, requiresUi: true },
-        {
-          taskId: 'voice-task', sessionId: 'chat', runId: 'voice-run',
-          status: 'waiting_approval', active: true, requiresUi: false, approvalVoiceAllowed: true
-        },
-        { taskId: 'completed', sessionId: 'chat', status: 'completed', active: false },
-        { taskId: 'unknown', sessionId: 'chat', status: 'outcome_unknown', active: false }
-      ]
-    })
-    api.post.mockResolvedValue({})
+    const chat = useChatStore(), voice = useVoiceStore()
+    chat.current = { id: 'chat', messages: [] }
+    api.post.mockResolvedValue({ data: { connectionId: 'connection', sdpAnswer: 'answer' } })
+    await voice.start('chat')
+    peer.connectionState = 'connected'
+    peer.onconnectionstatechange()
+    const control = event => socket.onmessage({ data: JSON.stringify(event) })
+    control({ phase: 'listening' })
     const root = document.createElement('div')
-    const app = createApp(VoicePanel)
-    app.use(pinia)
-    app.component('QBtn', { props: ['label'], render() { return h('button', this.label) } })
+    const app = createApp(VoicePanel).use(pinia).component('QBtn', { template: '<button />' })
     try {
-      const panel = app.mount(root)
-      expect(root.textContent).toContain('Entscheide über diese Freigabe im Chat.')
-      expect(root.textContent).toContain('per Sprache oder im Chat entscheiden')
-      expect(root.textContent).toContain('Der Ausgang einer Aufgabe ist unklar')
-      expect(root.textContent).not.toMatch(/Sprachauftrag|Abgeschlossen/)
-      const buttons = [...root.querySelectorAll('button')]
-      expect(buttons.some((button) => button.textContent === 'Öffnen')).toBe(false)
-      buttons.find((button) => button.textContent === 'Aufgabe stoppen').click()
+      app.mount(root)
+      root.querySelector('[aria-label="Fokusmodus"]').click()
+      expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'focus', enabled: true }))
+      control({ type: 'control.error', message: 'Nicht verfügbar.' })
+      expect(voice.focus).toBe(false)
+      control({ type: 'focus', enabled: true })
+      voice.switchSession('next')
+      voice.switchSession('last')
+      chat.current = null
       await nextTick()
-      expect(api.post).toHaveBeenCalledWith('/sessions/chat/runs/run/cancel')
-      let finishEnd
-      api.delete.mockReturnValue(new Promise((resolve) => { finishEnd = resolve }))
-      api.get.mockResolvedValue({ data: { tasks: [
-        { taskId: 'next-task', sessionId: 'next-chat', runId: 'next-run', status: 'running', active: true }
-      ] } })
-      useChatStore().current = { id: 'next-chat', messages: [] }
-      await nextTick()
-      finishEnd({})
-      await vi.waitFor(() => expect(panel.canStartWhileRunning).toBe(true))
-      expect(root.textContent).toBe('Aufgabe stoppen')
-    } finally { app.unmount() }
+      control({ type: 'session.changed', sessionId: 'next' })
+      expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'session.switch', sessionId: 'last' }))
+      control({ type: 'session.changed', sessionId: 'last' })
+      expect([voice.focus, track.enabled]).toEqual([true, true])
+      expect(socket.close).not.toHaveBeenCalled()
+      await voice.end()
+      control({ type: 'focus', enabled: true })
+      expect(voice.focus).toBe(false)
+      expect(api.delete).toHaveBeenLastCalledWith('/sessions/last/voice/connection')
+    } finally { voice.disposeLocal(); app.unmount() }
+  })
+
+  it('starts internal PCM natively and restores a CarPlay call without opening the web microphone', async () => {
+    setActivePinia(createPinia())
+    const voice = useVoiceStore()
+    useProviderStore().$patch({ modelDefaults: { realtimeModelId: 'voice' }, models: [{ id: 'voice', providerId: 'p' }],
+      providers: [{ id: 'p', adapterType: 'internal-realtime' }] })
+    api.post.mockResolvedValueOnce({ data: { connectionId: 'live', transport: 'pcm' } })
+    const dispose = observeNativeVoice(voice, { currentRoute: { value: { name: 'chat' } } })
+    const listeners = Object.fromEntries(native.addListener.mock.calls)
+    try {
+      await voice.start('home')
+      expect(native.start).toHaveBeenCalledWith({ sessionId: 'home', connectionId: 'live', controlPath: '/api/sessions/home/voice/live/control' })
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
+      listeners.control({ connectionId: 'live', phase: 'listening' })
+      voice.interrupt()
+      expect(native.send).toHaveBeenCalledWith({ message: { type: 'interrupt' } })
+      await voice.end()
+      expect(native.stop).toHaveBeenCalledOnce()
+      native.state.mockResolvedValueOnce({ active: true, sessionId: 'car', connectionId: 'car-call', carplay: true, muted: true, focus: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect([voice.sessionId, voice.muted, voice.focus]).toEqual(['car', true, true]))
+      voice.switchSession('unauthorized')
+      expect(native.send).toHaveBeenCalledOnce() // Only the earlier interrupt.
+      listeners.control({ connectionId: 'car-call', type: 'session.changed', sessionId: 'authorized' })
+      expect([voice.phase, voice.sessionId]).toEqual(['listening', 'authorized'])
+      listeners.ended({ connectionId: 'car-call' })
+      await vi.waitFor(() => expect(voice.active).toBe(false))
+    } finally { dispose(); voice.disposeLocal() }
   })
 
   it('keeps the microphone disabled until both WebRTC and backend initialization are ready', async () => {
     await client.start('session')
     expect(navigator.wakeLock.request).toHaveBeenCalledWith('screen')
-    expect(onWakeLock).toHaveBeenLastCalledWith(true)
     expect(track.enabled).toBe(false)
     peer.connectionState = 'connected'
     peer.onconnectionstatechange()
@@ -335,7 +498,7 @@ describe('Realtime microphone and media lifecycle', () => {
     } finally { await voice.end() }
   })
 
-  it.each(['unsupported', 'denied', 'released'])('keeps voice usable and reports an %s screen wake lock', async (state) => {
+  it.each(['unsupported', 'denied', 'released'])('keeps voice usable when the screen wake lock is %s', async (state) => {
     if (state === 'unsupported') delete navigator.wakeLock
     if (state === 'denied') navigator.wakeLock.request.mockRejectedValue(new DOMException('Denied', 'NotAllowedError'))
     await client.start('session')
@@ -343,7 +506,6 @@ describe('Realtime microphone and media lifecycle', () => {
     peer.connectionState = 'connected'
     peer.onconnectionstatechange()
     socket.onmessage({ data: JSON.stringify({ phase: 'listening' }) })
-    expect(onWakeLock).toHaveBeenLastCalledWith(false)
     expect(track.enabled).toBe(true)
     expect(onError).not.toHaveBeenCalled()
   })
@@ -356,7 +518,6 @@ describe('Realtime microphone and media lifecycle', () => {
     resolve(wakeLock)
     await Promise.resolve()
     expect(wakeLock.release).toHaveBeenCalledOnce()
-    expect(onWakeLock).not.toHaveBeenCalled()
   })
 
   it('releases a microphone permission result arriving after the conversation was closed', async () => {

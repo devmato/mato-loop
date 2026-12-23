@@ -517,7 +517,7 @@ async def test_native_session_and_bulk_message_changes(request, monkeypatch, rol
                     {str(session_id): None}, {str(project_id): None},
                 )
                 db.add(VoiceDelegation(
-                    user_id=user_id, source_session_id=session_id, work_session_id=session_id, run_id=run.id,
+                    user_id=user_id, source_session_id=session_id, run_id=run.id,
                 ))
                 await db.commit()
                 assert (await anext(stream)).changes == {("voice_tasks", session_id)}

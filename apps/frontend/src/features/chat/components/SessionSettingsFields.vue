@@ -1,5 +1,5 @@
 <template>
-  <div :class="equalFields ? 'session-start-fields' : compact ? 'row items-center q-gutter-xs' : grouped ? 'q-gutter-y-md' : 'column q-gutter-md'">
+  <div :class="equalFields ? 'session-start-fields' : compact ? 'composer-fields row items-center q-gutter-xs' : grouped ? 'q-gutter-y-md' : 'column q-gutter-md'">
     <slot name="before" />
     <q-banner v-if="showWarning && (warning || computerInfo)" dense rounded class="app-surface-tonal" :role="warning ? 'alert' : 'status'">
       <template #avatar><q-icon :name="warning ? 'warning_amber' : 'info_outline'" :color="warning ? 'warning' : 'info'" /></template>
@@ -137,6 +137,7 @@ const agentProfileOptions = computed(() => {
   }
   return options
 })
+const agentLabel = computed(() => agentProfileOptions.value.find(option => option.value === displayedAgentProfileId.value)?.label)
 const selectedAgentIcon = computed(() => (
   !displayedAgentProfileId.value || agentProfiles.byId(displayedAgentProfileId.value) ? 'smart_toy' : 'warning_amber'
 ))
@@ -192,7 +193,8 @@ const effectiveModelId = computed(() => effectiveSelection.value.modelId)
 const modelSelectionOptions = computed(() => switchPolicy.value.options)
 const allowInheritedModel = computed(() => !switchPolicy.value.blocked({ ...props.session, sessionProfile: null }, displayedAgentProfileId.value))
 const selectedModelOption = computed(() => modelSelectionOptions.value.find((item) => item.value === effectiveModelId.value))
-const selectedModelLabel = computed(() => selectedModelOption.value?.primaryLabel || selectedModelOption.value?.label || 'Modell wählen')
+const modelLabel = computed(() => selectedModelOption.value?.primaryLabel || selectedModelOption.value?.label)
+const reasoningLabel = computed(() => effectiveSelection.value.reasoningEffort ? reasoningEffortLabel(effectiveSelection.value.reasoningEffort) : 'Standard')
 const selectedModelConfig = computed(() => providers.models.find((model) => model.id === effectiveModelId.value))
 const selectedModelTrustIcon = computed(() => selectedModelConfig.value?.effectiveTrustLevel === 'private' ? 'lock' : 'public')
 const sessionTrust = computed(() => props.session?.trustLevel || selectedModelConfig.value?.effectiveTrustLevel || 'private')
@@ -333,7 +335,7 @@ const AgentField = defineComponent(() => () => h(AppSelect, selectProps({
   'aria-label': 'Agent-Profil auswählen',
   dropdownIcon: props.compact ? 'expand_more' : undefined,
   hideBottomSpace: props.compact,
-  displayValue: props.compact ? agentProfileOptions.value.find((option) => option.value === displayedAgentProfileId.value)?.label || 'Agent wählen' : undefined,
+  displayValue: props.compact ? agentLabel.value || 'Agent wählen' : undefined,
   class: props.compact ? 'composer-select composer-agent-mode col-auto rounded-borders q-px-sm' : undefined,
   hint: props.compact ? undefined : 'Agent-Profil für diese Session.',
   persistentHint: !props.compact,
@@ -352,7 +354,7 @@ const ModelField = defineComponent(() => () => h(AppSelect, selectProps({
   'aria-label': 'Modell auswählen',
   dropdownIcon: props.compact ? 'expand_more' : undefined,
   hideBottomSpace: props.compact,
-  displayValue: props.compact || !effectiveModelId.value ? selectedModelLabel.value : undefined,
+  displayValue: props.compact || !effectiveModelId.value ? modelLabel.value || 'Modell wählen' : undefined,
   class: props.compact ? 'composer-select composer-model col-auto rounded-borders q-px-sm' : undefined,
   hint: props.compact ? undefined : modelAvailable.value ? 'Modell für diesen Agenten in dieser Session.' : modelWarning.value,
   persistentHint: !props.compact,
@@ -374,7 +376,7 @@ const ReasoningField = defineComponent(() => () => h(AppSelect, selectProps({
   'aria-label': 'Reasoning-Aufwand auswählen',
   dropdownIcon: props.compact ? 'expand_more' : undefined,
   hideBottomSpace: props.compact,
-  displayValue: props.compact ? effectiveSelection.value.reasoningEffort ? reasoningEffortLabel(effectiveSelection.value.reasoningEffort) : 'Standard' : undefined,
+  displayValue: props.compact ? reasoningLabel.value : undefined,
   class: props.compact ? 'composer-select composer-reasoning col-auto rounded-borders q-px-sm' : undefined,
   hint: props.compact ? undefined : reasoningEffortOptions.value.length
     ? 'Reasoning-Aufwand für diesen Agenten in dieser Session.'

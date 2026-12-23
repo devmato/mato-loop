@@ -90,7 +90,8 @@ from mato_loop_backend.tools.contracts import ToolAttachment, ToolFileAction, To
 pytestmark = pytest.mark.usefixtures("skill_library")
 
 
-async def test_session_automation_context_refreshes_between_model_requests(monkeypatch) -> None:
+@pytest.mark.parametrize("policy", ["auto", "ask", "disabled"])
+async def test_session_automation_context_refreshes_between_model_requests(monkeypatch, policy) -> None:
     db, run, requests, _, _ = await _runtime_setup(
         monkeypatch,
         [ProviderResult(content="", tool_calls=[ToolCall("quiet", "silence", {})]), ProviderResult(content="Logged")],
@@ -98,6 +99,16 @@ async def test_session_automation_context_refreshes_between_model_requests(monke
     )
     db.get.return_value.session_type = "chat"
     run.automation_origin = True
+    original = SettingsStore.load
+
+    async def configured(db, kind, **kwargs):
+        value = await original(db, kind, **kwargs)
+        if kind is ToolSettings:
+            for permissions in (value.public_permissions, value.private_permissions):
+                permissions.policies["automation.read"] = policy
+        return value
+
+    monkeypatch.setattr(SettingsStore, "load", configured)
     monkeypatch.setattr(AutomationService, "session_definitions", AsyncMock(side_effect=[
         [{"name": "Check", "task": "Watch the job", "revision": 1}],
         [{"name": "Check", "task": "Watch the updated job", "revision": 2}],
@@ -108,7 +119,7 @@ async def test_session_automation_context_refreshes_between_model_requests(monke
     assert [
         any(task in (message.get("content") or "") for message in request["messages"])
         for task, request in zip(("Watch the job", "Watch the updated job"), requests, strict=True)
-    ] == [True, True]
+    ] == [policy == "auto"] * 2
 
 
 def _clear_continuation_test_state(run_id) -> None:

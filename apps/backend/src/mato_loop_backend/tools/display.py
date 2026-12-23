@@ -29,7 +29,8 @@ TOOL_ACTIVITY_LABELS = {
     "coding_list_plans": "Pläne anzeigen", "coding_enqueue": "Pläne ausführen",
     "question": "Rückfrage stellen", "todo_write": "Aufgaben aktualisieren", "read": "Pfad lesen", "glob": "Dateien suchen",
     "grep": "Dateiinhalte durchsuchen", "list_directory": "Ordner auflisten",
-    "read_file": "Datei lesen", "task": "Subagent starten", "provide_file": "Datei bereitstellen",
+    "read_file": "Datei lesen", "provide_file": "Datei bereitstellen",
+    "task": "Subagent starten oder fortsetzen", "task_stop": "Subagent stoppen",
     "write_file": "Datei schreiben", "edit_file": "Datei bearbeiten", "apply_patch": "Patch anwenden",
     "create_directory": "Ordner erstellen", "delete_path": "Pfad löschen", "copy_path": "Pfad kopieren",
     "move_path": "Pfad verschieben", "web_search": "Im Web suchen", "webfetch": "Webseite abrufen",
@@ -125,7 +126,7 @@ _TOOL_GROUPS = {
     **{
         name: "agent"
         for name in (
-            "question", "task", "todo_write", "load_skill", "read_skill_file", "save_skill", "build_skill", "edit_skill",
+            "question", "task", "task_stop", "todo_write", "load_skill", "read_skill_file", "save_skill", "build_skill", "edit_skill",
             "update_agent_identity", "update_user_profile",
             "customize_matoloop",
         )
@@ -157,6 +158,8 @@ def _group(tool_name: str, declared_group: str | None) -> dict[str, str]:
 
 
 def _label(tool_name: str, arguments: dict[str, Any], declared_label: str | None) -> str:
+    if tool_name == "task":
+        return "Subagent fortsetzen" if arguments.get("session_id") else "Subagent starten"
     if tool_name == "browser_navigate":
         return "Website aufrufen"
     if tool_name == "browser_tabs":
@@ -178,6 +181,8 @@ def _summary(tool_name: str, arguments: dict[str, Any]) -> str | None:
                 value = canonicalize_url(url, preserve_fragment=tool_name == "webfetch")
             except (ValueError, WebFetchError):
                 pass
+    elif tool_name in {"task", "task_stop"}:
+        value = arguments.get("session_id") or arguments.get("description")
     elif tool_name in {"web_search", "session_search", "context_search", "mail_search", "recipes_search"}:
         value = arguments.get("query")
     elif tool_name in {"read", "read_file", "write_file", "edit_file", "create_directory", "delete_path", "provide_file"}:

@@ -23,13 +23,10 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
     StrictBool,
-    StrictInt,
-    StringConstraints,
     ValidationError,
 )
 from sqlalchemy import and_, select, update
@@ -90,14 +87,16 @@ from mato_loop_backend.providers.usage import (
     session_chat_usage,
 )
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions import controls
 from mato_loop_backend.sessions import service as session_service
 from mato_loop_backend.sessions.archive import ArchiveRequest, is_session_archived, set_archived
 from mato_loop_backend.sessions.contracts import (
-    ActiveFileContext,
+    ContinueRunRequest,
     ControlCenterState,
     SendMessageRequest,
     SessionCreateRequest,
     SessionOptionsRequest,
+    SessionUpdateRequest,
     default_control_center_state,
 )
 from mato_loop_backend.sessions.contracts import (
@@ -134,8 +133,6 @@ from mato_loop_backend.settings import (
     apply_session_ai,
     load_effective_ai,
 )
-from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
-from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 
 router = APIRouter(
     prefix="/sessions", dependencies=[Depends(require_user)],
@@ -191,47 +188,6 @@ async def _deletable_session(
         if await is_session_deleted(db, item):
             raise session_service.SessionServiceError(409, "session.inTrash")
     return item
-
-
-class SessionUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    session_template_id: UUID | None = None
-    session_profile: SessionProfileSnapshot | None = None
-    title: str | None = Field(default=None, max_length=240)
-    pinned: bool | None = None
-    todos_collapsed: StrictBool | None = None
-    project_id: UUID | None = None
-    new_project_name: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=240)] | None = None
-    apply_project_defaults: StrictBool = False
-    model_id: UUID | None = None
-    agent_profile_id: UUID | None = Field(
-        default=None,
-        validation_alias=AliasChoices("agentProfileId", "agent_profile_id"),
-    )
-    reasoning_effort: ReasoningEffort | None = None
-    memory_mode: MemoryMode | None = None
-    trust_level: TrustLevel | None = None
-    web_search_policy: WebSearchPolicy | None = None
-    preferred_execution_agent_id: UUID | None = None
-    current_directory: str | None = Field(default=None, max_length=4_096)
-    control_center: ControlCenterState = Field(default=None)
-    browser_tab_action: Literal["add", "remove"] | None = None
-
-
-class ContinueRunRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    content: str = Field(max_length=200_000)
-    message_id: UUID
-    agent_profile_id: UUID | None = Field(
-        default=None, validation_alias=AliasChoices("agentProfileId", "agent_profile_id")
-    )
-    voice_attachment_indices: list[StrictInt] = Field(
-        default_factory=list, alias="voiceAttachmentIndices"
-    )
-    active_file: ActiveFileContext | None = Field(
-        default=None, validation_alias=AliasChoices("active_file", "activeFile")
-    )
 
 
 class QueueUpdateRequest(BaseModel):
@@ -766,6 +722,13 @@ async def fork_session(
     return {"id": str(item.id)}
 
 
+@router.get("/work")
+async def work_summary(
+    user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> str:
+    return await controls.work_summary(db, user.id)
+
+
 @router.get("/message-queue")
 async def message_queue(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -1135,6 +1098,7 @@ async def update_session(
     payload: SessionUpdateRequest,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    voice_connection_id: UUID | None = None,
 ) -> dict:
     try:
         async with _browser_profile_guard(session_id, payload.browser_tab_action == "remove"):
@@ -1146,6 +1110,7 @@ async def update_session(
                 storage_factory=SessionStorage,
                 owned_session_query=_mutable_session,
                 session_serializer=_session_payload,
+                voice_connection_id=voice_connection_id,
             )
     except session_service.SessionServiceError as exc:
         _raise_api_error(exc)

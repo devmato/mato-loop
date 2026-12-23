@@ -1281,8 +1281,8 @@ class ContextManager:
                 return
         if automations is not None:
             entries = [{
-                **{key: item[key] for key in ("id", "name", "revision", "enabled", "triggers", "nextRunAt") if key in item},
-                "taskExcerpt": item.get("task", "")[:240], "scheduleCount": len(item.get("schedules", [])),
+                **{key: item[key] for key in ("id", "name", "revision", "enabled", "notificationMode", "nextRunAt") if key in item},
+                "taskExcerpt": item.get("task", "")[:240], "scheduleCount": item.get("scheduleCount", 0),
             } for item in automations]
             while entries:
                 observations.values["automation"] = automation_context_prompt(entries, omitted_count=len(automations) - len(entries))

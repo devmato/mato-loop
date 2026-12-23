@@ -446,7 +446,7 @@ body.q-ios-padding .subagent-inspector {
   }
 }
 
-.chat-composer {
+.chat-composer, .composer-fields {
   --composer-control-size: 28px;
   --composer-action-font-size: 10px;
 }
@@ -755,43 +755,43 @@ body.q-ios-padding .subagent-inspector {
   color: var(--q-primary);
 }
 
-.chat-composer .composer-select {
+.composer-fields .composer-select {
   min-width: 0;
   max-width: min(20rem, 100%);
   font-size: 13px;
 }
 
-.chat-composer .composer-select:hover,
-.chat-composer .composer-select:focus-within {
+.composer-fields .composer-select:hover,
+.composer-fields .composer-select:focus-within {
   background: var(--app-hover);
 }
 
 // Quasar 2.18 only provides a 40px dense field; scope custom sizing to composer selects.
-.chat-composer .composer-select .q-field__control,
-.chat-composer .composer-select .q-field__native,
-.chat-composer .composer-select .q-field__marginal {
+.composer-fields .composer-select .q-field__control,
+.composer-fields .composer-select .q-field__native,
+.composer-fields .composer-select .q-field__marginal {
   height: var(--composer-control-size);
   min-height: var(--composer-control-size);
 }
 
-.chat-composer .composer-select .q-field__native {
+.composer-fields .composer-select .q-field__native {
   padding-top: 0;
   padding-bottom: 0;
   color: var(--app-muted);
 }
 
-.chat-composer .composer-select .q-field__marginal {
+.composer-fields .composer-select .q-field__marginal {
   color: var(--app-muted);
   font-size: 16px;
 }
 
 @media (any-pointer: coarse) {
-  .chat-composer {
+  .chat-composer, .composer-fields {
     --composer-control-size: 44px;
     --composer-action-font-size: 14px;
   }
 
-  .chat-composer .composer-select {
+  .composer-fields .composer-select {
     min-width: 44px;
     font-size: 16px;
   }

@@ -24,7 +24,6 @@ from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
-    AdaptiveTarget,
     adaptive_target,
     adaptive_trust,
     model_reasoning_profile,
@@ -302,7 +301,8 @@ class RealtimeProviderRequest(LemonadeProviderRequest):
     pseudonymization_enabled: bool = True
 
 
-class InternalRealtimeProviderRequest(ApiRequest):
+class VirtualProviderRequest(ApiRequest):
+    enabled: bool | None = None
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
     trust_level: TrustLevel = TrustLevel.PUBLIC
     pseudonymization_enabled: bool = True
@@ -335,10 +335,11 @@ class AdaptiveModelRequest(ApiRequest):
 
 
 class InternalRealtimeModelRequest(InternalVoiceConfig, ApiRequest):
+    enabled: bool | None = None
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
     def bindings(self) -> InternalVoiceConfig:
-        return InternalVoiceConfig.model_validate(self.model_dump(exclude={"name"}))
+        return InternalVoiceConfig.model_validate(self.model_dump(exclude={"name", "enabled"}))
 
 
 class EnabledRequest(ApiRequest):
@@ -350,12 +351,6 @@ class MemoryPolicyRequest(ApiRequest):
 
 
 ProviderName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
-
-
-class AdaptiveProviderRequest(ApiRequest):
-    name: ProviderName
-    enabled: bool = True
-    classifier: AdaptiveTarget
 
 
 class ProviderPolicyRequest(ApiRequest):
@@ -701,52 +696,47 @@ async def save_realtime_provider(
     return result
 
 
-async def _save_internal_realtime_provider(
+async def _save_virtual_provider(
     db: AsyncSession,
     settings: AiSettingsDocument,
-    payload: InternalRealtimeProviderRequest,
+    payload: VirtualProviderRequest,
     owner_id: UUID | None,
+    adapter_type: str,
     configured: LlmProviderConfig | None = None,
-) -> LlmProviderConfig:
-    return await _apply_settings(
-        ProviderSettingsService.save_internal_realtime_provider(
-            db, settings, owner_id, name=payload.name,
-            trust_level=payload.trust_level,
-            pseudonymization_enabled=payload.pseudonymization_enabled,
-            memory_policy=payload.memory_policy,
-            provider_config=configured,
+) -> dict:
+    value = await _apply_settings(
+        ProviderSettingsService.save_virtual_provider(
+            db, settings, owner_id, adapter_type=adapter_type, provider_config=configured, **payload.model_dump(),
         )
     )
+    result = await _settings_response(db, settings, owner_id)
+    if configured is None:
+        result["providerId"] = str(value.id)
+    await db.commit()
+    return result
 
 
 @router.post("/internal-realtime", status_code=status.HTTP_201_CREATED)
 async def save_internal_realtime_provider(
-    payload: InternalRealtimeProviderRequest,
+    payload: VirtualProviderRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
 ) -> dict:
     settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
-    configured = await _save_internal_realtime_provider(db, settings, payload, owner_id)
-    result = await _settings_response(db, settings, owner_id)
-    result["providerId"] = str(configured.id)
-    await db.commit()
-    return result
+    return await _save_virtual_provider(db, settings, payload, owner_id, INTERNAL_ADAPTER_TYPE)
 
 
 @router.put("/{provider_id}/internal-realtime")
 async def update_internal_realtime_provider(
     provider_id: UUID,
-    payload: InternalRealtimeProviderRequest,
+    payload: VirtualProviderRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
 ) -> dict:
     settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
-    await _save_internal_realtime_provider(db, settings, payload, owner_id, _provider(settings, provider_id))
-    result = await _settings_response(db, settings, owner_id)
-    await db.commit()
-    return result
+    return await _save_virtual_provider(db, settings, payload, owner_id, INTERNAL_ADAPTER_TYPE, _provider(settings, provider_id))
 
 
 @router.get("")
@@ -789,35 +779,25 @@ async def get_personal_provider_policy(
 
 @router.post("/adaptive", status_code=status.HTTP_201_CREATED)
 async def save_adaptive_provider(
-    payload: AdaptiveProviderRequest,
+    payload: VirtualProviderRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
 ) -> dict:
     settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
-    value = await _apply_settings(ProviderSettingsService.save_adaptive_provider(
-        db, settings, owner_id, provider_id=None, name=payload.name,
-        enabled=payload.enabled, classifier=payload.classifier,
-    ))
-    result = await _settings_response(db, settings, owner_id)
-    result["providerId"] = str(value.id)
-    return result
+    return await _save_virtual_provider(db, settings, payload, owner_id, "adaptive")
 
 
 @router.put("/{provider_id}/adaptive")
 async def update_adaptive_provider(
     provider_id: UUID,
-    payload: AdaptiveProviderRequest,
+    payload: VirtualProviderRequest,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "instance",
     user: Annotated[UserAccount | None, Depends(require_user)] = None,
 ) -> dict:
     settings, owner_id = await _load_scoped_ai(db, scope, user, for_update=True, mutation=True)
-    await _apply_settings(ProviderSettingsService.save_adaptive_provider(
-        db, settings, owner_id, provider_id=provider_id, name=payload.name,
-        enabled=payload.enabled, classifier=payload.classifier,
-    ))
-    return await _settings_response(db, settings, owner_id)
+    return await _save_virtual_provider(db, settings, payload, owner_id, "adaptive", _provider(settings, provider_id))
 
 
 @router.post("/openai-compatible", status_code=status.HTTP_201_CREATED)
@@ -1132,6 +1112,7 @@ async def create_manual_model(
         provider = _provider(settings, provider_id)
         await _apply_settings(ProviderSettingsService.save_internal_realtime_model(
             db, settings, owner_id, provider_config=provider, name=payload.name, config=payload.bindings(),
+            enabled=payload.enabled,
         ))
         return await _settings_response(db, settings, owner_id)
     await _apply_settings(
@@ -1163,7 +1144,7 @@ async def update_model(
         provider = _provider(settings, current.provider_id)
         await _apply_settings(ProviderSettingsService.save_internal_realtime_model(
             db, settings, owner_id, provider_config=provider, name=payload.name,
-            config=payload.bindings(), current=current,
+            config=payload.bindings(), current=current, enabled=payload.enabled,
         ))
         return await _settings_response(db, settings, owner_id)
     await _apply_settings(

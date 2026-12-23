@@ -11,7 +11,7 @@
     >
       <q-tab name="profile" icon="person" label="Über mich" />
       <q-tab name="assistant" icon="face" label="Personas" />
-      <q-tab name="personal-assistant" icon="support_agent" label="Assistent" />
+      <q-tab name="personal-assistant" icon="support_agent" label="Proaktive Assistenz" />
     </q-tabs>
 
     <q-tab-panels v-model="tab" class="bg-transparent">

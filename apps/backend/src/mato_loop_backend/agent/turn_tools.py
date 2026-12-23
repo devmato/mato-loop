@@ -21,6 +21,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
 )
 from mato_loop_backend.skills import RunSkillState
+from mato_loop_backend.tools.arguments import DELEGATION_TOOLS
 from mato_loop_backend.tools.catalog import (
     PROJECT_CODING_TOOL_NAMES,
     effective_tool_capabilities,
@@ -39,7 +40,7 @@ from mato_loop_backend.web.providers import provider_key as webfetch_provider_ke
 # Native contracts are stable across readiness, permissions and required workflows.
 # Optional built-ins and integrations are exposed through the live dispatch catalog.
 _CHAT_CORE = frozenset({
-    "search_tools", "question", "task", "todo_write", "read", "glob", "grep", "provide_file",
+    "search_tools", "question", *DELEGATION_TOOLS, "todo_write", "read", "glob", "grep", "provide_file",
     "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
     "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
     "load_skill", "read_skill_file", "variable_read", "variable_write", "secret_input", "apply_patch",
@@ -124,7 +125,6 @@ def select_turn_tools(
     source_review_pending: tuple[str, str] | None,
     render_pending: bool,
     tool_budget_exhausted: bool,
-    live_voice: bool = False,
     end_turn_available: bool = False,
     remaining_tool_calls: int | None = None,
     configured_webfetch_provider: str | None = None,
@@ -197,21 +197,21 @@ def select_turn_tools(
     if main_chat and not delegated:
         native_names |= _SHELL_JOB_TOOLS
     if delegated:
-        native_names -= {"change_directory", "provide_file", "memory_write", "memory_browse"}
+        native_names -= {*DELEGATION_TOOLS, "change_directory", "provide_file", "memory_write", "memory_browse", END_TURN.name}
     if ceiling is not None:
-        native_names = (native_names & set(ceiling["toolNames"])) - {"task"}
+        native_names = (native_names & set(ceiling["toolNames"])) - DELEGATION_TOOLS
     if toolset is not None:
         if not main_chat:
             toolset = toolset.without("select_execution_agent", *(name for name in toolset.tools if name.startswith("browser_")))
         if (not main_chat or run.automation_origin or delegated
                 or (active_profile is not None and (active_profile.base_profile_id or active_profile.id) == PLAN_PROFILE_ID)):
-            toolset = toolset.without("session_handoff", "project_create")
+            toolset = toolset.without("session_handoff", "project_create", "create_automation", "edit_automation", "run_automation")
         if not main_chat or run.automation_origin or delegated:
             toolset = toolset.without(*_SHELL_JOB_TOOLS)
         if ceiling is not None:
-            toolset = toolset.only(*ceiling["toolNames"]).without("task")
-        elif active_profile is None or not active_profile.can_delegate(live_voice=live_voice):
-            toolset = toolset.without("task")
+            toolset = toolset.only(*ceiling["toolNames"])
+        if delegated or ceiling is not None or active_profile is None or not active_profile.can_delegate():
+            toolset = toolset.without(*DELEGATION_TOOLS)
         if delegated:
             toolset = toolset.without(
                 "provide_file", "download_file", "generate_qr_code", "generate_image",

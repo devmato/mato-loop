@@ -1,19 +1,20 @@
 <template>
   <section class="q-gutter-y-md" aria-labelledby="assistant-settings-title">
     <header class="settings-section-header">
-      <h2 id="assistant-settings-title" class="text-h6 text-weight-bold q-my-none">Assistent</h2>
-      <q-toggle v-if="settings?.initialized" :model-value="settings.enabled" label="Assistent aktiv" :disable="busy || !settings.automationId || !!settings.errorCode" @update:model-value="setEnabled" />
+      <h2 id="assistant-settings-title" class="text-h6 text-weight-bold q-my-none">Proaktive Assistenz</h2>
+      <q-toggle v-if="settings?.initialized" :model-value="settings.enabled" label="Regelmäßig prüfen" :disable="busy || !settings.automationId || !!settings.errorCode" @update:model-value="setEnabled" />
     </header>
-    <q-spinner v-if="loading" color="primary" aria-label="Assistent wird geladen" />
+    <p class="text-body2 app-muted">Hier kannst du ausgewählte Quellen regelmäßig prüfen lassen. Den Assistenten in der Seitenleiste kannst du auch ohne diese Einrichtung nutzen.</p>
+    <q-spinner v-if="loading" color="primary" aria-label="Proaktive Assistenz wird geladen" />
     <div v-if="loadFailed && !settings" class="text-body2 app-muted">
-      Der Assistent konnte nicht geladen werden.
+      Die Einstellungen für die proaktive Assistenz konnten nicht geladen werden.
       <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
     <template v-if="settings">
       <p class="text-body2 app-muted" aria-live="polite">{{ status }}</p>
       <div class="row q-gutter-sm">
         <q-btn color="primary" unelevated no-caps icon="auto_awesome" :label="settings.initialized ? 'Einrichtung anpassen' : 'Einrichten'" :loading="starting" :disable="busy" @click="startWizard" />
-        <q-btn v-if="settings.sessionId" outline no-caps icon="chat" label="Session öffnen" :to="{ name: 'chat', query: { session: settings.sessionId } }" />
+        <q-btn v-if="settings.sessionId" outline no-caps icon="chat" label="Zum Assistenten" :to="{ name: 'chat', query: { session: settings.sessionId } }" />
         <q-btn v-if="settings.automationId" flat no-caps color="primary" label="Automation bearbeiten" :to="{ name: 'settings-automation-detail', params: { automationId: settings.automationId } }" />
         <q-btn flat no-caps color="primary" label="Skill bearbeiten" :to="{ name: 'settings-skill-edit', params: { skillId: '00000000-0000-4000-8000-000000000103' } }" />
       </div>
@@ -51,10 +52,10 @@ async function setEnabled(enabled) {
     const updated = await automations.updateAutomation(saved.id, {
       name: saved.name, task: saved.task, enabled, modelId: saved.modelId ?? null,
       schedules: saved.schedules.map(schedule => schedulePayload(scheduleDraft(schedule))),
-      triggers: saved.triggers || [], expectedRevision: saved.revision
+      notificationMode: saved.notificationMode ?? 'agent', expectedRevision: saved.revision
     })
     settings.value = { ...settings.value, enabled: updated.effectiveState?.enabled ?? updated.enabled }
-    $q.notify({ type: 'positive', message: enabled ? 'Assistent aktiviert' : 'Assistent pausiert' })
+    $q.notify({ type: 'positive', message: enabled ? 'Proaktive Assistenz aktiviert' : 'Proaktive Assistenz pausiert' })
   } catch { /* The central Axios interceptor displays the error; keep the saved state. */ }
   finally { saving.value = false }
 }

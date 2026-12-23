@@ -48,3 +48,4 @@ class ApprovalResolution:
     decision: str
     expected_revision: str | None = None
     argument_edits: tuple[tuple[tuple[str, ...], str], ...] = ()
+    single_call_scope: str | None = None

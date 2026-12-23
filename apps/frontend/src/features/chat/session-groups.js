@@ -1,3 +1,8 @@
+// Present the legacy default only for the bound session; keep the saved title intact.
+export function sessionDisplayTitle(title, sessionId, personalChatSessionId) {
+  return sessionId && sessionId === personalChatSessionId && title === 'Chat' ? 'Assistent' : title
+}
+
 export function groupSessionsByRecency(sessions) {
   return [
     { key: 'pinned', label: 'Angepinnt', sessions: sessions.filter((session) => session.pinned) },

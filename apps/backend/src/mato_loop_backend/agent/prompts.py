@@ -25,7 +25,6 @@ from mato_loop_backend.settings.models import (
 
 _LOCAL_TIMEZONE = ZoneInfo("Europe/Berlin")
 
-
 DIRECT_MESSAGE_CONTEXT = (
     "[Host context: this message continues an active run, not necessarily a new task.]\n"
     "Reconcile it with the unfinished requests above. Corrections to source, method, format, or "
@@ -315,7 +314,6 @@ def general_system_prompt(
     delegated: bool = False,
     model_trust_level: TrustLevel = TrustLevel.PRIVATE,
     plain_text: bool = False,
-    live_voice: bool = False,
 ) -> str:
     identity = agent_identity or AgentIdentitySettings()
     file_tools_available = not offered_tool_names.isdisjoint({
@@ -369,7 +367,7 @@ def general_system_prompt(
             "Respect permission.denied even without a reason. permission.userDenied refuses only that action; never retry or "
             "bypass it. If required for completion, state the blocker and await a new user request.",
         ))
-        if not delegated and not live_voice:
+        if not delegated:
             tool_context_parts.append(
                 "Before substantial work, briefly state what and why in the user's language. Skip simple lookups. "
                 "Group related calls. Update only for findings, changes of approach or blockers, never private reasoning."
@@ -414,14 +412,6 @@ def general_system_prompt(
             "Use todo_write on request or for complex work, not by call count. Keep it current and concise. "
             "Complete items only after work and checks; leave blockers open."
         )
-    if live_voice:
-        tool_context_parts.append(
-            "Live voice: converse in short, natural German sentences. Ask missing details aloud, one at a time. "
-            "Do not narrate tools or status. Never request secrets or infer consent; the host handles approvals. "
-            "Transcription may be wrong. Clarify unclear requests. For noise alone reply only with an ellipsis. "
-            + ("Only task is executable here. Other schemas are not permission to call tools directly."
-               if "task" in offered_tool_names else "No tools can run here. Do not promise work.")
-        )
     if delegated:
         parts.append(
             "You are completing one delegated task in a separate session. Follow the task prompt within "
@@ -434,15 +424,11 @@ def general_system_prompt(
             "Do not claim success without confirming evidence. You cannot delegate."
         )
     elif "task" in offered_tool_names:
-        delegation = (
-            "Use task for every lookup, skill and action, even a quick search. Briefly acknowledge slow work once. "
-            "Keep talking while it runs. Fold verified results into the conversation, not a status report. " if live_voice else
+        tool_context_parts.append(
             "Default to direct work. Delegate independent work only if parallelism or isolating substantial "
             "context clearly outweighs coordination costs. Do small, coupled or sequential work yourself; "
             "do not merely pass your next steps to children. "
-        )
-        tool_context_parts.append(
-            delegation + "When delegating a follow-up, prefer reusing a subagent whose prior work is directly relevant, "
+            "When delegating a follow-up, prefer reusing a subagent whose prior work is directly relevant, "
             "unless an independent review is needed. "
             "English handoff: question, scope, stop condition, format/length, acceptance criteria, paths/IDs, skills; "
             "no parent transcript. Preserve quotes/IDs; avoid write conflicts/duplicate work; verify results. "

@@ -218,6 +218,24 @@ _WIRE_SERIALIZERS = [
 ]
 
 
+async def test_child_result_after_interim_answer_is_not_assistant_prefill():
+    session = _session()
+    model = _model(context_window_tokens=32_000)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible")
+    question = _message(session.id, "user", "Weather tomorrow?")
+    interim = _message(session.id, "assistant", "I am checking.")
+    update = _message(session.id, "assistant", "Results arrived")
+    update.provider_data = {"_matoloop": {"origin": "host", "subagentResults": {"tasks": [{"result": "Rain"}]}}}
+    messages = ContextManager.project_fixture("System", [question, interim, update])
+    prepared = await ProviderService.prepare_request(
+        provider=provider, model=model, messages=messages, tools=[], pseudonymization_enabled=False,
+    )
+    tail = service_module._chat_body(prepared.request)["messages"][-2:]
+    assert ([m["role"] for m in tail], prepared.request.user_initiated, "Rain" in tail[-1]["content"]) == (
+        ["assistant", "user"], False, True,
+    )
+
+
 @pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
 async def test_shell_completion_appends_to_the_serialized_provider_prefix(monkeypatch, serialize, history_key, api_type):
     session = _session()
@@ -3698,15 +3716,6 @@ def test_time_and_research_usage_do_not_change_the_cached_prompt_prefix() -> Non
     )
 
 
-def test_voice_only_changes_dynamic_tool_guidance() -> None:
-    session = _session()
-    text = render_system_prompt(session, tool_context_parts=[], host_context={}, offered_tool_names=frozenset({"web_search"}))
-    guidance = []
-    voice = render_system_prompt(session, tool_context_parts=guidance, host_context={},
-                                 offered_tool_names=frozenset({"task"}), live_voice=True)
-    assert text == voice and "Only task is executable" in " ".join(guidance)
-
-
 def test_dynamic_memory_is_separate_from_runtime_prompt() -> None:
     prompt = general_system_prompt(
         _session(),
@@ -4324,7 +4333,7 @@ async def test_session_automations_fit_model_budget_with_compact_catalog(count, 
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible", pseudonymization_enabled=False)
     definitions = [{
         "id": str(uuid4()), "name": "n" * 240, "revision": 1, "enabled": False,
-        "task": "x" * task_length, "schedules": [], "triggers": [], "nextRunAt": None,
+        "task": "x" * task_length, "schedules": [], "notificationMode": "agent", "nextRunAt": None,
     } for _ in range(count)]
     projection, _, _ = await build_turn_context(
         None, db, run, session,
@@ -4343,7 +4352,8 @@ async def test_session_automations_fit_model_budget_with_compact_catalog(count, 
     assert (
         projection.estimated_input_tokens <= projection.input_budget_tokens,
         len(catalog["automations"]) + catalog["omittedCount"],
-        bool(catalog["automations"]) and all("taskExcerpt" in item for item in catalog["automations"]),
+        bool(catalog["automations"]) and all("taskExcerpt" in item and item["notificationMode"] == "agent"
+                                             for item in catalog["automations"]),
     ) == (True, count, True)
 
 
@@ -5584,7 +5594,7 @@ async def test_failed_projection_does_not_commit_new_summary() -> None:
 def test_task_general_profiles_keep_plan_in_conversation_and_child_permissions() -> None:
     session = _session()
     tools = frozenset({
-        "write_file", "read", "glob", "task", "question",
+        "write_file", "read", "glob", "task", "task_stop", "question",
         "context_search", "memory_browse", "memory_write", "session_browse", "session_read",
     })
     plan = plan_profile()
@@ -5704,11 +5714,18 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     )
     records.insert(0, previous)
     await AgentRuntime._execute_loop(db, run)
+    # Historical calls retain the original batch syntax even when the new offer is flat.
+    legacy = _message(run.session_id, "assistant", "")
+    legacy.tool_calls = [{"id": "delegate", "name": "task", "arguments": {
+        "tasks": [{"description": "Legacy child", "prompt": "Inspect"}],
+    }}]
+    receipt = _message(run.session_id, "tool", '{"tasks":[{"status":"queued"}]}')
+    receipt.tool_call_id = "delegate"
     delivered = _message(run.session_id, "assistant", "Ergebnisse delegierter Aufgaben sind eingetroffen.")
     delivered.provider_data = {"_matoloop": {"origin": "host", "subagentResults": {
         "tasks": [{"status": "completed", "result": "Child evidence", "runId": str(uuid4())}],
     }}}
-    records = [*await AgentRuntime._records(db, run.session_id), delivered, *_tool_segment(run.session_id, 0)]
+    records = [*await AgentRuntime._records(db, run.session_id), legacy, receipt, delivered, *_tool_segment(run.session_id, 0)]
     records[-1].content = json.dumps({"stdout": "source evidence " * 5_000})
     tool_message = records[-3]
     patch = "*** Begin Patch\n*** Add File: test.txt\n+file text\n*** End Patch"
@@ -5764,6 +5781,8 @@ async def test_turn_snapshots_preserve_tool_history_prefix_on_followup(
     expired = ContextManager.project_fixture(system, [*records, followup])
     assert saved_reference not in str(expired)
     assert {**bodies[1], history_key: bodies[1][history_key][:len(bodies[0][history_key])]} == bodies[0]
+    assert "Legacy child" in json.dumps(bodies[0][history_key])
+    assert "task_stop" in json.dumps(bodies[0]["tools"])
     assert '"patchText"' not in json.dumps(bodies[0][history_key])
 
 
@@ -6403,6 +6422,47 @@ def _unavailable_tools(history):
     notices = re.findall(r"Currently unavailable; do not call: ([a-z0-9_, ]+)", json.dumps(history))
     assert notices
     return set(notices[-1].strip().split(", "))
+
+
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+@pytest.mark.parametrize("continuation", [False, True])
+async def test_voice_provenance_preserves_chat_prefix_and_direct_tools(
+    monkeypatch, serialize, history_key, api_type, continuation,
+):
+    from runtime_helpers import _runtime_setup, _search_call, _tool_messages
+
+    from mato_loop_backend.agent.runtime import AgentRuntime
+
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(content="Ready."),
+        ProviderResult(tool_calls=[_search_call("direct", "weather")]),
+        ProviderResult(content="Done."),
+    ])
+    await _enable_runtime_wire_context(monkeypatch, db, run, api_type)
+    await AgentRuntime._execute_loop(db, run)
+    records = await AgentRuntime._records(db, run.session_id)
+    for record in records:
+        record.provider_data = json.loads(json.dumps(record.provider_data, sort_keys=True))
+    followup = _message(run.session_id, "user", "Weather today?")
+    next_run = AgentRun(id=uuid4(), session_id=run.session_id, status="running", input_message_id=followup.id)
+    db.get.side_effect = lambda model, _id, **_: followup if model is Message else db.get.return_value
+    records.append(followup)
+    if continuation:
+        correction = _message(run.session_id, "user", "Tomorrow instead.")
+        correction.provider_data = {"_matoloop": {"continuationRunId": str(next_run.id)}}
+        records.append(correction)
+    transcript = records[-1].content
+    records[-1].provider_data.setdefault("_matoloop", {}).update(voice=True, voiceProtection=True, voiceReasoningEffort="high")
+    await AgentRuntime._execute_loop(db, next_run)
+
+    text, voice, result = [serialize(item["prepared_request"].request) for item in requests]
+    retained, appended = _assert_wire_append(text, voice, history_key)
+    _assert_wire_append(voice, result, history_key)
+    assert json.dumps(appended).count("[Speech transcript") == 1 and transcript in json.dumps(appended)
+    assert {"task", "task_stop"} <= _unavailable_tools([*retained, *appended])
+    assert "Visible schemas do not grant permission." not in json.dumps(appended)
+    assert [(item["pseudonymization_enabled"], item["reasoning_effort"]) for item in requests] == [(False, None)] * 3
+    assert [item.tool_call_id for item in _tool_messages(db)] == ["direct"]
 
 
 @pytest.mark.usefixtures("skill_library")

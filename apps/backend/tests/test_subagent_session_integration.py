@@ -46,6 +46,7 @@ from mato_loop_backend.models import (
     QueuedMessage,
     UserAccount,
     VoiceConnection,
+    VoiceDelegation,
 )
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import cleanup
@@ -111,6 +112,39 @@ async def tree(request, tmp_path, monkeypatch):
         finally:
             await transaction.rollback()
     await engine.dispose()
+
+
+async def test_assistant_review_uses_bounded_visible_references_after_dismissal(tree):
+    from mato_loop_backend.agent.session_context import assistant_review
+    from mato_loop_backend.models import Notification
+    from mato_loop_backend.notifications import NotificationService
+    from mato_loop_backend.permissions.policy import PermissionDecision
+    from mato_loop_backend.settings import TrustLevel
+
+    db = tree.db
+    target, run, prompt = tree.records[0]
+    assistant = ChatSession(user_id=tree.user.id, title="Assistant")
+    public = ChatSession(user_id=tree.user.id, title="Public", trust_level="public")
+    db.add_all([assistant, public])
+    await db.flush()
+    target.trust_level = "private"
+    prompt.provider_data = {"_matoloop": {"source": {"type": "sessionHandoff", "sessionId": str(assistant.id)}}}
+    for session in (target, public, assistant):
+        db.add(Notification(user_id=tree.user.id, session_id=session.id, kind="session.response",
+                            deduplication_key=f"message:{run.result_message_id if session is target else uuid4()}",
+                            title="Do not include", body="Do not include"))
+    await db.flush()
+    allow = AsyncMock(return_value=PermissionDecision.ALLOW)
+    before = await assistant_review(db, assistant, TrustLevel.PUBLIC, allow)
+    assert before.count(str(run.result_message_id)) == 1 and "Do not include" not in before
+    assert str(assistant.id) not in before and str(public.id) in before
+    await NotificationService.mark_session_read(db, tree.user.id, target.id, datetime.now(UTC))
+    assert await assistant_review(db, assistant, TrustLevel.PRIVATE, allow) == before
+    limited = AsyncMock(side_effect=[PermissionDecision.ALLOW, PermissionDecision.ASK])
+    reference = await assistant_review(db, assistant, TrustLevel.PUBLIC, limited)
+    assert str(public.id) in reference and str(target.id) not in reference
+    assert limited.await_args.args[1].capability == "session.read_sensitive"
+    assert not await assistant_review(db, assistant, TrustLevel.PRIVATE, AsyncMock(return_value=PermissionDecision.DENY))
 
 
 async def test_adaptive_history_uses_only_completed_pairs_in_the_child_session(tree):
@@ -217,7 +251,7 @@ async def test_message_queue_persists_deduplicates_and_dispatches_fifo_with_uplo
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "session.messageNotFound")
 
 
-@pytest.mark.parametrize("blocker", [None, "workspace", "preflight", "active", "public_model", "private_model"])
+@pytest.mark.parametrize("blocker", [None, "workspace", "preflight", "active", "public_model", "private_model", "voice"])
 async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, monkeypatch, blocker):
     from mato_loop_backend.agent.shell_job_delivery import deliver_round
     from mato_loop_backend.execution import DirectoryResult, ExecutionClient, shell_jobs
@@ -302,6 +336,9 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
         )
         return
     origin.status = "completed"
+    if blocker == "voice":
+        db.add(VoiceConnection(session_id=session.id, user_id=session.user_id, provider_id=uuid4(), model_id=uuid4(),
+                               status="active", lease_until=datetime.now(UTC) + timedelta(minutes=5)))
     await db.commit()
     await message_queue.deliver_next(session_id)
     await message_queue.deliver_next(session_id)
@@ -309,6 +346,10 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
         assert (schedule.call_count, await db.get(AgentRun, entry_id), await db.get(QueuedMessage, entry_id)) == (0, None, None)
         return
     [call] = schedule.call_args_list
+    if blocker == "voice":
+        from mato_loop_backend.voice.admission import active_session_task
+
+        assert (await active_session_task(db, session)).run_id == call.args[0].id
     if blocker == "public_model":
         assert (call.args[0].trust_level, (await db.get(ChatSession, session_id)).trust_level) == ("public", "private")
     if blocker == "private_model":
@@ -388,6 +429,13 @@ async def test_handoff_queue_rechecks_resolved_model_at_admission(tree, monkeypa
         "_handoff_model": handoff_model_binding(approved, provider),
         "_handoff_source_id": str(uuid4()), "_handoff_private": False,
     })
+    voice = VoiceConnection(session_id=session.id, user_id=session.user_id, provider_id=uuid4(), model_id=uuid4(),
+                            status="active", lease_until=datetime.now(UTC) + timedelta(minutes=5))
+    db.add(voice)
+    await db.commit()
+    await message_queue.deliver_next(session.id)
+    assert not (await db.get(QueuedMessage, request_id)).paused
+    voice.status = 'ended'
     await db.commit()
     await message_queue.deliver_next(session.id)
     entry = await db.get(QueuedMessage, request_id)
@@ -1134,25 +1182,29 @@ async def test_trash_pauses_automations_and_restore_skips_missed_schedules(trash
     assert list(await db.scalars(select(AutomationRun.id).where(AutomationRun.automation_id == automation.id))) == [queued.id]
 
 
-@pytest.mark.parametrize("trigger", ["agent_response", "agent_error"])
-async def test_event_triggers_are_owner_bound_deduplicated_and_do_not_chain(tree, trigger):
+async def test_automation_waits_for_voice_work_reservation_not_connection(tree, monkeypatch):
     db = tree.db
-    session, source, _message = tree.records[0]
-    automation = await AutomationService.create(db, user_id=tree.user.id, session_id=session.id,
-        name="Listener", task="Act only when needed", enabled=True, schedules=[], triggers=[trigger])
-    foreign_session = ChatSession(user_id=tree.foreign.id, title="Foreign")
-    db.add(foreign_session)
+    session = tree.records[0][0]
+    other = ChatSession(user_id=tree.user.id, title="Ready")
+    now = datetime.now(UTC)
+    voice = VoiceConnection(session_id=session.id, user_id=tree.user.id, provider_id=uuid4(), model_id=uuid4(),
+                            status="active", lease_until=now + timedelta(minutes=5))
+    reservation = VoiceDelegation(user_id=tree.user.id, source_session_id=session.id)
+    db.add_all([other, voice, reservation])
     await db.flush()
-    await AutomationService.create(db, user_id=tree.foreign.id, session_id=foreign_session.id,
-        name="Foreign listener", task="Do work", enabled=True, schedules=[], triggers=[trigger])
-    await AutomationService.enqueue_event(db, source, trigger)
+    for target in (session, other):
+        item = await AutomationService.create(db, user_id=tree.user.id, session_id=target.id,
+            name="Check", task="Check", enabled=True, schedules=[])
+        run = await AutomationService.enqueue_manual(db, item.id, tree.user.id)
+        if target is session:
+            run.created_at = now - timedelta(minutes=1)
+    start = AsyncMock()
+    monkeypatch.setattr(AgentRuntime, "start", start)
+    await AutomationService.process_next(db)
+    reservation.active = False
     await db.flush()
-    await AutomationService.enqueue_event(db, source, trigger)
-    automated = AgentRun(id=uuid4(), session_id=session.id, automation_origin=True, status="completed")
-    await AutomationService.enqueue_event(db, automated, trigger)
-    rows = (await db.scalars(select(AutomationRun).where(AutomationRun.source_run_id == source.id))).all()
-    assert [row.automation_id for row in rows] == [automation.id]
-    assert not (await db.scalars(select(AutomationRun).where(AutomationRun.source_run_id == automated.id))).all()
+    await AutomationService.process_next(db)
+    assert [call.args[1] for call in start.await_args_list] == [other, session]
 
 
 @pytest.fixture
@@ -1175,7 +1227,7 @@ async def managed_hooks(tree, client, monkeypatch, tmp_path):
         app.include_router(module.router, prefix="/api")
     item = await AutomationService.create(
         tree.db, user_id=tree.user.id, session_id=tree.records[0][0].id,
-        name="Hook", task="Review the change", enabled=True, schedules=[],
+        name="Hook", task="Review the change", enabled=True, schedules=[], notification_mode="errors_only",
     )
     return f"/api/automations/{item.id}/webhook"
 

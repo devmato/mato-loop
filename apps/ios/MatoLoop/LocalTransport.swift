@@ -33,7 +33,7 @@ final class LocalDelegation: WebViewDelegationHandler {
         guard message.frameInfo.isMainFrame, isLocalPage(message.frameInfo.request.url),
               let body = message.body as? [String: Any], body["type"] as? String == "message",
               let plugin = body["pluginId"] as? String,
-              ["MatoStreams", "MatoDevice"].contains(plugin) else { return }
+              ["MatoStreams", "MatoDevice", "MatoVoice"].contains(plugin) else { return }
         super.userContentController(userContentController, didReceive: message)
     }
 }
@@ -72,7 +72,7 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
         let permission = await push.permission()
         call.resolve(["permission": permission, "pushEnabled": push.enabled, "pushRegistered": push.registered,
                       "pushStatus": push.message(permission: permission), "carPlayAvailable": CarPlayAccess.isAvailable,
-                      "carPlayEnabled": CarPlayAccess.isEnabled])
+                      "carPlayEnabled": CarPlayAccess.isEnabled, "carPlayNavigation": CarPlayAccess.navigationEnabled])
     }
 
     @objc func getDeviceState(_ call: CAPPluginCall) {
@@ -99,7 +99,8 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in
             guard let enabled = call.getBool("enabled") else { call.reject("Missing CarPlay state"); return }
             do {
-                if enabled { try await CarPlayAccess.enable() } else { CarPlayAccess.disable() }
+                CarPlayAccess.disable()
+                if enabled { try await CarPlayAccess.enable(navigation: call.getBool("navigation") == true) }
                 await self.resolveState(call)
             } catch { call.reject("CarPlay unavailable") }
         }
@@ -135,6 +136,7 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
     func updateLogin(_ next: SessionCookie?) throws {
         guard InstanceStore.current == self, UIApplication.shared.isProtectedDataAvailable else { throw APIClient.Failure.changedSession }
         guard next != SessionCookie.read(self) else { return }
+        VoiceCall.current?.stop()
         CarPlayAccess.disable()
         ShareAccess.clear()
         guard SessionCookie.save(next, for: self) else { throw APIClient.Failure.changedSession }

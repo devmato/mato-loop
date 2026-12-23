@@ -138,7 +138,7 @@ def _event_summary_query():
 def _event_payload(event) -> dict[str, Any]:
     payload = dict(event.payload or {})
     detail_fields = {}
-    for key in ("messages", "tools"):
+    for key in (("text", "details") if event.component == 'voice' else ("messages", "tools")):
         if key in payload:
             detail_fields[key] = len(json.dumps(payload.pop(key), ensure_ascii=False))
     return {
@@ -757,7 +757,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         offset: Annotated[int, Field(ge=0, le=2_147_483_646)] = 0,
         limit: Annotated[int, Field(ge=1, le=50_000)] = 20_000,
     ) -> dict[str, Any]:
-        """Read one owned diagnostic payload as bounded JSON chunks."""
+        """Read one owned diagnostic payload as bounded JSON chunks, including protected voice details."""
         content = cast(DiagnosticEvent.payload, Text)
         async with AsyncSessionFactory() as db:
             event = (await db.execute(
@@ -832,6 +832,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         """List recent owned diagnostics. Filter by correlation ID or time range.
 
         Route filters HTTP timings by exact router template, without the API prefix (e.g. /sessions/{session_id}).
+        Match voice.decision, voice.lookup and voice.tts_input by turnId and fetch details with get_diagnostic_event.
         Tool name and errors-only filters find tool events or recorded failures.
         """
         user_id = _user_id()
@@ -876,7 +877,8 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 ) >= min_duration_ms)
             if tool_name is not None:
                 statement = statement.where(
-                    DiagnosticEvent.component == "tool", DiagnosticEvent.payload["name"].astext == tool_name,
+                    (DiagnosticEvent.component == "tool") | (DiagnosticEvent.event_type == 'voice.decision'),
+                    DiagnosticEvent.payload["name"].astext == tool_name,
                 )
             if errors_only:
                 statement = statement.where(

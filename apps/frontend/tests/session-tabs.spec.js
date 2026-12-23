@@ -78,6 +78,21 @@ it('reuses one preview and keeps edited sessions without losing their drafts whe
   expect([tabs.items.map(tab => tab.key), chat.drafts.sessionMessages.b]).toEqual([['a'], 'Keep this draft'])
 })
 
+it('shows only the bound personal chat’s legacy title as Assistent', async () => {
+  const { chat, tabs, settings } = await mount()
+  chat.current = { ...a, title: 'Chat' }
+  settings.sessionTabsEnabled = true
+  await nextTick()
+  tabs.visit({ ...b, title: 'Chat' }, { keep: true })
+  chat.personalChatSessionId = a.id
+  await nextTick()
+  const labels = () => [...root.querySelectorAll('[role="tab"]')].map(tab => tab.getAttribute('aria-label'))
+  const legacy = labels()
+  chat.current.title = 'Meine Notizen'
+  await nextTick()
+  expect([legacy, labels()]).toEqual([['Assistent, Vorschau', 'Chat'], ['Meine Notizen, Vorschau', 'Chat']])
+})
+
 it('keeps a preview by double click and avoids duplicates through explicit open', async () => {
   const { tabs, settings, navigation } = await mount()
   settings.sessionTabsEnabled = true

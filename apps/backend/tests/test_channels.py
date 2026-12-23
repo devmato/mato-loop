@@ -22,8 +22,7 @@ from mato_loop_backend.media.attachments import AttachmentInput
 from mato_loop_backend.messaging import sessions as channel_sessions
 from mato_loop_backend.messaging import telegram
 from mato_loop_backend.messaging.approvals import (
-    MessagingApprovalAction,
-    MessagingApprovalPayload,
+    build_approval_payload,
     decode_approval_callback,
 )
 from mato_loop_backend.messaging.endpoints import endpoint_payload
@@ -739,6 +738,7 @@ async def test_telegram_voice_download_preserves_original_and_marks_recording(
 
 @pytest.mark.parametrize("binding", ["selected", "personal", "missing", "archived"])
 async def test_telegram_forwards_voice_attachment_and_unchanged_text(monkeypatch, binding) -> None:
+    text = "" if binding == "personal" else "Öffne die Session Planung."
     session = ChatSession(
         id=uuid4(), user_id=uuid4(), title="Test", session_type="chat"
     )
@@ -761,7 +761,7 @@ async def test_telegram_forwards_voice_attachment_and_unchanged_text(monkeypatch
             "type": "message",
             "chatId": "789",
             "userId": "456",
-            "text": "Bitte",
+            "text": text,
             "media": [{"kind": "voice"}],
         },
         status="processing",
@@ -776,7 +776,7 @@ async def test_telegram_forwards_voice_attachment_and_unchanged_text(monkeypatch
     db = AsyncMock(spec=AsyncSession)
     if binding == "personal":
         endpoint.current_session_id = None
-        db.get.side_effect = [inbox, endpoint, None]
+        db.get.side_effect = [inbox, endpoint, None, user]
         db.scalar.side_effect = [user, endpoint, user, endpoint, inbox]
     else:
         db.get.side_effect = [inbox, endpoint, None, inbox, endpoint]
@@ -806,7 +806,7 @@ async def test_telegram_forwards_voice_attachment_and_unchanged_text(monkeypatch
         personal_chat.assert_not_awaited()
         return
     assert result == run.id
-    assert start.await_args.args[2] == "Bitte"
+    assert start.await_args.args[2] == text
     assert start.await_args.kwargs["attachments"] is attachments
     assert start.await_args.kwargs["source_endpoint_id"] == endpoint.id
     if binding == "personal":
@@ -820,7 +820,7 @@ async def test_telegram_new_selects_a_separate_chat(monkeypatch) -> None:
     session = ChatSession(id=uuid4())
     endpoint = MessagingEndpoint(id=uuid4(), current_session_id=uuid4())
     inbox = MessagingInbox(id=uuid4(), payload={"chatId": "789"})
-    monkeypatch.setattr(telegram, "_new_session", AsyncMock(return_value=session))
+    monkeypatch.setattr(channel_sessions.controls, "create_chat", AsyncMock(return_value=session.id))
 
     await telegram._command(db, inbox, endpoint, "/new")
 
@@ -1551,24 +1551,11 @@ async def test_telegram_delivery_renders_approval_as_native_buttons(monkeypatch)
         capability="filesystem.write",
         resource_type="file",
         resource_scope="/workspace/test.txt",
-        payload={},
+        payload={"runActionScope": "a" * 64, "sensitiveAccess": False, "resourceDisplay": "/workspace/test.txt"},
         available_decisions=["allow_once", "deny"],
         status="pending",
     )
-    payload = MessagingApprovalPayload(
-        kind="approval",
-        version=1,
-        text="Freigabe erforderlich\n\nDatei schreiben?",
-        approvalId=approval.id,
-        sessionId=approval.session_id,
-        runId=approval.run_id,
-        actions=[
-            MessagingApprovalAction(
-                decision="allow_once", label="Einmal erlauben"
-            ),
-            MessagingApprovalAction(decision="deny", label="Ablehnen"),
-        ],
-    )
+    payload = build_approval_payload(approval)
     item = MessagingOutbox(
         id=uuid4(),
         endpoint_id=endpoint.id,
@@ -1611,7 +1598,7 @@ async def test_telegram_delivery_renders_approval_as_native_buttons(monkeypatch)
 
     assert len(sent_messages) == 1
     sent = sent_messages[0]
-    assert sent["text"] == "Freigabe erforderlich\n\nDatei schreiben?"
+    assert sent["text"] == payload.text and "/workspace/test.txt" in sent["text"]
     assert "/approval" not in sent["text"]
     buttons = [row[0] for row in sent["reply_markup"].inline_keyboard]
     assert [button.text for button in buttons] == ["Für diesen Lauf erlauben", "Ablehnen"]

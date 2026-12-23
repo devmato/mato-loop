@@ -4,11 +4,21 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from mato_loop_backend.db.session import engine
 from mato_loop_backend.settings import AgentRuntimeSettings, SettingsStore
 from mato_loop_backend.settings.models import ModelDefaultsSettings, UserModelDefaultsSettings
 
 _load = SettingsStore.load
 _load_optional = SettingsStore.load_optional
+
+
+@pytest.fixture(autouse=True)
+async def release_shared_test_connections():
+    # asyncpg connections belong to the function-scoped loop that opened them.
+    # Background services may use the application pool even with a local test DB.
+    yield
+    if engine.pool.checkedin():
+        await engine.dispose()
 
 
 @pytest.fixture

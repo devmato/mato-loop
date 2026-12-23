@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import logging
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import String, cast, select
@@ -11,18 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.assistant import ensure_personal_chat
 from mato_loop_backend.automations import AutomationError
-from mato_loop_backend.files.storage import SessionStorage, SessionStorageError
 from mato_loop_backend.media.attachments import AttachmentInput
 from mato_loop_backend.messaging.endpoints import stop_endpoint_work
 from mato_loop_backend.messaging.outbox import enqueue_text
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
-    Message,
     MessagingEndpoint,
     MessagingInbox,
-    TitleGenerationStatus,
+    UserAccount,
 )
+from mato_loop_backend.sessions import controls
 from mato_loop_backend.sessions.commands import (
     CHANNEL_COMMANDS,
     FORK_COMMAND,
@@ -37,39 +33,18 @@ from mato_loop_backend.sessions.commands import (
 )
 from mato_loop_backend.sessions.fork import fork_session
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
+from mato_loop_backend.sessions.state import (
+    archived_session_clause,
+    deleted_session_clause,
+    require_session_available,
+)
 from mato_loop_backend.sessions.workflow_commands import WORKFLOW_COMMANDS
-from mato_loop_backend.settings.effective import default_agent_profile_id
-
-logger = logging.getLogger(__name__)
 
 
 class ChannelMessageError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-async def new_session(db: AsyncSession, endpoint: MessagingEndpoint) -> ChatSession:
-    item = ChatSession(
-        user_id=endpoint.user_id,
-        title="Neue Session",
-        title_generation_status=TitleGenerationStatus.PENDING.value,
-        model_config_id=None,
-        agent_profile_id=await default_agent_profile_id(db),
-    )
-    db.add(item)
-    await db.flush()
-    storage = SessionStorage()
-    try:
-        await asyncio.to_thread(storage.provision, item.id, user_id=item.user_id)
-        return item
-    except BaseException:
-        await db.rollback()
-        try:
-            await asyncio.to_thread(storage.remove_session, item.id)
-        except (OSError, SessionStorageError):
-            logger.exception("Unpersisted channel session storage could not be removed")
-        raise
 
 
 def channel_menu():
@@ -127,39 +102,11 @@ async def fork_channel_session(
     await db.commit()
 
 
-async def recent_chat_sessions(
-    db: AsyncSession, endpoint: MessagingEndpoint, *, limit: int, since: datetime | None = None,
-) -> list[ChatSession]:
-    activity = select(Message.session_id, Message.created_at)
-    if since is not None:
-        activity = activity.where(Message.created_at >= since)
-    activity = (
-        activity.distinct(Message.session_id)
-        .order_by(Message.session_id, Message.created_at.desc())
-        .subquery()
-    )
-    return list((await db.scalars(
-        select(ChatSession)
-        .join(activity, activity.c.session_id == ChatSession.id)
-        .where(
-            ChatSession.user_id == endpoint.user_id,
-            ChatSession.session_type == "chat",
-            ChatSession.parent_session_id.is_(None),
-        )
-        .order_by(activity.c.created_at.desc(), ChatSession.id.desc())
-        .limit(limit)
-    )).all())
-
-
 async def session_command(
     db: AsyncSession,
     inbox: MessagingInbox,
     endpoint: MessagingEndpoint,
     text: str,
-    *,
-    create_session: Callable[
-        [AsyncSession, MessagingEndpoint], Awaitable[ChatSession]
-    ] = new_session,
 ) -> tuple[str, bool] | None:
     command, argument = split_command(text)
     if not any(command == item.name for item in CHANNEL_COMMANDS):
@@ -171,78 +118,49 @@ async def session_command(
             for heading, commands in session_help_sections(endpoint.provider)
         )
         response += "\n\nWähle für Git zuerst eine Session mit Computer und Workspace über /use <ID>."
-    elif command == "new":
-        session = await create_session(db, endpoint)
-        endpoint.current_session_id = session.id
-        response = "Die nächste Nachricht startet eine neue Session."
-    elif command == "sessions":
-        sessions = await recent_chat_sessions(
-            db, endpoint, limit=10, since=datetime.now(UTC) - timedelta(days=7),
+    elif command == 'work':
+        response = await controls.work_summary(db, endpoint.user_id)
+    elif command == 'sessions':
+        sessions = await controls.find_sessions(db, endpoint.user_id, since=datetime.now(UTC) - timedelta(days=7))
+        response = ('Letzte Sessions:\n' + '\n'.join(f'{str(s.id)[:8]}  {s.title}' for s in sessions)
+                    if sessions else 'Keine Session aus den letzten sieben Tagen gefunden.')
+    elif command in {'personal', 'new'}:
+        try:
+            if command == 'new':
+                endpoint.current_session_id = await controls.create_chat(db, await db.get(UserAccount, endpoint.user_id))
+                response = 'Die nächste Nachricht startet eine neue Session.'
+            else:
+                target = await ensure_personal_chat(db, endpoint.user_id)
+                await require_session_available(db, target)
+                endpoint.current_session_id = target.id
+                response = 'Assistent geöffnet.'
+        except (AutomationError, SessionServiceError) as exc:
+            raise ChannelMessageError('session.readOnly') from exc
+    elif command in {'use', 'current', 'stop'}:
+        query = select(ChatSession).where(
+            ChatSession.user_id == endpoint.user_id, ChatSession.session_type == 'chat',
+            ChatSession.parent_session_id.is_(None), ~deleted_session_clause(), ~archived_session_clause(),
         )
-        response = (
-            "Letzte Sessions:\n"
-            + "\n".join(f"{str(item.id)[:8]}  {item.title}" for item in sessions)
-            if sessions
-            else "Keine Session aus den letzten sieben Tagen gefunden."
-        )
-    elif command == "use":
-        short_id = argument.strip().casefold()
-        session = None
-        if 4 <= len(short_id) <= 36 and all(c in "0123456789abcdef-" for c in short_id):
-            matches = list(
-                (
-                    await db.scalars(
-                        select(ChatSession).where(
-                            ChatSession.user_id == endpoint.user_id,
-                            ChatSession.session_type == "chat",
-                            ChatSession.parent_session_id.is_(None),
-                            cast(ChatSession.id, type_=String).startswith(short_id),
-                        )
-                    )
-                ).all()
-            )
-            session = matches[0] if len(matches) == 1 else None
-        if session is None:
-            response = "Session nicht gefunden. Nutze /sessions für gültige IDs."
+        if command == 'use':
+            prefix = argument.strip().lower()
+            if not 4 <= len(prefix) <= 36 or not all(c in '0123456789abcdef-' for c in prefix):
+                return 'Nutze /use <ID> mit einer ID aus /sessions.', False
+            query = query.where(cast(ChatSession.id, String).startswith(prefix))
+        else:
+            query = query.where(ChatSession.id == endpoint.current_session_id)
+        rows = (await db.scalars(query.limit(2))).all()
+        if len(rows) != 1:
+            return 'Session nicht gefunden. Nutze /sessions für gültige IDs.', False
+        session = rows[0]
+        if command == 'stop':
+            run_id = await db.scalar(select(AgentRun.id).where(
+                AgentRun.session_id == session.id, AgentRun.parent_run_id.is_(None), AgentRun.automation_origin.is_(False),
+                AgentRun.status.in_(('queued', 'running', 'waiting_approval', 'waiting_input')),
+            ))
+            response = 'Antwort wird gestoppt.' if run_id and AgentRuntime.cancel(run_id) else 'Keine laufende Antwort.'
         else:
             endpoint.current_session_id = session.id
-            response = f"Aktuelle Session: {session.title} ({str(session.id)[:8]})"
-    elif command == "current":
-        session = (
-            await db.get(ChatSession, endpoint.current_session_id)
-            if endpoint.current_session_id
-            else None
-        )
-        response = (
-            f"Aktuelle Session: {session.title} ({str(session.id)[:8]})"
-            if session is not None and session.user_id == endpoint.user_id
-            else "Keine Session ausgewählt. Die nächste Nachricht öffnet deinen persönlichen Chat."
-        )
-    elif command == "stop":
-        run_id = (
-            (
-                await db.scalar(
-                    select(AgentRun.id)
-                    .join(ChatSession, ChatSession.id == AgentRun.session_id)
-                    .where(
-                        AgentRun.session_id == endpoint.current_session_id,
-                        ChatSession.user_id == endpoint.user_id,
-                        ChatSession.parent_session_id.is_(None),
-                        AgentRun.parent_run_id.is_(None),
-                        AgentRun.status.in_(
-                            ("queued", "running", "waiting_approval", "waiting_input")
-                        ),
-                    )
-                )
-            )
-            if endpoint.current_session_id
-            else None
-        )
-        response = (
-            "Antwort wird gestoppt."
-            if run_id and AgentRuntime.cancel(run_id)
-            else "Keine laufende Antwort."
-        )
+            response = f'Aktuelle Session: {session.title} ({str(session.id)[:8]})'
     elif command == UNLINK_COMMAND.name:
         await stop_endpoint_work(db, endpoint.id, exclude_inbox_id=inbox.id)
         endpoint.paired_user_id = None

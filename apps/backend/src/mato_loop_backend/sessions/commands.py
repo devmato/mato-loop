@@ -19,7 +19,12 @@ from mato_loop_backend.settings.models import BUILD_PROFILE_ID, PLAN_PROFILE_ID
 _providers: dict[str, CommandProvider] = {}
 FORK_COMMAND = Command("fork", "Session kopieren", "In einer unabhängigen Kopie weiterschreiben.", "", icon="call_split")
 UNLINK_COMMAND = SessionCommand("unlink", "Kanal trennen", "Verknüpfung mit diesem Kanal lösen.", "link_off")
-CHANNEL_COMMANDS = (*SESSION_COMMANDS, UNLINK_COMMAND)
+SESSION_MENU = (
+    *SESSION_COMMANDS,
+    SessionCommand("personal", "Assistent", "Deinen persönlichen Chat mit dem Assistenten öffnen.", "chat"),
+    SessionCommand("work", "Aufgaben", "Laufende Aufgaben, offene Entscheidungen und letzte Ergebnisse anzeigen.", "checklist"),
+)
+CHANNEL_COMMANDS = (*SESSION_MENU, UNLINK_COMMAND)
 GROUP_LABELS: dict[CommandGroup, str] = {
     "chat": "Chat & Session",
     "git-workflows": "Git-Workflows",
@@ -82,7 +87,7 @@ async def command_catalog(db, session) -> list[dict]:
                 "argument": command.argument if isinstance(command, SessionCommand) else "",
                 "aliases": command.aliases if isinstance(command, Command) else ()}
 
-    items = [menu_item(command, "session") for command in SESSION_COMMANDS]
+    items = [menu_item(command, "session") for command in SESSION_MENU]
     if session.id is not None and session.parent_session_id is None:
         items.append(menu_item(FORK_COMMAND, "session"))
     for provider in _providers.values():

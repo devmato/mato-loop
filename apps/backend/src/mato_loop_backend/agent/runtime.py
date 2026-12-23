@@ -124,6 +124,7 @@ from mato_loop_backend.settings.models import (
     TrustLevel,
 )
 from mato_loop_backend.tools.arguments import (
+    DELEGATION_TOOLS,
     ProtectedQuestionResolution,
     QuestionRequestArguments,
 )
@@ -287,7 +288,7 @@ class AgentRuntime:
         *,
         run_id: UUID | None = None,
         voice_connection_id: UUID | None = None,
-        voice_protection: bool = False,
+        voice_transcript: bool = False,
         attachments: list[AttachmentInput] | None = None,
         automation_run: AutomationRun | None = None,
         model_id_override: UUID | None = None,
@@ -322,7 +323,11 @@ class AgentRuntime:
         if locked_session is None or locked_session.session_type == "ephemeral":
             raise AgentRunError("session.notFound")
         chat_session = locked_session
-        from mato_loop_backend.voice.admission import active_connection, active_session_task
+        from mato_loop_backend.voice.admission import (
+            active_connection,
+            active_session_task,
+            voice_start_pending,
+        )
 
         connection = await active_connection(db, chat_session.id)
         if voice_connection_id is not None:
@@ -331,10 +336,13 @@ class AgentRuntime:
             if connection is None or connection.id != voice_connection_id or connection.status != "active":
                 raise AgentRunError("voice.notActive")
             task = await active_session_task(db, chat_session)
-            if task is None or uuid5(task.id, "run") != run_id:
+            if automation_run is not None or task is None or uuid5(task.id, "run") != run_id:
                 raise AgentRunError("voice.busy")
-        elif connection:
-            raise AgentRunError("voice.busy")
+        elif connection and shell_continuation is None:
+            # Recheck after locking the chat: a voice reservation may have
+            # committed since the scheduler's candidate selection.
+            if automation_run is None or await db.scalar(select(voice_start_pending(chat_session.id))):
+                raise AgentRunError("voice.busy")
         if blocked := await session_work_blocked(db, chat_session):
             raise AgentRunError(blocked)
         from mato_loop_backend.agent.session_execution import parked_runs
@@ -358,7 +366,7 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import SessionServiceError
 
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
-        selected_command = parse_command(content) if voice_connection_id is None and shell_continuation is None else None
+        selected_command = parse_command(content) if shell_continuation is None else None
         command_data = None
         if selected_command is not None:
             try:
@@ -416,7 +424,7 @@ class AgentRuntime:
             raise AgentRunError("session.modelUnavailable")
         if not model.supports_tools:
             raise AgentRunError("session.modelToolsUnavailable")
-        if (voice_connection_id is None and shell_continuation is None and chat_session.trust_level is None
+        if (shell_continuation is None and chat_session.trust_level is None
                 and not (automation_run is not None and model_id_override is not None)):
             chat_session.trust_level = trust_level.value if provider and model else TrustLevel.PRIVATE.value
         pseudonymization_enabled = (
@@ -462,7 +470,7 @@ class AgentRuntime:
             trust_level=trust_level.value,
             provider_data={"_matoloop": {
                 "requestId": str(run_id),
-                **({"voice": True, "voiceProtection": voice_protection} if voice_connection_id is not None else {}),
+                **({"voice": True} if voice_transcript or voice_connection_id is not None else {}),
                 **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 **({"siriReply": siri_reply} if siri_reply is not None else {}),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,
@@ -474,6 +482,7 @@ class AgentRuntime:
                     "type": "automationRun", "automationId": str(automation_run.automation_id),
                     "runId": str(automation_run.id), "trigger": automation_run.trigger,
                     "automationName": automation_run.definition_snapshot.get("name"),
+                    "notificationMode": automation_run.definition_snapshot.get("notificationMode", "agent"),
                 }} if automation_run is not None else {}),
                 **({"activeFile": active_file} if active_file is not None else {}),
             }},
@@ -483,7 +492,7 @@ class AgentRuntime:
         )
         agent_run_support._snapshot_tool_call_limit(message, run_id, profile.max_tool_calls if profile is not None else 25)
         db.add_all([message, run])
-        generate_title = (shell_continuation is None and voice_connection_id is None
+        generate_title = (shell_continuation is None
                           and chat_session.title_generation_status == TitleGenerationStatus.PENDING.value)
         if generate_title:
             chat_session.title_generation_status = TitleGenerationStatus.RUNNING.value
@@ -519,6 +528,10 @@ class AgentRuntime:
             if shell_continuation is not None:
                 await cls._prepare_run(db, run, keep_transaction=True)
                 shell_continuation.validate_workspace(run)
+                if connection is not None:
+                    from mato_loop_backend.voice.delegation import observe
+
+                    await observe(db, chat_session)
             if automation_run is not None:
                 automation_run.agent_run_id = run.id
                 automation_run.status = "running"
@@ -603,6 +616,11 @@ class AgentRuntime:
         model_id = ai_settings.default_model_id if before_execution else failed_run.model_config_id
         agent_id = chat_session.preferred_execution_agent_id if before_execution else failed_run.execution_agent_id
         model = agent_run_support._model_for_id(ai_settings, model_id)
+        if not before_execution and anchor is not None:
+            from mato_loop_backend.agent.adaptive import virtual_model_id, virtual_target
+
+            virtual_id = virtual_model_id((anchor.provider_data or {}).get("_matoloop", {}))
+            model = virtual_target(ai_settings, virtual_id, model)
         provider = agent_run_support._provider_for_model(ai_settings, model) if model is not None else None
         if model is None or provider is None:
             raise AgentRunError("session.modelUnavailable")
@@ -1328,10 +1346,6 @@ class AgentRuntime:
                     transition_run_status(run, "completed")
                     run.completed_at = datetime.now(UTC)
                     await cls._persist_run_duration(db, run)
-                    from mato_loop_backend.automations import AutomationService
-
-                    if not shell_continuation and run.result_message_id is not None:
-                        await AutomationService.enqueue_event(db, run, "agent_response")
                     if run.result_message_id is not None:
                         result = await db.get(Message, run.result_message_id)
                         if result is not None:
@@ -1503,10 +1517,6 @@ class AgentRuntime:
                             if session is not None and session.title_generation_status == TitleGenerationStatus.RUNNING.value:
                                 session.title_generation_status = TitleGenerationStatus.SKIPPED.value
                         await cls._persist_run_duration(db, failed_run)
-                        from mato_loop_backend.automations import AutomationService
-
-                        if not shell_continuation:
-                            await AutomationService.enqueue_event(db, failed_run, "agent_error")
                         await db.commit()
                     except Exception:
                         logger.exception("Could not persist failure state for agent run %s", run_id)
@@ -1970,7 +1980,7 @@ class AgentRuntime:
     def _within_authorization_ceiling(
         ceiling: dict[str, Any] | None, call: ToolCall, request: PermissionRequest,
     ) -> bool:
-        if ceiling is not None and (call.name == "task" or call.name not in ceiling["toolNames"]):
+        if ceiling is not None and (call.name in DELEGATION_TOOLS or call.name not in ceiling["toolNames"]):
             return False
         while ceiling is not None:
             defaults = (
@@ -2192,6 +2202,11 @@ class AgentRuntime:
         action_approved = decision == PermissionDecision.ASK and isinstance(
             await db.scalar(select(PermissionGrant.id).filter_by(**action_grant)), UUID
         )
+        # A single-call resolution lives only in this tool invocation. Check
+        # its scope after policy evaluation, never instead of policy evaluation.
+        single_call_key = f"single_call:{run.id}:{call.id}:{agent_profile_id}:{run.trust_level}:{action_grant['resource_scope']}"
+        if decision == PermissionDecision.ASK and approval_resolution and approval_resolution.get(single_call_key) == "allow_once":
+            action_approved = True
         browser_approval_key = None
         if approval_resolution is not None and (
             request.resource_type == "execution_administrator"
@@ -2384,7 +2399,13 @@ class AgentRuntime:
             run_id=run.id,
             **permission_namespace,
         )
-        if current_decision == PermissionDecision.ASK and "allow_session" in request.available_decisions and any(
+        if isinstance(resolution, ApprovalResolution) and resolution.single_call_scope is not None:
+            if (current_decision == PermissionDecision.DENY or approval_decision != "allow_once"
+                    or resolution.single_call_scope != action_grant["resource_scope"]):
+                return PermissionDecision.DENY
+            if approval_resolution is not None:
+                approval_resolution[single_call_key] = "allow_once"
+        elif current_decision == PermissionDecision.ASK and "allow_session" in request.available_decisions and any(
             grant.resource_type in {"execution_path", "session_path", "personal_secret", "personal_variable"}
             for grant in request.effective_session_grants
         ):

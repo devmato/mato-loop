@@ -132,6 +132,7 @@ async def test_response_and_agent_notice_share_one_push_batch(monkeypatch, focus
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: remaining)
     monkeypatch.setattr(notifications, "_wait_for_push", wait)
+    monkeypatch.setattr(notifications.NativePushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=object()))
     monkeypatch.setattr(notifications.WebPushService, "send", deliver)
     await NotificationService.deliver_message_after_commit(uuid4())
@@ -173,6 +174,7 @@ async def test_activity_during_push_preparation_defers_unread_batch_until_away(m
         await wait_for_push(batch, delay)
 
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(notifications.NativePushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", prepare)
     monkeypatch.setattr(notifications.WebPushService, "send", send)
     monkeypatch.setattr(notifications, "_wait_for_push", wait)
@@ -263,6 +265,7 @@ async def test_deferred_push_checks_current_notice_state(request, monkeypatch, s
                 await db.flush()
             deliver = AsyncMock()
             monkeypatch.setattr(notifications, "AsyncSessionFactory", session_factory)
+            monkeypatch.setattr(notifications.NativePushService, "prepare_delivery", AsyncMock(return_value=None))
             monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=object()))
             monkeypatch.setattr(notifications.WebPushService, "send", deliver)
             await notifications._deliver_push_batch(user.id, notifications._PushBatch(notices={notice.id: False}))
@@ -637,6 +640,7 @@ async def test_parallel_request_notices_release_connections_before_push(request,
         assert engine.pool.checkedout() == 0
 
     push = AsyncMock(side_effect=deliver)
+    monkeypatch.setattr(notifications.NativePushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=object()))
     monkeypatch.setattr(notifications.WebPushService, "send", push)
     try:
@@ -750,8 +754,13 @@ async def test_agent_notification_uses_current_owner_and_session(monkeypatch, cr
     deliver.assert_awaited_once_with(notification_id, silent=not created)
 
 
-@pytest.mark.parametrize("outcome", ["notify", "silence", "normal", "other_run", "tool_error", "runtime_error", "earlier_unread"])
-async def test_response_notification_uses_persisted_current_run_tool_outcome(request, monkeypatch, outcome) -> None:
+@pytest.mark.parametrize("mode,outcome", [
+    (None, "notify"), (None, "silence"), (None, "normal"), (None, "other_run"),
+    (None, "tool_error"), (None, "runtime_error"), (None, "earlier_unread"),
+    ("always", "silence"), ("always", "notify"), ("errors_only", "notify"),
+    ("errors_only", "normal"), ("errors_only", "runtime_error"),
+])
+async def test_response_notification_uses_persisted_current_run_tool_outcome(request, monkeypatch, mode, outcome) -> None:
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
     from types import SimpleNamespace
@@ -787,7 +796,8 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                     created_at=now - timedelta(days=2), last_read_at=now - timedelta(seconds=1),
                 )
                 db.add(session)
-                if outcome == "silence":
+                quiet = (mode == "errors_only" and outcome != "runtime_error") or (not mode and outcome == "silence")
+                if quiet:
                     recent = ChatSession(
                         user_id=user.id, project_id=project.id, title="Recent", created_at=now - timedelta(days=1),
                     )
@@ -796,6 +806,8 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                 if outcome == "earlier_unread":
                     db.add(Message(session_id=session.id, role="assistant", content="Earlier unread answer"))
                 prompt = Message(session_id=session.id, role="user", content="Check", created_at=now)
+                if mode:
+                    prompt.provider_data = {"_matoloop": {"source": {"type": "automationRun", "notificationMode": mode}}}
                 db.add(prompt)
                 await db.flush()
                 run = AgentRun(
@@ -807,7 +819,7 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                 call = ToolCall("notice", "notify" if outcome == "notify" else "silence", {})
                 context = SimpleNamespace(db=db, session=session, run_id=run.id, tool_call=call)
                 result = await _notify(NotifyArguments(title="Done", body="Finished"), context) if outcome == "notify" else await _silence(ToolArguments(), context)
-                if outcome == "notify":
+                if outcome == "notify" and mode != "errors_only":
                     for priority in ("warning", "urgent"):
                         context.tool_call = ToolCall(f"correct-{priority}", "notify", {})
                         await _notify(NotifyArguments(title="Corrected", body="Complete", priority=priority), context)
@@ -839,7 +851,7 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                 run.result_message_id = message.id
                 await NotificationService.create_for_message(db, message)
                 kinds = list((await db.scalars(select(Notification.kind).where(Notification.user_id == user.id))).all())
-                assert kinds == ([] if outcome in {"notify", "silence", "earlier_unread"} else ["session.response"])
+                assert kinds == ([] if quiet or outcome in {"notify", "earlier_unread"} else ["session.response"])
 
                 async def serialize(_db, item, **kwargs):
                     return {"id": str(item.id), "unread": kwargs["has_unread_messages"]}
@@ -854,8 +866,8 @@ async def test_response_notification_uses_persisted_current_run_tool_outcome(req
                 project_unread = await db.scalar(
                     select(unread_project_sessions()).select_from(Project).where(Project.id == project.id)
                 )
-                if outcome == "silence":
+                if quiet:
                     assert [item["id"] for item in summaries["items"]] == [str(recent.id), str(session.id)]
-                assert (summaries["items"][-1]["unread"], project_unread) == (outcome != "silence",) * 2
+                assert (summaries["items"][-1]["unread"], project_unread) == (not quiet,) * 2
     finally:
         await engine.dispose()

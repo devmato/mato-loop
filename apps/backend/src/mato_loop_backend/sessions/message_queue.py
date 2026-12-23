@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import contextmanager
+from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import delete, or_, select
@@ -18,6 +19,7 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
+    PermissionGrant,
     QueuedAttachment,
     QueuedMessage,
     UserAccount,
@@ -75,6 +77,26 @@ async def rebind_chat_entries(db, session, previous):
 def handoff_binding(session):
     return [str(value) if value is not None else None
             for value in (session.project_id, session.agent_profile_id, session.model_config_id)]
+
+
+async def handoff_grant_binding(db, session, trust, source_run_id):
+    """Bind additional reusable access without copying grants or session secrets."""
+    from mato_loop_backend.agent.session_secrets import session_secrets
+
+    def scopes(session_id):
+        return select(PermissionGrant.capability, PermissionGrant.resource_type, PermissionGrant.resource_scope).where(
+            PermissionGrant.session_id == session_id, PermissionGrant.run_id.is_(None),
+            PermissionGrant.agent_profile_id == session.agent_profile_id, PermissionGrant.trust_level == trust,
+        )
+
+    source = select(AgentRun.session_id).where(
+        AgentRun.id == source_run_id, AgentRun.agent_profile_id == session.agent_profile_id, AgentRun.trust_level == trust,
+    ).scalar_subquery()
+    additional = sorted(tuple(row) for row in await db.execute(scopes(session.id).except_(scopes(source))))
+    references = sorted(session_secrets.references(session.id).values())
+    if additional or references:
+        return sha256(repr((additional, references)).encode()).hexdigest()
+    return None
 
 
 async def enqueue(db, session, request_id, payload, attachments=(), *, after_run_id=None):
@@ -204,10 +226,19 @@ async def deliver_next(session_id):
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)
             payload = entry.payload
+            from mato_loop_backend.voice.admission import active_connection
+
+            # A user can join a queued chat by voice. Wait rather than pausing its queue with voice.busy.
+            if await active_connection(db, session_id):
+                return
             if payload.get("_source") == "sessionHandoff":
                 if payload.get("_handoff_target") != handoff_binding(session):
                     raise AgentRunError("session.queueContextChanged")
                 if payload.get("_handoff_trust", session.trust_level) != session.trust_level:
+                    raise AgentRunError("session.queueContextChanged")
+                if "_handoff_grants" in payload and payload["_handoff_grants"] != await handoff_grant_binding(
+                    db, session, payload["_handoff_model"][-1], UUID(payload["_handoff_source_run"]),
+                ):
                     raise AgentRunError("session.queueContextChanged")
                 # Older private handoffs never authorized a public session.
                 if payload.get("_handoff_private") and session.trust_level == "public":
@@ -225,6 +256,7 @@ async def deliver_next(session_id):
             profile_id = UUID(payload["agent_profile_id"]) if payload.get("agent_profile_id") else session.agent_profile_id
             await start_message(db, session, payload["content"], profile_id, run_id=entry_id, attachments=attachments,
                 agent_profile_id_override=profile_id,
+                voice_transcript=payload.get("_voice") is True,
                 active_file=payload.get("active_file"), message_source=payload.get("_source"),
                 command_context_snapshot=payload.get("_command_context"),
                 **({

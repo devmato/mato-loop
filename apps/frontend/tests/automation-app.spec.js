@@ -2,7 +2,7 @@
 import { createApp, h, nextTick, reactive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Quasar, Notify, QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle, ClosePopup, Ripple } from 'quasar'
+import { Quasar, Notify, QBanner, QBtn, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle, ClosePopup, Ripple } from 'quasar'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 const mocks = vi.hoisted(() => ({ stores: {}, confirm: vi.fn(async () => true) }))
@@ -50,7 +50,7 @@ async function mount(value = definition(), selected = value ? 'automation' : 'ne
     h('aside', [h(AutomationMenuItems, { automation: definition() })]),
     h(RouterView, null, { default: ({ Component }) => h(Component, { ref: (value) => { if (value) page = value.$.setupState } }) })
   ] })
-  app.use(router).use(Quasar, { components: { QBanner, QBtn, QCheckbox, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle }, directives: { ClosePopup, Ripple }, plugins: { Notify } })
+  app.use(router).use(Quasar, { components: { QBanner, QBtn, QExpansionItem, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QPopupProxy, QScrollArea, QSelect, QSeparator, QSpinner, QToggle }, directives: { ClosePopup, Ripple }, plugins: { Notify } })
   app.config.globalProperties.$q.notify = vi.fn()
   app.config.globalProperties.$q.screen.lt.md = mobile
   const restoreSplit = vi.fn()
@@ -85,14 +85,14 @@ it('retains an edited automation when hiding and reopening the app', async () =>
   expect([page.form.task, store.fetchForSession.mock.calls.length]).toEqual(['Unsaved edit', 1])
 })
 
-it('creates an automation in the current session without runtime copies or output configuration', async () => {
+it('creates an automation in the current session with agent-decided notifications by default', async () => {
   const { page, store } = await mount(null)
   page.form.name = 'Meine Session'
   page.form.task = 'Prüfe die Aufgabe.'
   await page.save()
   expect(store.createAutomation).toHaveBeenCalledWith({
     name: 'Meine Session', task: 'Prüfe die Aufgabe.', sessionId: 'session',
-    enabled: true, schedules: [], triggers: [], modelId: null
+    enabled: true, schedules: [], notificationMode: 'agent', modelId: null
   })
 })
 
@@ -113,13 +113,13 @@ it('validates schedules and preserves existing one-time timestamps', async () =>
   }))
 })
 
-it('saves and clears the run-only model override and preserves it when pausing', async () => {
-  const { page, store } = await mount({ ...definition(), modelId: 'model' })
+it('preserves the notification mode when pausing and changing the model override', async () => {
+  const { page, store } = await mount({ ...definition(), modelId: 'model', notificationMode: 'always' })
   await page.toggleEnabled()
-  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model' }))
+  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model', notificationMode: 'always' }))
   page.form.modelId = null
   await page.save()
-  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: null }))
+  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: null, notificationMode: 'always' }))
   page.form.modelId = 'model'
   await page.save()
   expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model' }))
@@ -131,12 +131,14 @@ it('disables manual start until a replacement for the private model is selected'
   expect(start?.disabled).toBe(true)
 })
 
-it('saves an event trigger through the normal automation form', async () => {
+it('saves the selected notification mode through the automation form', async () => {
   const { page, store } = await mount()
-  root.querySelector('.q-checkbox').click()
+  root.querySelector('[role="combobox"]').click()
+  const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Nur bei Fehlern')))
+  option.click()
   await nextTick()
   await page.save()
-  expect(store.updateAutomation).toHaveBeenCalledWith('automation', expect.objectContaining({ triggers: ['agent_response'] }))
+  expect(store.updateAutomation).toHaveBeenCalledWith('automation', expect.objectContaining({ notificationMode: 'errors_only' }))
 })
 
 it('preserves dirty inputs on status updates and refuses an unsaved manual start', async () => {

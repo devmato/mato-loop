@@ -4,27 +4,42 @@ import asyncio
 import io
 import logging
 import struct
+import time
 import wave
 from collections import deque
+from collections.abc import Callable
 from contextlib import aclosing
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+import webrtcvad
+
 from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.models import ChatSession
 from mato_loop_backend.privacy import PseudonymizationError
+from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import (
+    _protected_text,
     resolve_voice_media,
     stream_voice_pcm,
     transcribe_voice_turn,
 )
 from mato_loop_backend.providers.realtime.settings import InternalTarget
 from mato_loop_backend.sessions.service import SessionServiceError
+from mato_loop_backend.settings import (
+    SettingsStore,
+    UserProfileSettings,
+    load_effective_ai,
+)
+from mato_loop_backend.settings.language import preferred_language
+from mato_loop_backend.voice import context, controller, delegation, native, questions, steering
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
+    from mato_loop_backend.voice.approvals import SpokenApproval
     from mato_loop_backend.voice.service import LiveConnection, VoiceCoordinator
 
 logger = logging.getLogger(__name__)
@@ -32,6 +47,8 @@ MIC_FRAME_BYTES = 640  # 20 ms of 16 kHz mono PCM16 LE.
 MAX_TURN_FRAMES = 1_000
 _QUIET_FRAMES = 30
 _PCM_BYTES_PER_SECOND = 48_000
+_VAD_MODE = 3
+_Frame = tuple[bytes, bool, int]  # PCM, speech above the level floor, mean square
 
 
 def _wav(pcm: bytes) -> bytes:
@@ -55,13 +72,16 @@ class InternalVoice:
         self.voice = voice
         self.socket: WebSocket | None = None
         self._send_lock = asyncio.Lock()
-        self._preroll: deque[bytes] = deque(maxlen=10)
-        self._frames: list[bytes] = []
-        self._voiced = self._quiet = 0
+        self._preroll: deque[_Frame] = deque(maxlen=15)
+        self._frames: list[_Frame] = []
+        self._started_during_playback = False
+        self._quiet = 0
+        self._vad = webrtcvad.Vad(_VAD_MODE)
         self._last_frame = 0.0
         self._response: asyncio.Task[None] | None = None
         self._playback_id: str | None = None
         self._drained: asyncio.Event | None = None
+        self._last_question = ""
 
     async def attach(self, socket: WebSocket) -> None:
         async with AsyncSessionFactory() as db:
@@ -87,23 +107,33 @@ class InternalVoice:
         if self._frames and now - self._last_frame > 1:
             self._submit()
         if now - self._last_frame > 1:
-            self._voiced = 0
+            if self._last_frame:
+                self._vad = webrtcvad.Vad(_VAD_MODE)
             self._preroll.clear()
         self._last_frame = now
-        # A few consecutive energetic frames avoid cutting the response on a single click.
-        energetic = sum(sample * sample for (sample,) in struct.iter_unpack("<h", pcm)) >= 320 * 350**2
+        # WebRTC labels a short tail after speech as voiced. Don't count quiet tail
+        # frames toward an interruption or let them delay the end of a reply.
+        playing = self.live.audio_buffer_pending
+        power = sum(x * x for (x,) in struct.iter_unpack("<h", pcm)) // 320
+        speech = self._vad.is_speech(pcm, 16_000) and power >= 200 ** 2
+        frame = (pcm, speech, power)
         if not self._frames:
-            self._preroll.append(pcm)
-            self._voiced = self._voiced + 1 if energetic else 0
-            if self._voiced < 3:
+            self._preroll.append(frame)
+            if not speech:
                 return
+            # Count soft consonants too, but require a louder core to interrupt playback.
+            window, required = (13, 8) if playing else (10, 6)
+            levels = [p for _, voiced, p in list(self._preroll)[-window:] if voiced]
+            if len(levels) < required or (playing and sum(p >= 500 ** 2 for p in levels) < 5):
+                return
+            self._started_during_playback = playing
             self.live.user_speaking = True
             await self.interrupt()
             self._frames = list(self._preroll)
             self._preroll.clear()
             return
-        self._frames.append(pcm)
-        self._quiet = 0 if energetic else self._quiet + 1
+        self._frames.append(frame)
+        self._quiet = 0 if speech else self._quiet + 1
         if self._quiet >= _QUIET_FRAMES or len(self._frames) >= MAX_TURN_FRAMES:
             self._submit()
 
@@ -112,23 +142,52 @@ class InternalVoice:
             self._submit()
 
     def _submit(self) -> None:
-        pcm = b"".join(self._frames)
-        self._frames.clear()
-        self._quiet = self._voiced = 0
+        frames, self._frames = self._frames, []
+        # Count pauses between speech frames, not the pre-roll or end-of-turn silence.
+        voiced = [i for i, (_, speech, _) in enumerate(frames) if speech]
+        span = voiced[-1] - voiced[0] + 1
+        reason = "accepted"
+        if len(voiced) < 8:
+            reason = "too_short"
+        elif len(voiced) < 25 and len(voiced) * 2 < span:
+            reason = "sparse_speech"
+        self._quiet = 0
         self.live.user_speaking = False
+        from mato_loop_backend.voice.service import SpeechTurn
+
+        turn = SpeechTurn(stopped_at=time.monotonic())
+        self.live.diagnostic(
+            "voice.speech_stopped", turnId=str(turn.id), durationMs=len(frames) * 20,
+            speechMs=len(voiced) * 20, speechRatio=round(len(voiced) / span, 3),
+            peakFrameRms=round(max(power for _, _, power in frames) ** .5),
+            duringPlayback=self._started_during_playback, reason=reason,
+        )
+        if reason != "accepted":
+            self.live.active_voice_approval = None
+            if self.live.result_check_pending:
+                self.live.result_wakeup.set()
+            return
         self.live.phase = "thinking"
         self.live.response_active = True
-        self.live.turn_id = uuid4()
-        self.live.diagnostic("voice.speech_stopped", turnId=str(self.live.turn_id))
+        self.live.turn = turn
+        pcm = b"".join(chunk for chunk, _, _ in frames)
         self._response = asyncio.create_task(self._answer(pcm))
 
     def playback_done(self, playback_id: str) -> None:
         if playback_id == self._playback_id and self._drained is not None:
             self._drained.set()
 
+    def reset_input(self) -> None:
+        self._last_question = ""
+        self._frames.clear()
+        self._preroll.clear()
+        self._quiet = 0
+        self.live.user_speaking = False
+        self._vad = webrtcvad.Vad(_VAD_MODE)
+
     async def interrupt(self) -> None:
         response = self._response
-        if response is None or response.done():
+        if response is None or response.done() or response is asyncio.current_task():
             return
         response.cancel()
         await self.send({"audio": "clear"})
@@ -143,24 +202,70 @@ class InternalVoice:
         self._frames.clear()
         self._preroll.clear()
 
-    def announce(self, text: str, *, approval: tuple[UUID, UUID] | None = None) -> None:
+    def announce(self, text: str, *, approval: SpokenApproval | None = None, origin: str = "task_result",
+                 run_id: UUID | None = None, on_segment: Callable[[str], None] | None = None) -> None:
+        self._last_question = ""
         self.live.phase = "thinking"
         self.live.response_active = True
-        self.live.turn_id = uuid4()
-        self._response = asyncio.create_task(self._answer(None, text, approval))
+        self.live.begin_playback(origin, run_id, approval)
+        self._response = asyncio.create_task(self._answer(None, text, approval, origin, on_segment))
 
     async def _transcribe(self, pcm: bytes) -> None:
         live = self.live
+        question, self._last_question = self._last_question, ""
+        prompt = None
+        wav = _wav(pcm)
+        result = None
         async with AsyncSessionFactory() as db:
             await self.coordinator.validate(db, live)
             asr = await resolve_voice_media(db, *self.asr)
-        await self.coordinator.accept_transcript(live, str(live.turn_id), await transcribe_voice_turn(asr, _wav(pcm)))
+            language = await preferred_language(db, live.user_id)
+            if not (live.active_voice_approval or live.repeat_approval or live.confirmation or live.question):
+                session = await db.get(ChatSession, live.session_id)
+                target = await steering.conversation_target(db, live)
+                if target and supports_native_media(target['provider'], target['model'], 'audio'):
+                    orientation = await context.orientation(db, session, await delegation.current_run(db, session.id),
+                                                            references=live.references)
+                    await db.commit()
+                    result = await native.audio_turn(db, wav=wav, history=list(live.history), context=orientation, **target)
+                    # A generated transcript can never invoke a command, change a setting or answer a request.
+                    if (result and isinstance(result[1], controller.Respond) and result[1].action in {'reply', 'ignore'}
+                            and not result[0].startswith('/')):
+                        if live.debug and orientation['status'] not in {'waiting_input', 'waiting_approval'}:
+                            await live.trace_decision(db, result[0], result[1], 'audio_model')
+                        live.diagnostic('voice.route', turnId=str(live.turn_id), action=result[1].action,
+                                        source='audio', speechStoppedToRouteMs=live.turn.elapsed())
+                        if result[1].action != 'ignore':
+                            live.discard_ack('new_turn')
+                        if result[1].action == 'reply':
+                            live.history.append((result[0], result[1].reply))
+                            live.pending_reply = result[1].reply, 'conversation'
+                            live.result_check_pending = True
+                        return
+            if (asr.provider.adapter_type == 'lemonade' and 'whisper' in asr.model.model_id.lower()
+                    and not (live.active_voice_approval or live.repeat_approval or live.confirmation)):
+                if live.question:
+                    current = questions.active(live).questions[getattr(live.question, "current_index", 0)]
+                    prompt = ', '.join(filter(None, (context.clean(o.label, 48) for o in current.options)))[:300] or None
+                else:
+                    profile = await SettingsStore.load(db, UserProfileSettings, user_id=live.user_id)
+                    vocabulary = await context.vocabulary(db, session, profile, await load_effective_ai(db, live.user_id))
+                    prompt = '\n'.join(filter(None, (question, vocabulary))) or None
+        text = await transcribe_voice_turn(
+            asr, wav, language=language, prompt=prompt, force_pseudonymization=live.pseudonymize,
+        )
+        live.diagnostic('voice.transcribed', turnId=str(live.turn_id), speechStoppedToTranscriptMs=live.turn.elapsed())
+        hint = None
+        if result and result[0].casefold() == text.strip().casefold():
+            hint = result[1]
+        await self.coordinator.accept_transcript(live, str(live.turn_id), text, hint=hint)
 
     async def _answer(
-        self, pcm: bytes | None, text: str = "", approval: tuple[UUID, UUID] | None = None,
+        self, pcm: bytes | None, text: str = "", approval: SpokenApproval | None = None,
+        origin: str = "task_result", on_segment: Callable[[str], None] | None = None,
     ) -> None:
         live = self.live
-        stopped_at = asyncio.get_running_loop().time()
+        playback = live.playback if pcm is None else None
         try:
             if pcm is not None:
                 await self._transcribe(pcm)
@@ -168,16 +273,26 @@ class InternalVoice:
             async with AsyncSessionFactory() as db:
                 await self.coordinator.validate(db, live)
                 tts = await resolve_voice_media(db, *self.tts)
+                choice = origin == 'confirmation'
+                if (approval is not None or choice) and await _protected_text(
+                    tts.provider, tts.model, text, force=live.pseudonymize,
+                ) != text:
+                    if choice:
+                        live.confirmation = None
+                        text = 'Bitte prüfe die Aktion im Chat.'
+                    else:
+                        text, approval = "Bitte prüfe die Freigabe im Chat.", None
             loop = asyncio.get_running_loop()
             playback_end = loop.time()
-            async with aclosing(stream_voice_pcm(tts, text, self.voice, force_pseudonymization=live.pseudonymize)) as chunks:
+            async with aclosing(stream_voice_pcm(
+                tts, text, self.voice, force_pseudonymization=live.pseudonymize,
+                on_segment=on_segment,
+            )) as chunks:
                 async for chunk in chunks:
-                    if not live.audio_buffer_pending:
-                        live.audio_buffer_pending = True
-                        live.phase = "speaking"
-                        origin = "approval" if approval else "task_result"
-                        live.diagnostic("voice.audio_started", origin=origin, turnId=str(live.turn_id),
-                                        speechStoppedToAudioMs=round((loop.time() - stopped_at) * 1000))
+                    if playback and not playback.started:
+                        live.audio_started(playback)
+                        if playback.trace_id and live.debug:
+                            await self.send({'type': 'playback.trace', 'playbackId': playback.trace_id})
                     for offset in range(0, len(chunk), 4_800):
                         frame = chunk[offset:offset + 4_800]
                         # Bound the amount scheduled ahead of playback so clearing stays responsive.
@@ -185,12 +300,19 @@ class InternalVoice:
                         await self.send(frame)
                         playback_end = max(playback_end, loop.time()) + len(frame) / _PCM_BYTES_PER_SECOND
             self._drained = asyncio.Event()
-            self._playback_id = uuid4().hex
+            self._playback_id = playback.trace_id if playback and playback.trace_id else uuid4().hex
             await self.send({"audio": "done", "playbackId": self._playback_id})
             async with asyncio.timeout(max(0, playback_end - loop.time()) + 5):
                 await self._drained.wait()
-            if approval is not None and live.audio_buffer_pending:
-                live.approval_played(approval)
+            if playback:
+                playback.drained = True
+            if approval is None and len(text) <= 200 and text.rstrip().endswith("?"):
+                self._last_question = text.strip()
+            if ((approval is not None or origin == 'confirmation') and live.audio_buffer_pending
+                    and not any(s for _, s, _ in self._preroll)):
+                # Never include the end of a prompt in a possible decision.
+                self._preroll.clear()
+                live.prompt_played(origin, approval)
         except asyncio.CancelledError:
             if pcm is not None:
                 live.active_voice_approval = None
@@ -202,6 +324,9 @@ class InternalVoice:
             logger.warning("Internal voice turn failed: exception=%s", type(exc).__name__)
             await self.coordinator.stop(live.id, error_code="voice.connectionLost")
         finally:
+            if playback:
+                playback.interrupted = not playback.drained
+                live.end_playback()
             self._playback_id = self._drained = None
             live.response_active = live.audio_buffer_pending = False
             if live.phase not in {"closing", "ended"}:

@@ -13,6 +13,7 @@ from uuid import UUID, uuid4, uuid5
 from sqlalchemy import (
     JSON,
     String,
+    Uuid,
     and_,
     case,
     delete,
@@ -70,6 +71,7 @@ from mato_loop_backend.models import (
     TitleGenerationStatus,
     UserAccount,
 )
+from mato_loop_backend.notifications import run_notification_mode
 from mato_loop_backend.permissions.policy import execution_directory_scope
 from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.settings import (
@@ -93,6 +95,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
 )
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
+from mato_loop_backend.voice.admission import is_voice_run
 
 from .cleanup import clear_session_state, descendant_sessions
 from .trust import handoff_model_binding
@@ -483,13 +486,19 @@ def _silenced_run_clause(source, run_id):
     tool_message = aliased(Message, name="silence_message")
     # Keep the partial-index predicate static even in generic prepared plans.
     runtime = "silence_message.provider_data['_matoloop']"
-    return select(tool_message.id).where(
+    silenced = select(tool_message.id).where(
         tool_message.session_id == source.session_id,
         tool_message.role == literal_column("'tool'"),
         literal_column(f"{runtime} ->> 'runId'", String) == run_id,
         literal_column(f"{runtime} ->> 'toolName'", String) == literal_column("'silence'"),
         literal_column(f"CAST(({runtime} ->> 'suppressResponseNotification') AS BOOLEAN)").is_(True),
     ).correlate(source).exists()
+    # Preserve the UUID index lookup even for legacy messages without a valid run ID.
+    identity = AgentRun.id if source is AgentRun else case(
+        {True: run_id.cast(Uuid)}, value=func.pg_input_is_valid(run_id, "uuid"),
+    )
+    mode = run_notification_mode(identity, source.session_id).correlate(source).scalar_subquery()
+    return case({"errors_only": True, "always": False}, value=mode, else_=silenced)
 
 
 def unread_response_clause():
@@ -543,6 +552,7 @@ async def session_detail_payload(
             AgentRun.status.in_(ACTIVE_RUN_STATUSES),
         ).order_by(AgentRun.status.in_(("running", "queued")).desc(),
                    AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
+    voice = bool(active_run and active_run.input_message_id and await is_voice_run(db, item, active_run.id))
     retry_message_id = None
     if item.parent_session_id is None and active_run is None and messages:
         retry_source = await ChatHistoryService.retry_source(
@@ -602,6 +612,7 @@ async def session_detail_payload(
                 {
                     "id": str(active_run.id),
                     "status": active_run.status,
+                    "voice": voice,
                     "modelName": active_run.model_name,
                     "agentProfileId": str(active_run.agent_profile_id) if active_run.agent_profile_id else None,
                     "createdAt": active_run.created_at.isoformat() if active_run.created_at else None,
@@ -1301,6 +1312,81 @@ def _session_status_payload(
     }
 
 
+# Seek the newest matching row in the session/creation index instead of
+# aggregating every message before the session page can be selected.
+def _latest_message_at(condition):
+    return (
+        select(Message.created_at)
+        .where(Message.session_id == ChatSession.id, condition)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+        .correlate(ChatSession)
+        .scalar_subquery()
+    )
+
+
+
+def recent_activity(user_id: UUID):
+    silent_automation_input = select(AgentRun.id).where(
+        AgentRun.input_message_id == Message.id,
+        AgentRun.session_id == Message.session_id,
+        AgentRun.automation_origin.is_(True),
+        AgentRun.status == "completed",
+        AgentRun.notice_id.is_(None),
+        _silenced_run_clause(AgentRun, AgentRun.id.cast(String)),
+    ).correlate(Message).exists()
+    activity_at = func.coalesce(
+        _latest_message_at(and_(Message.role == "user", ~silent_automation_input)),
+        ChatSession.created_at,
+    )
+    legacy_response = aliased(Message)
+    legacy_response_id = (
+        select(legacy_response.id)
+        .where(
+            legacy_response.session_id == AgentRun.session_id,
+            legacy_response.role == "assistant",
+            legacy_response.created_at >= AgentRun.created_at,
+            legacy_response.created_at <= AgentRun.completed_at,
+            legacy_response.generation_status == "completed",
+            or_(legacy_response.tool_calls.is_(None), legacy_response.tool_calls == JSON.NULL, legacy_response.tool_calls == []),
+            legacy_response.provider_data["_matoloop"]["runId"].as_string().is_(None),
+            legacy_response.provider_data["_matoloop"]["continuationSegment"].as_boolean().is_not(True),
+        )
+        .order_by(legacy_response.created_at.desc(), legacy_response.id.desc())
+        .limit(1)
+        .correlate(AgentRun)
+        .scalar_subquery()
+    )
+    last_response_at = (
+        select(AgentRun.completed_at)
+        .join(Message, Message.id == func.coalesce(AgentRun.result_message_id, legacy_response_id))
+        .where(
+            AgentRun.session_id == ChatSession.id,
+            AgentRun.parent_run_id.is_(None),
+            AgentRun.status.in_(("completed", "failed", "cancelled")),
+            AgentRun.completed_at.is_not(None),
+            unread_response_clause(),
+        )
+        .order_by(AgentRun.completed_at.desc())
+        .limit(1)
+        .correlate(ChatSession)
+        .scalar_subquery()
+    )
+    last_question_at = (
+        select(func.max(QuestionRequest.created_at))
+        .where(QuestionRequest.session_id == ChatSession.id)
+        .correlate(ChatSession)
+        .scalar_subquery()
+    )
+    last_approval_at = (
+        select(func.max(ApprovalRequest.created_at))
+        .where(ApprovalRequest.session_id == ChatSession.id, ApprovalRequest.user_id == user_id)
+        .correlate(ChatSession)
+        .scalar_subquery()
+    )
+    return func.greatest(activity_at, last_response_at, last_question_at, last_approval_at)
+
+
 async def list_sessions(
     db: AsyncSession,
     user_id: UUID,
@@ -1374,85 +1460,16 @@ async def list_sessions(
         if archived and project_id is None:
             session_filters.append(Project.archived_at.is_(None))
     statement = select(ChatSession).outerjoin(Project, Project.id == ChatSession.project_id).where(*session_filters)
-    # Seek the newest matching row in the session/creation index instead of
-    # aggregating every message before the session page can be selected.
-    def latest_message_at(condition):
-        return (
-            select(Message.created_at)
-            .where(Message.session_id == ChatSession.id, condition)
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(1)
-            .correlate(ChatSession)
-            .scalar_subquery()
-        )
-
-    last_message_at = latest_message_at(Message.role.in_(VISIBLE_MESSAGE_ROLES))
+    last_message_at = _latest_message_at(Message.role.in_(VISIBLE_MESSAGE_ROLES))
     response_filter = unread_response_clause()
     if home:
         # Bound the session/creation index scan by the non-null read marker.
         response_filter = and_(response_filter, Message.created_at > ChatSession.last_read_at)
-    last_assistant_message_at = latest_message_at(response_filter)
-    last_user_message_at = latest_message_at(Message.role == "user")
+    last_assistant_message_at = _latest_message_at(response_filter)
+    last_user_message_at = _latest_message_at(Message.role == "user")
     activity_at = func.coalesce(last_user_message_at, ChatSession.created_at)
     if sort == "recent":
-        silent_automation_input = select(AgentRun.id).where(
-            AgentRun.input_message_id == Message.id,
-            AgentRun.session_id == Message.session_id,
-            AgentRun.automation_origin.is_(True),
-            AgentRun.status == "completed",
-            AgentRun.notice_id.is_(None),
-            _silenced_run_clause(AgentRun, AgentRun.id.cast(String)),
-        ).correlate(Message).exists()
-        activity_at = func.coalesce(
-            latest_message_at(and_(Message.role == "user", ~silent_automation_input)),
-            ChatSession.created_at,
-        )
-        legacy_response = aliased(Message)
-        legacy_response_id = (
-            select(legacy_response.id)
-            .where(
-                legacy_response.session_id == AgentRun.session_id,
-                legacy_response.role == "assistant",
-                legacy_response.created_at >= AgentRun.created_at,
-                legacy_response.created_at <= AgentRun.completed_at,
-                legacy_response.generation_status == "completed",
-                or_(legacy_response.tool_calls.is_(None), legacy_response.tool_calls == JSON.NULL, legacy_response.tool_calls == []),
-                legacy_response.provider_data["_matoloop"]["runId"].as_string().is_(None),
-                legacy_response.provider_data["_matoloop"]["continuationSegment"].as_boolean().is_not(True),
-            )
-            .order_by(legacy_response.created_at.desc(), legacy_response.id.desc())
-            .limit(1)
-            .correlate(AgentRun)
-            .scalar_subquery()
-        )
-        last_response_at = (
-            select(AgentRun.completed_at)
-            .join(Message, Message.id == func.coalesce(AgentRun.result_message_id, legacy_response_id))
-            .where(
-                AgentRun.session_id == ChatSession.id,
-                AgentRun.parent_run_id.is_(None),
-                AgentRun.status.in_(("completed", "failed", "cancelled")),
-                AgentRun.completed_at.is_not(None),
-                unread_response_clause(),
-            )
-            .order_by(AgentRun.completed_at.desc())
-            .limit(1)
-            .correlate(ChatSession)
-            .scalar_subquery()
-        )
-        last_question_at = (
-            select(func.max(QuestionRequest.created_at))
-            .where(QuestionRequest.session_id == ChatSession.id)
-            .correlate(ChatSession)
-            .scalar_subquery()
-        )
-        last_approval_at = (
-            select(func.max(ApprovalRequest.created_at))
-            .where(ApprovalRequest.session_id == ChatSession.id, ApprovalRequest.user_id == user_id)
-            .correlate(ChatSession)
-            .scalar_subquery()
-        )
-        activity_at = func.greatest(activity_at, last_response_at, last_question_at, last_approval_at)
+        activity_at = recent_activity(user_id)
     priority = ChatSession.is_pinned
     if home:
         pending_approval = select(ApprovalRequest.id).where(
@@ -1811,7 +1828,7 @@ async def create_session(
     handoff_source_id: UUID | None = None,
     handoff_private: bool = False,
     handoff_source_model_id: UUID | None = None,
-    expected_handoff_start: tuple[UUID, list[str]] | None = None,
+    expected_handoff_start: tuple[UUID, list[str], UUID | None, str | None, str] | None = None,
     after_acceptance: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
@@ -1853,7 +1870,7 @@ async def create_session(
     )
     if expected_handoff_start is not None:
         binding, _ = resolve_new_handoff_model(ai, item, private=handoff_private, source_model_id=handoff_source_model_id)
-        if (item.agent_profile_id, binding) != expected_handoff_start:
+        if (item.agent_profile_id, binding, item.preferred_execution_agent_id, requested_directory, item.workspace_mode) != expected_handoff_start:
             raise SessionServiceError(409, "session.queueContextChanged")
     ai = apply_session_ai(ai, item)
     ordinary_first_turn = (
@@ -2147,6 +2164,7 @@ async def continue_run(
     owned_session_query,
     message_serializer: MessageSerializer,
     voice: bool = False,
+    voice_question_id: UUID | None = None,
 ) -> dict[str, Any]:
     session = await owned_session_query(db, session_id, user.id, for_update=True)
     if session is None:
@@ -2176,8 +2194,15 @@ async def continue_run(
     ).with_for_update().execution_options(populate_existing=True))
     if run is None or run.status not in ACTIVE_RUN_STATUSES:
         raise SessionServiceError(409, "session.runInactive")
-    if voice and run.status in {"waiting_input", "waiting_approval"}:
-        return {"requiresUi": True}
+    if voice:
+        if run.automation_origin or run.status == 'waiting_approval' or (run.status == 'waiting_input') != bool(voice_question_id):
+            return {"requiresUi": True}
+        if voice_question_id and not await db.scalar(select(QuestionRequest.id).where(
+            QuestionRequest.id == voice_question_id, QuestionRequest.session_id == session.id,
+            QuestionRequest.run_id == run.id, QuestionRequest.status == 'pending',
+            QuestionRequest.questions[0]['type'].as_string().in_(('free_text', 'single_choice', 'multiple_choice')),
+        ).with_for_update()):
+            return {"requiresUi": True}
     requested_profile = getattr(payload, "agent_profile_id", None)
     if requested_profile is not None:
         from mato_loop_backend.settings.effective import session_agent_allowed
@@ -2320,6 +2345,7 @@ async def send_message(
     owned_session_query,
     duplicate_submission,
     message_serializer: MessageSerializer,
+    voice: bool = False,
     siri_reply: str | None = None,
 ) -> dict[str, Any]:
     await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
@@ -2352,6 +2378,7 @@ async def send_message(
         request_id = payload.run_id or uuid4()
         entry = await enqueue(db, item, request_id, {
             "content": content,
+            **({"_voice": True} if voice else {}),
             **({"agent_profile_id": str(payload.agent_profile_id)} if payload.agent_profile_id else {}),
             "active_file": await active_file_payload(payload.active_file, item, db),
         }, attachments, after_run_id=after_run_id)
@@ -2381,6 +2408,7 @@ async def send_message(
             run_id=payload.run_id,
             attachments=attachments,
             active_file=await active_file_payload(payload.active_file, item, db),
+            **({"voice_transcript": True} if voice else {}),
             **({"siri_reply": siri_reply} if siri_reply is not None else {}),
             **(
                 {"agent_profile_id_override": requested_profile}
@@ -2419,6 +2447,7 @@ async def update_session(
     storage_factory,
     owned_session_query,
     session_serializer: PayloadSerializer,
+    voice_connection_id: UUID | None = None,
 ) -> dict[str, Any]:
     fields = payload.model_fields_set
     new_project_name = payload.new_project_name
@@ -2500,7 +2529,25 @@ async def update_session(
         raise SessionServiceError(409, "session.workspaceChanged")
     from mato_loop_backend.voice.admission import active_connection
 
-    if fields & (policy_fields | {"trust_level"}) and await active_connection(db, session_id):
+    if voice_connection_id is not None:
+        connection = await active_connection(db, session_id)
+        if (not connection or connection.id != voice_connection_id
+                or connection.user_id != user.id or connection.status != "active"):
+            raise SessionServiceError(409, "voice.notActive")
+        if fields == {"session_profile"} and payload.session_profile is not None:
+            # The compact composer sends the whole profile for one agent's model/effort.
+            stored = SessionProfileSnapshot.model_validate(item.session_profile or {})
+            choice = payload.session_profile.agent_models.get(item.agent_profile_id)
+            if choice is None or payload.session_profile != stored.model_copy(update={
+                "agent_models": {**stored.agent_models, item.agent_profile_id: choice},
+                # The profile write below always keeps server-owned state, even for stale clients.
+                "context_state": payload.session_profile.context_state,
+                "model_reselection_agent_ids": payload.session_profile.model_reselection_agent_ids,
+            }):
+                raise SessionServiceError(409, "voice.busy")
+        elif fields != {"agent_profile_id"}:
+            raise SessionServiceError(409, "voice.busy")
+    elif fields & (policy_fields | {"trust_level"}) and await active_connection(db, session_id):
         raise SessionServiceError(409, "voice.busy")
     original_settings = None
     active_run_ids = []

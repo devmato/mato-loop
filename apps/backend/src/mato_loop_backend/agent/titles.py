@@ -143,6 +143,10 @@ async def generate_title(
                     and agent_run_support._provider_for_model(ai_settings, vision_model) is not None
                 ):
                     model = vision_model
+            if route and not explicit_model and model is title_model:
+                from mato_loop_backend.agent.adaptive import virtual_target
+
+                model = virtual_target(ai_settings, route.get("virtualId"), model)
             if model is None:
                 logger.warning(
                     "Title generation for session %s stopped without an available model",

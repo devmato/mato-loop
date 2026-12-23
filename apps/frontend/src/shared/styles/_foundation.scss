@@ -45,9 +45,9 @@ body {
 }
 
 // Keep UI changes immediate without stopping animated loading and status indicators.
-*,
-*::before,
-*::after {
+:not(.app-status-motion),
+:not(.app-status-motion)::before,
+:not(.app-status-motion)::after {
   transition: none !important;
 }
 

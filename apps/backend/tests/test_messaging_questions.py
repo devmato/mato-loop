@@ -12,6 +12,7 @@ from mato_loop_backend.messaging.questions import (
     MessagingQuestionEnvelope,
     MessagingQuestionError,
     QuestionInteraction,
+    apply_question_interaction,
     decode_question_callback,
     decode_question_token,
     encode_question_callback,
@@ -184,6 +185,16 @@ def test_question_envelope_is_strict_aliased_and_validates_state() -> None:
         MessagingQuestionEnvelope.model_validate(
             {**payload, "currentIndex": 2, "awaitingText": True}
         )
+
+
+def test_removing_last_choice_reopens_draft_without_skipping_or_applying_defaults() -> None:
+    state = _envelope(_request())
+    state.questions[1].default_answers = ["UI"]
+    state = state.model_copy(update={"current_index": 1, "answers": {"format": ["Kurz"], "topics": ["API"]}})
+    updated, _ = apply_question_interaction(
+        state, QuestionInteraction(action="remove", option_indices=[0]), advance="draft",
+    )
+    assert (updated.current_index, updated.answers) == (1, {"format": ["Kurz"]})
 
 
 def test_question_token_callback_and_interaction_validation() -> None:

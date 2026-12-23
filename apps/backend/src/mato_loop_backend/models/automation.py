@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -22,11 +22,16 @@ from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from mato_loop_backend.db.base import Base
 
+AutomationNotificationMode = Literal["always", "agent", "errors_only"]
+
 
 class Automation(Base):
     __tablename__ = "automations"
     __table_args__ = (
         CheckConstraint("revision >= 1", name="revision_positive"),
+        CheckConstraint(
+            "notification_mode IN ('always', 'agent', 'errors_only')", name="notification_mode_valid"
+        ),
         Index("ix_automations_user_updated", "user_id", "updated_at", "id"),
     )
 
@@ -46,7 +51,9 @@ class Automation(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
-    triggers: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    notification_mode: Mapped[AutomationNotificationMode] = mapped_column(
+        String(20), nullable=False, default="agent", server_default="agent"
+    )
     webhook_enabled: Mapped[bool | None] = query_expression()
     revision: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
@@ -111,6 +118,7 @@ class AutomationSchedule(Base):
 class AutomationRun(Base):
     __tablename__ = "automation_runs"
     __table_args__ = (
+        # Retain the trigger and source link for historical agent events.
         CheckConstraint(
             "trigger IN ('scheduled', 'manual', 'agent_response', 'agent_error', 'webhook')", name="trigger_valid"
         ),

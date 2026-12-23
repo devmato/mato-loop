@@ -139,8 +139,8 @@ def test_builtin_agent_profile_defaults() -> None:
         ))
         assert "Missing context alone does not justify retrieval" in profile.runtime_instructions
     assert default.delegation_enabled is False
-    assert default.can_delegate(live_voice=True) and not default.can_delegate(live_voice=False)
-    assert not default.model_copy(update={"tool_availability": {"task": False}}).can_delegate(live_voice=True)
+    assert not default.can_delegate() and build.can_delegate()
+    assert not build.model_copy(update={"tool_availability": {"task": False}}).can_delegate()
     assert default.session_write_paths is None
     assert plan.delegation_enabled is True
     assert plan.session_write_paths is None

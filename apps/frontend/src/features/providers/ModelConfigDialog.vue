@@ -13,10 +13,14 @@
           <div class="col">
             <div class="text-h6">{{ title }}</div>
             <div v-if="isAdaptive" class="text-body2 app-muted">
-              Wähle für jede Stufe ein Chatmodell mit Tool-Unterstützung aus.
+              Das Klassifikationsmodell wählt die Stufe. Jede Stufe braucht ein Chatmodell mit Tool-Unterstützung.
             </div>
             <div v-else-if="isInternalRealtime" class="text-body2 app-muted">
-              Das Chatmodell muss Streaming und Tool-Aufrufe unterstützen.
+              Dieses Chatmodell steuert das Gespräch und antwortet kurz. Es braucht Streaming und Tool-Aufrufe.
+              Aufgaben bearbeitet der Agent mit dem Chatmodell der Session.
+            </div>
+            <div v-else-if="isRealtime" class="text-body2 app-muted">
+              Das Realtime-Modell führt das Gespräch. Aufgaben bearbeitet der Agent mit dem Chatmodell der Session.
             </div>
             <div v-else-if="isDecision" class="text-body2 app-muted">
               Dieses Modell kann in MatoLoop Adaptive die Stufe einer Anfrage bestimmen. Es antwortet nicht im Chat.
@@ -53,9 +57,8 @@
               :rules="isVirtual ? [requiredRule] : []"
             />
             <q-toggle dense
-              v-if="!isInternalRealtime"
               v-model="form.enabled"
-              :class="{ 'provider-form-section': !isAdaptive }"
+              :class="{ 'provider-form-section': !isVirtual }"
               color="primary"
               label="Modell aktiv"
               aria-label="Modell aktiv"
@@ -81,27 +84,30 @@
             />
             <template v-if="isAdaptive">
               <AdaptiveTargetFields
-                v-for="(label, tier) in adaptiveTiers"
-                :key="tier"
-                v-model="form.config[tier]"
-                :label="label"
-                requires-tools
-              />
-              <div class="provider-form-section text-body2 app-muted">
-                Jedes dieser Zielmodelle kann den Sessionverlauf erhalten. Es gilt das Vertrauenslevel des jeweils verwendeten Modells.
-              </div>
-            </template>
-            <template v-else-if="isInternalRealtime">
-              <AppSelect
-                v-for="{ key, label } in internalModelFields"
+                v-for="{ key, label } in adaptiveFields"
                 :key="key"
                 v-model="form.config[key]"
-                outlined emit-value map-options lazy-rules
                 :label="label"
-                :options="internalModelOptions[key]"
-                :display-value="form.config[key] && !hasInternalModelOption(key, form.config[key]) ? 'Modell nicht verfügbar' : undefined"
-                :rules="[value => validateInternalModel(key, value)]"
+                :requires-tools="key !== 'classifier'"
               />
+            </template>
+            <template v-else-if="isInternalRealtime">
+              <template v-for="{ key, label } in internalModelFields" :key="key">
+                <AppSelect
+                  v-model="form.config[key]"
+                  outlined emit-value map-options lazy-rules
+                  :label="label"
+                  :options="internalModelOptions[key]"
+                  :display-value="form.config[key] && !hasInternalModelOption(key, form.config[key]) ? 'Modell nicht verfügbar' : undefined"
+                  :rules="[value => validateInternalModel(key, value)]"
+                />
+                <AppSelect
+                  v-if="key === 'chatModelId' && reasoningOptions.length > 1"
+                  v-model="form.config.reasoningEffort"
+                  outlined emit-value map-options label="Reasoning-Stufe"
+                  :options="reasoningOptions"
+                />
+              </template>
               <AppSelect
                 v-if="speechVoices.length"
                 v-model="form.config.voice"
@@ -115,10 +121,6 @@
                 hint="Gib eine vom Sprachausgabemodell unterstützte Stimme an."
                 lazy-rules :rules="[requiredRule]"
               />
-              <q-banner rounded class="provider-form-section app-surface-tonal">
-                Das Transkriptionsmodell erhält dein Mikrofon-Audio. MatoLoop speichert den Textverlauf, keine Audioaufnahme.
-                Pseudonymisierung schützt Texte, nicht deine Stimme.
-              </q-banner>
             </template>
             <ModelPrivacyFields
               v-else-if="isDecision"
@@ -135,11 +137,19 @@
             />
             <template v-else-if="isRealtime">
               <q-input v-model="form.realtimeVoice" dense outlined label="Realtime-Stimme" :rules="[requiredRule]" hint="Zum Beispiel marin; die Stimme muss vom Deployment unterstützt werden." />
-              <q-input v-model="form.realtimeTranscriptionModel" dense outlined label="Transkriptionsmodell" :rules="[requiredRule]" hint="Vom Realtime-Dienst unterstützte Modell-ID, zum Beispiel gpt-4o-mini-transcribe; nicht das Realtime-Deployment." />
+              <q-input v-model="form.realtimeTranscriptionModel" dense outlined label="Transkriptionsmodell" :rules="[requiredRule]" hint="Modell-ID, zum Beispiel gpt-4o-mini-transcribe. Bei Azure: Name des Transkriptions-Deployments." />
+              <q-checkbox v-model="form.inputModalities" val="audio" label="Native Audioauswertung auch bei eigenem Deployment-Namen verwenden" />
+              <div class="text-body2 app-muted">Bekannte GPT-Realtime-Modelle nutzen sie automatisch. Der Dienst muss Audioverweise und separate Funktionsantworten unterstützen.</div>
             </template>
             <q-banner v-else rounded class="provider-form-section app-surface-tonal">
               Die LLM-Laufzeitfelder gelten nur für Chatmodelle. Die ausgewählten Medienfähigkeiten bleiben davon unabhängig.
             </q-banner>
+            <VirtualModelPolicy
+              v-if="isVirtual"
+              :adaptive="isAdaptive"
+              :trust-level="provider.trustLevel"
+              :config="form.config"
+            />
           </div>
         </q-card-section>
 
@@ -166,11 +176,12 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
+import VirtualModelPolicy from './VirtualModelPolicy.vue'
 import { randomUuid } from 'src/utils/random-id'
 import ModelPrivacyFields from './ModelPrivacyFields.vue'
 import ModelRuntimeFields from 'src/features/providers/ModelRuntimeFields.vue'
-import { modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
-import { MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability } from './models'
+import { modelReasoningEffortOptions, modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
+import { adaptiveFields, internalModelFields, MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability } from './models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 
@@ -187,12 +198,6 @@ const providers = useProviderStore()
 const auth = useAuthStore()
 const saving = ref(false)
 const form = reactive(defaultForm())
-const adaptiveTiers = { fast: 'Schnell', thorough: 'Gründlich', expert: 'Experte' }
-const internalModelFields = [
-  { key: 'asrModelId', label: 'Transkriptionsmodell', capability: 'audio_transcription' },
-  { key: 'chatModelId', label: 'Chatmodell', capability: 'chat' },
-  { key: 'ttsModelId', label: 'Sprachausgabemodell', capability: 'speech_generation' }
-]
 const isAdaptive = computed(() => props.provider?.adapterType === 'adaptive')
 const isInternalRealtime = computed(() => props.provider?.adapterType === 'internal-realtime')
 const isVirtual = computed(() => isAdaptive.value || isInternalRealtime.value)
@@ -201,6 +206,13 @@ const internalModelOptions = computed(() => Object.fromEntries(internalModelFiel
   return [key, targets.filter(({ model, provider }) => canUseInternalTarget(model, provider, capability))
     .map(({ model, provider }) => modelOption(model, provider))]
 })))
+const internalChatModel = computed(() => form.config.chatModelId && providers.directChatTargets
+  .find(({ model, provider }) => model.id === form.config.chatModelId && canUseInternalTarget(model, provider, 'chat'))?.model)
+const reasoningOptions = computed(() => modelReasoningEffortOptions(internalChatModel.value))
+watch(reasoningOptions, options => {
+  const effort = form.config.reasoningEffort
+  if (internalChatModel.value && effort && !options.some(option => option.value === effort)) form.config.reasoningEffort = null
+})
 const speechMetadata = computed(() => providers.virtualTargets
   .find(({ model }) => model.id === form.config.ttsModelId)?.model.discoveryMetadata)
 const speechVoices = computed(() => speechMetadata.value?.speech_voices || [])
@@ -252,9 +264,11 @@ function initialize() {
     const config = props.model?.config
     Object.assign(form, defaultForm(), {
       name: props.model?.name || '',
+      enabled: props.model?.enabled ?? true,
       config: {
         asrModelId: config?.asrModelId ?? null,
         chatModelId: config?.chatModelId ?? null,
+        reasoningEffort: config?.reasoningEffort ?? null,
         ttsModelId: config?.ttsModelId ?? null,
         voice: config?.voice ?? ''
       }
@@ -267,7 +281,7 @@ function initialize() {
       modelId: model?.modelId || `adaptive-${randomUuid()}`,
       name: model?.name || '',
       enabled: model?.enabled ?? true,
-      config: Object.fromEntries(Object.keys(adaptiveTiers).map(tier => [tier, model?.config?.[tier] ?? null]))
+      config: Object.fromEntries(adaptiveFields.map(({ key }) => [key, model?.config?.[key] ?? null]))
     })
     return
   }
@@ -317,8 +331,10 @@ function modelPayload() {
   if (isInternalRealtime.value) {
     return {
       name: form.name.trim(),
+      enabled: form.enabled,
       asr_model_id: form.config.asrModelId,
       chat_model_id: form.config.chatModelId,
+      ...(form.config.reasoningEffort != null && { reasoning_effort: form.config.reasoningEffort }),
       tts_model_id: form.config.ttsModelId,
       voice: form.config.voice.trim()
     }

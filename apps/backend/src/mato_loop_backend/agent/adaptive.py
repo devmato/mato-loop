@@ -18,11 +18,43 @@ from mato_loop_backend.providers.settings_service import provider as model_provi
 from mato_loop_backend.settings import (
     AiSettings,
     ReasoningEffort,
+    TrustLevel,
     effective_model_pseudonymization,
     effective_model_trust,
     load_effective_ai,
 )
-from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
+from mato_loop_backend.settings.models import LlmProviderConfig, MemoryPolicy, ModelConfig
+
+
+def virtual_model_id(metadata: dict) -> str | None:
+    return metadata.get("virtualModelId") or (metadata.get("adaptive") or {}).get("virtualId")
+
+
+def _restricted_target(target: ModelConfig, owner: LlmProviderConfig, trust: TrustLevel) -> ModelConfig:
+    return target.model_copy(update={
+        "trust_level": TrustLevel.PUBLIC if trust == TrustLevel.PUBLIC else target.trust_level,
+        "pseudonymization_enabled": True if owner.pseudonymization_enabled else target.pseudonymization_enabled,
+        "memory_policy": MemoryPolicy.DENY if owner.memory_policy == MemoryPolicy.DENY else target.memory_policy,
+    })
+
+
+def virtual_target(ai: AiSettings, virtual_id: str | None, target: ModelConfig | None) -> ModelConfig | None:
+    """Apply the virtual provider's limits to this run only, never to direct use."""
+    if not virtual_id or target is None:
+        return target
+    virtual = next((m for m in ai.models if str(m.id) == virtual_id and m.enabled), None)
+    if not virtual:
+        return None
+    owner = next((p for p in ai.providers if p.id == virtual.provider_id and p.enabled), None)
+    if not owner or owner.adapter_type != "adaptive":
+        return None
+    try:
+        routes = resolve_targets(ai, owner, virtual)
+    except ValueError:
+        return None
+    if not any(model.id == target.id for role, (model, _) in routes.items() if role != "classifier"):
+        return None
+    return _restricted_target(target, owner, owner.trust_level)
 
 
 def apply_run_target(ai: AiSettings, run: AgentRun, metadata: dict) -> None:
@@ -103,6 +135,8 @@ async def resolve_adaptive(
     else:
         classifier, effort = targets["classifier"]
         classifier_provider = model_provider(ai, classifier.provider_id)
+        if owner.pseudonymization_enabled:
+            classifier = classifier.model_copy(update={"pseudonymization_enabled": True})
         previous = await _previous_turns(db, message)
         attached = await db.scalar(select(MessageAttachment.id).where(
             MessageAttachment.message_id == message.id,
@@ -132,6 +166,7 @@ async def resolve_adaptive(
             raise AgentRunError("session.queueContextChanged")
 
     target, effort = targets[role]
+    target = _restricted_target(target, owner, owner.trust_level)
     provider = model_provider(ai, target.provider_id)
     trust = effective_model_trust(provider, target)
     run.model_config_id = target.id

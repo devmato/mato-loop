@@ -6,7 +6,8 @@
         <div class="col">
           <div class="text-h6">{{ dialogTitle }}</div>
           <div class="text-body2 app-muted">
-            <template v-if="isAdaptive">Das Klassifikationsmodell wählt für jede Anfrage eine der drei Stufen aus.</template>
+            <template v-if="isAdaptive">Lege das Klassifikationsmodell und die drei Stufen für jedes Modell einzeln fest.</template>
+            <template v-else-if="isInternalRealtime">Kombiniere pro Modell Transkription, Gesprächssteuerung, Sprachausgabe und Stimme.</template>
             <template v-else>{{ isEditing ? 'Verbindung und Zugang bearbeiten.' : 'Wähle einen Provider für Chat- oder Medienmodelle.' }}</template>
           </div>
         </div>
@@ -37,7 +38,7 @@
           :disable="isEditing"
         />
 
-        <div v-if="providerType && !isAdaptive" class="provider-form-grid">
+        <div v-if="providerType" class="provider-form-grid">
           <AppSelect dense
             v-if="auth.modelTrustEnabled"
             v-model="form.trust_level"
@@ -87,16 +88,15 @@
             lazy-rules
             :rules="[requiredRule]"
           />
-          <template v-if="isAdaptive">
-            <q-toggle v-model="form.enabled" dense color="primary" label="Provider aktiv" />
-            <AdaptiveTargetFields v-model="form.classifier" label="Klassifikationsmodell" />
-            <div class="provider-form-section text-body2 app-muted">
-              Das Klassifikationsmodell erhält deine Anfrage und ihren Kontext. Die Zielmodelle können den
-              Sessionverlauf erhalten. Es gilt das Vertrauenslevel des jeweils verwendeten Modells.
-            </div>
-          </template>
+          <q-toggle v-if="isVirtual" v-model="form.enabled" dense color="primary" label="Provider aktiv" />
+          <VirtualModelPolicy
+            v-if="isVirtual"
+            :adaptive="isAdaptive"
+            :trust-level="form.trust_level"
+            :provider-id="provider?.id"
+          />
           <q-input dense
-            v-if="!isAdaptive && !isGitHubCopilot && !isAnthropic && !isInternalRealtime"
+            v-if="!isVirtual && !isGitHubCopilot && !isAnthropic"
             v-model="form.base_url"
             outlined
             :label="isAzureSpeech ? 'Azure-Speech-Endpunkt' : 'Base URL'"
@@ -121,7 +121,7 @@
             label="Bei der Bildgenerierung response_format mitsenden"
           />
           <q-input dense
-            v-if="!isAdaptive && !isInternalRealtime"
+            v-if="!isVirtual"
             v-model="form.api_key"
             outlined
             type="password"
@@ -132,7 +132,7 @@
             :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic) && !provider?.hasCredential ? [requiredRule] : []"
           />
           <q-checkbox dense
-            v-if="!isAdaptive && !isInternalRealtime && provider?.hasCredential"
+            v-if="!isVirtual && provider?.hasCredential"
             v-model="form.remove_api_key"
             class="provider-form-section"
             :label="isGitHubCopilot ? 'Gespeicherten Token entfernen' : 'Gespeicherten API-Key entfernen'"
@@ -149,11 +149,10 @@
             Das Originalaudio wird ohne Pseudonymisierung an Azure gesendet – auch wenn der Schutz für Kennungen und Secrets aktiviert ist.
             Nach der Modellerkennung kannst du die Modelle unter Standardmodelle für Transkription und Spracherzeugung auswählen.
           </q-banner>
-          <q-banner v-if="isInternalRealtime" rounded class="provider-form-section app-surface-tonal">
-            Füge nach dem Speichern ein oder mehrere Realtime-Modelle hinzu. Pro Modell kannst du Transkription, Chat, Sprachausgabe und Stimme getrennt festlegen.
-          </q-banner>
-          <q-banner v-else-if="isRealtime" rounded class="provider-form-section app-surface-tonal">
-            Echtzeit-Sprachgespräche senden dein Mikrofon-Audio direkt an den Provider.
+          <q-banner v-if="isRealtime" rounded class="provider-form-section app-surface-tonal">
+            Das Realtime-Modell führt das Gespräch und antwortet kurz. Für Aufgaben nutzt der Agent das Chatmodell der Session.
+            Der Provider erhält dein Mikrofon-Audio, vorzulesende Texte und bei nativer Audioauswertung auch Ausschnitte der aktiven Session.
+            Dazu können private Inhalte und Freigabefragen gehören, auch bei öffentlichen Modellen.
             Die Pseudonymisierung schützt übertragene Texte, nicht deine Stimme oder gesprochene Inhalte.
             MatoLoop speichert den Textverlauf, keine Audioaufnahme. Die Datenaufbewahrung beim Provider ist davon unabhängig.
             Füge das Realtime-Modell bzw. Azure-Deployment anschließend manuell hinzu.
@@ -266,7 +265,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import AdaptiveTargetFields from './AdaptiveTargetFields.vue'
+import VirtualModelPolicy from './VirtualModelPolicy.vue'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useConfirm } from 'src/composables/confirm'
@@ -302,8 +301,7 @@ const apiTypes = [
 ]
 const realtimeServices = [
   { label: 'Azure', value: 'azure-openai-realtime' },
-  { label: 'OpenAI-kompatibel', value: 'openai-realtime' },
-  { label: 'Interner Sprachstack', value: 'internal-realtime' }
+  { label: 'OpenAI-kompatibel', value: 'openai-realtime' }
 ]
 const trustLevelOptions = [
   { label: 'Öffentlich', value: 'public' },
@@ -322,9 +320,10 @@ const supportsWebsocket = computed(() => isGitHubCopilot.value || providerType.v
 const websocketAllowed = computed(() => props.provider?.websocketAllowed !== false)
 const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
-const isInternalRealtime = computed(() => isRealtime.value && realtimeService.value === 'internal-realtime')
+const isInternalRealtime = computed(() => providerType.value === 'internal-realtime')
+const isVirtual = computed(() => isAdaptive.value || isInternalRealtime.value)
 const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
-const isConfiguredProvider = computed(() => isAdaptive.value || isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
+const isConfiguredProvider = computed(() => isVirtual.value || isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
 const endpointPlaceholder = computed(() => {
   if (isAzureSpeech.value) return 'https://my-speech.cognitiveservices.azure.com'
   if (isRealtime.value) return realtimeService.value === 'azure-openai-realtime'
@@ -352,6 +351,12 @@ const providerOptions = computed(() => [
     value: 'adaptive',
     icon: 'alt_route',
     description: 'Wählt je nach Anfrage zwischen vorhandenen Chatmodellen'
+  },
+  {
+    label: 'Interner Sprachstack',
+    value: 'internal-realtime',
+    icon: 'record_voice_over',
+    description: 'Kombiniert vorhandene Modelle für Echtzeit-Sprachgespräche'
   },
   {
     label: 'ChatGPT Codex',
@@ -393,7 +398,7 @@ const providerOptions = computed(() => [
     label: 'Realtime',
     value: 'realtime',
     icon: 'record_voice_over',
-    description: 'Echtzeit-Sprachgespräche mit vorhandenen Modellen oder über Azure und OpenAI-kompatible Endpunkte'
+    description: 'Echtzeit-Sprachgespräche über Azure oder OpenAI-kompatible Endpunkte'
   },
   {
     label: 'Azure Speech',
@@ -405,6 +410,7 @@ const providerOptions = computed(() => [
 const dialogTitle = computed(() => isEditing.value ? `${props.provider.name} bearbeiten` : 'Provider hinzufügen')
 const dialogIcon = computed(() => ({
   adaptive: 'alt_route',
+  'internal-realtime': 'record_voice_over',
   'openai-codex': 'key',
   'github-copilot': 'smart_toy',
   lemonade: 'developer_board',
@@ -417,12 +423,12 @@ function defaultForm(type = null) {
   const isKimi = type === 'kimi-code'
   const defaultName = {
     adaptive: 'MatoLoop Adaptive',
+    'internal-realtime': 'Interner Sprachstack',
     'kimi-code': 'Kimi Code', 'github-copilot': 'GitHub Copilot', 'openai-codex': 'ChatGPT Codex', anthropic: 'Anthropic'
   }
   return {
     name: defaultName[type] || '',
     enabled: true,
-    classifier: null,
     base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
     api_type: isKimi ? 'responses' : 'chat_completions',
     send_image_response_format: true,
@@ -478,8 +484,7 @@ function initialize() {
   ].includes(baseUrl.replace(/\/+$/, ''))) providerType.value = 'kimi-code'
   Object.assign(form, defaultForm(providerType.value), props.provider ? {
     name: props.provider.name,
-    enabled: props.provider.enabled,
-    classifier: props.provider.config?.classifier ?? null,
+    enabled: props.provider.enabled ?? true,
     base_url: baseUrl,
     api_type: props.provider.config?.apiType || props.provider.config?.api_type || 'chat_completions',
     send_image_response_format: props.provider.config?.sendImageResponseFormat !== false,
@@ -494,17 +499,15 @@ async function saveConfiguredProvider() {
   if (!await formRef.value?.validate()) return
   saving.value = true
   try {
-    if (isAdaptive.value) {
-      await persistProvider({ name: form.name.trim(), enabled: form.enabled, classifier: form.classifier })
-      return
-    }
     const payload = {
       name: form.name.trim(),
       trust_level: form.trust_level,
       pseudonymization_enabled: form.pseudonymization_enabled,
       memory_policy: form.memory_policy
     }
-    if (!isInternalRealtime.value) {
+    if (isVirtual.value) {
+      payload.enabled = form.enabled
+    } else {
       payload.api_key = form.remove_api_key ? null : form.api_key.trim() || null
       payload.remove_api_key = form.remove_api_key
       if (!isGitHubCopilot.value) payload.base_url = form.base_url.trim()

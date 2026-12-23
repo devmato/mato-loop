@@ -77,6 +77,12 @@ describe('tool display', () => {
     ])
   })
 
+  it('distinguishes starting, continuing and stopping a subagent without previewing its prompt', () => {
+    expect(toolSummary({ name: 'task', arguments: { description: 'Prüfung', prompt: 'Details' } })).toBe('Prüfung')
+    expect(toolIdentity({ name: 'task', arguments: { session_id: 'child' } }).label).toBe('Subagent fortsetzen')
+    expect(toolIdentity('task_stop').label).toBe('Subagent stoppen')
+  })
+
   it('labels Mealie and batch shopping-list tools', () => {
     expect(toolIdentity('recipes_search')).toEqual({ label: 'Rezepte suchen', icon: 'search' })
     expect(toolIdentity('recipe_create')).toEqual({ label: 'Rezept erstellen', icon: 'post_add' })

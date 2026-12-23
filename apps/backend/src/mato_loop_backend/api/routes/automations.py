@@ -29,6 +29,7 @@ from mato_loop_backend.models import (
     Message,
     UserAccount,
 )
+from mato_loop_backend.models.automation import AutomationNotificationMode
 from mato_loop_backend.relay import webhook_state
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.archive import active_session_clause, is_session_archived
@@ -83,7 +84,7 @@ class AutomationRequest(BaseModel):
     session_id: UUID | None = Field(default=None, alias="sessionId", strict=False)
     model_id: UUID | None = Field(default=None, alias="modelId", strict=False)
     enabled: bool = True
-    triggers: list[Literal["agent_response", "agent_error"]] = Field(default_factory=list, max_length=2)
+    notification_mode: AutomationNotificationMode = Field(default="agent", alias="notificationMode")
     schedules: list[ScheduleRequest] = Field(max_length=50)
     expected_revision: int | None = Field(default=None, alias="expectedRevision", ge=1)
 
@@ -114,7 +115,7 @@ class AutomationStatusResponse(BaseModel):
     id: UUID
     revision: int
     enabled: bool
-    triggers: list[str] = Field(default_factory=list)
+    notification_mode: AutomationNotificationMode = Field(alias="notificationMode")
     schedule_count: int = Field(alias="scheduleCount")
     effective_state: AutomationEffectiveState = Field(alias="effectiveState")
     last_run: AutomationLastRunResponse | None = Field(default=None, alias="lastRun")
@@ -212,10 +213,10 @@ def _automation_status(
         id=item.id,
         revision=item.revision,
         enabled=item.enabled,
-        triggers=item.triggers or [],
+        notificationMode=item.notification_mode or "agent",
         scheduleCount=len(item.schedules),
         effectiveState=AutomationEffectiveState(
-            enabled=bool(item.enabled and not archived and (next_at is not None or item.triggers or item.webhook_enabled)),
+            enabled=bool(item.enabled and not archived and (next_at is not None or item.webhook_enabled)),
             activeRunStatus=active_run_status,
             nextRunAt=next_at,
         ),
@@ -286,7 +287,7 @@ async def _automation_payload(
         "modelId": str(item.model_id) if item.model_id else None,
         "modelSelectionRequired": bool(item.model_reselection_required),
         "enabled": item.enabled,
-        "triggers": item.triggers or [],
+        "notificationMode": item.notification_mode or "agent",
         "revision": item.revision,
         "executionSessionId": str(item.execution_session_id),
         "lastActivityAt": (await _session_activity_times(db, [item.execution_session_id])).get(item.execution_session_id),
@@ -444,7 +445,7 @@ async def create_automation(
             task=payload.task,
             enabled=payload.enabled,
             schedules=_schedule_drafts(payload),
-            triggers=payload.triggers,
+            notification_mode=payload.notification_mode,
             model_id=payload.model_id,
         )
     except AutomationError as exc:
@@ -508,7 +509,8 @@ async def replace_automation(
             task=payload.task,
             enabled=payload.enabled,
             schedules=_schedule_drafts(payload),
-            triggers=payload.triggers,
+            notification_mode=(payload.notification_mode if "notification_mode" in payload.model_fields_set
+                               else item.notification_mode or "agent"),
             model_id=payload.model_id,
         )
         await db.commit()

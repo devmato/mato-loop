@@ -33,7 +33,7 @@
         <q-icon name="attach_file" size="28px" />
         <span class="text-weight-medium">Dateien hier ablegen</span>
       </div>
-      <VoicePanel ref="voicePanel" @return-to-chat="focusInput()" />
+      <VoicePanel ref="voicePanel" :disabled="inputDisabled" @return-to-chat="focusInput()" />
       <q-form v-show="!voice.active" @submit.prevent="submit">
         <q-input
           :key="`${draftScopeKey || ''}:${messageSize}`"
@@ -92,6 +92,7 @@
         </div>
         <div class="chat-composer__footer row items-center">
           <SessionSettingsFields
+            v-if="!voice.active"
             class="chat-composer__fields"
             :session="session"
             :disabled="inputDisabled"
@@ -391,8 +392,20 @@ const voiceAvailable = computed(() => !providers.loading && providers.lastLoadCo
     !providers.modelDefaults.realtimeModelId || option.value === providers.modelDefaults.realtimeModelId
   )))
 const showVoiceStart = computed(() => voiceAvailable.value && !draftHasContent.value && !voiceActivity.value)
-const voiceStartDisabled = computed(() => inputDisabled.value || voicePanel.value?.starting
-  || (props.running && !voicePanel.value?.canStartWhileRunning) || chat.activeQueuedMessages.length > 0)
+// Locally submitted runs can be streaming before the first session snapshot arrives.
+const canJoinRun = computed(() => chat.runId && props.session?.id === chat.runSessionId
+  && (!props.session.activeRun || props.session.activeRun.id === chat.runId))
+const voiceReady = computed(() => showVoiceStart.value && !inputDisabled.value
+  && !props.stopping && !chat.cancelRequested && !chat.sessionSettingsPending
+  && (!props.running || canJoinRun.value) && !chat.activeQueuedMessages.length)
+const voiceStartDisabled = computed(() => !voiceReady.value || voicePanel.value?.starting)
+// A sent message remembers its profile locally. Follow voice changes unless the user chose a different draft profile.
+watch([() => voice.active && voice.sessionId === chat.current?.id ? chat.current.agentProfileId : null,
+  () => voice.sessionId], ([profile, id], [previous, previousId]) => {
+  if (id !== previousId || !profile || !previous || draftHasContent.value || chat.drafts.sessionAgentProfiles[id] !== previous) return
+  delete chat.drafts.sessionAgentProfiles[voice.sessionId]
+  chat.persistDrafts()
+})
 watchPostEffect(() => {
   const request = voiceShortcut.value
   if (!request) return
@@ -407,15 +420,15 @@ watchPostEffect(() => {
   if (voice.active) return
   if (!voiceAvailable.value) {
     $q.notify({ type: 'warning', message: 'Kein Echtzeitmodell verfügbar. Du kannst deine Nachricht über die Tastatur diktieren.' })
-  } else if (!showVoiceStart.value || voiceStartDisabled.value) {
-    $q.notify({ type: 'warning', message: 'Der Chat ist gerade nicht bereit. Prüfe deinen Entwurf und laufende Aufgaben.' })
+  } else if (voiceStartDisabled.value) {
+    $q.notify({ type: 'warning', message: 'Der Chat ist gerade nicht bereit. Prüfe deinen Entwurf und vorgemerkte Nachrichten.' })
   } else {
     void voicePanel.value.start()
   }
 })
 const voiceSendLabel = computed(() => queueSend.value ? 'Aufnahme beenden und vormerken' : 'Aufnahme beenden und senden')
 const canFinishAndSend = computed(() => (
-  recording.value && !inputDisabled.value && !starting.value && !finalizing.value && !sendingRecording.value
+  recording.value && !webSessionCommand.value && !inputDisabled.value && !starting.value && !finalizing.value && !sendingRecording.value
   && editingQuote.value === null && modelAvailable.value && (!props.running || props.queueMode)
 ))
 const sendDisabled = computed(() => (
@@ -763,6 +776,7 @@ defineExpose({
   showCommandHelp: () => { commandHelpOpen.value = true },
   insertQuote,
   modelAvailable,
+  voiceReady,
   quoteEditing: computed(() => editingQuote.value !== null),
   cancelAudioActivity,
   prepareAudioNavigation,

@@ -369,11 +369,14 @@ async def transcribe_audio(
     model: str,
     audio: bytes,
     language: str | None = None,
+    prompt: str | None = None,
     timeout: float = 300,
 ) -> str:
     data = {"model": model, "response_format": "json"}
     if language is not None:
         data["language"] = language.partition("-")[0].lower()
+    if prompt:
+        data["prompt"] = prompt
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream(

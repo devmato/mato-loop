@@ -964,7 +964,8 @@ async def test_automation_scopes_are_canonical_current_session_and_revision_exac
 
 @pytest.mark.parametrize("capability", ["automation.read", "automation.update"])
 @pytest.mark.parametrize("scope, policy, expected", [
-    ("current", ToolExecutionPolicy.ASK, PermissionDecision.ALLOW),
+    ("current", ToolExecutionPolicy.ASK, PermissionDecision.ASK),
+    ("current", ToolExecutionPolicy.AUTO, PermissionDecision.ALLOW),
     ("other", ToolExecutionPolicy.ASK, PermissionDecision.ASK),
     ("foreign", ToolExecutionPolicy.AUTO, PermissionDecision.DENY),
     ("stale", ToolExecutionPolicy.AUTO, PermissionDecision.DENY),
@@ -1120,7 +1121,7 @@ async def test_administrator_once_approval_is_reused_for_revalidation(tmp_path, 
     assert await AgentRuntime._authorize(db, run, session, call, request, roots, resolution, check_only=True) == PermissionDecision.DENY
 
 
-@pytest.mark.parametrize("lifetime", ["run", "session", "exact"])
+@pytest.mark.parametrize("lifetime", ["run", "session", "exact", "single_call"])
 @pytest.mark.parametrize("kind", ["file", "shell", "administrator", "directory"])
 async def test_runtime_grant_lifetime_and_boundaries(tmp_path, monkeypatch, lifetime, kind):
     session = _session(user_id=uuid4(), agent_profile_id=uuid4(), current_directory="/work")
@@ -1165,7 +1166,8 @@ async def test_runtime_grant_lifetime_and_boundaries(tmp_path, monkeypatch, life
     PermissionGrant.__table__.create(engine)
     try:
         with Session(engine) as stored:
-            stored.add(grant)
+            if lifetime != "single_call":
+                stored.add(grant)
             stored.commit()
             db = AsyncMock(spec=AsyncSession)
             db.scalar.side_effect = lambda statement: (
@@ -1174,6 +1176,20 @@ async def test_runtime_grant_lifetime_and_boundaries(tmp_path, monkeypatch, life
                 else stored.scalar(statement)
             )
             db.scalars.side_effect = stored.scalars
+
+            if lifetime == "single_call":
+                from mato_loop_backend.agent.run_contracts import ApprovalResolution
+
+                scope = mock_agent_run_support._run_action_scope(request, call)
+                AgentRuntime._request_approval.return_value = ApprovalResolution("allow_once", single_call_scope=scope)
+                binding = {}
+                assert await AgentRuntime._authorize(db, run, session, call, request, roots, binding) == PermissionDecision.ALLOW
+                assert await AgentRuntime._authorize(db, run, session, call, request, roots, binding, check_only=True) == PermissionDecision.ALLOW
+                other = ToolCall("next", call.name, call.arguments)
+                assert await AgentRuntime._authorize(db, run, session, other, request, roots, binding, check_only=True) != PermissionDecision.ALLOW
+                settings.permissions.policies[request.capability] = ToolExecutionPolicy.DISABLED
+                assert await AgentRuntime._authorize(db, run, session, call, request, roots, binding, check_only=True) == PermissionDecision.DENY
+                return
 
             async def authorize(current_run=run, permission=request, tool_call=call):
                 return await AgentRuntime._authorize(db, current_run, session, tool_call, permission, roots)

@@ -161,7 +161,7 @@ def test_session_read_uses_persisted_result_trust(tool_name, source_trust, visib
 
 @pytest.mark.parametrize("trust,name,visible", [
     ("private", "read", True), ("public", "read", False), ("private", "session_state", False),
-    ("private", "task", False),
+    ("private", "task", False), ("private", "task_stop", False),
     ("private", "memory_browse", False), ("private", "load_skill", False), ("private", "secret_input", False),
 ])
 async def test_sensitive_session_read_only_releases_ordinary_private_results(tmp_path, trust, name, visible):

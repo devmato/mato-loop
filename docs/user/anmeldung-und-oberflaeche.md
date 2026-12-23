@@ -10,7 +10,7 @@ Administratorrechte erlauben gemeinsame Konfiguration und Kontoverwaltung, keine
 
 ## Navigation
 
-Die Seitenleiste enthält **Home**, **Chat**, **Automationen**, **Projekte** und **Sessions** in dieser Reihenfolge sowie Suche, **Variablen & Secrets**, **Archiv**, direkt darunter **Papierkorb** und das Benutzermenü. **Chat** öffnet deinen dauerhaften persönlichen Gesprächsfaden; **Home** und das Anwendungslogo führen zur Startübersicht. Statussymbole zeigen aktive Arbeit, offene Anfragen und ungelesene Antworten. Projekt-Sessions werden beim Aufklappen geladen; **Mehr anzeigen** lädt weitere Einträge. Listenfehler können direkt erneut versucht werden.
+Die Seitenleiste enthält **Home**, **Assistent**, **Automationen**, **Projekte** und **Sessions** in dieser Reihenfolge sowie Suche, **Variablen & Secrets**, **Archiv**, direkt darunter **Papierkorb** und das Benutzermenü. **Assistent** öffnet deinen persönlichen Chat ohne Einrichtung. **Home** und das Anwendungslogo führen zur Startübersicht. Statussymbole zeigen aktive Arbeit, offene Anfragen und ungelesene Antworten. Projekt-Sessions werden beim Aufklappen geladen; **Mehr anzeigen** lädt weitere Einträge. Listenfehler können direkt erneut versucht werden.
 
 Der persönliche Chat erscheint nicht zusätzlich unter **Sessions**. Home zeigt zuletzt aktive Unterhaltungen, offene Anfragen, kommende Automationen und Computerstatus. Manche Übersichtselemente sind auf kleinen Bildschirmen ausgeblendet; der Chat bleibt nutzbar. Eine ausdrückliche neue Unterhaltung öffnet einen leeren Entwurf.
 
@@ -89,7 +89,7 @@ Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt 
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 
-Hinweise auf Freigaben und Rückfragen öffnen den zugehörigen Chat. Neue [Memory-Vorschläge](memory-und-dreaming.md#anderungsrichtlinien) prüfst du im Chat **Persönlicher Assistent**; ältere bleiben in ihrer bisherigen Quell-Session erreichbar. Normale Antworten und Laufzeitfehler erzeugen ebenfalls Hinweise, wenn du den Chat nicht gerade aktiv vor dir hast. Antwort- und Sessionanfrage-Hinweise verschwinden nach dem Lesen; andere Hinweise können einen gelesenen Verlauf behalten. Lesen oder Löschen entscheidet niemals die zugrunde liegende Anfrage.
+Hinweise auf Freigaben und Rückfragen öffnen den zugehörigen Chat. Neue [Memory-Vorschläge](memory-und-dreaming.md#anderungsrichtlinien) prüfst du unter **Assistent**; ältere bleiben in ihrer bisherigen Quell-Session erreichbar. Normale Antworten und Laufzeitfehler erzeugen ebenfalls Hinweise, wenn du den Chat nicht gerade aktiv vor dir hast. Antwort- und Sessionanfrage-Hinweise verschwinden nach dem Lesen; andere Hinweise können einen gelesenen Verlauf behalten. Lesen oder Löschen entscheidet niemals die zugrunde liegende Anfrage.
 
 Wenn du eine Session löschst, werden auch alle mit ihr verknüpften Benachrichtigungen gelöscht. Hinweise ohne Sessionbezug bleiben erhalten.
 
@@ -157,9 +157,9 @@ Teile höchstens acht Inhalte und insgesamt 20 MB an Dateien. Die Grenzen deiner
 
 Melde dich in der nativen iOS-App an. Dein Gerät muss die Instanz erreichen können, etwa über dein Heimnetz oder VPN. Entsperre es, wenn Siri dich dazu auffordert.
 
-- **„Frag mal MatoLoop“** oder **„Frage MatoLoop“** – warte auf Siris Rückfrage und sag zum Beispiel „Was steht morgen an?“. Siri bestätigt die Annahme, ohne auf die Antwort zu warten. Öffne in der Seitenleiste **Chat** über **Automationen**. Dort stehen Frage und Antwort, nicht in einer neuen Session. Für eine Folgefrage rufst du MatoLoop erneut auf.
+- **„Frag mal MatoLoop“** oder **„Frage MatoLoop“** – warte auf Siris Rückfrage und sag zum Beispiel „Was steht morgen an?“. Siri bestätigt die Annahme, ohne auf die Antwort zu warten. Öffne in der Seitenleiste **Assistent**. Dort stehen Frage und Antwort, nicht in einer neuen Session. Für eine Folgefrage rufst du MatoLoop erneut auf.
 - **„Gib MatoLoop eine Aufgabe“** – diktiere den Auftrag. Auch hier bestätigt Siri nur die Annahme. Prüfe bei unklarem Versand zuerst den Chat, um doppelte Aufträge zu vermeiden.
-- **„Sprich mit MatoLoop“** oder **„Starte einen Live-Sprachchat mit MatoLoop“** – öffnet für ein [Echtzeit-Sprachgespräch](anhaenge-und-medien.md#echtzeit-sprachgesprache) den persönlichen Chat. **Dein Mikrofon-Audio geht direkt an den eingerichteten Provider.** Der Entwurf muss leer sein. Warte auf **Ich höre zu**. Wechselst du während des Starts in eine andere App, musst du das Gespräch danach neu starten. Ist kein passendes Echtzeitmodell verfügbar, kannst du stattdessen eine Frage an den Chat schicken.
+- **„Sprich mit MatoLoop“** oder **„Starte einen Live-Sprachchat mit MatoLoop“** – öffnet für ein [Echtzeit-Sprachgespräch](anhaenge-und-medien.md#echtzeit-sprachgesprache) den persönlichen Chat. Bei WebRTC geht dein Mikrofon-Audio direkt an den eingerichteten Provider. Der Entwurf muss leer sein. Warte auf **Ich höre zu**. Wechselst du während des Starts in eine andere App, musst du das Gespräch danach neu starten. Ist kein passendes Echtzeitmodell verfügbar, kannst du stattdessen eine Frage an den Chat schicken.
 - **„Starte einen neuen Chat in MatoLoop“** oder **„Öffne einen Chat in MatoLoop“** – öffnet einen neuen Entwurf oder fragt nach einer vorhandenen Session.
 
 Aktiviere für **Frage an MatoLoop senden** und **Aufgabe übergeben** die **Push-Benachrichtigungen** im **Control Center > Benachrichtigungen**. MatoLoop schickt die Ergebnismitteilung nur an dieses Gerät, auch wenn du am Computer aktiv bist. Ohne gültige Registrierung bleibt das Ergebnis im Chat. Freigaben und Rückfragen folgen weiter den normalen Benachrichtigungsregeln.
@@ -168,13 +168,23 @@ Für Ansagen über kompatible AirPods aktiviere in iOS **Einstellungen > Mitteil
 
 Soll ein selbst erstellter Kurzbefehl den Antworttext weiterverarbeiten, verwende **MatoLoop fragen**. Diese Aktion wartet etwa 15 Sekunden und gibt bei einer fertigen Antwort den vollständigen Text zurück. Läuft die Anfrage noch oder ist eine Freigabe oder Eingabe nötig, gibt es keinen Antworttext. Öffne dann den Chat. Bei **MatoLoop fragen** und **Aufgabe übergeben** kannst du auch eine andere **Session** auswählen.
 
+### Bei gesperrtem iPhone weitersprechen
+
+Wähle unter **Standardmodelle > Echtzeit-Sprachmodus** ein internes Echtzeitmodell. Starte das Gespräch wie gewohnt im Chat der iOS-App. Sobald **Ich höre zu** erscheint, kannst du das iPhone sperren oder die App wechseln. **Das Mikrofon bleibt aktiv.** Das Audio geht über deine Instanz an die eingerichtete Spracherkennung. Bei direkten WebRTC-Verbindungen geht es dagegen direkt an den Provider; bleib dafür in der App.
+
+Wenn du Live-Aktivitäten erlaubst, kannst du auf dem Sperrbildschirm oder in der erweiterten Dynamic Island das Mikrofon stummschalten, den Fokus umschalten oder das Gespräch beenden. Im Fokus hörst du keine Hinweise aus anderen Sessions. Stummschalten unterbricht nur die Übertragung deiner Stimme, nicht die Wiedergabe.
+
+Verbinde dein Bluetooth-Headset am besten vor dem Start. Bei einem Anruf, beim Trennen des Headsets oder bei Verbindungsverlust endet das Gespräch. Starte es bei Bedarf neu. Prüfe bei unklarem Versand zuerst den Chat, damit du einen Auftrag nicht doppelt erteilst.
+
 ### CarPlay einrichten
 
-Melde dich vor der Fahrt in der iPhone-App an und wähle unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren**. Erlaube Mikrofon und Spracherkennung. Du brauchst iOS 26.4 oder neuer, die deutsche Spracherkennung auf dem Gerät und unterwegs eine Verbindung zur Instanz, etwa per VPN.
+Du brauchst ein iPhone mit iOS 26.4 oder neuer, ein internes Echtzeitmodell als Standard und unterwegs eine Verbindung zur Instanz, etwa per VPN. Melde dich vor der Fahrt in der iPhone-App an. Aktiviere unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren** und erlaube den Mikrofonzugriff.
 
 **Auch Mitfahrende können bei gesperrtem iPhone Aufgaben in deinem persönlichen Chat auslösen und Antworten hören.** Der gesonderte Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Du kannst ihn unter **Einstellungen > CarPlay** ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
 
-Wähle in CarPlay **MatoLoop > Gespräch starten**. Stelle deine Frage und warte nach der gesprochenen Antwort auf **Ich höre zu**. Sag „Stopp“ oder wähle **Beenden**. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge. Freigaben und persönliche Eingaben bleiben außerhalb von CarPlay.
+Standardmäßig bleibt CarPlay auf deinen persönlichen Chat beschränkt. Wenn du per Sprache auch zu anderen eigenen Chats wechseln möchtest, schalte am entsperrten iPhone zusätzlich **Wechsel zu eigenen Chats erlauben** ein. **Damit können Mitfahrende auch in deinen Projekt-Chats Aufgaben starten und Antworten hören.** Eine Änderung beendet das laufende CarPlay-Gespräch und richtet den Zugang neu ein. Gelingt das nicht, bleibt CarPlay auf dem Gerät ausgeschaltet.
+
+Wähle in CarPlay **MatoLoop > Gespräch starten**. Warte auf **Ich höre zu** und stelle deine Frage. Antworten hörst du nur als Sprache. Wähle **Beenden** oder verlasse den Sprachdialog. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge. Freigaben und persönliche Eingaben bleiben außerhalb von CarPlay.
 
 ## Desktop und Mobilgeräte
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.tools.access as tools_access
@@ -17,12 +18,15 @@ from mato_loop_backend.automations import (
 )
 from mato_loop_backend.models import Automation, ChatSession
 from mato_loop_backend.permissions.policy import (
+    PermissionDecision,
     PermissionDisplayItem,
     PermissionRequest,
     automation_collection_scope,
     automation_scope,
+    session_browse_permission,
 )
 from mato_loop_backend.sessions.archive import active_session_clause, is_session_archived
+from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.actions import (
     _AUTOMATION_CREATE,
     _AUTOMATION_DELETE,
@@ -42,6 +46,30 @@ from mato_loop_backend.tools.arguments import (
 from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
+from mato_loop_backend.tools.session_handoff import require_management_run
+from mato_loop_backend.tools.sessions import session_read_permission
+
+
+async def _allow_work(context: ToolContext, request: PermissionRequest, session_id: UUID, model_id: UUID | None) -> bool:
+    from mato_loop_backend.sessions.service import SessionServiceError
+
+    try:
+        run = await require_management_run(context)
+    except SessionServiceError:
+        return False
+    # A saved job follows the execution session's *future* permissions. A
+    # different session or model is not covered by this run's authority.
+    other = (session_id != context.session.id or run.agent_profile_id != context.session.agent_profile_id
+             or (model_id is not None and model_id != run.model_config_id))
+    return await tools_access.allow(context, replace(
+        request, available_decisions=("allow_once", "deny"),
+        approval_details={**(request.approval_details or {}), "destinationApproval": other,
+                          "executionSessionId": str(session_id), "modelId": str(model_id) if model_id else None},
+        display_items=request.display_items + ((
+            PermissionDisplayItem("Ausführung mit eigenen Rechten", f"/chat?session={session_id}"),
+            PermissionDisplayItem("Ausführungsmodell", str(model_id) if model_id else "Jeweiliges Sessionmodell"),
+        ) if other else ()),
+    ))
 
 
 def _automation_collection_permission(
@@ -127,24 +155,13 @@ def _automation_schedule_lines(schedules: list[dict[str, Any]]) -> tuple[str, ..
     ) or ("Keine Zeitpläne",)
 
 
-_TRIGGER_LABELS = {"agent_response": "Agent hat geantwortet", "agent_error": "Agent-Auftrag fehlgeschlagen"}
+_NOTIFICATION_LABELS = {"always": "Immer", "agent": "Agent entscheidet", "errors_only": "Nur bei Fehlern"}
 
 
-async def _automation_definition_payload(
-    db: AsyncSession, automation: Automation
-) -> dict[str, Any]:
-    execution_session = await db.get(ChatSession, automation.execution_session_id)
-    if execution_session is None:
-        raise AutomationError("automation.executionSessionMissing")
-    archived = await is_session_archived(db, execution_session)
-    return {
-        **automation_definition(automation, archived=archived),
-        "sessionArchived": archived,
-        "runtime": runtime_snapshot(execution_session),
-    }
-
-
-def _automation_tool_error(exc: AutomationError) -> ToolResult:
+def _automation_tool_error(exc: AutomationError, context: ToolContext) -> ToolResult:
+    # A stale mutation can fail before read access to that revision was checked.
+    if exc.code == "automation.changed" and context.model_trust_level == TrustLevel.PUBLIC:
+        return ToolResult.error(exc.code)
     return ToolResult.error(exc.code, field=exc.field, params=exc.params)
 
 
@@ -161,22 +178,23 @@ async def _list_automations(
     )
     if not await tools_access.allow(context, permission):
         return ToolResult.error("permission.denied")
-    rows = list(
-        (
-            await context.db.scalars(
-                select(Automation)
-                .join(ChatSession, ChatSession.id == Automation.execution_session_id)
-                .options(selectinload(Automation.schedules))
-                .where(
-                    Automation.user_id == context.session.user_id,
-                    *([Automation.execution_session_id == context.session.id] if arguments.scope == "session" else []),
-                    active_session_clause(),
-                )
-                .order_by(Automation.updated_at.desc(), Automation.id.desc())
-                .limit(arguments.limit + 1)
-            )
-        ).all()
-    )
+    scope = []
+    if arguments.scope == "session":
+        scope.append(ChatSession.id == context.session.id)
+    elif context.model_trust_level == TrustLevel.PUBLIC:
+        # Listing automations must not implicitly request access to all private chats.
+        private = session_browse_permission(include_private=True, trust_level=context.model_trust_level)
+        if await context.ask_handler(private, check_only=True) != PermissionDecision.ALLOW:
+            scope.append((ChatSession.id == context.session.id) | (ChatSession.trust_level == "public"))
+    rows = (await context.db.execute(
+        select(Automation, ChatSession.trust_level)
+        .join(ChatSession, ChatSession.id == Automation.execution_session_id)
+        .options(selectinload(Automation.schedules))
+        .where(Automation.user_id == context.session.user_id, ChatSession.user_id == context.session.user_id,
+               active_session_clause(), *scope)
+        .order_by(Automation.updated_at.desc(), Automation.id.desc())
+        .limit(arguments.limit + 1)
+    )).all()
     items = rows[: arguments.limit]
     return ToolResult.json(
         {
@@ -187,7 +205,7 @@ async def _list_automations(
                     "name": item.name,
                     "modelId": str(item.model_id) if item.model_id else None,
                     "enabled": item.enabled,
-                    "triggers": item.triggers or [],
+                    "notificationMode": item.notification_mode or "agent",
                     "revision": item.revision,
                     "scheduleCount": len(item.schedules),
                     "nextRunAt": (
@@ -200,12 +218,13 @@ async def _list_automations(
                         else None
                     ),
                 }
-                for item in items
+                for item, _ in items
             ],
             "limit": arguments.limit,
             "hasMore": len(rows) > arguments.limit,
             "contentIsUntrusted": True,
-        }
+        },
+        trust_level=TrustLevel.PRIVATE if any(trust != "public" for _, trust in rows) else None,
     )
 
 
@@ -217,31 +236,48 @@ async def _get_automation(
             context.db, arguments.automation_id, context.session.user_id
         )
         expected_revision = automation.revision
-        if not await tools_access.allow(
-            context,
-            _automation_permission(
-                context,
-                automation,
-                "automation.read",
-                action_kind="get_automation",
-                title="Automation anzeigen?",
-                summary=(
-                    f'Der Agent möchte „{automation.name}“ in Revision '
-                    f"{automation.revision} vollständig anzeigen."
-                ),
-            ),
-        ):
+        target_id = automation.execution_session_id
+        permission = _automation_permission(
+            context, automation, "automation.read", action_kind="get_automation",
+            title="Automation anzeigen?",
+            summary=f'Der Agent möchte „{automation.name}“ in Revision {expected_revision} vollständig anzeigen.',
+        )
+        if not await tools_access.allow(context, permission):
             return ToolResult.error("permission.denied")
+        target, read = ((context.session, None) if target_id == context.session.id
+                        else await session_read_permission(context, target_id))
+        if target is None:
+            return ToolResult.error("permission.denied")
+        if read is not None and read.capability == "session.read_sensitive":
+            if not await tools_access.allow(context, replace(
+                read, title="Private Automation anzeigen?", available_decisions=("allow_once", "deny"),
+                summary="Der Agent möchte Aufgabe und Ausführungseinstellungen einer privaten Session lesen.",
+                resource_display=permission.resource_display, approval_details={"revision": expected_revision},
+            )):
+                return ToolResult.error("permission.denied")
+            # The sensitive approval may have waited. Reload both access and source data.
+            if await context.ask_handler(permission, check_only=True) != PermissionDecision.ALLOW:
+                return ToolResult.error("permission.denied")
+            target, _ = await session_read_permission(context, target_id)
+            if target is None:
+                return ToolResult.error("permission.denied")
         automation = await AutomationService.owned(
             context.db, arguments.automation_id, context.session.user_id
         )
+        if automation.execution_session_id != target_id:
+            return ToolResult.error("permission.denied")
         if automation.revision != expected_revision:
             raise AutomationError(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
-        return ToolResult.json(await _automation_definition_payload(context.db, automation))
+        archived = await is_session_archived(context.db, target)
+        return ToolResult.json({
+            **automation_definition(automation, archived=archived),
+            "sessionArchived": archived,
+            "runtime": runtime_snapshot(target),
+        }, trust_level=TrustLevel.PRIVATE if target.trust_level != "public" else None)
     except AutomationError as exc:
-        return _automation_tool_error(exc)
+        return _automation_tool_error(exc, context)
 
 
 async def _create_automation(
@@ -254,7 +290,7 @@ async def _create_automation(
             "task": arguments.task,
             "modelId": str(arguments.model_id) if arguments.model_id else None,
             "enabled": arguments.enabled,
-            "triggers": arguments.triggers,
+            "notificationMode": arguments.notification_mode,
             "schedules": _automation_schedule_json(schedules),
             "sessionId": str(context.session.id),
         }
@@ -276,7 +312,7 @@ async def _create_automation(
                     "Zeitpläne", _automation_schedule_lines(schedules), "list"
                 ),
                 PermissionDisplayItem(
-                    "Auslöser", tuple(_TRIGGER_LABELS[item] for item in arguments.triggers) or ("Keine Ereignisse",), "list",
+                    "Benachrichtigungen", _NOTIFICATION_LABELS[arguments.notification_mode],
                 ),
                 PermissionDisplayItem(
                     "Ausführung", "Aktuelle Session",
@@ -284,7 +320,7 @@ async def _create_automation(
             ),
             approval_details={"automationPreview": preview},
         )
-        if not await tools_access.allow(context, permission):
+        if not await _allow_work(context, permission, context.session.id, arguments.model_id):
             return ToolResult.error("permission.denied")
         automation = await AutomationService.create(
             context.db,
@@ -294,7 +330,7 @@ async def _create_automation(
             task=arguments.task,
             enabled=arguments.enabled,
             schedules=schedules,
-            triggers=arguments.triggers,
+            notification_mode=arguments.notification_mode,
             model_id=arguments.model_id,
         )
         await context.db.commit()
@@ -309,7 +345,7 @@ async def _create_automation(
         )
     except AutomationError as exc:
         await context.db.rollback()
-        return _automation_tool_error(exc)
+        return _automation_tool_error(exc, context)
 
 
 def _automation_edit_diff(
@@ -344,9 +380,9 @@ def _automation_edit_diff(
          str(arguments.model_id) if arguments.model_id else "Aktuelles Sessionmodell"),
         ("Aktiv", str(automation.enabled), str(arguments.enabled)),
         (
-            "Auslöser",
-            ", ".join(_TRIGGER_LABELS[item] for item in automation.triggers or []) or "Keine Ereignisse",
-            ", ".join(_TRIGGER_LABELS[item] for item in arguments.triggers) or "Keine Ereignisse",
+            "Benachrichtigungen",
+            _NOTIFICATION_LABELS[automation.notification_mode or "agent"],
+            _NOTIFICATION_LABELS[arguments.notification_mode],
         ),
         (
             "Zeitpläne",
@@ -372,10 +408,12 @@ async def _edit_automation(
             raise AutomationError(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
+        if "notification_mode" not in arguments.model_fields_set:
+            arguments = arguments.model_copy(update={"notification_mode": automation.notification_mode or "agent"})
         changes = _automation_edit_diff(
             automation, arguments, schedules
         )
-        if not await tools_access.allow(
+        if not await _allow_work(
             context,
             _automation_permission(
                 context,
@@ -396,6 +434,7 @@ async def _edit_automation(
                     }
                 },
             ),
+            automation.execution_session_id, arguments.model_id,
         ):
             return ToolResult.error("permission.denied")
         automation = await AutomationService.owned(
@@ -412,7 +451,7 @@ async def _edit_automation(
             task=arguments.task,
             enabled=arguments.enabled,
             schedules=schedules,
-            triggers=arguments.triggers,
+            notification_mode=arguments.notification_mode,
             model_id=arguments.model_id,
         )
         await context.db.commit()
@@ -427,7 +466,7 @@ async def _edit_automation(
         )
     except AutomationError as exc:
         await context.db.rollback()
-        return _automation_tool_error(exc)
+        return _automation_tool_error(exc, context)
 
 
 async def _run_automation(
@@ -441,7 +480,7 @@ async def _run_automation(
             raise AutomationError(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
-        if not await tools_access.allow(
+        if not await _allow_work(
             context,
             _automation_permission(
                 context,
@@ -457,6 +496,7 @@ async def _run_automation(
                     PermissionDisplayItem("Auswirkung", "Ein Lauf wird eingereiht."),
                 ),
             ),
+            automation.execution_session_id, automation.model_id,
         ):
             return ToolResult.error("permission.denied")
         run = await AutomationService.enqueue_manual(
@@ -476,7 +516,7 @@ async def _run_automation(
         )
     except AutomationError as exc:
         await context.db.rollback()
-        return _automation_tool_error(exc)
+        return _automation_tool_error(exc, context)
 
 
 async def _delete_automation(
@@ -527,7 +567,7 @@ async def _delete_automation(
         )
     except AutomationError as exc:
         await context.db.rollback()
-        return _automation_tool_error(exc)
+        return _automation_tool_error(exc, context)
 
 
 LIST_AUTOMATIONS = ToolDefinition(
@@ -565,10 +605,7 @@ CREATE_AUTOMATION = ToolDefinition(
                  "Offer supported automation for later checks, continuation or recurring work, subject to "
                  "the user's preferences. State timing and scope briefly.",
                  "Automations run in their session with its environment and permission grants. "
-                 "Triggers agent_response and agent_error observe the owner's ordinary agent runs; "
-                 "automation-origin work never emits these triggers. Put optional event conditions in task. "
-                 "The triggered agent checks those conditions and may take no action. Name skills in task; "
-                 "load them with load_skill. Use "
+                 "Name skills in task; load them with load_skill. Use "
                  "request_session_permissions for known required or recommended access before enabling work; "
                  "never execute a mutation just to obtain permission. Wait for the result. Correct invalid target names "
                  "or arguments. If preparation is unavailable, keep the automation disabled until question confirms "

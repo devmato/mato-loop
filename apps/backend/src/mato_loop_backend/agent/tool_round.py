@@ -34,7 +34,7 @@ from mato_loop_backend.agent.run_support import (
     MEMORY_WRITE_OUTCOME_PRIORITY,
 )
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
-from mato_loop_backend.agent.subagents import run_tasks
+from mato_loop_backend.agent.subagents import run_task
 from mato_loop_backend.agent.tool_repairs import repairable_tool_error, tool_repair_key
 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.error_contract import error_payload
@@ -320,6 +320,7 @@ async def execute_tool_batch(
     discoverable_dispatch_names: set[str] | frozenset[str] = frozenset(),
     root_files: RootFileService,
     memory_state: memory_policy.EffectiveMemory,
+    virtual_id: str | None = None,
     model: ModelConfig,
     provider: LlmProviderConfig,
     ai_settings: AiSettings,
@@ -366,7 +367,6 @@ async def execute_tool_batch(
     openscad_source_review_retries: int,
     repository_entries: dict[str, dict] | None = None,
     delegation_tool_names: frozenset[str] | None = None,
-    live_voice: bool = False,
     media_question: str | None = None,
     repository_authorize_block: RepositoryAuthorizationBlock | None = None,
     repository_read_cache: RepositoryReadCache | None = None,
@@ -411,7 +411,9 @@ async def execute_tool_batch(
             return memory_policy.EffectiveMemory(False, False, False)
         current_settings = await SettingsStore.load(db, MemorySettings, user_id=session.user_id)
         current_ai = await load_effective_ai(db, session.user_id)
-        current_model = run_support._model_for_id(current_ai, model.id)
+        from mato_loop_backend.agent.adaptive import virtual_target
+
+        current_model = virtual_target(current_ai, virtual_id, run_support._model_for_id(current_ai, model.id))
         current_provider = run_support._provider_for_model(current_ai, current_model) if current_model else None
         if (current_provider is None or current_model is None or current_provider.id != provider.id
                 or effective_model_trust(current_provider, current_model) != trust_level):
@@ -644,9 +646,9 @@ async def execute_tool_batch(
                 run_secret_refs=run_secret_refs,
                 task_handler=(
                     partial(
-                        run_tasks, runtime, db, run, session, tool_call_id=call.id,
+                        run_task, runtime, db, run, session, tool_call_id=call.id,
                         tool_settings=tool_settings, tool_names=delegation_tool_names if delegation_tool_names is not None else offered_names,
-                        integration_settings=integration_settings, max_tool_calls=max_tool_calls, live_voice=live_voice,
+                        integration_settings=integration_settings, max_tool_calls=max_tool_calls,
                     ) if not delegated else None
                 ),
                 arguments_edited_handler=partial(

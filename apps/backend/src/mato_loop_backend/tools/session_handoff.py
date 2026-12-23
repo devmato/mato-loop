@@ -10,17 +10,27 @@ from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import AgentRun, Message, Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
+from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.sessions.contracts import SessionCreateRequest
 from mato_loop_backend.sessions.message_queue import (
     enqueue,
     handoff_binding,
+    handoff_grant_binding,
     schedule_delivery,
     workspace_binding,
 )
 from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import apply_session_ai, load_effective_ai
-from mato_loop_backend.settings.models import PLAN_PROFILE_ID, ToolExecutionPolicy
+from mato_loop_backend.settings.models import (
+    CORE_PROFILE_NAMES,
+    PLAN_PROFILE_ID,
+    AgentProfilePermissions,
+    IntegrationSettings,
+    ToolExecutionPolicy,
+    ToolSettings,
+    TrustLevel,
+)
 from mato_loop_backend.tools import access
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import ToolArguments
@@ -59,14 +69,14 @@ class SessionHandoffArguments(ToolArguments):
 
 _SESSION_HANDOFF = ToolAction(
     "session.handoff", "An andere Session übergeben", category="write", mutates=True,
-    default=ToolExecutionPolicy.ASK, allowed_policies=(ToolExecutionPolicy.ASK, ToolExecutionPolicy.DISABLED),
 )
 
 
 async def require_management_run(context: ToolContext) -> AgentRun:
     from mato_loop_backend.sessions.service import SessionServiceError
 
-    if context.session.parent_session_id is not None or context.session.session_type != "chat":
+    if (context.session.parent_session_id is not None or context.session.session_type != "chat"
+            or context.tool_settings._delegation_ceiling is not None):
         raise SessionServiceError(403, "permission.denied")
     run = await context.db.get(AgentRun, context.run_id)
     if run is None or run.session_id != context.session.id or run.parent_run_id is not None or run.automation_origin:
@@ -77,8 +87,9 @@ async def require_management_run(context: ToolContext) -> AgentRun:
         raise SessionServiceError(403, "agentProfile.selectedUnavailable")
     if run.input_message_id is not None:
         message = await context.db.get(Message, run.input_message_id)
-        source = (message.provider_data or {}).get("_matoloop", {}).get("source") if message else None
-        if isinstance(source, dict) and source.get("type") == "sessionHandoff":
+        metadata = (message.provider_data or {}).get("_matoloop", {}) if message else {}
+        source = metadata.get("source")
+        if metadata.get("origin") == "host" or (isinstance(source, dict) and source.get("type") == "sessionHandoff"):
             raise SessionServiceError(403, "permission.denied")
     return run
 
@@ -129,6 +140,53 @@ async def _target_model(db, session):
     return binding, model.name or model.model_id
 
 
+def _public_destination_expands_access(settings: ToolSettings, integrations: IntegrationSettings) -> bool:
+    # Release of the text does not authorize public-only tool privileges.
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    public = settings.model_copy().select_trust(TrustLevel.PUBLIC)
+    if profile := settings._agent_profile:
+        # A personal profile may be using its base profile's permissions instead.
+        if profile.owner_id and not profile.integration_id and not settings.personal_settings_enabled:
+            return True
+        # Connection and resource overrides are already merged into both trust branches.
+        public._agent_permissions = AgentProfilePermissions(policies=profile.public_permissions.policies)
+    order = (ToolExecutionPolicy.DISABLED, ToolExecutionPolicy.ASK, ToolExecutionPolicy.AUTO)
+
+    def rank(tools, action, integration_id=None, resource_key=None):
+        return order.index(tool_execution_policy(
+            tools, action.capability, action.default_policy(tools), integration_id=integration_id, resource_key=resource_key,
+        ))
+
+    if any(rank(public, action) > rank(settings, action) for action in tool_registry.actions_by_capability.values()):
+        return True
+
+    branches = (settings.permissions, public.permissions)
+    # Keep confirmation for configured scopes without resolvable action metadata.
+    unresolved = set()
+    for branch in branches:
+        for mapping in (branch.integration_policies, branch.resource_policies, branch.resource_availability):
+            unresolved.update(key for key, rules in mapping.items() if rules)
+    for instance in integrations.instances:
+        key = str(instance.id)
+        if not instance.enabled:
+            unresolved.discard(key)
+            continue
+        actions = tool_registry.integration_resource_actions(instance)
+        if not actions:
+            continue
+        unresolved.discard(key)
+        # None covers connection discovery and resources without overrides.
+        resources: set[str | None] = {None}
+        for branch in branches:
+            resources.update(branch.resource_policies.get(key, {}))
+            resources.update(branch.resource_availability.get(key, {}))
+        if any(rank(public, action, instance.id, resource) > rank(settings, action, instance.id, resource)
+               for action in actions for resource in resources):
+            return True
+    return bool(unresolved - integrations._agent_profile_excluded_ids)
+
+
 async def _handoff(arguments: SessionHandoffArguments, context: ToolContext) -> ToolResult:
     from mato_loop_backend.sessions import service
 
@@ -153,6 +211,7 @@ async def _apply_handoff(arguments, context, run):
     project = None
     target_model = model_name = None
     public_session = False
+    grant_binding = None
     start_binding = None
     source_model_id = run.model_config_id if private and starts_run and session_id is None else None
     start_implementation = arguments.mode == "implement"
@@ -164,6 +223,8 @@ async def _apply_handoff(arguments, context, run):
         public_session = target.trust_level == "public"
         if starts_run:
             target_model, model_name = await _target_model(db, target)
+            grant_binding = await handoff_grant_binding(db, target, target_model[-1], run.id)
+            directory = target.current_directory
         project_id, title = target.project_id, target.title
     else:
         title = arguments.title
@@ -195,21 +256,39 @@ async def _apply_handoff(arguments, context, run):
     run_id = uuid5(operation_id, "initial-run") if starts_run else None
     payload = SessionCreateRequest(project_id=project_id, content=brief if starts_run else None, run_id=run_id)
     if session_id is None and starts_run:
-        item, ai, _ = await service.prepare_new_session(
+        target, ai, directory = await service.prepare_new_session(
             db, user_id, payload, project, start_implementation=start_implementation, handoff_private=private,
         )
         target_model, model_name = service.resolve_new_handoff_model(
-            ai, item, private=private, source_model_id=source_model_id,
+            ai, target, private=private, source_model_id=source_model_id,
         )
-        start_binding = (item.agent_profile_id, target_model)
+        start_binding = (target.agent_profile_id, target_model, target.preferred_execution_agent_id, directory, target.workspace_mode)
     mode_label = {
         "create": "Nur anlegen", "note": "Nur ablegen", "start": "Dort weiterarbeiten", "implement": "Umsetzung starten",
     }[arguments.mode]
     public_model = target_model is not None and target_model[-1] == "public"
+    release = private and (public_session or public_model)
+    authority = []
+    if starts_run:
+        if target.agent_profile_id != run.agent_profile_id:
+            authority.append(f"Anderes Profil: {CORE_PROFILE_NAMES.get(target.agent_profile_id, target.agent_profile_id)}")
+        if run.trust_level == "public" and not public_model:
+            authority.append("Privates Modell mit eigenen Zugriffsrechten")
+        if run.trust_level == "private" and public_model and _public_destination_expands_access(
+            context.tool_settings, context.integration_settings,
+        ):
+            authority.append("Abweichende Tool-Rechte des öffentlichen Modells")
+        if target.preferred_execution_agent_id and (
+            target.preferred_execution_agent_id != run.execution_agent_id or directory != run.current_directory_snapshot
+            or (session_id is None and target.workspace_mode == "worktree")
+        ):
+            authority.append(f"Anderer Arbeitsbereich: {target.preferred_execution_agent_id} · {directory or 'ohne Ordner'}")
+        if grant_binding:
+            authority.append("Zusätzliche Freigaben oder Zugangsdaten der Ziel-Session")
     summary = "Verlauf, Dateien und Freigaben werden nicht übernommen."
-    if private and (public_session or public_model):
+    if release:
         summary = "Du gibst den angezeigten Text aus einem privaten Kontext für das öffentliche Ziel frei. " + summary
-    exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, start_binding, project_name, title,
+    exact_request = sha256(repr((arguments.model_dump_json(), private, target_model, start_binding, project_name, title, grant_binding,
                                  target_binding if session_id else None)).encode()).hexdigest()
     if not await access.allow(context, PermissionRequest(
         capability=_SESSION_HANDOFF.capability,
@@ -220,12 +299,15 @@ async def _apply_handoff(arguments, context, run):
         title="An andere Session übergeben?" if session_id else "Neue Session anlegen?",
         summary=summary,
         resource_display=title,
+        approval_details={"privateRelease": release, "destinationApproval": bool(authority)},
         display_items=(
             PermissionDisplayItem("Projekt", project_name),
             PermissionDisplayItem("Ziel-Session" if session_id else "Neue Session", title),
             *((PermissionDisplayItem("Öffentliche Session" if public_session else "Ziellink", f"/chat?session={session_id}"),)
               if session_id else ()),
             PermissionDisplayItem("Aktion", mode_label),
+            *((PermissionDisplayItem("Freigabe", "Privaten Übergabetext für ein öffentliches Ziel freigeben"),) if release else ()),
+            *((PermissionDisplayItem("Rechte im Ziel", tuple(authority), "list"),) if authority else ()),
             *((PermissionDisplayItem("Zielmodell (öffentlich)" if public_model else "Zielmodell", model_name),) if model_name else ()),
             *((PermissionDisplayItem("Ursprungs-Session", f"/chat?session={source_id}"),
                PermissionDisplayItem("Übergabetext", brief, "code")) if brief else ()),
@@ -237,15 +319,15 @@ async def _apply_handoff(arguments, context, run):
     # A rollback in the destination must not expire the source run's ORM state.
     async with AsyncSessionFactory() as target_db:
         return await _apply_approved_handoff(
-            target_db, arguments, payload, user_id=user_id, source_id=source_id, operation_id=operation_id,
+            target_db, arguments, payload, user_id=user_id, source_id=source_id, source_run_id=run.id, operation_id=operation_id,
             title=title, private=private, target_binding=target_binding if session_id else None,
-            target_model=target_model, start_binding=start_binding, source_model_id=source_model_id,
+            target_model=target_model, start_binding=start_binding, source_model_id=source_model_id, grant_binding=grant_binding,
         )
 
 
 async def _apply_approved_handoff(
-    db, arguments, payload, *, user_id, source_id, operation_id, title, private,
-    target_binding, target_model, start_binding, source_model_id,
+    db, arguments, payload, *, user_id, source_id, source_run_id, operation_id, title, private,
+    target_binding, target_model, start_binding, source_model_id, grant_binding,
 ):
     from mato_loop_backend.sessions import service
 
@@ -264,10 +346,12 @@ async def _apply_approved_handoff(
                 private=private and target.trust_level != "public",
             )
         else:
-            if (await _target_model(db, target))[0] != target_model:
+            if ((await _target_model(db, target))[0] != target_model
+                    or await handoff_grant_binding(db, target, target_model[-1], source_run_id) != grant_binding):
                 raise service.SessionServiceError(409, "session.queueContextChanged")
             await enqueue(db, target, run_id, {
                 "content": brief, "_source": "sessionHandoff", "_handoff_target": handoff_binding(target),
+                "_handoff_grants": grant_binding, "_handoff_source_run": str(source_run_id),
                 "_handoff_model": target_model, "_handoff_source_id": str(source_id), "_handoff_trust": target.trust_level,
             })
         await db.commit()
@@ -299,11 +383,13 @@ async def _apply_approved_handoff(
 
 SESSION_HANDOFF = ToolDefinition(
     "session_handoff",
-    "On explicit user request, create a new session or hand off an idea or task to an existing one. "
+    "For a requested handoff or coordination, use the specified chat or choose a suitable existing or new one. "
+    "Never use a handoff to bypass a restriction or denial. "
     "Write a short brief with the agreed scope and open choices; omit secrets and unrelated details. "
-    "Use note to save a brief without starting work. Start a run only on request. For existing chats, resolve the exact "
-    "session ID with context_search or ask when unclear. Use the existing chat's profile. For a draft only, reply in chat. "
-    "Return the destination link without switching the conversation.",
+    "Use note to save a brief without starting work. For a draft only, reply in chat. For existing chats, use an exact "
+    "session ID from permitted context or discovery. Ask if the requested destination is unclear. Keep its profile. "
+    "Return the destination link without switching the conversation. Distinguish queued or started work from results. "
+    "Results stay in the target chat; do not set up a watcher for normal completion notifications.",
     SessionHandoffArguments, _handoff, group="sessions", label="An andere Session übergeben", icon="forward_to_inbox",
     actions=(_SESSION_HANDOFF,),
 )

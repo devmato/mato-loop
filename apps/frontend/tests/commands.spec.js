@@ -69,24 +69,26 @@ it('restores a viewed file and updates the review progress after sighting the ne
   expect(root.querySelector('[aria-label="open.txt: Diff aufklappen"]')).not.toBeNull()
 })
 
-it('dispatches local navigation and help without a chat send and validates IDs', async () => {
+it('keeps unsaved draft navigation local and validates IDs before opening a chat', async () => {
   const id = '8b11bde4-5fbb-4bb5-84c4-8da642a162a6'
   const context = {
     projectId: 'p', router: { push: vi.fn() }, search: { openDialog: vi.fn() },
-    chat: { current: { id, title: 'Titel' } }, showHelp: vi.fn(), notify: vi.fn()
+    chat: { current: null }, showHelp: vi.fn(), notify: vi.fn()
   }
   const run = text => runWebSessionCommand(parseWebSessionCommand(text), context)
   await run('/new')
   await run('/sessions')
+  await run('/personal')
   await run(`/USE\t${id.toUpperCase()}`)
+  expect(await run('/use')).toBe(false)
+  context.chat.current = { id, title: 'Titel' }
   await run('/current')
   await run('/help')
-  expect(await run('/use')).toBe(false)
-  expect(context.router.push.mock.calls.map(([route]) => route.query)).toEqual([{ project: 'p', new: '1' }, { session: id }])
+  expect(context.router.push.mock.calls.map(([route]) => route.query)).toEqual([{ project: 'p', new: '1' }, { personal: null }, { session: id }])
   expect(context.search.openDialog).toHaveBeenCalledOnce()
   expect(context.showHelp).toHaveBeenCalledOnce()
   expect(context.notify.mock.calls.map(([message]) => message)).toEqual([
-    `Aktuelle Session: Titel (${id})`, 'Nutze /use <vollständige Session-ID>.'
+    'Nutze /use <vollständige Session-ID>.', `Aktuelle Session: Titel (${id})`
   ])
   expect(parseWebSessionCommand('/git_publish_pr')).toBeNull()
 })

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from datetime import datetime
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -265,9 +266,8 @@ class AgentProfile(BaseModel):
     integration_id: UUID | None = Field(default=None, exclude=True)
     editable: bool = Field(default=True, exclude=True)
 
-    def can_delegate(self, *, live_voice: bool) -> bool:
-        # Voice uses a child for execution even when optional text-chat delegation is off.
-        return self.enabled and (self.delegation_enabled or live_voice) and self.tool_availability.get("task", True)
+    def can_delegate(self) -> bool:
+        return self.enabled and self.delegation_enabled and self.tool_availability.get("task", True)
 
     @field_validator("name", "description", "instructions", "runtime_instructions", mode="before")
     @classmethod
@@ -449,13 +449,17 @@ CODING_PROFILE_TOOL_AVAILABILITY = dict.fromkeys(
         "download_file", "fetch_transcript",
         "generate_qr_code", "read_qr_code",
         "generate_image", "edit_image", "generate_speech", "generate_audio",
-        "session_browse",
-        "list_automations", "get_automation", "create_automation", "edit_automation",
-        "run_automation", "delete_automation",
         "memory_write", "memory_browse",
     ),
     False,
 )
+
+NON_BUILD_CODING_TOOLS = {
+    **CODING_PROFILE_TOOL_AVAILABILITY,
+    "session_browse": False,
+    "list_automations": False, "get_automation": False, "create_automation": False,
+    "edit_automation": False, "run_automation": False, "delete_automation": False,
+}
 
 CODING_SOURCE_INSTRUCTIONS = (
     "When an answer depends on a specific implementation or work artifact, check the relevant source before "
@@ -552,7 +556,7 @@ def plan_profile() -> AgentProfile:
         private_permissions=AgentProfilePermissions(policies=policies),
         public_permissions=AgentProfilePermissions(policies=policies),
         delegation_enabled=True,
-        tool_availability={**CODING_PROFILE_TOOL_AVAILABILITY, "edit_skill": False, "save_skill": False},
+        tool_availability={**NON_BUILD_CODING_TOOLS, "edit_skill": False, "save_skill": False},
         session_write_paths=None,
     )
 
@@ -607,10 +611,11 @@ def interactive_profile() -> AgentProfile:
     profile = build_profile()
     return profile.model_copy(update={
         "id": INTERACTIVE_PROFILE_ID,
+        "tool_availability": NON_BUILD_CODING_TOOLS.copy(),
         "name": CORE_PROFILE_NAMES[INTERACTIVE_PROFILE_ID],
         "description": (
             "Analysiert und plant standardmäßig. Setzt Änderungen erst nach ausdrücklichem Auftrag um "
-            "und kehrt danach zur Analyse zurück. Hat dieselben Tool-Rechte wie Build, auch mit "
+            "und kehrt danach zur Analyse zurück. Hat dieselben Datei- und Shell-Rechte wie Build, auch mit "
             "öffentlichen Modellen; gelesene Inhalte werden an das Modell übermittelt. "
             "Die Zurückhaltung ist eine Prompt-Regel, keine technische Schreibsperre."
         ),
@@ -1459,7 +1464,18 @@ class AiSettingsBase(SettingsDocument):
     models: list[ModelConfig] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def resolve_model_windows(self) -> Self:
+    def resolve_models(self) -> Self:
+        # Older Adaptive providers shared one classifier across all of their routes.
+        for owner in self.providers:
+            if owner.adapter_type == "adaptive" and "classifier" in owner.config:
+                classifier = owner.config.pop("classifier")
+                for model in self.models:
+                    if model.provider_id == owner.id:
+                        model.config.setdefault("classifier", deepcopy(classifier))
+                # Previously only the destination supplied these policies. Keep that
+                # behavior until the user explicitly restricts the virtual provider.
+                owner.trust_level = TrustLevel.PRIVATE
+                owner.pseudonymization_enabled = False
         adapters = {provider.id: provider.adapter_type for provider in self.providers}
         for model in self.models:
             model.resolve_context_window(adapters.get(model.provider_id, ""))
@@ -1896,6 +1912,8 @@ optional example offer brief. Do not save or send the draft unless explicitly re
         ),
         enabled=False,
         instructions="""
+This skill adds scheduled reviews. The personal chat, work overview and session
+handoffs work independently. Do not initialize reviews just to coordinate a task.
 Read references/preferences.json in this personal skill package before reviews or changes.
 Preferences are a JSON object with version: 1, a nonempty sources list of objects, and optional
 instructions string. Each source records user-chosen normal tool or integration references and
@@ -1936,8 +1954,10 @@ Keep durable notes in session_state context. Read message_metadata namespace=ass
 repeating work; record processed source IDs and versions in data after confirmed processing.
 Metadata may include source and result references as annotations, not permission or proof of effects.
 Check actual tool results before marking work done. If effects are unknown, inspect current
-state instead of blindly repeating an action. Report useful results briefly; use silence when
-nothing useful needs reporting. These instructions add no permissions or automatic retries.
+state instead of blindly repeating an action. Report useful results briefly. Leave full results
+in the working session; do not copy them into other chats. When the automation delegates
+notification choice to you, use silence if nothing needs reporting. Never treat a notification
+as consent or proof of task status. These instructions add no permissions or automatic retries.
 """,
     ),
     GITHUB_REPO_OPS_SKILL_ID: SkillDefinition(

@@ -110,6 +110,7 @@ async def decide_agent_action(
     argument_revision: str | None = None,
     grant_option: str | None = None,
     idempotent_same_decision: bool = False,
+    single_call_scope: str | None = None,
 ) -> dict[str, str]:
     async def decide() -> dict[str, str]:
         await db.refresh(approval, with_for_update=True)
@@ -129,6 +130,7 @@ async def decide_agent_action(
             argument_revision=argument_revision,
             grant_option=grant_option,
             idempotent_same_decision=idempotent_same_decision,
+            single_call_scope=single_call_scope,
         )
 
     task = asyncio.create_task(decide())
@@ -149,6 +151,7 @@ async def _decide_agent_action(
     argument_revision=None,
     grant_option=None,
     idempotent_same_decision=False,
+    single_call_scope=None,
 ) -> dict[str, str]:
     if approval.status != "pending":
         if (
@@ -167,6 +170,12 @@ async def _decide_agent_action(
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
     if approval.request_type != "agent_action":
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
+    if single_call_scope is not None and (
+        decision != "allow_once" or argument_edits or grant_option is not None
+        or not re.fullmatch(r"[a-f0-9]{64}", single_call_scope)
+        or single_call_scope != (approval.payload or {}).get("runActionScope")
+    ):
+        raise ApprovalDecisionError(409, "approval.requestChanged")
     if grant_option is not None and (decision not in {"allow_once", "allow_session"} or argument_edits):
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
     if argument_edits:
@@ -306,7 +315,7 @@ async def _decide_agent_action(
     approval.status = "approved" if decision.startswith("allow") else "denied"
     approval.decision = decision
     approval.resolved_at = datetime.now(UTC)
-    if reusable:
+    if reusable and single_call_scope is None:
         approval.payload = {
             **approval.payload, "grantedScopes": scopes,
             "selectedGrantOption": grant_option or "requested",
@@ -327,7 +336,7 @@ async def _decide_agent_action(
             profile_id = None
         if trust_level not in {"private", "public"}:
             trust_level = None
-    if reusable:
+    if reusable and single_call_scope is None:
         grant_run_id = approval.run_id if decision == "allow_once" else None
         for scope in scopes:
             capability = SessionGrantScope(
@@ -358,7 +367,7 @@ async def _decide_agent_action(
                 created_grants.append(grant)
                 db.add(grant)
 
-    elif decision == "allow_once" and isinstance(
+    elif single_call_scope is None and decision == "allow_once" and isinstance(
         action_scope := (approval.payload or {}).get("runActionScope"), str
     ) and re.fullmatch(r"[a-f0-9]{64}", action_scope):
         grant = PermissionGrant(
@@ -377,7 +386,7 @@ async def _decide_agent_action(
         AgentRuntime.release_approval_resolution(approval.id)
         raise
 
-    resolution = ApprovalResolution(decision, expected_revision)
+    resolution = ApprovalResolution(decision, expected_revision, single_call_scope=single_call_scope)
     if not AgentRuntime.resolve_approval(approval.id, resolution):
         approval.status = "expired"
         approval.decision = None

@@ -44,6 +44,11 @@ if TYPE_CHECKING:
     from mato_loop_backend.execution.client import ShellInspectResult
 
 
+EXACT_WORK_ORDERS = frozenset({
+    "session.handoff", "project.create", "automation.create", "automation.update", "automation.run",
+})
+
+
 class PermissionDecision(StrEnum):
     ALLOW = "allow"
     ASK = "ask"
@@ -1662,10 +1667,6 @@ class PermissionPolicy:
             ):
                 return PermissionDecision.DENY
 
-        # A session or project action always needs approval for the concrete destination.
-        if request.capability in {"session.handoff", "project.create"}:
-            return PermissionDecision.DENY if policy == ToolExecutionPolicy.DISABLED else PermissionDecision.ASK
-
         if request.resource_type == "personal_settings":
             try:
                 scope = json.loads(request.resource_scope)
@@ -1756,15 +1757,8 @@ class PermissionPolicy:
                 automation = await db.get(Automation, scope[0], populate_existing=True)
                 if automation is None or automation.user_id != user_id or automation.revision != scope[1]:
                     return PermissionDecision.DENY
-                if automation.execution_session_id == chat_session.id and request.capability in {
-                    "automation.read", "automation.update",
-                } and policy != ToolExecutionPolicy.DISABLED:
-                    policy = ToolExecutionPolicy.AUTO
-            elif request.resource_type == "session_automation_collection":
-                if request.capability != "automation.read":
-                    return PermissionDecision.DENY
-                if policy != ToolExecutionPolicy.DISABLED:
-                    policy = ToolExecutionPolicy.AUTO
+            elif request.resource_type == "session_automation_collection" and request.capability != "automation.read":
+                return PermissionDecision.DENY
 
         if request.resource_type == "session" and request.capability in {"session.read", "session.read_sensitive"}:
             try:
@@ -2110,6 +2104,10 @@ class PermissionPolicy:
             return deny("action_disabled_by_policy")
         if (decision := sensitive_decision(request.sensitive_access)) is not None:
             return decision
+        if request.capability in EXACT_WORK_ORDERS:
+            # Never satisfy exact work orders from reusable category grants.
+            if (request.approval_details or {}).get("destinationApproval") or policy != ToolExecutionPolicy.AUTO:
+                return PermissionDecision.ASK
         if policy == ToolExecutionPolicy.AUTO:
             return PermissionDecision.ALLOW
 

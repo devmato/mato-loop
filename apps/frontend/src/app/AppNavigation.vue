@@ -35,7 +35,7 @@
           tabindex="0"
           aria-label="Projekte und Sessions"
         >
-          <SidebarNavItem icon="chat" icon-color="primary" label="Chat" :to="{ name: 'chat', query: { personal: null } }" :active="route.name === 'chat' && (Object.hasOwn(route.query, 'personal') || Boolean(routeSessionId && routeSessionId === chat.personalChatSessionId))" class="q-mx-xs q-mb-xs" @click="closeDrawerOnMobile" />
+          <SidebarNavItem icon="chat" icon-color="primary" label="Assistent" :to="{ name: 'chat', query: { personal: null } }" :active="route.name === 'chat' && (Object.hasOwn(route.query, 'personal') || Boolean(routeSessionId && routeSessionId === chat.personalChatSessionId))" class="q-mx-xs q-mb-xs" @click="closeDrawerOnMobile" />
           <section aria-labelledby="automations-heading" class="q-mx-xs q-mb-xs">
             <SidebarNavItem
               icon="auto_awesome" icon-color="primary" label="Automationen" label-id="automations-heading" :expanded="automationsSectionOpen"

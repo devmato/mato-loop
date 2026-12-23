@@ -3,48 +3,111 @@ import { createPcmTransport, preparePcmAudio } from './pcm'
 
 const MAX_MIC_BUFFER_BYTES = 8_000 // 250 ms of 16 kHz PCM16.
 
-function createMicMeter(context, stream, onLevel) {
-  if (!context?.createAnalyser || !onLevel || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return
-  try {
-    const analyser = context.createAnalyser()
-    analyser.fftSize = 1024
-    const samples = new Float32Array(analyser.fftSize)
-    const source = context.createMediaStreamSource(stream)
-    source.connect(analyser) // Local analysis only. Never connect this branch to the speakers.
-    let timer
-    const sample = () => {
+function validPlaybackId(id) {
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)
+}
+
+function createVoiceMeter(context, stream, internal, onLevel) {
+  if (!onLevel || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return
+  const samples = new Float32Array(1024)
+  let source, mic, playback
+  if (context?.createAnalyser) {
+    try {
+      if (internal) {
+        playback = context.createAnalyser()
+        playback.fftSize = samples.length
+      }
+      source = context.createMediaStreamSource(stream)
+      mic = context.createAnalyser()
+      mic.fftSize = samples.length
+      source.connect(mic) // Local analysis only. Never connect the mic to the output path.
+    } catch { mic = null } // Optional visualization must not block a call.
+  }
+  let frame, phase, last, level = 0
+  function sample(now) {
+    const elapsed = Math.max(0, now - last)
+    last = now
+    const analyser = phase === 'speaking' ? playback : phase === 'listening' ? mic : null
+    let target = 0
+    if (analyser) {
       analyser.getFloatTimeDomainData(samples)
       let sum = 0
       for (const value of samples) sum += value * value
-      const rms = Math.sqrt(sum / samples.length)
-      onLevel(Math.min(1, Math.max(0, rms - 0.006) * 8))
+      target = Math.min(1, Math.max(0, Math.sqrt(sum / samples.length) - 0.006) * 8)
+    } else if (phase === 'speaking') {
+      // WebRTC playback stays on its native audio element.
+      target = .4 + .2 * Math.sin(now / 130) + .1 * Math.sin(now / 83)
     }
-    return {
-      listen(enabled) {
-        if (enabled) timer ??= setInterval(sample, 50)
-        else if (timer != null) { clearInterval(timer); timer = null; onLevel(0) }
-      },
-      close() { clearInterval(timer); source.disconnect() }
+    const duration = target > level ? 55 : 260
+    level += (target - level) * (1 - Math.exp(-elapsed / duration))
+    if (!target && level < .001) level = 0
+    onLevel(level)
+    frame = analyser || phase === 'speaking' || level ? requestAnimationFrame(sample) : null
+  }
+  return {
+    mic, playback,
+    update(next) {
+      phase = next
+      if (frame == null && (phase === 'speaking' || (phase === 'listening' && mic))) {
+        last = performance.now()
+        frame = requestAnimationFrame(sample)
+      }
+    },
+    close() {
+      if (frame != null) cancelAnimationFrame(frame)
+      source?.disconnect()
+      onLevel(0)
     }
-  } catch { /* Optional visualization must not block a call. */ }
+  }
 }
 
-export function createVoiceClient({ negotiate, onPhase, onControl, onError, onClose, onLevel, onWakeLock = () => {} }) {
+export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLevel, onControl }) {
   let peer = null, stream = null, channel = null, control = null, timer = null, startup = null
-  const wakeLock = createScreenWakeLock(onWakeLock)
+  const wakeLock = createScreenWakeLock()
   let closed = false, ready = false, muted = false, connected = false
   let phase = 'starting'
   const abort = new AbortController()
-  let audio, pcmAudio, pcm, meter
+  let audio, receiver, pcmAudio, pcm, meter
+  let trace, lastTraceId
 
   function updateMicrophone() {
     const enabled = !closed && ready && connected && !muted
     for (const track of stream?.getAudioTracks() || []) track.enabled = enabled
     pcm?.setCapturing(enabled)
-    meter?.listen(enabled && phase === 'listening')
+    meter?.update(enabled ? phase : null)
   }
   function sendControl(text) {
-    if (control?.readyState === WebSocket.OPEN) control.send(text)
+    if (closed || control?.readyState !== WebSocket.OPEN) return false
+    control.send(text)
+    return true
+  }
+  function stopTrace() {
+    if (!trace) return
+    clearInterval(trace.timer)
+    trace = null
+  }
+  function remoteAudioPlaying(since, mediaTime) {
+    // A WebRTC track is continuous. Require both advancing playback and a fresh, non-silent source.
+    if (!receiver || receiver.track.muted || !receiver.track.enabled) return false
+    if (audio.paused || audio.muted || !audio.volume || audio.currentTime <= mediaTime) return false
+    return receiver.getSynchronizationSources?.().some(({ timestamp, audioLevel }) =>
+      timestamp > since && timestamp <= performance.now() && audioLevel > .006)
+  }
+  function tracePlayback(id) {
+    if (!validPlaybackId(id) || id === lastTraceId) return
+    stopTrace()
+    lastTraceId = id
+    const since = performance.now(), mediaTime = audio?.currentTime
+    const timer = setInterval(() => {
+      if (performance.now() - since > 15_000) { stopTrace(); return }
+      try {
+        const started = pcm ? pcm.hasRendered(trace.when) : remoteAudioPlaying(since, mediaTime)
+        if (!started) return
+        stopTrace()
+        sendControl(`playback_started:${id}`)
+      } catch { stopTrace() } // Optional diagnostics must never interrupt playback.
+    }, 10)
+    trace = { id, timer }
   }
   function closePeer() {
     if (peer) peer.onconnectionstatechange = peer.ontrack = null
@@ -64,13 +127,20 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
     close()
     onError(code)
   }
-  function hidden() {
-    if (document.hidden) { close(); onClose() }
+  function visibilityChanged() {
+    // Never finish opening a microphone in the background. An active call keeps its mute state.
+    if (document.hidden) {
+      if (!ready || !connected) pagehide()
+    } else if (ready && connected) {
+      sendControl('heartbeat')
+      void wakeLock.request()
+    }
   }
   function pagehide() { close(); onClose() }
   function close() {
     if (closed) return
     closed = true
+    stopTrace()
     abort.abort()
     clearInterval(timer)
     clearTimeout(startup)
@@ -85,13 +155,14 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
     pcmAudio?.close()
     closePeer()
     control?.close()
-    document.removeEventListener('visibilitychange', hidden)
+    document.removeEventListener('visibilitychange', visibilityChanged)
     window.removeEventListener('pagehide', pagehide)
   }
   return {
     close,
+    send(message) { return sendControl(JSON.stringify(message)) },
     mute(value) { muted = value; updateMicrophone() },
-    interrupt() { sendControl('interrupt') },
+    interrupt() { stopTrace(); sendControl('interrupt') },
     async start(sessionId, preparedAudio) {
       pcmAudio = preparedAudio
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -104,10 +175,12 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
         fail('voice.browserUnsupported')
         return
       }
-      document.addEventListener('visibilitychange', hidden)
+      document.addEventListener('visibilitychange', visibilityChanged)
       window.addEventListener('pagehide', pagehide)
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false })
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }, video: false
+        })
         if (closed) { for (const track of stream.getTracks()) track.stop(); return }
         for (const track of stream.getAudioTracks()) {
           track.enabled = false
@@ -128,7 +201,7 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
         }
         const result = await negotiate(sessionId, payload, abort.signal)
         if (closed) return
-        meter = createMicMeter(pcmAudio?.context, stream, onLevel)
+        meter = createVoiceMeter(pcmAudio?.context, stream, result.transport === 'pcm', onLevel)
         startup = setTimeout(() => fail('voice.startFailed'), 45_000)
         if (result.transport === 'pcm') {
           closePeer()
@@ -137,12 +210,16 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
             return
           }
           pcm = createPcmTransport(pcmAudio, {
+            playbackAnalyser: meter?.playback,
             onMicFrame: (frame) => {
               // Keep capture live without piling up obsolete microphone audio on a slow connection.
               if (!closed && control?.readyState === WebSocket.OPEN
                 && control.bufferedAmount + frame.byteLength <= MAX_MIC_BUFFER_BYTES) control.send(frame)
             },
-            onPlaybackDone: (id) => sendControl(`playback_done:${id}`),
+            onPlaybackDone: (id) => {
+              if (trace?.id === id) stopTrace()
+              sendControl(`playback_done:${id}`)
+            },
             onError: fail
           })
           if (!await pcm.start(stream)) {
@@ -150,13 +227,14 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
             return
           }
         } else {
-          if (!meter) pcmAudio?.close()
+          if (!meter?.mic) pcmAudio?.close()
           if (!peer) { fail('voice.browserUnsupported'); return }
           audio = new Audio()
           audio.autoplay = true
           audio.setAttribute('playsinline', '')
           peer.ontrack = (event) => {
             if (closed) return
+            receiver = event.receiver
             audio.srcObject = event.streams[0] || new MediaStream([event.track])
             void audio.play().catch(() => fail('voice.playbackFailed'))
           }
@@ -187,7 +265,10 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
         control.onmessage = ({ data }) => {
           if (closed) return
           if (pcm && typeof data !== 'string') {
-            try { pcm.play(data) } catch { fail('voice.playbackFailed') }
+            try {
+              const when = pcm.play(data)
+              if (trace) trace.when ??= when
+            } catch { fail('voice.playbackFailed') }
             return
           }
           let state
@@ -195,17 +276,21 @@ export function createVoiceClient({ negotiate, onPhase, onControl, onError, onCl
             state = JSON.parse(data)
             if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Invalid control frame')
           } catch { fail('voice.protocolError'); return }
-          if (pcm && state.audio === 'clear') { pcm.clear(); return }
-          if (pcm && state.audio === 'done') {
-            if (typeof state.playbackId !== 'string' || !/^[0-9a-f]{32}$/.test(state.playbackId)) {
-              fail('voice.protocolError')
-            } else pcm.done(state.playbackId)
+          if (state.type === 'playback.trace') { tracePlayback(state.playbackId); return }
+          if (state.audio === 'clear') { stopTrace(); pcm?.clear(); return }
+          if (state.audio === 'done') {
+            // End of input can precede the first output sample. Keep only the matching scheduled trace until drain.
+            if (trace?.when == null || trace.id !== state.playbackId) stopTrace()
+            if (pcm && !validPlaybackId(state.playbackId)) fail('voice.protocolError')
+            else pcm?.done(state.playbackId)
             return
           }
-          onControl(state)
+          if (state.type) onControl?.(state)
+          if (state.type === 'control.error') return
           if (state.errorCode) { fail(state.errorCode); return }
           if (state.phase === 'ended' || state.phase === 'closing') { close(); onClose(); return }
           if (state.phase) {
+            if (!pcm && state.phase !== 'speaking' && (phase === 'speaking' || state.phase === 'listening')) stopTrace()
             phase = state.phase
             ready = phase !== 'starting'
             updatePhase()

@@ -109,6 +109,7 @@ async def test_setup_creates_stable_normal_session_and_disabled_automation(monke
     create.assert_awaited_once()
     assert create.call_args.kwargs["commit"] is False
     assistant.AutomationService.create.assert_awaited_once()
+    assert assistant.AutomationService.create.call_args.kwargs["name"] == "Proaktive Assistenz"
     assert assistant.AutomationService.create.call_args.kwargs["enabled"] is False
     assert assistant.AutomationService.create.call_args.kwargs["schedules"] == [
         {"cron": "*/15 * * * *", "timezone": "UTC", "enabled": True},
@@ -137,9 +138,10 @@ async def test_personal_chat_does_not_enable_skill_or_create_automation(monkeypa
     monkeypatch.setattr(assistant.SkillService, "set_enabled", skill)
 
     assert await assistant.ensure_personal_chat(db, user.id) is item
+    assert (item.title, settings.session_id, settings.automation_id) == ("Assistent", item.id, None)
+    item.title = "Meine Notizen"
     assert await assistant.ensure_personal_chat(db, user.id) is item
-
-    assert (item.title, settings.session_id, settings.automation_id) == ("Chat", item.id, None)
+    assert item.title == "Meine Notizen"
     create.assert_awaited_once()
     automation.assert_not_awaited()
     skill.assert_not_awaited()

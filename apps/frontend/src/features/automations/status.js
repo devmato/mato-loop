@@ -22,7 +22,6 @@ export function automationStatus(automation) {
   if (automation?.effectiveState?.activeRunStatus) return automationRunStatus({ status: automation.effectiveState.activeRunStatus })
   if (!automation) return { label: 'Noch nicht gespeichert', icon: 'edit', color: 'grey-6' }
   if (!automation.enabled) return { label: 'Deaktiviert', icon: 'pause_circle_outline', color: 'grey-6' }
-  if (automation.triggers?.length) return { label: 'Wartet auf Ereignisse', icon: 'bolt', color: 'primary' }
   if (automation.effectiveState?.enabled && !automation.effectiveState.nextRunAt) return { label: 'Wartet auf Webhook', icon: 'webhook', color: 'primary' }
   if (!(automation.scheduleCount ?? automation.schedules?.length)) return { label: 'Manuell startbar', icon: 'touch_app', color: 'grey-6' }
   if (automation.effectiveState?.enabled && automation.effectiveState.nextRunAt) return { label: 'Geplant', icon: 'schedule', color: 'primary' }

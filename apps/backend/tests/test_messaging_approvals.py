@@ -1,18 +1,17 @@
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent.run_support import _run_action_scope
+from mato_loop_backend.channel_approvals import MAX_APPROVAL_PROMPT_TEXT
 from mato_loop_backend.messaging.approvals import (
-    MAX_APPROVAL_PROMPT_TEXT,
     MessagingApprovalAction,
     MessagingApprovalError,
     MessagingApprovalPayload,
-    build_approval_actions,
-    build_approval_fallback_text,
-    build_approval_prompt_text,
+    build_approval_payload,
     decode_approval_callback,
     decode_approval_token,
     encode_approval_callback,
@@ -30,6 +29,9 @@ from mato_loop_backend.models import (
     MessagingInbox,
     MessagingOutbox,
 )
+from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
+from mato_loop_backend.providers.base import ToolCall
+from mato_loop_backend.voice.approvals import voice_approval_prompt
 
 
 def _approval() -> ApprovalRequest:
@@ -47,7 +49,7 @@ def _approval() -> ApprovalRequest:
         capability="filesystem.write",
         resource_type="file",
         resource_scope="secret scope",
-        payload={},
+        payload={"sensitiveAccess": False, "runActionScope": "a" * 64, "resourceDisplay": "/safe/path"},
         available_decisions=["allow_once", "allow_session", "deny"],
         status="pending",
     )
@@ -94,16 +96,7 @@ def _provenance(approval: ApprovalRequest):
 
 
 def _payload(approval: ApprovalRequest) -> dict:
-    actions = build_approval_actions(approval)
-    return MessagingApprovalPayload(
-        kind="approval",
-        version=1,
-        text="Freigabe erforderlich",
-        approvalId=approval.id,
-        sessionId=approval.session_id,
-        runId=approval.run_id,
-        actions=actions,
-    ).model_dump(mode="json", by_alias=True)
+    return build_approval_payload(approval).model_dump(mode="json", by_alias=True)
 
 
 def test_payload_is_strict_typed_and_requires_kind() -> None:
@@ -121,6 +114,7 @@ def test_payload_is_strict_typed_and_requires_kind() -> None:
         "approvalId",
         "sessionId",
         "runId",
+        "requestRevision",
         "actions",
     }
     assert parse_approval_payload({"text": "ordinary message"}) is None
@@ -170,19 +164,6 @@ def test_uuid_token_callback_and_exact_command_codecs() -> None:
         assert parse_approval_command(text) is None
 
 
-def test_fallback_lists_only_available_exact_commands() -> None:
-    approval_id = uuid4()
-    token = encode_approval_token(approval_id)
-
-    text = build_approval_fallback_text(approval_id, ("allow_once", "deny"))
-
-    assert text.splitlines()[1:] == [
-        f"/approval {token} once",
-        f"/approval {token} deny",
-    ]
-    assert " session" not in text
-
-
 def test_prompt_is_bounded_and_does_not_leak_unapproved_fields() -> None:
     approval = _approval()
     approval.title = " Title\n" * 200
@@ -201,11 +182,12 @@ def test_prompt_is_bounded_and_does_not_leak_unapproved_fields() -> None:
         + [{"label": f"Extra {index}", "value": "value"} for index in range(20)],
     }
 
-    text = build_approval_prompt_text(approval)
+    payload = build_approval_payload(approval)
+    text = payload.text
 
     assert len(text) <= MAX_APPROVAL_PROMPT_TEXT
-    assert "Pfad: /safe/path" in text
-    assert "Tags: eins, zwei" in text
+    assert "MatoLoop" in text and "/safe/path" not in text
+    assert [a.decision for a in payload.actions] == ["deny"]
     assert "LEAK_" not in text
     assert "Nested" not in text
     assert "Extra 19" not in text
@@ -217,26 +199,25 @@ def test_skill_write_is_deny_only_and_directs_user_to_matoloop(action_kind) -> N
     approval.action_kind = action_kind
     approval.capability = "skills.write"
 
-    actions = build_approval_actions(approval)
+    payload = build_approval_payload(approval)
 
-    assert [(action.decision, action.label) for action in actions] == [
+    assert [(action.decision, action.label) for action in payload.actions] == [
         ("deny", "Ablehnen")
     ]
-    assert "Prüfe diese Skill-Freigabe in MatoLoop." in build_approval_prompt_text(
-        approval
-    )
+    assert "Prüfe diese Skill-Freigabe in MatoLoop." in payload.text
 
 
 def test_agent_actions_intersect_supported_decisions_in_stable_order() -> None:
     approval = _approval()
     approval.available_decisions = ["deny", "approve", "allow_once"]
 
-    assert [action.decision for action in build_approval_actions(approval)] == [
+    assert [action.decision for action in build_approval_payload(approval).actions] == [
         "allow_once",
         "deny",
     ]
     approval.request_type = "memory_change"
-    assert build_approval_actions(approval) == []
+    with pytest.raises(MessagingApprovalError):
+        build_approval_payload(approval)
 
 
 async def test_enqueue_loads_and_validates_provenance_without_committing() -> None:
@@ -276,10 +257,29 @@ async def test_enqueue_fails_closed_on_provenance_mismatch() -> None:
     db.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("project", [False, True])
 async def test_resolution_authorizes_relations_and_delegates_idempotently(
-    monkeypatch,
+    monkeypatch, project,
 ) -> None:
     approval = _approval()
+    if project:
+        call = ToolCall("create", "project_create", {"name": "Büro"})
+        approval.capability = "project.create"
+        approval.action_kind = approval.resource_type = call.name
+        approval.resource_scope = str(uuid5(approval.run_id, "project-create:create:Büro"))
+        approval.title = "Projekt anlegen?"
+        approval.summary = "Rechner und Arbeitsverzeichnis bleiben leer. Es wird keine Session gestartet."
+        approval.available_decisions = ["allow_once", "deny"]
+        permission = PermissionRequest(approval.capability, call.name, approval.resource_scope, call.name,
+                                       "medium", approval.title, approval.summary, resource_display="Büro",
+                                       display_items=(PermissionDisplayItem("Projektname", "Büro"),))
+        approval.payload.update({
+            "toolCallId": call.id, "tool": call.name, "arguments": call.arguments, "resourceDisplay": "Büro",
+            "runActionOnly": True, "runActionScope": _run_action_scope(permission, call),
+            "displayItems": [{"label": "Projektname", "value": "Büro", "format": "text"}],
+        })
+        assert voice_approval_prompt(approval) == 'Soll ich das leere Projekt „Büro“ anlegen?'
+        assert [a.label for a in build_approval_payload(approval).actions] == ["Einmal erlauben", "Ablehnen"]
     endpoint, message, run, inbox = _provenance(approval)
     outbox = MessagingOutbox(
         id=uuid4(),
@@ -304,17 +304,15 @@ async def test_resolution_authorizes_relations_and_delegates_idempotently(
     )
 
     assert result == {"status": "approved", "decision": "allow_once"}
-    # The central decision service locks normal rows or the live shared-command binding.
-    assert db.get.await_args_list[0].kwargs == {}
+    assert db.get.await_args_list[0].kwargs == {"with_for_update": True, "populate_existing": True}
     decide.assert_awaited_once_with(
-        db, approval, "allow_once", idempotent_same_decision=True
+        db, approval, "allow_once", idempotent_same_decision=True,
+        **({"single_call_scope": approval.payload["runActionScope"]} if project else {}),
     )
 
 
 async def test_resolution_allows_same_decision_retry_after_run_resumed(monkeypatch) -> None:
     approval = _approval()
-    approval.status = "approved"
-    approval.decision = "allow_once"
     endpoint, message, run, inbox = _provenance(approval)
     run.status = "completed"
     outbox = MessagingOutbox(
@@ -329,6 +327,8 @@ async def test_resolution_allows_same_decision_retry_after_run_resumed(monkeypat
     db = AsyncMock(spec=AsyncSession)
     db.get.side_effect = [approval, run, message]
     db.scalar.side_effect = [inbox, outbox]
+    approval.status = "approved"
+    approval.decision = "allow_once"
     decide = AsyncMock(return_value={"status": "approved", "decision": "allow_once"})
     monkeypatch.setattr(
         "mato_loop_backend.permissions.decisions.decide_agent_action", decide
@@ -340,7 +340,7 @@ async def test_resolution_allows_same_decision_retry_after_run_resumed(monkeypat
     decide.assert_awaited_once()
 
 
-@pytest.mark.parametrize("failure", ["owner", "run_status", "external_message"])
+@pytest.mark.parametrize("failure", ["owner", "run_status", "external_message", "scope", "text", "sensitive"])
 async def test_resolution_fails_closed_without_disclosing_invariant(
     monkeypatch, failure
 ) -> None:
@@ -360,6 +360,12 @@ async def test_resolution_fails_closed_without_disclosing_invariant(
         endpoint.user_id = uuid4()
     elif failure == "run_status":
         run.status = "running"
+    elif failure == "scope":
+        approval.payload["runActionScope"] = "b" * 64
+    elif failure == "text":
+        outbox.payload["text"] = "Nur ein Teil"
+    elif failure == "sensitive":
+        approval.payload["sensitiveAccess"] = True
     else:
         source_message_id = "other-message"
     db = AsyncMock(spec=AsyncSession)

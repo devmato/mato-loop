@@ -138,7 +138,7 @@
     </ChatTranscript>
 
     <div
-      v-if="!chat.loadError && (audioNavigationPending || (!composerReadOnly && (chat.loading || !routeSessionId || routeSession || chat.current)))"
+      v-if="showVoice || (!chat.loadError && (audioNavigationPending || (!composerReadOnly && (chat.loading || !routeSessionId || routeSession || chat.current))))"
       v-show="!composerReadOnly"
       class="chat-composer-region"
     >
@@ -563,14 +563,44 @@ const draftProjectDisabled = computed(() => changingDraftProject.value || !isNew
   || routeProjectId.value !== chat.sessionsProjectId || !chat.outboxLoaded
   || chat.running || chat.outboxSaving
   || chat.activeQueuedMessages.length > 0 || Boolean(chat.emptySessionPromise || chat.queueDrainPromise))
-const sessionApprovals = computed(previous => !chat.loading && chat.current?.id === routeSessionId.value
+const requestsInScope = computed(() => !chat.loading && chat.current?.id === routeSessionId.value
+  && (!voice.active || voice.sessionId === routeSessionId.value))
+const sessionApprovals = computed(previous => requestsInScope.value
   ? reuseList(previous, approvals.forSession(chat.current.id)) : emptyItems)
-const sessionQuestions = computed(previous => !chat.loading && chat.current?.id === routeSessionId.value
+const sessionQuestions = computed(previous => requestsInScope.value
   ? reuseList(previous, questions.forSession(chat.current.id)) : emptyItems)
-const showVoice = computed(() => voice.active && !routeSubagentId.value && !chat.loadError)
-watch(routeSubagentId, id => { if (id && voice.active) void voice.end() })
+const showVoice = computed(() => voice.active && !routeSubagentId.value)
+let composerRouteVersion = 0
+watch([destination, routeSubagentId], () => {
+  if (!voice.active || route.name !== 'chat' || personalRequested.value) return
+  if (routeSubagentId.value || !routeSessionId.value) void voice.end()
+  else voice.switchSession(routeSessionId.value)
+}, { immediate: newSessionRequested.value })
+watch(() => voice.sessionChange, change => {
+  if (!change || !voice.active || voice.sessionId !== change.sessionId) return
+  if (routeSessionId.value !== change.sessionId || routeSubagentId.value) {
+    void router.push({ name: 'chat', query: {
+      session: change.sessionId, ...(change.projectId ? { project: change.projectId } : {})
+    } })
+  }
+}, { immediate: true })
+async function openPersonalVoiceChat(stillStarting) {
+  const version = composerRouteVersion
+  const owner = chat.draftOwnerUserId
+  const id = await chat.ensurePersonalChat({ refresh: true })
+  if (!id || !stillStarting() || version !== composerRouteVersion) return null
+  if (await router.push({ name: 'chat', query: { session: id } })) return null
+  await nextTick()
+  await chat.sessionLoadPromise
+  await nextTick() // The composer now reflects the destination's draft and attachments.
+  return owner === chat.draftOwnerUserId && routeSessionId.value === id && chat.current?.id === id
+    && composer.value?.voiceReady ? chat.current : null
+}
 const voiceTarget = ref(null), voiceRequests = ref(null)
-provide(voiceViewKey, { target: voiceTarget, pendingApproval: computed(() => sessionApprovals.value.length > 0) })
+provide(voiceViewKey, {
+  target: voiceTarget, pendingApproval: computed(() => sessionApprovals.value.length > 0),
+  openPersonalChat: stillStarting => showHome.value && !routeProjectId.value ? openPersonalVoiceChat(stillStarting) : null
+})
 const activeQuestion = computed(() => sessionQuestions.value[0] || null)
 const hasStreamText = computed(() => Boolean(chat.streamContent))
 const readStreamText = () => chat.streamContent
@@ -894,7 +924,6 @@ watch(isNewConversation, shown => {
   if (shown) void templates.load().catch(() => {})
 }, { immediate: true })
 
-let composerRouteVersion = 0
 watch([destination, routeMessageId, routeSubagentId, () => chat.draftOwnerUserId], () => {
   composerRouteVersion += 1
   heldSend.value = null
@@ -958,22 +987,30 @@ async function sendPreparedAnswer(content) {
   await chat.send(content, { preserveDraft: true })
 }
 
+let commandPending = false
 async function runSessionCommand(command) {
-  if (composerActionsDisabled.value) return
+  if (composerActionsDisabled.value || commandPending || voice.active) return
+  commandPending = true
+  const version = composerRouteVersion
   const sessionId = routeSessionId.value, projectId = routeProjectId.value, owner = chat.draftOwnerUserId
   const draftAtSource = () => sessionId ? chat.drafts.sessionMessages[sessionId] || ''
     : chat.drafts.newSessions[sessionScopeKey(projectId)]?.message || ''
   const initialDraft = draftAtSource()
   try {
     const handled = await runWebSessionCommand(command, {
-      chat, router, projectId, search, showHelp: () => composer.value?.showCommandHelp(),
+      chat, router, projectId, search,
+      showHelp: () => composer.value?.showCommandHelp(),
+      stillHere: () => version === composerRouteVersion && chat.draftOwnerUserId === owner
+        && !voice.active,
       notify: (message, type = 'info') => $q.notify({ type, message })
     })
     if (handled && chat.draftOwnerUserId === owner && draftAtSource() === initialDraft) {
       chat.setDraft(parseComposerDraft(initialDraft).quoteMarkdown, { sessionId, projectId })
     }
   } catch (error) {
-    notifyError(error)
+    if (!error?.isAxiosError) notifyError(error)
+  } finally {
+    commandPending = false
   }
 }
 
@@ -1044,6 +1081,7 @@ watch(() => isNewConversation.value || Boolean(shellJobSessionId.value
   void loadBackgroundData()
 }, { immediate: true, flush: 'post' })
 onBeforeUnmount(() => {
+  if (voice.active && !voice.native) void voice.end()
   chat.liveTranscriptSessionId = null
   controlCenterMaximized.value = false
   draftProjectCreationContext = null

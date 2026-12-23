@@ -19,7 +19,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.sessions.message_queue import SHELL_RESULT
 from mato_loop_backend.sessions.state import session_work_blocked
-from mato_loop_backend.voice.admission import active_connection, active_session_task
+from mato_loop_backend.voice.admission import active_session_task
 
 
 def is_shell_continuation(run: AgentRun, anchor: Message | None) -> bool:
@@ -189,7 +189,7 @@ async def deliver_round(db: AsyncSession, session: ChatSession, run: AgentRun) -
     if await db.scalar(select(ChatSession.id).where(ChatSession.id == session.id).with_for_update()) is None:
         return
     await db.refresh(session)
-    if await session_work_blocked(db, session) or await active_connection(db, session.id) or await active_session_task(db, session):
+    if await session_work_blocked(db, session):
         await db.commit()
         return
     agent_revision = await db.scalar(select(ExecutionAgent.revision).where(
@@ -207,7 +207,7 @@ async def deliver_round(db: AsyncSession, session: ChatSession, run: AgentRun) -
 async def admit(db: AsyncSession, session: ChatSession, entry: QueuedMessage) -> None:
     from mato_loop_backend.agent.runtime import AgentRuntime
 
-    if await active_connection(db, session.id) or await active_session_task(db, session):
+    if await active_session_task(db, session):
         return
     entry_id = entry.id
     try:

@@ -26,7 +26,7 @@ from mato_loop_backend.tools.arguments import (
 )
 
 QuestionInteractionAction = Literal[
-    "select", "toggle", "choices", "next", "back", "custom", "text", "reject", "submit"
+    "select", "toggle", "choices", "add", "remove", "skip", "next", "back", "custom", "text", "reject", "submit"
 ]
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}")
@@ -95,10 +95,11 @@ class QuestionInteraction(BaseModel):
     def arguments_match_action(self) -> QuestionInteraction:
         if (self.action in {"select", "toggle"}) != (self.option_index is not None):
             raise ValueError("optionIndex is required only for option actions")
-        if (self.action == "choices") != (self.option_indices is not None):
-            raise ValueError("option_indices is required only for choices actions")
+        choices = self.action in {"choices", "add", "remove"}
+        if choices != (self.option_indices is not None):
+            raise ValueError("option_indices is required only for choice sets")
         if (self.action == "text" and self.text is None) or (
-            self.action not in {"text", "choices"} and self.text is not None
+            self.action != "text" and not choices and self.text is not None
         ):
             raise ValueError("invalid text for action")
         return self
@@ -153,7 +154,7 @@ def decode_question_token(token: str) -> UUID:
 def encode_question_callback(
     question_id: UUID, interaction: QuestionInteraction
 ) -> str:
-    if interaction.action in {"text", "choices"}:
+    if interaction.action not in _CALLBACK_CODES:
         raise ValueError("form interactions cannot be callbacks")
     code = _CALLBACK_CODES[interaction.action]
     suffix = (
@@ -401,11 +402,35 @@ async def resolve_question_interaction(
             status="rejected", changed=True, finalized=True
         )
 
+    updated, finish = apply_question_interaction(
+        envelope, interaction, advance="sequential" if advance_on_answer else "manual",
+    )
+    outbox.payload = updated.model_dump(mode="json", by_alias=True)
+    if finish:
+        await answer_question(
+            db, request, {item.id: updated.answers.get(item.id, []) for item in updated.questions}
+        )
+        return QuestionInteractionResult(status="answered", changed=True, finalized=True)
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
+    return QuestionInteractionResult(
+        status="pending", envelope=updated, changed=updated != envelope, finalized=False,
+    )
+
+
+def apply_question_interaction(
+    envelope: MessagingQuestionEnvelope, interaction: QuestionInteraction, *,
+    advance: Literal["manual", "sequential", "draft"],
+) -> tuple[MessagingQuestionEnvelope, bool]:
+    """Apply one selection without dispatching it. Each channel verifies its own origin before submission."""
     current = envelope.questions[envelope.current_index]
-    before = envelope.model_dump(mode="json", by_alias=True)
-    answers = {key: list(value) for key, value in envelope.answers.items()}
+    draft = envelope.model_dump(by_alias=True)
+    answers = draft["answers"]
     current_index = envelope.current_index
-    awaiting_text = envelope.awaiting_text
+    if advance != "draft" and interaction.action in {"add", "remove", "skip"}:
+        raise MessagingQuestionError
     if interaction.action == "select":
         if current.type != "single_choice" or interaction.option_index is None:
             raise MessagingQuestionError
@@ -413,7 +438,6 @@ async def resolve_question_interaction(
             answers[current.id] = [current.options[interaction.option_index].label]
         except IndexError as exc:
             raise MessagingQuestionError from exc
-        awaiting_text = False
     elif interaction.action == "toggle":
         if current.type != "multiple_choice" or interaction.option_index is None:
             raise MessagingQuestionError
@@ -423,8 +447,7 @@ async def resolve_question_interaction(
             raise MessagingQuestionError from exc
         selected = answers.setdefault(current.id, [])
         selected.remove(label) if label in selected else selected.append(label)
-        awaiting_text = False
-    elif interaction.action == "choices":
+    elif interaction.action in {"choices", "add", "remove"}:
         indices = interaction.option_indices
         if (
             current.type != "multiple_choice"
@@ -436,18 +459,27 @@ async def resolve_question_interaction(
             raise MessagingQuestionError
         candidate = [current.options[index].label for index in indices]
         if interaction.text is not None and interaction.text.strip() not in candidate:
-            candidate.append(interaction.text)
-        answers[current.id] = validate_question_answers(
-            QuestionArguments(questions=[current]), {current.id: candidate}
-        )[current.id]
-        awaiting_text = False
+            candidate.append(interaction.text.strip())
+        previous = answers.get(current.id, [])
+        if interaction.action == "add":
+            candidate = list(dict.fromkeys(previous + candidate))
+        elif interaction.action == "remove":
+            candidate = [value for value in previous if value not in candidate]
+        # Clearing the last choice reopens the question. Only an explicit skip records [].
+        if advance == "draft" and not candidate:
+            answers.pop(current.id, None)
+        else:
+            answers[current.id] = validate_question_answers(
+                QuestionArguments(questions=[current]), {current.id: candidate}
+            )[current.id]
+    elif interaction.action == "skip":
+        answers[current.id] = []
     elif interaction.action == "custom":
         if current.type == "free_text" or not current.allow_custom:
             raise MessagingQuestionError
-        awaiting_text = True
     elif interaction.action == "text":
-        if current.type != "free_text" and not awaiting_text and not (
-            advance_on_answer and current.type == "single_choice" and current.allow_custom
+        if current.type != "free_text" and not envelope.awaiting_text and not (
+            advance != "manual" and current.type == "single_choice" and current.allow_custom
         ):
             raise MessagingQuestionError
         if interaction.text is None:
@@ -464,45 +496,21 @@ async def resolve_question_interaction(
         answers[current.id] = validate_question_answers(
             single, {current.id: candidate}
         )[current.id]
-        if not advance_on_answer:
+        if advance == "manual":
             current_index = min(current_index + 1, len(envelope.questions) - 1)
-        awaiting_text = False
     elif interaction.action == "next":
         current_index = min(current_index + 1, len(envelope.questions) - 1)
-        awaiting_text = False
     elif interaction.action == "back":
         current_index = max(current_index - 1, 0)
-        awaiting_text = False
     else:
         raise MessagingQuestionError
 
     finish = False
-    if advance_on_answer and interaction.action in {"select", "choices", "text"}:
+    if advance == "draft":
+        current_index = next((i for i, q in enumerate(envelope.questions) if q.id not in answers), current_index)
+    elif advance == "sequential" and interaction.action in {"select", "choices", "text"}:
         finish = current_index == len(envelope.questions) - 1
         if not finish:
             current_index += 1
-    envelope = MessagingQuestionEnvelope.model_validate(
-        {
-            **before,
-            "answers": answers,
-            "currentIndex": current_index,
-            "awaitingText": awaiting_text,
-        }
-    )
-    changed = before != envelope.model_dump(mode="json", by_alias=True)
-    outbox.payload = envelope.model_dump(mode="json", by_alias=True)
-    if finish:
-        await answer_question(
-            db, request, {item.id: answers.get(item.id, []) for item in envelope.questions}
-        )
-        return QuestionInteractionResult(status="answered", changed=True, finalized=True)
-    if commit:
-        await db.commit()
-    else:
-        await db.flush()
-    return QuestionInteractionResult(
-        status="pending",
-        envelope=envelope,
-        changed=changed,
-        finalized=False,
-    )
+    draft.update(currentIndex=current_index, awaitingText=interaction.action == "custom")
+    return MessagingQuestionEnvelope.model_validate(draft), finish

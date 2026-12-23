@@ -1004,6 +1004,9 @@ export const sessionsActions = {
         : { project_id: projectId || null, ...(applyProjectDefaults && projectId ? { apply_project_defaults: true } : {}) })
       const targetProjectId = data.projectId || null
       const summary = { ...this.findCachedSession(id), ...data }
+      delete summary.messages
+      delete summary.contextSummaries
+      delete summary.activeRun
       const queued = this.queuedMessages[id] || []
       for (const entry of queued) {
         entry.projectId = targetProjectId

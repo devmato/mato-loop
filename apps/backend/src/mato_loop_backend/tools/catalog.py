@@ -31,6 +31,7 @@ from mato_loop_backend.settings import (
 )
 from mato_loop_backend.tools.actions import (
     _SENSITIVE_DATA_ACCESS,
+    _SESSION_HANDOFF_RELEASE,
     _SESSION_READ_SENSITIVE,
     _WORKING_DIRECTORY_EXTERNAL,
     ToolAction,
@@ -101,6 +102,7 @@ tool_registry = ToolRegistry(
         tools_interaction.QUESTION,
         tools_permissions.REQUEST_SESSION_PERMISSIONS,
         tools_interaction.TASK,
+        tools_interaction.TASK_STOP,
         tools_interaction.TODO_WRITE,
         tools_interaction.NOTIFY,
         tools_interaction.SILENCE,
@@ -164,7 +166,7 @@ tool_registry = ToolRegistry(
     ],
     group_actions={
         "media": (ToolAction("media.transcribe.audio", "Transkriptionsdienst beim Lesen nutzen", category="read"),),
-        "sessions": (_SESSION_READ_SENSITIVE,),
+        "sessions": (_SESSION_READ_SENSITIVE, _SESSION_HANDOFF_RELEASE),
         "working_directory": (_WORKING_DIRECTORY_EXTERNAL,),
         "filesystem": (_SENSITIVE_DATA_ACCESS,),
     },

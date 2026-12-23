@@ -1,84 +1,97 @@
 <template>
-  <Teleport :to="target" :disabled="!voice.active || !target">
-    <section v-if="voice.active" ref="view" tabindex="-1" aria-label="Sprachmodus"
+  <Teleport v-if="voice.active" :to="target" :disabled="!target">
+    <section ref="view" tabindex="-1" aria-label="Sprachmodus"
       class="voice-view no-outline col-grow column no-wrap text-center q-px-md">
       <header>
         <h1 class="text-h5 text-weight-medium q-ma-none ellipsis">{{ identity.displayName }}</h1>
-        <div class="text-caption app-muted q-mt-xs">
-          <span v-if="connected" class="voice-dot bg-positive q-mr-xs" aria-hidden="true" />
-          {{ connected ? 'Verbunden' : 'Sprachgespräch' }}
-        </div>
       </header>
       <div class="voice-stage col-grow flex flex-center" aria-hidden="true">
-        <div class="voice-orb relative-position" :class="[`voice-orb--${voice.muted ? 'muted' : voice.phase}`, { 'voice-orb--pending': approvalPending }]"
-          :style="{ '--level': voice.micLevel }" />
+        <div ref="orb" class="voice-orb app-status-motion relative-position" :class="[`voice-orb--${visualPhase}`, { 'voice-orb--pending': pendingApproval }]">
+          <span v-for="(color, phase) in orbColors" :key="phase" class="voice-orb__layer app-status-motion absolute-full border-radius-inherit"
+            :style="{ color, opacity: phase === orbColorPhase ? 1 : 0 }" />
+        </div>
       </div>
-      <div class="text-subtitle1 text-weight-medium q-mb-md" role="status">{{ phaseLabel }}</div>
-      <div class="row justify-center items-center q-gutter-md">
+      <div class="app-sr-only" role="status">{{ phaseLabel }}</div>
+      <SessionSettingsFields
+        v-if="chat.current && chat.current.id === voice.sessionId && !chat.transcriptUnverified && !switching && !voice.carplay"
+        :key="voice.sessionId"
+        class="voice-settings justify-center q-mb-md"
+        :session="chat.current"
+        :disabled="settingsDisabled"
+        :fields="['agent', 'model', 'reasoning']"
+        compact
+        @update="updateSettings"
+      />
+      <div class="row justify-center items-center q-gutter-sm">
         <q-btn round unelevated size="16px" :color="voice.muted ? 'primary' : undefined" class="app-surface-tonal"
           :icon="voice.muted ? 'mic_off' : 'mic'" :aria-label="voice.muted ? 'Mikrofon an' : 'Stummschalten'"
           :disable="!connected" @click="voice.toggleMute()" />
-        <q-btn round flat size="16px" class="app-surface-tonal" icon="volume_off" aria-label="Sprache stoppen" :disable="!connected" @click="voice.interrupt()" />
+        <q-btn round unelevated size="16px" :color="voice.focus ? 'primary' : undefined" class="app-surface-tonal"
+          icon="center_focus_strong" aria-label="Fokusmodus" :aria-pressed="voice.focus"
+          :disable="!connected || Boolean(voice.pendingControl)" @click="voice.toggleFocus()" />
+        <q-btn round flat size="16px" class="app-surface-tonal" icon="volume_off" aria-label="Sprache stoppen" :disable="!connected" @click="interrupt" />
         <q-btn round flat size="16px" class="app-surface-tonal" icon="keyboard" aria-label="Zum Textchat" :disable="voice.phase === 'closing'" @click="returnToChat" />
         <q-btn round unelevated size="16px" icon="call_end" color="negative" aria-label="Gespräch beenden" :disable="voice.phase === 'closing'" @click="voice.end()" />
       </div>
     </section>
-    <div v-if="taskHints.length || activeTask?.runId" :class="voice.active ? 'text-center q-px-md q-mb-sm' : 'row items-center justify-end q-mb-sm'">
-      <div v-if="taskHints.length" class="text-caption" :class="{ col: !voice.active }" role="status">
-        <div v-for="hint in taskHints" :key="hint">{{ hint }}</div>
-      </div>
-      <q-btn v-if="activeTask?.runId" flat dense no-caps color="negative" label="Aufgabe stoppen" @click="stopTask(activeTask)" />
-    </div>
   </Teleport>
 </template>
 
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { api } from 'src/boot/axios'
-import { useResourceChanges } from 'src/app/resource-changes'
-import { useConfirm } from 'src/composables/confirm'
 import { useChatStore } from 'src/features/chat/store'
+import SessionSettingsFields from 'src/features/chat/components/SessionSettingsFields.vue'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useControlCenterStore } from 'stores/control-center'
 import { preparePcmAudio } from './pcm'
+import { nativePcmAvailable } from './native'
 import { useVoiceStore, voiceViewKey } from './store'
 import { notifyError } from 'src/utils/notifications'
 
+const props = defineProps({ disabled: Boolean })
 const emit = defineEmits(['return-to-chat'])
 const chat = useChatStore(), voice = useVoiceStore(), identity = useAgentIdentityStore()
-const { target, pendingApproval } = inject(voiceViewKey, {})
+const { target, pendingApproval, openPersonalChat } = inject(voiceViewKey, {})
 const view = ref(null)
 watch(view, element => element?.focus({ preventScroll: true }), { flush: 'post' })
-const { confirm } = useConfirm()
-const starting = ref(false), storedTasks = ref([])
-let taskRequest, pendingStart, refreshWhenVisible = false, disposed = false
-const taskSessionId = computed(() => chat.sessionVerifying || chat.current?.archived || chat.current?.readOnly ? null : chat.current?.id)
-const tasks = computed(() => voice.active && voice.sessionId === chat.current?.id ? voice.tasks : storedTasks.value)
-const activeTask = computed(() => tasks.value.find((task) => task.active && task.sessionId === chat.current?.id))
-const approvalPending = computed(() => pendingApproval?.value || tasks.value.some(task => task.status === 'waiting_approval'))
-const canStartWhileRunning = computed(() => Boolean(activeTask.value))
-const taskHints = computed(() => {
-  const hints = new Set()
-  for (const task of tasks.value) {
-    if (task.status === 'waiting_approval') {
-      hints.add(voice.active && task.approvalVoiceAllowed && !task.requiresUi
-        ? 'Über diese Freigabe kannst du per Sprache oder im Chat entscheiden.'
-        : 'Entscheide über diese Freigabe im Chat.')
-    } else if (task.status === 'waiting_input') {
-      hints.add('Beantworte die Rückfrage hier im Chat.')
-    } else if (task.status === 'failed') {
-      hints.add('Eine Aufgabe ist fehlgeschlagen. Prüfe den Chat.')
-    } else if (task.status === 'outcome_unknown') {
-      hints.add('Der Ausgang einer Aufgabe ist unklar. Prüfe den Chat, bevor du sie wiederholst.')
-    }
-  }
-  return [...hints]
-})
-const connected = computed(() => voice.phase !== 'starting' && voice.phase !== 'closing')
-const phaseLabel = computed(() => voice.muted ? 'Mikrofon stumm' : ({
+const starting = ref(false)
+let pendingStart, disposed = false
+const connected = computed(() => voice.connected)
+const switching = computed(() => Boolean(voice.pendingControl?.type === 'session.switch' || voice.requestedSessionId))
+const settingsDisabled = computed(() => props.disabled || !connected.value || switching.value || !voice.connectionId
+  || chat.current?.id !== voice.sessionId || chat.sessionSettingsPending > 0)
+function updateSettings(patch) {
+  if (settingsDisabled.value) return
+  // Voice uses the next session request, not a possibly unrelated text draft.
+  return chat.updateCurrent(patch, { params: { voice_connection_id: voice.connectionId } })
+}
+const visualPhase = ref('listening')
+const orb = ref(null)
+const orbColors = { connecting: 'var(--q-primary)', listening: '#0cb7ad', thinking: '#9054e8', speaking: '#287cf5', muted: '#929292' }
+const orbColorPhase = computed(() => connected.value ? visualPhase.value : 'connecting')
+function renderLevel(level) {
+  if (orb.value) orb.value.style.scale = String(1 + .14 * level)
+}
+let phaseTimer
+watch(() => voice.muted ? 'muted' : voice.phase, (phase, previous, onCleanup) => {
+  if (phase === visualPhase.value) return
+  // A brief listening gap followed by more processing must not prolong the speaking state.
+  if (phase === 'thinking' && previous !== 'speaking') visualPhase.value = 'listening'
+  const returning = phase === 'listening' && ['speaking', 'thinking'].includes(visualPhase.value)
+  if (phase === 'thinking' || returning) {
+    phaseTimer = setTimeout(() => { visualPhase.value = phase }, phase === 'thinking' ? 400 : 160)
+    onCleanup(() => clearTimeout(phaseTimer))
+  } else visualPhase.value = phase
+}, { immediate: true })
+const phaseLabel = computed(() => visualPhase.value === 'muted' ? 'Mikrofon stumm' : ({
   starting: 'Verbindung wird aufgebaut', listening: 'Ich höre zu', thinking: 'Ich denke nach', speaking: `${identity.displayName} spricht`
-})[voice.phase] || 'Verbindung wird beendet')
+})[visualPhase.value] || 'Verbindung wird beendet')
 
+function interrupt() {
+  clearTimeout(phaseTimer)
+  if (!voice.muted) visualPhase.value = 'listening'
+  voice.interrupt()
+}
 async function returnToChat() {
   await voice.end()
   await nextTick()
@@ -88,13 +101,14 @@ async function start() {
   if (starting.value || voice.active || disposed) return
   starting.value = true
   // Creating a new chat may take longer than the browser's user activation.
-  const attempt = { audio: preparePcmAudio() }
+  const attempt = { audio: nativePcmAvailable() ? null : preparePcmAudio() }
   pendingStart = attempt
   try {
-    const session = chat.current || await chat.createEmptySession(useControlCenterStore())
+    const session = chat.current || await (openPersonalChat?.(() => pendingStart === attempt)
+      ?? chat.createEmptySession(useControlCenterStore()))
     if (!session || pendingStart !== attempt || chat.current?.id !== session.id) return
     pendingStart = null
-    await voice.start(session.id, attempt.audio)
+    await voice.start(session.id, attempt.audio, renderLevel)
   } catch (error) {
     if (!error?.isAxiosError) notifyError(error)
   } finally {
@@ -106,71 +120,26 @@ function cancelPendingStart() {
   pendingStart?.audio?.close()
   pendingStart = null
 }
-async function stopTask(task) {
-  if (!await confirm('Soll der Sprachauftrag gestoppt werden? Bereits ausgeführte Aktionen werden nicht rückgängig gemacht.', 'Aufgabe stoppen', { okLabel: 'Stoppen', okColor: 'negative' })) return
-  await api.post(`/sessions/${task.sessionId}/runs/${task.runId}/cancel`)
-}
-async function refreshTasks(config = {}) {
-  const id = taskSessionId.value
-  if (disposed || starting.value || voice.active || !id) return
-  refreshWhenVisible = document.hidden
-  if (refreshWhenVisible) return
-  taskRequest?.abort()
-  const request = new AbortController()
-  taskRequest = request
-  try {
-    const { data } = await api.get(`/sessions/${id}/voice/tasks`, { ...config, signal: request.signal })
-    if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
-    storedTasks.value = data.tasks
-  } catch (error) {
-    if (request.signal.aborted || taskSessionId.value !== id || voice.active) return
-    if (!error?.isAxiosError) notifyError(error)
-  } finally {
-    if (taskRequest === request) taskRequest = null
-  }
-}
-watch(() => chat.current?.id, (id) => {
-  if (voice.active && voice.sessionId !== id) void voice.end()
-  storedTasks.value = []
-}, { immediate: true })
-watch([taskSessionId, () => voice.active, starting], ([id, active, isStarting]) => {
-  taskRequest?.abort()
-  if (id && !active && !isStarting) void refreshTasks({ suppressErrorToast: true })
-}, { immediate: true })
-useResourceChanges((changes, all) => {
-  if (all || changes.some((change) => change.resource === 'voice_tasks' && change.sessionId === taskSessionId.value)) {
-    return refreshTasks({ suppressErrorToast: true })
-  }
-})
 onBeforeUnmount(() => {
   disposed = true
   cancelPendingStart()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('pagehide', cancelPendingStart)
-  taskRequest?.abort()
-  if (voice.active) void voice.end()
 })
 function onVisibilityChange() {
   if (document.hidden) cancelPendingStart()
-  else if (refreshWhenVisible) void refreshTasks({ suppressErrorToast: true })
 }
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', cancelPendingStart)
 })
-defineExpose({ start, starting, canStartWhileRunning })
+defineExpose({ start, starting })
 </script>
 
 <style scoped lang="scss">
 .voice-view {
   padding-block: clamp(16px, 5dvh, 56px);
   overflow-wrap: anywhere;
-}
-.voice-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
 }
 .voice-stage {
   container-type: size;
@@ -183,50 +152,41 @@ defineExpose({ start, starting, canStartWhileRunning })
   .voice-view:has(.voice-orb--pending) header { display: none; }
 }
 .voice-orb {
-  --tone: var(--q-primary);
-  --glow: color-mix(in srgb, var(--tone) 32%, transparent);
   width: min(68cqw, 70cqh, 340px);
   aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle at 32% 24%, #fff9, transparent 38%),
-    radial-gradient(ellipse at 68% 88%, color-mix(in srgb, var(--tone), #bf9bff 65%), transparent 58%),
-    linear-gradient(145deg, color-mix(in srgb, var(--tone), #7fffea 68%), var(--tone) 62%, color-mix(in srgb, var(--tone), #18134a 45%));
-  box-shadow: inset 0 0 24px #fff7, 0 0 42px var(--glow), 0 2vh 100px var(--glow);
-  scale: calc(1 + .14 * var(--level));
-  transition: scale 130ms ease-out, opacity .4s, filter .4s;
+  outline: 2px solid transparent;
+  outline-offset: 8px;
+  transition: opacity .4s, outline-color .3s;
   animation: voice-breathe 5s ease-in-out infinite alternate;
 }
-.voice-orb::before {
+.voice-orb__layer {
+  --glow: color-mix(in srgb, currentColor 32%, transparent);
+  background: radial-gradient(circle at 32% 24%, #fff9, transparent 38%),
+    radial-gradient(ellipse at 68% 88%, color-mix(in srgb, currentColor, white 36%), transparent 58%),
+    linear-gradient(145deg, color-mix(in srgb, currentColor, white 45%), currentColor 62%, color-mix(in srgb, currentColor, black 30%));
+  box-shadow: inset 0 0 24px #fff7, 0 0 42px var(--glow), 0 2vh 100px var(--glow);
+  transition: opacity .6s ease-in-out;
+}
+.voice-orb::after {
   content: '';
   position: absolute;
   inset: 3%;
   border-radius: inherit;
   background: radial-gradient(ellipse at 24% 72%, #fffa, transparent 40%),
     radial-gradient(ellipse at 80% 34%, #fff6, transparent 46%);
-  animation: voice-drift 24s linear infinite;
+  animation: voice-drift 12s linear infinite paused;
+  opacity: .6;
+  transition: opacity .6s;
 }
-.voice-orb--thinking::before { animation-duration: 8s; }
-.voice-orb--speaking { animation: voice-speak 1.65s ease-in-out infinite; }
+.voice-orb--thinking::after { animation-play-state: running; opacity: 1; }
 .voice-orb--starting, .voice-orb--closing { opacity: .55; }
-.voice-orb--muted {
-  filter: saturate(.12);
-  opacity: .7;
-  &, &::before { animation-play-state: paused; }
-}
-.voice-orb--pending {
-  --tone: var(--q-warning);
-  outline: 2px solid var(--glow);
-  outline-offset: 8px;
-}
+.voice-orb--muted { animation-play-state: paused; }
+.voice-orb--pending { outline-color: #f58720; }
 @keyframes voice-breathe { from { transform: scale(.96); } to { transform: scale(1.025); } }
 @keyframes voice-drift { to { transform: rotate(1turn); } }
-@keyframes voice-speak {
-  0%, 100% { transform: scale(.98); }
-  22% { transform: scale(1.055, 1.09); }
-  44% { transform: scale(1, .99); }
-  68% { transform: scale(1.06, 1.035); }
-}
 @media (prefers-reduced-motion: reduce) {
-  .voice-orb, .voice-orb::before { animation: none; transition: none; scale: none; }
+  .voice-orb, .voice-orb__layer, .voice-orb::after { animation: none; transition: none; }
+  .voice-orb { scale: none !important; }
 }
 </style>

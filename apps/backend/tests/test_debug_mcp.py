@@ -31,6 +31,9 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.security import hash_token, require_user
+from mato_loop_backend.settings.models import TrustLevel
+from mato_loop_backend.voice.controller import Sessions
+from mato_loop_backend.voice.service import LiveConnection, VoiceCoordinator
 
 
 async def test_debug_token_verifier_binds_active_admin(monkeypatch) -> None:
@@ -343,26 +346,34 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                    for i in range(1, 8))
         await db.commit()
 
-    await record_diagnostic_event(
-        first.id, "test.recorded", component="test", session_id=own.id
-    )
-    await record_diagnostic_event(
-        second.id, "test.not-recorded", component="test", session_id=foreign.id
-    )
+    speech = 'Um ein Uhr fünf.'
+    address = f'demo-{first.id.hex[:8]}@example.org'
+    async with AsyncSessionFactory() as db:
+        for owner, chat in ((first, own), (second, foreign)):
+            live = LiveConnection(
+                id=uuid4(), session_id=chat.id, user_id=owner.id, model_id=uuid4(), endpoint=None,
+                api_key='', binding='', pseudonymize=False, trust=TrustLevel.PRIVATE, phase='listening',
+                socket=SimpleNamespace(closed=False, send_json=AsyncMock()),
+            )
+            assert await VoiceCoordinator()._speak(live, speech, db=db)
+            assert bool(live.playback.trace_id) == (owner is first)
+            live.client_playing(live.playback.trace_id or 'unrequested')
+            lookup = Sessions(view='projects', project='Sonobin')
+            await live.trace_decision(db, f'Kennst du Sonobin von {address}?', lookup, 'transcript')
+            await live.trace_lookup_result('projects', matches=[{'name': 'Sonobin', 'chats': 0}])
+            await live.trace_decision(db, 'Wie lautet mein Passwort?', lookup, 'transcript')
+            assert not live.turn.trace_lookup
+    await stop_diagnostic_writer()
     await record_diagnostic_event(
         first.id, "test.cross-owner", component="test", session_id=foreign.id
     )
     async with AsyncSessionFactory() as db:
-        event_types = set(
-            (
-                await db.scalars(
-                    select(DiagnosticEvent.event_type).where(
-                        DiagnosticEvent.user_id.in_([first.id, second.id])
-                    )
-                )
-            ).all()
-        )
-    assert event_types == {"test.recorded"}
+        events = await db.execute(select(DiagnosticEvent.user_id, DiagnosticEvent.event_type).where(
+            DiagnosticEvent.user_id.in_([first.id, second.id]),
+        ))
+    assert set(events) == {(first.id, kind) for kind in (
+        'voice.speech_requested', 'voice.tts_input', 'voice.playback_started', 'voice.decision', 'voice.lookup',
+    )}
     for tool, code in (("read", "file.notFound"), ("read", None), ("webfetch", "web.fetchFailed")):
         await record_diagnostic_event(
             first.id, "tool.completed", component="tool", session_id=own.id,
@@ -419,6 +430,33 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                     async with ClientSession(read, write) as mcp_session:
                         await mcp_session.initialize()
                         home_trace = await mcp_session.call_tool("get_diagnostics", {"correlation_id": home_id})
+                        segments = await mcp_session.call_tool('get_diagnostics', {
+                            'session_id': str(own.id), 'event_type': 'voice.tts_input',
+                        })
+                        segment, = segments.structuredContent['items']
+                        assert 'text' not in segment['payload'] and 'text' in segment['detailFields']
+                        playback = await mcp_session.call_tool('get_diagnostics', {
+                            'correlation_id': segment['correlationId'], 'event_type': 'voice.playback_started',
+                        })
+                        started_event, = playback.structuredContent['items']
+                        assert all(started_event['payload'][k] == segment['payload'][k] for k in ('turnId', 'playbackId'))
+                        detail = await mcp_session.call_tool('get_diagnostic_event', {'event_id': segment['id']})
+                        assert json.loads(detail.structuredContent['content'])['text'] == speech
+                        for kind in ('voice.decision', 'voice.lookup'):
+                            listing = await mcp_session.call_tool('get_diagnostics', {
+                                'event_type': kind, 'correlation_id': segment['correlationId'],
+                                **({'tool_name': 'sessions'} if kind == 'voice.decision' else {}),
+                            })
+                            event, = listing.structuredContent['items']
+                            assert 'Sonobin' not in str(event) and event['payload']['turnId'] == segment['payload']['turnId']
+                            detail = await mcp_session.call_tool('get_diagnostic_event', {'event_id': event['id']})
+                            data = json.loads(detail.structuredContent['content'])
+                            if kind == 'voice.decision':
+                                assert data['name'] == 'sessions' and data['details']['transcript'].startswith('Kennst du Sonobin')
+                                assert address not in str(data)
+                                assert data['details']['arguments'] == lookup.model_dump()
+                            else:
+                                assert data['details']['matches'] == [{'name': 'Sonobin', 'chats': 0}]
                         trace = {event["type"]: event["payload"] for event in home_trace.structuredContent["items"]}
                         assert trace["frontend.homeOpen"]["durationMs"] == 82 and trace["frontend.request"]["durationMs"] == 75
                         assert trace["http.request"]["route"] == "/sessions/home"

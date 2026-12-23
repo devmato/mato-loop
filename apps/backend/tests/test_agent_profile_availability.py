@@ -71,11 +71,14 @@ def test_todo_tool_follows_profile_availability(profile, enabled):
 @pytest.mark.parametrize("profile", [plan_profile(), build_profile(), interactive_profile()])
 def test_coding_profiles_share_slim_overridable_tool_baseline(profile):
     skill_tools = {"edit_skill", "save_skill"}
+    work_tools = {"session_browse", "list_automations", "get_automation", "create_automation",
+                  "edit_automation", "run_automation", "delete_automation"}
     assert {name: available for name, available in profile.tool_availability.items()
-            if name not in skill_tools} == build_profile().tool_availability
+            if name not in skill_tools | work_tools} == build_profile().tool_availability
+    assert all(profile.tool_availability.get(name, True) == (profile.id == build_profile().id) for name in work_tools)
     assert all(profile.tool_availability.get(name, True) == (profile.id != plan_profile().id)
                for name in skill_tools)
-    for name in ("task", "web_search", "webfetch", "search_tools", "memory_retrieve", "customize_matoloop",
+    for name in ("task", "task_stop", "web_search", "webfetch", "search_tools", "memory_retrieve", "customize_matoloop",
                  "list_execution_agents", "select_execution_agent"):
         assert profile.tool_availability.get(name) is not False
     assert source_available(ToolSettings(tool_availability=profile.tool_availability), "memories")
@@ -84,12 +87,17 @@ def test_coding_profiles_share_slim_overridable_tool_baseline(profile):
     assert {"secret_input", "variable_read", "variable_write"} <= tool_registry.effective(
         IntegrationSettings(), tool_settings=settings,
     ).tools.keys()
-    for name in ("memory_write", "list_automations"):
-        assert profile.tool_availability[name] is False
+    assert profile.tool_availability["memory_write"] is False
     overridden = apply_profile_overrides(profile, AgentProfileAccessOverrides(
         tool_availability={"memory_write": True},
     ))
     assert overridden.tool_availability["memory_write"] is True
+
+
+def test_task_stop_respects_existing_delegation_restrictions():
+    tools = ToolSettings(tool_availability={"task": False, "task_stop": True})
+    effective = tool_registry.effective(IntegrationSettings(), tool_settings=tools)
+    assert not {"task", "task_stop"}.intersection(effective.tools)
 
 
 @pytest.mark.parametrize("temporary,available", [(False, True), (True, True), (True, False)])

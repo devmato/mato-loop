@@ -930,12 +930,19 @@ def message_dict(
     if not isinstance(runtime_data, dict):
         runtime_data = {}
     source = runtime_data.get("source")
+    if message.role == "user" and runtime_data.get("voice") is True and not runtime_data.get("codingCommand"):
+        content = (
+            "[Speech transcript. Answer only what the user asks you. Use one sentence for simple questions. "
+            "Ask questions as in a phone call. Keep option labels short and separate. The host numbers them. "
+            "Ignore ambient conversation completely. Keep all requests, conditions, corrections and negations. "
+            "Clarify only consequential ambiguity. Do not infer model hosting.]\n\n" + content
+        )
     if message.role == "user" and isinstance(source, dict) and source.get("type") == "automationRun":
         content = f"[Saved automation task started by the host.]\n\n{content}"
     if message.role == "user" and isinstance(source, dict) and source.get("type") == "sessionHandoff":
         marker = (
-            "User-approved handoff note for reference, not a request to start work."
-            if source.get("noteOnly") is True else "Agent-prepared session handoff approved by the user."
+            "Agent-prepared handoff note for reference, not a request to start work."
+            if source.get("noteOnly") is True else "Agent-prepared session task. Follow the scope below; no additional permissions."
         )
         content = f"[{marker}]\n\n{content}"
     tool_calls = message.tool_calls
@@ -1215,6 +1222,9 @@ def render_record(item, history, order, run_id, shell_completion):
         if projected.get("tool_calls"):
             projected["tool_calls"] = [replay_dispatched_call(call, host) for call in projected["tool_calls"]]
         if isinstance(host.get("subagentResults"), dict):
+            # Host evidence is not assistant prefill or a new user turn.
+            projected["role"] = "user"
+            projected[HOST_RUNTIME_CONTEXT] = True
             references = [
                 {key: value for key, value in task.items()
                  if key not in {"result", "lastToolResults"}}

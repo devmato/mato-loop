@@ -2,17 +2,31 @@
 
 Kanäle verbinden persönliche Messenger mit MatoLoop. Sie sind keine Integrationen und stellen dem Agenten keine zusätzlichen Tools oder Zugriffsrechte bereit. Jeder Benutzer verwaltet ausschließlich die eigenen Kanalinstanzen und Zugangsdaten unter **Einstellungen > Kanäle**.
 
+## Sessions in Telegram und Teams steuern
+
+Sende `/sessions` als Text. In Telegram öffnest du den gewünschten Chat mit `/use <ID>` und der angezeigten Kurz-ID. In Teams kannst du auch auf den Titel in der Chatkarte tippen. Normale Nachrichten werden nicht als Navigationsbefehle interpretiert.
+
+Der Wechsel gilt für die nächsten Nachrichten dieses Kanals. Mit `/current` prüfst du das Ziel. `/work` zeigt laufende Aufgaben, offene Entscheidungen und aktuelle Ergebnisse ohne Chattexte. `/personal` bringt dich zum persönlichen Chat zurück. `/unlink` trennt den Kanal.
+
+## Tool-Freigaben in Telegram und Teams prüfen
+
+Wenn MatoLoop für deinen Auftrag eine Freigabe braucht, nutze die Schaltflächen im privaten Chat. Ein geschriebenes **Ja** oder eine Sprachnachricht ersetzt die Freigabe nicht. Prüfe bei einer neuen Erinnerung unter **Inhalt** den genauen Text, den MatoLoop speichern soll.
+
+Prüfe beim Anlegen eines Projekts den Namen. Bei einer Session-Übergabe prüfe Projekt, Ziel-Session und Aktion: Wird nur eine Notiz abgelegt oder startet dort ein Auftrag? Lies den vollständigen Übergabetext und prüfe bei einem Start auch das Zielmodell und die angezeigten Rechte. **Einmal erlauben** gilt nur für diese Anfrage. Mit **Ablehnen** verhinderst du die Aktion.
+
+Kann der Kanal die Anfrage nicht sicher und vollständig anzeigen, öffne die betreffende Session in MatoLoop. Im Messenger kannst du dann nur ablehnen. Das gilt zum Beispiel für private Übergabetexte an öffentliche Ziele, Administratorzugriffe und Skillentwürfe. Gib Zugangsdaten ausschließlich im geschützten Eingabefeld in MatoLoop ein.
+
 ## Telegram verbinden
 
 Erstelle mit BotFather einen persönlichen Telegram-Bot. Nach globaler Kanalfreigabe öffne **Einstellungen > Kanäle > Kanal hinzufügen > Telegram**. MatoLoop speichert den Bot-Token verschlüsselt und zeigt ihn nicht erneut. Folge dem Telegram-Link oder sende `/start PAIRING_CODE` im privaten Botchat. Gruppen und Telegram-Kanäle werden nicht verarbeitet.
 
-Nach der Kopplung sendest du Text, Bilder, Dateien, Audio, Video oder Sprachnachrichten. Aufnahmen verwenden dieselbe Verarbeitung wie Webaufnahmen: Originalaudio bleibt gespeichert und abspielbar, ein verfügbares Standard-Transkriptionsmodell ergänzt Text. Ein Fehler entfernt die Aufnahme nicht. Gewöhnliche Audiodateien werden ohne automatische Transkription gespeichert.
+Nach der Kopplung sendest du Text, Bilder, Dateien, Audio, Video oder Sprachnachrichten. Sprachnachrichten sind Chatbeiträge, keine Session-Befehle. Wenn die Transkription aktiviert und ein Standard-Transkriptionsmodell verfügbar ist, ergänzt MatoLoop den erkannten Text. Das Originalaudio bleibt auch bei einem Transkriptionsfehler gespeichert und abspielbar. Gewöhnliche Audiodateien werden nicht automatisch transkribiert.
 
 Ohne ausdrücklich gewählte Session verwendet Telegram denselben persönlichen **Chat** wie die Weboberfläche. Bestehende Sessionbindungen bleiben erhalten. Antworten, zugehörige Rückfragen und Freigaben gehen an den Ursprung der jeweiligen Anfrage; Nachrichten aus der Weboberfläche oder Dreaming-Vorschläge werden nicht allein wegen der gemeinsamen Session an Telegram weitergeleitet.
 
 Während der Agent arbeitet, zeigt Telegram parallel den Schreibstatus und die aktuelle Aktivität, Reasoning-Zusammenfassung oder entstehende, formatierte Antwort als temporären Entwurf. Die Aktivität verwendet dieselben Bezeichnungen wie die MatoLoop-Oberfläche und ein passendes Symbol, zum Beispiel **📁 Datei lesen**. Vor dem ersten Reasoning erscheint **⚙️ Verarbeite Anfrage**. Reasoning erscheint als **🧠 Nachdenken**, ergänzt um eine tatsächlich veröffentlichte Zusammenfassung. Die letzte Tool-Aktivität bleibt bis zur nächsten sichtbaren Aktivität oder Antwort stehen. Tool-Argumente und -Ergebnisse erscheinen dort nicht. Wartet der Agent auf eine Freigabe oder Antwort, pausiert der Schreibstatus.
 
-Freigaben einer Telegram-Anfrage erscheinen mit verfügbaren Entscheidungsknöpfen im privaten Chat. MatoLoop prüft Eigentümer, Ausgangsnachricht, Session, Lauf und offene Anfrage erneut. Shell-Befehle verwenden normale Freigaben für isolierte Agentenprozesse. Skillentwürfe brauchen weiterhin genaue Dateirevisionsprüfung in MatoLoop; Telegram kann sie nur ablehnen. Geschützte Credential-Rückfragen beantwortest du in MatoLoop, nicht als gewöhnliche Messenger-Antwort.
+Bei einer [Tool-Freigabe](#tool-freigaben-in-telegram-und-teams-prufen) prüft MatoLoop Eigentümer, Ausgangsnachricht, Session, Lauf und offene Anfrage erneut.
 
 Strukturierte Agent-Rückfragen erscheinen ebenfalls direkt im privaten Chat. Wähle Antworten
 über die Schaltflächen aus und wechsle mit **Zurück** oder **Weiter** zwischen mehreren Fragen.
@@ -21,7 +35,7 @@ kannst du Telegrams Funktion **Antworten** an der Fragen-Nachricht verwenden. Da
 Texteingabe wechselt direkt zur nächsten Frage. Mit
 **Antworten senden** schließt du die Rückfrage ab; **Ablehnen** beendet sie ohne Antworten.
 
-Die endgültige Antwort wird als normale Nachricht zugestellt und zusammen mit der Anfrage vollständig in der zugehörigen MatoLoop-Session gespeichert. Telegram stellt Überschriften, Hervorhebungen, Listen, Links, Zitate und Code passend dar; komplexere Inhalte wie Tabellen, Mathematik oder Mermaid-Diagramme erscheinen in einer lesbaren Text- oder Codeform. Mit `/new` beginnst du eine neue Session, `/sessions` zeigt zuletzt verwendete Sessions und `/use <ID>` wechselt die Session. `/current`, `/stop`, `/fork`, `/unlink` und `/help` stehen ebenfalls zur Verfügung.
+Die endgültige Antwort wird als normale Nachricht zugestellt und zusammen mit der Anfrage vollständig in der zugehörigen MatoLoop-Session gespeichert. Telegram stellt Überschriften, Hervorhebungen, Listen, Links, Zitate und Code passend dar; komplexere Inhalte wie Tabellen, Mathematik oder Mermaid-Diagramme erscheinen in einer lesbaren Text- oder Codeform.
 
 ## Teams verbinden
 
@@ -238,8 +252,7 @@ Eingang eines Klicks; erst die nachfolgende MatoLoop-Antwort bestätigt die
 Entscheidung. Nach Änderungen kann eine neue Karte erscheinen; alte Karten
 werden nicht für eine neue Kopplung gültig. Ein MatoLoop-Neustart beendet auch
 Aufträge, die noch auf deine Antwort oder Freigabe warten. Die dazugehörigen
-offenen Karten sind danach nicht mehr gültig. Geschützte Credential-Rückfragen und
-die genaue Prüfung von Skillveröffentlichungen bleiben in MatoLoop.
+offenen Karten sind danach nicht mehr gültig. Beachte die [Grenzen für Tool-Freigaben](#tool-freigaben-in-telegram-und-teams-prufen).
 
 Kleine unterstützte Bilder erscheinen direkt im Chat. Andere Dateien werden
 als Dateiangebot gesendet: Erst wenn du in Teams zustimmst und MatoLoop die

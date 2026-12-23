@@ -127,9 +127,10 @@ async def test_adaptive_preflight_binds_the_run_not_the_session(monkeypatch, tie
     quick = ModelConfig(provider_id=local.id, model_id="qwen4-35b-a3b")
     expert = ModelConfig(provider_id=external.id, model_id="kimi-for-coding")
     fast = {"model_id": str(quick.id), "reasoning_effort": "none"}
-    owner = LlmProviderConfig(name="Router", adapter_type="adaptive", config={"classifier": fast})
-    virtual = ModelConfig(provider_id=owner.id, model_id="auto", config={
-        "fast": fast, "thorough": {"model_id": str(quick.id)},
+    owner = LlmProviderConfig(name="Router", adapter_type="adaptive", trust_level=TrustLevel.PRIVATE,
+                              pseudonymization_enabled=False)
+    virtual = ModelConfig(provider_id=owner.id, model_id="auto", trust_level=TrustLevel.PUBLIC, config={
+        "classifier": fast, "fast": fast, "thorough": {"model_id": str(quick.id)},
         "expert": {"model_id": str(expert.id), "reasoning_effort": "high"},
     })
     ai = AiSettings(providers=[local, external, owner], models=[quick, expert, virtual])

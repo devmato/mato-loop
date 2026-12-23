@@ -6,7 +6,6 @@ from pydantic import Field, StringConstraints
 from mato_loop_backend.models import Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
 from mato_loop_backend.project_creation import persist_project
-from mato_loop_backend.settings.models import ToolExecutionPolicy
 from mato_loop_backend.tools import access
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import ToolArguments
@@ -23,7 +22,6 @@ class ProjectCreateArguments(ToolArguments):
 
 _PROJECT_CREATE = ToolAction(
     "project.create", "Projekt anlegen", category="write", mutates=True,
-    default=ToolExecutionPolicy.ASK, allowed_policies=(ToolExecutionPolicy.ASK, ToolExecutionPolicy.DISABLED),
 )
 
 
@@ -63,7 +61,7 @@ async def _create_project(arguments: ProjectCreateArguments, context: ToolContex
 PROJECT_CREATE = ToolDefinition(
     "project_create",
     "Create a project only when explicitly requested. It has no computer, working directory, or sessions. "
-    "Return its link. Use session_handoff separately if the user also requests a session in the new project.",
+    "Return its link. Use session_handoff separately for authorized work in it.",
     ProjectCreateArguments, _create_project, group="sessions", label="Projekt anlegen", icon="create_new_folder",
     actions=(_PROJECT_CREATE,),
 )

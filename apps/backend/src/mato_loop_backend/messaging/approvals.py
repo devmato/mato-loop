@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-import math
 import re
-from collections.abc import Iterable
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
@@ -12,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.channel_approvals import (
+    MANAGEMENT,
+    approval_presentation,
+    approval_revision,
+)
 from mato_loop_backend.models import (
     AgentRun,
     ApprovalRequest,
@@ -23,10 +26,7 @@ from mato_loop_backend.models import (
 
 ApprovalDecision = Literal["allow_once", "allow_session", "deny"]
 
-MAX_APPROVAL_PROMPT_TEXT = 3_500
 MAX_APPROVAL_PAYLOAD_TEXT = 4_096
-_MAX_DISPLAY_ITEMS = 6
-_MAX_DISPLAY_LIST_ITEMS = 6
 _ACTION_LABELS: dict[ApprovalDecision, str] = {
     "allow_once": "Für diesen Lauf erlauben",
     "allow_session": "Für Session erlauben",
@@ -37,7 +37,6 @@ _COMMAND_DECISIONS: dict[str, ApprovalDecision] = {
     "session": "allow_session",
     "deny": "deny",
 }
-_DECISION_COMMANDS = {value: key for key, value in _COMMAND_DECISIONS.items()}
 _CALLBACK_CODES: dict[ApprovalDecision, str] = {
     "allow_once": "o",
     "allow_session": "s",
@@ -59,7 +58,7 @@ class MessagingApprovalAction(BaseModel):
     @model_validator(mode="after")
     def label_matches_decision(self) -> MessagingApprovalAction:
         if self.decision == "allow_once" and self.label == "Einmal erlauben":
-            object.__setattr__(self, "label", _ACTION_LABELS[self.decision])
+            return self
         if self.label != _ACTION_LABELS[self.decision]:
             raise ValueError("invalid approval action label")
         return self
@@ -74,6 +73,7 @@ class MessagingApprovalPayload(BaseModel):
     approval_id: UUID = Field(alias="approvalId", strict=False)
     session_id: UUID = Field(alias="sessionId", strict=False)
     run_id: UUID = Field(alias="runId", strict=False)
+    request_revision: str | None = Field(default=None, alias="requestRevision", pattern=r"^[0-9a-f]{64}$")
     actions: Annotated[list[MessagingApprovalAction], Field(min_length=1, max_length=3)]
 
     @model_validator(mode="after")
@@ -142,98 +142,48 @@ def parse_approval_command(text: str) -> tuple[UUID, ApprovalDecision] | None:
     return approval_id, _COMMAND_DECISIONS[match.group(2)]
 
 
-def build_approval_fallback_text(
-    approval_id: UUID, decisions: Iterable[ApprovalDecision]
-) -> str:
-    available = set(decisions)
-    commands = [
-        f"/approval {encode_approval_token(approval_id)} {_DECISION_COMMANDS[decision]}"
-        for decision in _ACTION_LABELS
-        if decision in available
+def build_approval_payload(approval: ApprovalRequest) -> MessagingApprovalPayload:
+    if approval.request_type != "agent_action" or approval.action_kind == "terminal_command":
+        raise MessagingApprovalError
+    text = approval_presentation(approval)
+    available = {value for value in approval.available_decisions or [] if isinstance(value, str)}
+    if text is None:
+        available.intersection_update({"deny"})
+    actions = [
+        MessagingApprovalAction(
+            decision=decision,
+            label="Einmal erlauben" if decision == "allow_once" and approval.capability in MANAGEMENT else label,
+        )
+        for decision, label in _ACTION_LABELS.items() if decision in available
     ]
-    return (
-        "Antworte mit genau einem dieser Befehle:\n" + "\n".join(commands)
-        if commands
-        else ""
+    if not actions:
+        raise MessagingApprovalError
+    return MessagingApprovalPayload(
+        kind="approval", version=1, text=text or _fallback(approval),
+        approvalId=approval.id, sessionId=approval.session_id, runId=approval.run_id,
+        requestRevision=approval_revision(approval), actions=actions,
     )
 
 
-def build_approval_actions(approval: ApprovalRequest) -> list[MessagingApprovalAction]:
-    if approval.request_type != "agent_action":
-        return []
-    decisions: Iterable[ApprovalDecision]
-    if approval.capability == "session.handoff" or (
-        approval.capability == "skills.write" and approval.action_kind in {"build_skill", "edit_skill"}
-    ):
-        decisions = ("deny",)
-    else:
-        available = set(approval.available_decisions)
-        decisions = (decision for decision in _ACTION_LABELS if decision in available)
-    return [
-        MessagingApprovalAction(decision=decision, label=_ACTION_LABELS[decision])
-        for decision in decisions
-    ]
-
-
-def _bounded_text(value: object, limit: int) -> str | None:
-    if type(value) is not str:
-        return None
-    normalized = " ".join(value.split())[:limit]
-    return normalized or None
-
-
-def _display_scalar(value: object, limit: int) -> str | None:
-    if type(value) is str:
-        return _bounded_text(value, limit)
-    if type(value) is bool:
-        return "Ja" if value else "Nein"
-    if type(value) is int:
-        return str(value)[:limit]
-    if type(value) is float and math.isfinite(value):
-        return str(value)[:limit]
-    return None
-
-
-def build_approval_prompt_text(approval: ApprovalRequest) -> str:
-    lines = ["Freigabe erforderlich"]
-    title = _bounded_text(approval.title, 240)
-    summary = _bounded_text(approval.summary, 1_000)
-    reason = _bounded_text(approval.reason, 500)
-    if title:
-        lines.extend(("", title))
-    if approval.capability == "skills.write" and approval.action_kind in {
-        "build_skill",
-        "edit_skill",
-    }:
-        lines.extend(("", "Prüfe diese Skill-Freigabe in MatoLoop."))
+def _fallback(approval: ApprovalRequest) -> str:
     if approval.capability == "session.handoff":
-        lines.extend(("", "Prüfe und erlaube die Übergabe mit dem vollständigen Startauftrag in MatoLoop."))
-    if summary:
-        lines.extend(("", summary))
-    if reason:
-        lines.extend(("", f"Grund: {reason}"))
+        return "Prüfe und erlaube die Übergabe mit dem vollständigen Startauftrag in MatoLoop."
+    if approval.capability == "skills.write":
+        return "Prüfe diese Skill-Freigabe in MatoLoop."
+    return "Prüfe diese Freigabe in MatoLoop. Hier kannst du sie nur ablehnen."
 
-    display_items = approval.payload.get("displayItems")
-    details: list[str] = []
-    if type(display_items) is list:
-        for item in display_items[:_MAX_DISPLAY_ITEMS]:
-            if type(item) is not dict:
-                continue
-            label = _bounded_text(item.get("label"), 80)
-            value = item.get("value")
-            rendered = _display_scalar(value, 240)
-            if type(value) is list:
-                rendered_items = [
-                    rendered_item
-                    for entry in value[:_MAX_DISPLAY_LIST_ITEMS]
-                    if (rendered_item := _display_scalar(entry, 80)) is not None
-                ]
-                rendered = ", ".join(rendered_items)[:240] or None
-            if label and rendered:
-                details.append(f"- {label}: {rendered}")
-    if details:
-        lines.extend(("", "Details:", *details))
-    return "\n".join(lines)[:MAX_APPROVAL_PROMPT_TEXT].rstrip()
+
+async def approval_deliverable(
+    db: AsyncSession, endpoint: MessagingEndpoint, payload: MessagingApprovalPayload,
+) -> bool:
+    approval = await db.get(ApprovalRequest, payload.approval_id)
+    return bool(
+        approval and approval.status == "pending" and approval.user_id == endpoint.user_id
+        and approval.session_id == payload.session_id and approval.run_id == payload.run_id
+        and approval.request_type == "agent_action" and approval.action_kind != "terminal_command"
+        and "deny" in (approval.available_decisions or [])
+        and payload == build_approval_payload(approval)
+    )
 
 
 def _valid_endpoint(endpoint: MessagingEndpoint, approval: ApprovalRequest) -> bool:
@@ -290,18 +240,7 @@ async def enqueue_approval_prompt(
     ):
         raise MessagingApprovalError
 
-    actions = build_approval_actions(approval)
-    if not actions:
-        raise MessagingApprovalError
-    payload = MessagingApprovalPayload(
-        kind="approval",
-        version=1,
-        text=build_approval_prompt_text(approval),
-        approvalId=approval.id,
-        sessionId=approval.session_id,
-        runId=approval.run_id,
-        actions=actions,
-    )
+    payload = build_approval_payload(approval)
     outbox = MessagingOutbox(
         endpoint_id=endpoint.id,
         inbox_id=None,
@@ -320,7 +259,7 @@ async def resolve_approval_action(
     decision: ApprovalDecision,
     source_external_message_id: str | None = None,
 ) -> dict[str, str]:
-    approval = await db.get(ApprovalRequest, approval_id)
+    approval = await db.get(ApprovalRequest, approval_id, with_for_update=True, populate_existing=True)
     if (
         approval is None
         or approval.id != approval_id
@@ -331,7 +270,6 @@ async def resolve_approval_action(
         or approval.run_id is None
         or not _valid_endpoint(endpoint, approval)
         or decision not in _ACTION_LABELS
-        or (approval.capability == "session.handoff" and decision != "deny")
     ):
         raise MessagingApprovalError
 
@@ -399,11 +337,15 @@ async def resolve_approval_action(
         or payload.session_id != approval.session_id
         or payload.run_id != approval.run_id
         or decision not in {action.decision for action in payload.actions}
+        or (approval.status == "pending" and payload != build_approval_payload(approval))
     ):
         raise MessagingApprovalError
 
     from mato_loop_backend.permissions.decisions import decide_agent_action
 
-    return await decide_agent_action(
-        db, approval, decision, idempotent_same_decision=True
-    )
+    if approval.capability in MANAGEMENT and decision == "allow_once":
+        return await decide_agent_action(
+            db, approval, decision, idempotent_same_decision=True,
+            single_call_scope=approval.payload.get("runActionScope"),
+        )
+    return await decide_agent_action(db, approval, decision, idempotent_same_decision=True)

@@ -16,6 +16,7 @@ from pydantic_core import PydanticCustomError
 
 from mato_loop_backend.automations import AutomationError, next_run_at
 from mato_loop_backend.models import MemoryCategory
+from mato_loop_backend.models.automation import AutomationNotificationMode
 from mato_loop_backend.personal_variables import (
     PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH,
     PERSONAL_VARIABLE_NAME_PATTERN,
@@ -48,13 +49,13 @@ class ProtectedText(ToolArguments):
 
 
 MAX_ACTIVE_SUBAGENTS = 4
+DELEGATION_TOOLS = frozenset({"task", "task_stop"})
 
 
-class DelegatedTask(ToolArguments):
-    description: str = Field(min_length=1, max_length=240)
-    prompt: str = Field(default="", max_length=8_000)
-    session_id: UUID | None = None
-    stop: bool = False
+class TaskArguments(ToolArguments):
+    description: str | None = Field(default=None, min_length=1, max_length=240, description="Short title for a new subagent only.")
+    prompt: str = Field(min_length=1, max_length=8_000)
+    session_id: UUID | None = Field(default=None, description="Existing child session to continue or correct.")
     input_files: list[Annotated[str, Field(min_length=1, max_length=1_000)]] = Field(
         default_factory=list, max_length=16,
         description="When starting a child run: absolute paths to individual files in the parent computer temp directory. Read-only for this run.",
@@ -62,31 +63,20 @@ class DelegatedTask(ToolArguments):
 
     @field_validator("description", "prompt")
     @classmethod
-    def normalize_text(cls, value: str) -> str:
-        return value.strip()
+    def normalize_text(cls, value: str | None) -> str | None:
+        if value is not None and not (value := value.strip()):
+            raise invalid_argument("Use non-blank text.")
+        return value
 
     @model_validator(mode="after")
-    def needs_instruction_or_stop(self) -> DelegatedTask:
-        if not self.description:
-            raise invalid_argument("Use non-blank text.", field="description")
-        if self.stop and self.session_id is None:
-            raise invalid_argument("Stopping requires a subagent session_id.", field="session_id")
-        if self.stop and self.input_files:
-            raise invalid_argument("Do not supply input files when stopping a subagent.", field="input_files")
-        if not self.stop and not self.prompt:
-            raise invalid_argument("Provide an instruction or stop the subagent.", field="prompt")
+    def select_child(self) -> TaskArguments:
+        if (self.description is None) == (self.session_id is None):
+            raise invalid_argument("Use description to start or session_id to continue, not both.", field="description")
         return self
 
 
-class TaskArguments(ToolArguments):
-    tasks: list[DelegatedTask] = Field(min_length=1, max_length=MAX_ACTIVE_SUBAGENTS)
-
-    @model_validator(mode="after")
-    def unique_sessions(self) -> TaskArguments:
-        ids = [task.session_id for task in self.tasks if task.session_id is not None]
-        if len(ids) != len(set(ids)):
-            raise invalid_argument("Include each subagent session only once.", field="tasks")
-        return self
+class TaskStopArguments(ToolArguments):
+    session_id: UUID
 
 
 class NotifyArguments(ToolArguments):
@@ -1041,6 +1031,7 @@ class MemoryBrowseArguments(ToolArguments):
 
 
 class SessionBrowseArguments(ToolArguments):
+    view: Literal["recent", "work"] = "recent"
     include_private: bool = False
     limit: int = Field(default=10, ge=1, le=20)
 
@@ -1378,9 +1369,12 @@ class AutomationDefinitionArguments(ToolArguments):
         max_length=50,
         description="When to start runs. Empty when no time-based starts are needed.",
     )
-    triggers: list[Literal["agent_response", "agent_error"]] = Field(
-        default_factory=list, max_length=2,
-        description="Events from the owner's non-automation agent runs. Put optional conditions in task.",
+    notification_mode: AutomationNotificationMode = Field(
+        default="agent",
+        description=(
+            "Successful runs: always notifies even after silence; agent lets the agent decide; "
+            "errors_only suppresses even explicit notices. Errors and requests are unaffected."
+        ),
     )
 
     @field_validator("name", "task")

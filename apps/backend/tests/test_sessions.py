@@ -1622,6 +1622,7 @@ async def test_session_detail_contains_active_run_and_aggregate_metrics(todo_sta
     assert result["activeRun"] == {
         "id": str(run.id),
         "status": "waiting_approval",
+        "voice": False,
         "modelName": "Aktives Modell",
         "agentProfileId": None,
         "createdAt": created_at.isoformat(),

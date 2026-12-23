@@ -11,7 +11,6 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
-    Integer,
     String,
     UniqueConstraint,
     func,
@@ -43,18 +42,6 @@ class VoiceConnection(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class VoiceItem(Base):
-    __tablename__ = "voice_items"
-    __table_args__ = (UniqueConstraint("connection_id", "provider_item_id"),)
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    connection_id: Mapped[UUID] = mapped_column(ForeignKey("voice_connections.id", ondelete="CASCADE"), nullable=False)
-    provider_item_id: Mapped[str] = mapped_column(String(210), nullable=False)
-    message_id: Mapped[UUID] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, unique=True)
-    final: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    interrupted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    audio_end_ms: Mapped[int | None] = mapped_column(Integer)
-
-
 class VoiceDelegation(Base):
     __tablename__ = "voice_delegations"
     __table_args__ = (
@@ -63,7 +50,6 @@ class VoiceDelegation(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("user_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
     source_session_id: Mapped[UUID | None] = mapped_column(ForeignKey("chat_sessions.id", ondelete="SET NULL"), index=True)
-    work_session_id: Mapped[UUID | None] = mapped_column(ForeignKey("chat_sessions.id", ondelete="SET NULL"))
     run_id: Mapped[UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="starting")

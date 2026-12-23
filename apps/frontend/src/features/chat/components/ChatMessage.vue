@@ -107,9 +107,6 @@
       :attachments="message.attachments"
       :read-only="readOnly"
     />
-    <div v-if="message.voice" class="text-caption app-muted row items-center q-gutter-xs">
-      <q-icon name="record_voice_over" size="14px" /><span>Sprachgespräch</span>
-    </div>
     <FileChanges
       :actions="message.fileChanges"
       :git="git"
@@ -136,7 +133,7 @@
       <q-icon name="cancel" size="14px" aria-hidden="true" />
       <span>{{ message.voice ? 'Sprachbeitrag unterbrochen; der Text kann ungehörte Teile enthalten' : 'Anfrage gestoppt' }}</span>
     </div>
-    <div v-if="metadata.visible" class="chat-message__meta items-center wrap">
+    <div v-if="metadata.visible || message.voice" class="chat-message__meta items-center wrap">
       <q-btn
         v-if="metadata.canUndo"
         flat
@@ -154,7 +151,11 @@
       </q-btn>
       <template v-for="(label, index) in metadata.labels" :key="label.kind">
         <span :class="`chat-message__meta-${label.kind}`" :title="label.title">{{ label.text }}</span>
-        <span v-if="index < metadata.labels.length - 1 || message.createdAt" aria-hidden="true">·</span>
+        <span v-if="index < metadata.labels.length - 1 || message.voice || message.createdAt" aria-hidden="true">·</span>
+      </template>
+      <template v-if="message.voice">
+        <span><q-icon name="record_voice_over" size="14px" aria-hidden="true" /> Sprachchat</span>
+        <span v-if="message.createdAt" aria-hidden="true">·</span>
       </template>
       <time
         v-if="message.createdAt && (readOnly || !message.deliveryStatus)"

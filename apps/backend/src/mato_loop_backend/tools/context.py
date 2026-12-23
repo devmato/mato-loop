@@ -31,6 +31,7 @@ from mato_loop_backend.tools.arguments import (
     ProtectedQuestionResolution,
     QuestionRequestArguments,
     TaskArguments,
+    TaskStopArguments,
 )
 
 
@@ -71,7 +72,7 @@ class ToolMedia:
 if TYPE_CHECKING:
     from mato_loop_backend.tools.contracts import ToolResult
 
-TaskHandler = Callable[[TaskArguments], Awaitable["ToolResult"]]
+TaskHandler = Callable[[TaskArguments | TaskStopArguments], Awaitable["ToolResult"]]
 
 
 ArgumentsEditedHandler = Callable[[dict[str, Any]], Awaitable[None]]

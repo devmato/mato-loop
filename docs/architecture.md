@@ -151,9 +151,9 @@ Focused-session presence and read watermarks govern acknowledgement. Run-local e
 
 ## Automations
 
-An automation is an owned saved task attached to an ordinary visible session. Schedules/event triggers enqueue the normal AgentRuntime; execution uses that session's current configuration and permissions. Creation does not preauthorize later effects. Simultaneous schedules are bundled; overlapping work is skipped, downtime occurrences are not replayed, and completed mutations are not retried.
+An automation is an owned saved task attached to an ordinary visible session. Manual starts, schedules and webhooks enqueue the normal AgentRuntime; a notification-only webhook skips the agent. Execution uses the session's current configuration and permissions. Creation does not preauthorize later effects. Simultaneous schedules are bundled; overlapping work is skipped, downtime occurrences are not replayed, and completed mutations are not retried.
 
-Event triggers deduplicate by source run and exclude automation-originated work, including retries and children, to avoid loops. Archiving blocks new starts and cancels queued automation work without deleting history. Removing an automation retains its session, files and running agent. [Automation instructions](user/automationen.md) describe configuration and safe advance permissions.
+Results stay in the execution session. Notification policy controls delivery, not work status. Archiving blocks new starts and cancels queued automation work without deleting history. Removing an automation retains its session, files and running agent. [Automation instructions](user/automationen.md) describe configuration and safe advance permissions.
 
 ## Frontend Interaction
 

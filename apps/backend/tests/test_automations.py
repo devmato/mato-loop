@@ -37,6 +37,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.security import require_user
+from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.arguments import ListAutomationsArguments
 from mato_loop_backend.tools.automations import _list_automations
 
@@ -102,6 +103,7 @@ def test_automation_request_accepts_browser_uuid_and_datetime_values() -> None:
 
     assert request.session_id == session_id
     assert request.model_id == model_id
+    assert request.notification_mode == "agent"
     assert request.schedules[0].run_at == datetime(2026, 8, 21, 8, 30, tzinfo=UTC)
 
 
@@ -180,6 +182,9 @@ def test_manual_api_rejects_archiving_and_omitted_schedules(automation_api, meth
     invalid = client.request(method, path, json={**draft, "schedules": [], "archiveAfterSuccess": True})
     assert invalid.status_code == 422
     assert invalid.json()["error"]["field"] == "archiveAfterSuccess"
+    for field, value in (("triggers", []), ("notificationMode", "invalid")):
+        invalid = client.request(method, path, json={**draft, "schedules": [], field: value})
+        assert invalid.status_code == 422 and invalid.json()["error"]["field"] == field
     db.add.assert_not_called()
     db.commit.assert_not_awaited()
 
@@ -204,7 +209,7 @@ def test_status_and_list_summary_are_compact_and_batch_active_statuses(automatio
     response = client.get("/automations?summary=true")
     assert response.status_code == 200
     payload = response.json()["items"]
-    status_keys = {"id", "revision", "enabled", "triggers", "scheduleCount", "effectiveState", "lastRun"}
+    status_keys = {"id", "revision", "enabled", "notificationMode", "scheduleCount", "effectiveState", "lastRun"}
     assert all(set(item) == status_keys | {"name", "taskExcerpt", "executionSessionId", "lastActivityAt"} for item in payload)
     assert [datetime.fromisoformat(item["lastActivityAt"]) for item in payload] == [now, now]
     assert payload[0]["taskExcerpt"] == "x" * 240
@@ -426,7 +431,7 @@ async def test_session_context_and_last_run_use_owned_definitions_and_actual_exe
                 db.add_all([owner, other])
                 await db.flush()
                 session = ChatSession(user_id=owner.id, title="Check")
-                sibling = ChatSession(user_id=owner.id, title="Other check")
+                sibling = ChatSession(user_id=owner.id, title="Other check", trust_level="private")
                 db.add_all([session, sibling])
                 await db.flush()
                 automation = Automation(user_id=owner.id, execution_session_id=session.id, name="Check", task="Watch the job", enabled=False, schedules=[])
@@ -447,10 +452,21 @@ async def test_session_context_and_last_run_use_owned_definitions_and_actual_exe
                 db.add_all([run, AutomationRun(automation_id=automation.id, automation_revision=1, trigger="scheduled", status="skipped", definition_snapshot={}, created_at=now + timedelta(seconds=1))])
                 await db.flush()
                 definitions = await AutomationService.session_definitions(db, session)
-                context = SimpleNamespace(db=db, session=session, ask=AsyncMock(return_value=PermissionDecision.ALLOW))
+                automation.schedules = [AutomationSchedule(enabled=True, next_run_at=now),
+                                        AutomationSchedule(enabled=False, next_run_at=now - timedelta(hours=1))]
+                automation.enabled = True
+                await db.flush()
+                scheduled, = await AutomationService.session_definitions(db, session)
+                assert (scheduled["scheduleCount"], scheduled["nextRunAt"]) == (2, now.isoformat())
+                context = SimpleNamespace(db=db, session=session, model_trust_level=TrustLevel.PRIVATE,
+                                          ask=AsyncMock(return_value=PermissionDecision.ALLOW))
                 local = json.loads((await _list_automations(ListAutomationsArguments(), context)).content)
                 all_owned = json.loads((await _list_automations(ListAutomationsArguments(scope="all"), context)).content)
                 assert ([item["name"] for item in local["automations"]], sorted(item["name"] for item in all_owned["automations"])) == (["Check"], ["Check", "Sibling"])
+                context.model_trust_level = TrustLevel.PUBLIC
+                context.ask_handler = AsyncMock(return_value=PermissionDecision.ASK)
+                visible = json.loads((await _list_automations(ListAutomationsArguments(scope="all", limit=1), context)).content)
+                assert visible == {**local, "limit": 1}
                 last = (await routes._last_runs(db, [automation.id]))[automation.id]
                 assert (
                     [(item["name"], item["task"], item["enabled"], item["nextRunAt"]) for item in definitions],
@@ -868,7 +884,8 @@ async def test_create_supports_multiple_automations_in_the_same_session(monkeypa
     assert [item.execution_session_id for item in created] == [session.id, session.id]
 
 
-async def test_busy_session_start_remains_queued(monkeypatch):
+@pytest.mark.parametrize("code", ["session.runAlreadyActive", "voice.busy"])
+async def test_busy_session_start_remains_queued(monkeypatch, code):
     from mato_loop_backend.agent.run_contracts import AgentRunError
     from mato_loop_backend.agent.runtime import AgentRuntime
 
@@ -877,7 +894,7 @@ async def test_busy_session_start_remains_queued(monkeypatch):
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [run, None]
     db.get.side_effect = [automation, ChatSession(id=automation.execution_session_id)]
-    monkeypatch.setattr(AgentRuntime, "start", AsyncMock(side_effect=AgentRunError("session.runAlreadyActive")))
+    monkeypatch.setattr(AgentRuntime, "start", AsyncMock(side_effect=AgentRunError(code)))
     await AutomationService.process_next(db)
     assert run.status == "queued"
 
@@ -905,7 +922,9 @@ async def test_automation_model_is_run_local_and_null_tracks_session(monkeypatch
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     db.get.return_value = session
+    automation.notification_mode = "always"
     snapshot = await AutomationService._snapshot(db, automation)
+    automation.notification_mode = "errors_only"
     session.model_config_id = uuid4()
     current_model_id = session.model_config_id
     run = AutomationRun(id=uuid4(), automation_id=automation.id, definition_snapshot=snapshot)
@@ -916,6 +935,7 @@ async def test_automation_model_is_run_local_and_null_tracks_session(monkeypatch
 
     await AutomationService.process_next(db)
 
+    assert start.await_args.kwargs["automation_run"].definition_snapshot["notificationMode"] == "always"
     assert (start.await_args.kwargs["model_id_override"], session.model_config_id,
             run.definition_snapshot["runtime"]["modelId"]) == (
         model.id if explicit else None, current_model_id, str(model.id if explicit else current_model_id),
@@ -936,9 +956,11 @@ def test_automation_api_passes_nullable_model_to_shared_service(automation_api, 
     response = client.request(method, "/automations" if method == "post" else f"/automations/{automation.id}", json={
         "name": "Task", "task": "Work", "sessionId": str(automation.execution_session_id),
         "expectedRevision": 1, "schedules": [], "modelId": str(model_id) if model_id else None,
+        "notificationMode": "errors_only",
     })
 
     assert (response.status_code, service.await_args.kwargs["model_id"]) == (201 if method == "post" else 200, model_id)
+    assert service.await_args.kwargs["notification_mode"] == "errors_only"
 
 
 @pytest.mark.parametrize("unavailable", ["deleted", "disabled", "provider", "tools", "capability"])

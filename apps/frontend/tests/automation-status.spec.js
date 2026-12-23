@@ -17,9 +17,6 @@ it('distinguishes manual, paused, exhausted and scheduled definitions from runni
   expect(automationStatus(automation).label).toBe('Freigabe erforderlich')
   automation.effectiveState.activeRunStatus = null
   expect(automationStatus(automation).label).toBe('Deaktiviert')
-  automation.enabled = true
-  automation.triggers = ['agent_response']
-  expect(automationStatus(automation).label).toBe('Wartet auf Ereignisse')
 })
 
 it('accepts full definitions after saving without requiring a status round trip', () => {

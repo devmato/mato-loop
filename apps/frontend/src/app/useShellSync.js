@@ -8,7 +8,6 @@ import { useBrowserStore } from 'stores/browser'
 import { useChatStore } from 'src/features/chat/store'
 import { useShellJobsStore } from 'src/features/chat/shell-jobs'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
-import { useVoiceStore } from 'src/features/voice/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
@@ -46,7 +45,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const chat = useChatStore()
   const shellJobs = useShellJobsStore()
   const sessionTabs = useSessionTabsStore()
-  const voice = useVoiceStore()
   const home = useHomeStore()
   const profile = useUserProfileStore()
   const controlCenter = useControlCenterStore()
@@ -337,9 +335,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
       if (needsRanking || all || resources.has('home') || resources.has('projects')) refreshHomeRanking(config)
     }
     if (sessionsChanged || resources.has('session_read')) {
-      if (route.name === 'chat' && routeSessionId.value
-        && (!chat.running || (voice.active && voice.sessionId === routeSessionId.value))
-        && currentSessionChanged) {
+      if (route.name === 'chat' && routeSessionId.value && !chat.running && currentSessionChanged) {
         reload('messages', chat.refreshSession(routeSessionId.value, config), routeSessionId.value)
       }
       if (refreshAllLists) reload('sessions', chat.invalidateSessionLists(config))

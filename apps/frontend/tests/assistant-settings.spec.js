@@ -60,7 +60,7 @@ it('enables and pauses through the automation store, preserving the latest defin
     { runAt: '2027-01-01T08:00:00.123456+01:00', enabled: false }
   ]
   const saved = { id: 'automation', name: 'Custom assistant', task: 'Custom task', modelId: 'model',
-    triggers: ['agent_response'], schedules, revision: 7, enabled: false }
+    notificationMode: 'errors_only', schedules, revision: 7, enabled: false }
   await mount({ ...initial, initialized: true, sessionId: 'session', automationId: saved.id }, saved)
   api.put.mockImplementation(async (_, payload) => {
     Object.assign(saved, { enabled: payload.enabled, revision: saved.revision + 1 })
@@ -73,7 +73,7 @@ it('enables and pauses through the automation store, preserving the latest defin
     expect(api.get).toHaveBeenCalledWith('/automations/automation', { params: { includeHistory: false } })
     expect(api.put).toHaveBeenLastCalledWith('/automations/automation', {
       name: saved.name, task: saved.task, enabled, modelId: saved.modelId,
-      schedules, triggers: saved.triggers, expectedRevision
+      schedules, notificationMode: saved.notificationMode, expectedRevision
     })
   }
 })

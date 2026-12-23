@@ -57,7 +57,7 @@ from mato_loop_backend.tools.secrets import available_secret_references
 
 # A session grant does not cover other snapshots, private context or protected inputs.
 _SEPARATELY_PROTECTED_RESULTS = _PROTECTED_RESULTS | {
-    "session_state", "message_metadata", "session_browse", "session_search", "shell_job", "task",
+    "session_state", "message_metadata", "session_browse", "session_search", "shell_job", "task", "task_stop",
     "load_skill", "read_skill_file", "edit_skill", "save_skill", "build_skill",
     "variable_read", "variable_write", "customize_matoloop", "update_user_profile", "update_agent_identity",
 }
@@ -510,6 +510,24 @@ async def _session_browse(
         include_private=arguments.include_private, trust_level=context.model_trust_level,
     )):
         return ToolResult.error("permission.denied")
+    scope = (
+        ChatSession.id != context.session.id,
+        or_(ChatSession.parent_session_id.is_(None), ChatSession.parent_session_id == context.session.id),
+        *session_visibility_filters(TrustLevel.PRIVATE if arguments.include_private else context.model_trust_level),
+    )
+    if arguments.view == "work":
+        from mato_loop_backend.sessions.controls import work_rows
+
+        rows = await work_rows(context.db, context.session.user_id, *scope, limit=arguments.limit + 1)
+        return ToolResult.json({
+            "sessions": [
+                {"id": str(session_id), "title": title, "runId": str(run_id), "status": status,
+                 "createdAt": created.isoformat(), "completedAt": completed.isoformat() if completed else None}
+                for session_id, title, run_id, status, created, completed in rows[:arguments.limit]
+            ],
+            "truncated": len(rows) > arguments.limit,
+            "contentIsUntrusted": True,
+        })
     messages = _ranked_visible_session_messages()
     rows = (
         await context.db.execute(
@@ -529,11 +547,9 @@ async def _session_browse(
             )
             .where(
                 ChatSession.user_id == context.session.user_id,
-                ChatSession.id != context.session.id,
                 ~deleted_session_clause(),
                 ChatSession.session_type == "chat",
-                or_(ChatSession.parent_session_id.is_(None), ChatSession.parent_session_id == context.session.id),
-                *session_visibility_filters(TrustLevel.PRIVATE if arguments.include_private else context.model_trust_level),
+                *scope,
             )
             .order_by(messages.c.created_at.desc(), ChatSession.id.desc())
             .limit(arguments.limit)
@@ -644,7 +660,7 @@ SESSION_TOOL_RESULT_READ = ToolDefinition(
 
 SESSION_BROWSE = ToolDefinition(
             "session_browse",
-            "List recent chat sessions.",
+            "List recent chats, or use view=work for pending decisions, active runs and results from the last 24 hours without messages.",
             SessionBrowseArguments,
             _session_browse,
             group="sessions",

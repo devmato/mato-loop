@@ -180,7 +180,10 @@ async def _events(run_id, event_type, count=1, *, content=None):
                 pytest.fail(f"Run failed before {event_type}: {event}")
 
 
-async def test_private_project_handoff_starts_despite_inherited_public_model(native_database, monkeypatch):
+@pytest.mark.parametrize("same_profile", [True, False])
+async def test_private_project_handoff_starts_despite_inherited_public_model(native_database, monkeypatch, same_profile):
+    from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
+
     fixture = native_database
     source_id, source_run_id, project_id = uuid4(), uuid4(), uuid4()
     fixture.owned_runs.add(source_run_id)
@@ -193,7 +196,8 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
             return ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "session_handoff"})])
         if session_id == source_id and calls[session_id] == 2:
             return ProviderResult(tool_calls=[ToolCall("handoff", "call_tool", {"name": "session_handoff", "arguments": {
-                "project": str(project_id), "mode": "start", "title": "Image editing", "brief": "Investigate image editing.",
+                "project": str(project_id), "mode": "implement" if same_profile else "start",
+                "title": "Image editing", "brief": "Investigate image editing.",
                 "_reason": "Start the requested project investigation.",
             }})])
         return ProviderResult(content="Done.", finish_reason="stop")
@@ -206,7 +210,10 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
         ai.models.append(private_model)
         await SettingsStore.save(db, ai)
         await SettingsStore.save(db, UserModelDefaultsSettings(default_model_id=fixture.model.id), user_id=fixture.user.id)
-        db.add(Project(id=project_id, user_id=fixture.user.id, name="MatoLoop"))
+        db.add(Project(id=project_id, user_id=fixture.user.id, name="MatoLoop",
+                       default_execution_agent_id=fixture.agent.id if same_profile else None,
+                       default_current_directory="/workspace" if same_profile else None, git_workspace_mode="local",
+                       default_session_template_id=CODING_TEMPLATE_ID if same_profile else None))
         source = ChatSession(id=source_id, user_id=fixture.user.id, title="Source", title_generation_status="skipped",
                              agent_profile_id=BUILD_PROFILE_ID, model_config_id=private_model.id, memory_mode="disabled",
                              preferred_execution_agent_id=fixture.agent.id, current_directory="/workspace")
@@ -215,9 +222,10 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
         SessionStorage().provision(source_id, user_id=fixture.user.id)
         await AgentRuntime.start(db, source, "Start an investigation in a new MatoLoop project session.", run_id=source_run_id)
 
-    approval = (await _events(source_run_id, "approval.created"))[0]["approval"]
-    async with fixture.factory() as db:
-        await decide_agent_action(db, await db.get(ApprovalRequest, UUID(approval["id"])), "allow_once")
+    if not same_profile:
+        approval = (await _events(source_run_id, "approval.created"))[0]["approval"]
+        async with fixture.factory() as db:
+            await decide_agent_action(db, await db.get(ApprovalRequest, UUID(approval["id"])), "allow_once")
     await _events(source_run_id, "run.completed")
     async with fixture.factory() as db:
         result = await db.scalar(select(Message.content).where(Message.session_id == source_id, Message.role == "tool",
@@ -447,10 +455,11 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         if session_id == parent_id:
             messages = str(kwargs["messages"])
             if turn in {1, 4, 7}:
-                task = {"description": "Inspect", "prompt": "Read your session."}
-                if turn != 1:
-                    task.update(session_id=str(child_id), prompt="Skip reading; report corrected result." if turn == 4 else "Check again with your previous result.")
-                return ProviderResult(tool_calls=[ToolCall(f"delegate-{turn}", "task", {"tasks": [task]})], finish_reason="tool_calls")
+                task = {"description": "Inspect", "prompt": "Read your session."} if turn == 1 else {
+                    "session_id": str(child_id),
+                    "prompt": "Skip reading; report corrected result." if turn == 4 else "Check again with your previous result.",
+                }
+                return ProviderResult(tool_calls=[ToolCall(f"delegate-{turn}", "task", task)], finish_reason="tool_calls")
             if turn == 8 and "Follow-up result" not in messages:
                 return ProviderResult(content="Waiting for follow-up.", finish_reason="stop")
             if turn == 2:
@@ -529,7 +538,7 @@ async def test_parent_can_answer_correct_and_reuse_a_waiting_child(native_databa
         assert sorted(results) == ["Corrected result", "Follow-up result"]
 
 
-async def test_four_active_children_reject_an_entire_batch_and_release_slots(native_database, monkeypatch):
+async def test_four_parallel_task_calls_fill_and_release_slots(native_database, monkeypatch):
     fixture = native_database
     parent_id, parent_run_id = uuid4(), uuid4()
     fixture.owned_runs.add(parent_run_id)
@@ -538,14 +547,11 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
     ready = asyncio.Event()
     rejected = asyncio.Event()
     calls = Counter()
-    first_child = None
 
     async def complete(db, **kwargs):
-        nonlocal first_child
         session_id = UUID(kwargs["prompt_cache_key"])
         calls[session_id] += 1
         if session_id != parent_id:
-            first_child = first_child or session_id
             run = await db.scalar(select(AgentRun).where(AgentRun.session_id == session_id))
             fixture.owned_runs.add(run.id)
             await started.put(session_id)
@@ -560,10 +566,7 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
             ready.set()
             return ProviderResult(content="All slots occupied.", finish_reason="stop")
         elif turn == 3:
-            tasks = [
-                {"description": "Fifth", "prompt": "Do not start."},
-                {"description": "Correction", "prompt": "Do not deliver.", "session_id": str(first_child)},
-            ]
+            tasks = [{"description": "Fifth", "prompt": "Do not start."}]
         elif turn == 4:
             result = json.loads([item for item in kwargs["messages"] if item["role"] == "tool"][-1]["content"])
             assert result["error"]["params"] == {"available": 0, "maximum": 4}
@@ -571,7 +574,8 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
             return ProviderResult(content="No free slots.", finish_reason="stop")
         else:
             return ProviderResult(content="All done.", finish_reason="stop")
-        return ProviderResult(tool_calls=[ToolCall("delegate", "task", {"tasks": tasks})], finish_reason="tool_calls")
+        return ProviderResult(tool_calls=[ToolCall(f"delegate-{turn}-{i}", "task", task) for i, task in enumerate(tasks)],
+                              finish_reason="tool_calls")
 
     scripted_provider(monkeypatch, complete)
     async with fixture.factory() as db:
@@ -587,7 +591,7 @@ async def test_four_active_children_reject_an_entire_batch_and_release_slots(nat
         await asyncio.wait_for(started.get(), 20)
     await asyncio.wait_for(ready.wait(), 20)
     response = await fixture.client.post(f"/api/sessions/{parent_id}/runs/{parent_run_id}/messages", json={
-        "message_id": str(uuid4()), "content": "Try one more task and a correction.",
+        "message_id": str(uuid4()), "content": "Try one more task.",
     })
     assert response.status_code == 202, response.text
     await asyncio.wait_for(rejected.wait(), 20)
@@ -634,12 +638,12 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
         assert kwargs["reasoning_effort"] == "high"
         assert "delegationCeiling" not in str(kwargs["messages"])
         if session_id == parent_id:
-            assert "task" in schemas
+            assert {"task", "task_stop"} <= schemas
             if calls[session_id] == 1:
-                return ProviderResult(tool_calls=[ToolCall("delegate-batch", "task", {"tasks": [
-                    {"description": "First task", "prompt": "Read this child session and report first result."},
-                    {"description": "Second task", "prompt": "Report second result independently."},
-                ]})], finish_reason="tool_calls")
+                return ProviderResult(tool_calls=[
+                    ToolCall("first", "task", {"description": "First task", "prompt": "Read this child session and report first result."}),
+                    ToolCall("second", "task", {"description": "Second task", "prompt": "Report second result independently."}),
+                ], finish_reason="tool_calls")
             messages = str(kwargs["messages"])
             text = ("Both delegated tasks completed." if '"result": "first result"' in messages
                     and '"result": "second result"' in messages else "The children are still working.")
@@ -647,7 +651,7 @@ async def test_native_delegation_pipeline(native_database, monkeypatch, profile_
 
         assert session.parent_session_id == parent_id
         assert session.memory_mode == "disabled"
-        assert "task" not in schemas and "session_read" in schemas
+        assert not {"task", "task_stop"} & schemas and "session_read" in schemas
         run = await db.scalar(select(AgentRun).where(AgentRun.session_id == session_id))
         fixture.owned_runs.add(run.id)
         if calls[session_id] == 1:
@@ -780,9 +784,9 @@ async def test_webfetch_dispatch_cannot_bypass_spawn_ask_after_live_auto(native_
         calls[session.id] += 1
         if session.id == parent_id:
             if calls[session.id] == 1:
-                return ProviderResult(tool_calls=[ToolCall("delegate", "task", {"tasks": [
-                    {"description": "Fetch", "prompt": "Fetch the requested page."},
-                ]})], finish_reason="tool_calls")
+                return ProviderResult(tool_calls=[ToolCall("delegate", "task", {
+                    "description": "Fetch", "prompt": "Fetch the requested page.",
+                })], finish_reason="tool_calls")
             return ProviderResult(content="The child reported the denied fetch.", finish_reason="stop")
         child_run = await db.scalar(select(AgentRun).where(AgentRun.session_id == session.id))
         fixture.owned_runs.add(child_run.id)

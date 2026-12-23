@@ -22,11 +22,8 @@ class AdaptiveTarget(BaseModel, extra="forbid"):
     reasoning_effort: ReasoningEffort | None = None
 
 
-class AdaptiveProviderConfig(BaseModel, extra="forbid"):
-    classifier: AdaptiveTarget
-
-
 class AdaptiveRoutes(BaseModel, extra="forbid"):
+    classifier: AdaptiveTarget
     fast: AdaptiveTarget
     thorough: AdaptiveTarget
     expert: AdaptiveTarget
@@ -86,18 +83,15 @@ def direct_chat_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
 
 
 def resolve_bindings(
-    ai: AiSettingsBase, provider: LlmProviderConfig, routes: AdaptiveRoutes | None = None,
+    ai: AiSettingsBase, provider: LlmProviderConfig, routes: AdaptiveRoutes,
 ) -> dict[str, tuple[ModelConfig, ReasoningEffort | None]]:
     """Validate settings before saving, including for disabled virtual models."""
     if provider.adapter_type != "adaptive" or provider.credential_id is not None:
         raise ValueError("Invalid adaptive provider")
-    bindings = {"classifier": AdaptiveProviderConfig.model_validate(provider.config).classifier}
-    if routes is not None:
-        bindings.update(dict(routes))
     providers = {item.id: item for item in ai.providers}
     models = {item.id: item for item in ai.models}
     resolved = {}
-    for role, binding in bindings.items():
+    for role, binding in routes:
         model = models.get(binding.model_id)
         owner = providers.get(model.provider_id) if model else None
         eligible = adaptive_target if role == "classifier" else direct_chat_target
@@ -136,7 +130,7 @@ def adaptive_trust(ai: AiSettingsBase, provider: LlmProviderConfig, model: Model
     except ValueError:
         return TrustLevel.PUBLIC
     owners = {item.id: item for item in ai.providers}
-    return TrustLevel.PRIVATE if all(
+    return TrustLevel.PRIVATE if provider.trust_level == TrustLevel.PRIVATE and all(
         effective_model_trust(owners[target.provider_id], target) == TrustLevel.PRIVATE
         for target, _ in targets.values()
     ) else TrustLevel.PUBLIC

@@ -64,7 +64,7 @@ import { useApprovalStore } from 'stores/approvals'
 import { useQuestionStore } from 'stores/questions'
 import { useProjectStore } from 'stores/projects'
 import { useChatStore } from '../store'
-import { sessionSidebarStatus } from '../session-groups'
+import { sessionDisplayTitle, sessionSidebarStatus } from '../session-groups'
 import { sessionTabTarget } from '../session-tabs-store'
 
 const props = defineProps({ enabled: Boolean, tabs: { type: Object, required: true }, activeKey: { type: String, required: true }, position: { type: String, default: 'bottom' } })
@@ -86,7 +86,7 @@ const displayTabs = computed(() => props.tabs.items.map(tab => {
   const current = chat.current?.id === tab.sessionId ? chat.current : null
   const summary = chat.findCachedSession(tab.sessionId) || props.tabs.summaries?.[tab.sessionId]
   const session = current || summary
-  const title = session?.title || tab.title
+  const title = sessionDisplayTitle(session?.title || tab.title, tab.sessionId, chat.personalChatSessionId)
   const projectId = session && Object.hasOwn(session, 'projectId') ? session.projectId : tab.projectId
   const entry = projectDisplay.value.get(projectId)
   const project = entry?.project

@@ -14,7 +14,6 @@ from mato_loop_backend.models import Automation, ChatSession, Credential, UserAc
 from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
-    AdaptiveTarget,
     direct_chat_target,
     model_enabled,
     resolve_bindings,
@@ -389,12 +388,12 @@ async def _reference_inventory(db: AsyncSession, settings: AiSettingsDocument) -
 
 async def _validate_adaptive(
     db: AsyncSession, settings: AiSettingsDocument, owner: LlmProviderConfig,
-    *, values: dict[str, Any] | None = None,
+    *, values: dict[str, Any],
 ) -> None:
     if owner.adapter_type != "adaptive":
-        if values is not None and "config" in values:
+        if "config" in values:
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
-        capabilities = (values or {}).get("capabilities", set())
+        capabilities = values.get("capabilities", set())
         if ModelCapability.DECISION in capabilities and (
             owner.adapter_type not in {"lemonade", "openai-compatible"}
             or capabilities != {ModelCapability.DECISION}
@@ -403,16 +402,12 @@ async def _validate_adaptive(
         return
     inventory = await _reference_inventory(db, settings)
     try:
-        routes = None
-        if values is not None:
-            if values.keys() - {"model_id", "name", "config"}:
-                raise ValueError("Adaptive model runtime settings are derived from direct targets")
-            routes = AdaptiveRoutes.model_validate(values.get("config"))
+        if values.keys() - {"model_id", "name", "config"}:
+            raise ValueError("Adaptive model runtime settings are derived from direct targets")
+        routes = AdaptiveRoutes.model_validate(values.get("config"))
         resolve_bindings(inventory, owner, routes)
     except ValueError as exc:
-        raise ProviderSettingsError(
-            "provider.configurationInvalid", field="config" if values is not None else "classifier",
-        ) from exc
+        raise ProviderSettingsError("provider.configurationInvalid", field="config") from exc
 
 
 class ProviderSettingsService:
@@ -447,28 +442,39 @@ class ProviderSettingsService:
         await SettingsStore.save(db, settings, user_id=owner_id)
 
     @classmethod
-    async def save_internal_realtime_provider(
+    async def save_virtual_provider(
         cls,
         db: AsyncSession,
         settings: AiSettingsDocument,
         owner_id: UUID | None,
         *,
+        adapter_type: str,
         name: str,
+        enabled: bool | None,
         trust_level: TrustLevel,
         pseudonymization_enabled: bool,
         memory_policy: MemoryPolicy,
         provider_config: LlmProviderConfig | None = None,
     ) -> LlmProviderConfig:
+        if adapter_type not in {"adaptive", INTERNAL_ADAPTER_TYPE}:
+            raise ProviderSettingsError("provider.configurationInvalid")
         if provider_config is None:
-            provider_config = LlmProviderConfig(name=name, adapter_type=INTERNAL_ADAPTER_TYPE, owner_id=owner_id)
+            provider_config = LlmProviderConfig(name=name, adapter_type=adapter_type, owner_id=owner_id)
             settings.providers.append(provider_config)
         else:
-            if provider_config.adapter_type != INTERNAL_ADAPTER_TYPE:
+            if provider_config.adapter_type != adapter_type:
                 raise ProviderSettingsError("provider.configurationInvalid")
             provider_config.name = name
         provider_config.trust_level = trust_level
         provider_config.pseudonymization_enabled = pseudonymization_enabled
         provider_config.memory_policy = memory_policy
+        if enabled is not None and enabled != provider_config.enabled:
+            provider_config.enabled = enabled
+            if not enabled:
+                await clear_invalid_model_defaults(
+                    db, settings, owner_id,
+                    {item.id for item in settings.models if item.provider_id == provider_config.id},
+                )
         await cls.save(db, settings, owner_id)
         return provider_config
 
@@ -476,7 +482,7 @@ class ProviderSettingsService:
     async def save_internal_realtime_model(
         cls, db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None,
         *, provider_config: LlmProviderConfig, name: str, config: InternalVoiceConfig,
-        current: ModelConfig | None = None,
+        current: ModelConfig | None = None, enabled: bool | None = None,
     ) -> None:
         model_id = current.id if current else uuid4()
         value = ModelConfig(
@@ -485,12 +491,12 @@ class ProviderSettingsService:
             model_id=current.model_id if current else f"{INTERNAL_ADAPTER_TYPE}-{model_id.hex}",
             name=name,
             origin=ModelOrigin.MANUAL,
-            enabled=current.enabled if current else True,
+            enabled=enabled if enabled is not None else (current.enabled if current else True),
             capabilities={ModelCapability.REALTIME_AUDIO},
             input_modalities={ModelInputModality.AUDIO},
             realtime_voice=config.voice,
             supports_tools=False,
-            config=config.model_dump(mode="json"),
+            config=config.model_dump(mode="json", exclude_none=True),
         )
         inventory = await _reference_inventory(db, settings)
         if resolve_internal_stack(inventory, provider_config, value) is None:
@@ -499,35 +505,10 @@ class ProviderSettingsService:
             settings.models.append(value)
         else:
             settings.models[settings.models.index(current)] = value
+            if current.enabled and not value.enabled:
+                await clear_invalid_model_defaults(db, settings, owner_id, {value.id})
         await cls.save(db, settings, owner_id)
         await db.commit()
-
-    @classmethod
-    async def save_adaptive_provider(
-        cls, db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None,
-        *, provider_id: UUID | None, name: str, enabled: bool, classifier: AdaptiveTarget,
-    ) -> LlmProviderConfig:
-        current = provider(settings, provider_id) if provider_id else None
-        if current is not None and current.adapter_type != "adaptive":
-            raise ProviderSettingsError("provider.notFound")
-        value = LlmProviderConfig(
-            name=name, enabled=enabled, adapter_type="adaptive", owner_id=owner_id,
-            config={"classifier": classifier.model_dump(mode="json")},
-        )
-        await _validate_adaptive(db, settings, value)
-        if current is None:
-            settings.providers.append(value)
-        else:
-            value.id = current.id
-            settings.providers[settings.providers.index(current)] = value
-            if current.enabled and not enabled:
-                await clear_invalid_model_defaults(
-                    db, settings, owner_id,
-                    {item.id for item in settings.models if item.provider_id == value.id},
-                )
-        await cls.save(db, settings, owner_id)
-        await db.commit()
-        return value
 
     @classmethod
     async def save_configured_provider(
@@ -632,8 +613,6 @@ class ProviderSettingsService:
         enabled: bool,
     ) -> None:
         value = provider(settings, provider_id)
-        if enabled:
-            await _validate_adaptive(db, settings, value)
         value.enabled = enabled
         await clear_invalid_model_defaults(
             db,
@@ -654,8 +633,6 @@ class ProviderSettingsService:
         memory_policy: MemoryPolicy,
     ) -> None:
         value = provider(settings, provider_id)
-        if value.adapter_type == "adaptive":
-            raise ProviderSettingsError("provider.configurationInvalid")
         value.memory_policy = memory_policy
         await cls.save(db, settings, owner_id)
         await db.commit()
@@ -675,8 +652,6 @@ class ProviderSettingsService:
         websocket_enabled: bool | None = None,
     ) -> None:
         value = provider(settings, provider_id)
-        if value.adapter_type == "adaptive":
-            raise ProviderSettingsError("provider.configurationInvalid")
         if name is not None:
             value.name = name
         value.trust_level = trust_level

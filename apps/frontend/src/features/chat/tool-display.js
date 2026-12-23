@@ -4,6 +4,7 @@ import { cleanUrlForDisplay } from 'src/shared/url-display'
 
 const TOOL_DISPLAY = {
   task: { label: 'Subagent starten', icon: 'account_tree' },
+  task_stop: { label: 'Subagent stoppen', icon: 'stop_circle' },
   question: { label: 'Rückfrage stellen', icon: 'help_outline' },
   read: { label: 'Lese Datei', icon: 'description' },
   glob: { label: 'Dateien suchen', icon: 'folder_open' },
@@ -174,6 +175,9 @@ export function toolIdentity(tool, resultSummary) {
     return { label: TOOL_DISPLAY.read.label, icon }
   }
   const supplied = validToolDisplay(tool?.toolDisplay) ? tool.toolDisplay : null
+  if (!supplied && name === 'task' && tool?.arguments?.session_id) {
+    return { label: 'Subagent fortsetzen', icon: TOOL_DISPLAY.task.icon }
+  }
   const group = supplied?.group || (name === 'browser' || name?.startsWith('browser_') ? 'web' : '')
   const fallback = TOOL_DISPLAY[name]
   return {
@@ -420,6 +424,9 @@ export function toolSummary(tool) {
   const argumentsValue = tool?.arguments
   const fallback = suppliedDisplay || TOOL_DISPLAY[tool?.name] || BROWSER_LABELS[tool?.name] ? '' : tool?.name || ''
   if (!argumentsValue || typeof argumentsValue !== 'object') return fallback
+  if (tool?.name === 'task' || tool?.name === 'task_stop') {
+    return truncate(argumentsValue.session_id || argumentsValue.description)
+  }
   if (tool?.name === 'update_user_profile') {
     const count = Object.keys(PROFILE_FIELD_LABELS)
       .filter((field) => Object.prototype.hasOwnProperty.call(argumentsValue, field)).length

@@ -103,7 +103,11 @@ def interaction_card(item: MessagingOutbox) -> dict | None:
     actions = []
     if approval:
         body.append(text_block("Deine Freigabe ist nötig", size="Medium", weight="Bolder"))
-        body.append(text_block(approval.text, spacing="Small"))
+        # TextBlock interprets Markdown and can hide parts of a literal target or brief.
+        body.extend({
+            "type": "RichTextBlock", "spacing": "Small",
+            "inlines": [{"type": "TextRun", "text": line}],
+        } for line in approval.text.splitlines() if line)
         actions = [
             action(value.label, encode_approval_callback(approval.approval_id, value.decision))
             for value in approval.actions

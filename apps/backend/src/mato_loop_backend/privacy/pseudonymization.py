@@ -210,6 +210,11 @@ def _secret_results(text: str) -> list[RecognizerResult]:
     return results
 
 
+def contains_secret(text: str) -> bool:
+    """Check source text before using it as a spoken fallback."""
+    return bool(_secret_results(text))
+
+
 def _analyze(text: str) -> list[RecognizerResult]:
     results = _secret_results(text)
     for recognizer in _recognizers():

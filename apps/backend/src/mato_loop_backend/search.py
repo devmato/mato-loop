@@ -77,6 +77,28 @@ class GlobalSearchService:
         return [(session, project_name) for session, project_name in rows]
 
     @staticmethod
+    async def projects(
+        db: AsyncSession, *, owner_id: UUID, query: str, limit: int = 10, active_only: bool = False,
+    ) -> list[ProjectSearchResult]:
+        chats = ((ChatSession.project_id == Project.id) & (ChatSession.user_id == Project.user_id)
+                 & ~deleted_session_clause() & ChatSession.parent_session_id.is_(None))
+        statement = select(Project, func.count(ChatSession.id)).where(
+            Project.user_id == owner_id, Project.delete_at.is_(None), Project.name.icontains(query, autoescape=True),
+        )
+        if active_only:
+            chats &= ChatSession.archived_at.is_(None) & (ChatSession.session_type == 'chat')
+            statement = statement.where(Project.archived_at.is_(None)).order_by(
+                (func.lower(Project.name) == func.lower(query)).desc())
+        project_rows = (await db.execute(
+            statement.outerjoin(ChatSession, chats).group_by(Project.id)
+            .order_by(Project.updated_at.desc(), Project.id.desc()).limit(limit)
+        )).all()
+        return [
+            ProjectSearchResult(project.id, project.name, session_count)
+            for project, session_count in project_rows
+        ]
+
+    @staticmethod
     async def search(
         db: AsyncSession,
         *,
@@ -88,31 +110,7 @@ class GlobalSearchService:
         if not cleaned_query:
             raise ValueError("global search requires a query")
 
-        project_rows = (
-            await db.execute(
-                select(Project, func.count(ChatSession.id))
-                .outerjoin(
-                    ChatSession,
-                    (ChatSession.project_id == Project.id)
-                    & (ChatSession.user_id == Project.user_id)
-                    & ~deleted_session_clause()
-                    & ChatSession.parent_session_id.is_(None),
-                )
-                .where(
-                    Project.user_id == owner_id,
-                    Project.delete_at.is_(None),
-                    Project.name.icontains(cleaned_query, autoescape=True),
-                )
-                .group_by(Project.id)
-                .order_by(Project.updated_at.desc(), Project.id.desc())
-                .limit(limit)
-            )
-        ).all()
-        projects = [
-            ProjectSearchResult(project.id, project.name, session_count)
-            for project, session_count in project_rows
-        ]
-
+        projects = await GlobalSearchService.projects(db, owner_id=owner_id, query=cleaned_query, limit=limit)
         title_rows = await GlobalSearchService.session_titles(
             db, owner_id=owner_id, query=cleaned_query, limit=limit,
         )

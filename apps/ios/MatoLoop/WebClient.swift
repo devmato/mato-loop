@@ -13,6 +13,7 @@ enum WebDestination: Equatable {
     let view: WKWebView
     private let local: LocalTransport
     private let streams: MatoStreams
+    private let voice: MatoVoice
     private let device = MatoDevice()
     private let delegation = LocalDelegation()
     private var capacitor: CapacitorBridge?
@@ -34,6 +35,7 @@ enum WebDestination: Equatable {
         self.instance = instance
         local = LocalTransport(instance)
         streams = MatoStreams(instance: instance)
+        voice = MatoVoice(instance: instance)
         let descriptor = InstanceDescriptor()
         let config = InstanceConfiguration(with: descriptor, isDebug: false)
         local.assets.setAssetPath(config.appLocation.path)
@@ -53,6 +55,7 @@ enum WebDestination: Equatable {
         capacitor = CapacitorBridge(with: config, delegate: self, cordovaConfiguration: descriptor.cordovaConfiguration,
                                     assetHandler: local.assets, delegationHandler: delegation, autoRegisterPlugins: false)
         capacitor?.registerPluginInstance(streams)
+        capacitor?.registerPluginInstance(voice)
         capacitor?.registerPluginInstance(device)
         device.onRouterReady = { [weak self] in
             guard let self, active else { return }
@@ -112,6 +115,7 @@ enum WebDestination: Equatable {
         view.stopLoading()
         present = nil
         streams.shutdown()
+        voice.shutdown()
         local.shutdown()
         for file in downloads.values { discardDownload(file) }
         downloads.removeAll()

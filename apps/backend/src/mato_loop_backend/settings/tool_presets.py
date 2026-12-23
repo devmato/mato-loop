@@ -44,15 +44,28 @@ AUTOMATIC_ACTION_GROUPS = {
 }
 AUTOMATIC_CAPABILITIES = frozenset(capability for group in AUTOMATIC_ACTION_GROUPS.values() for capability in group)
 
+BUILD_AUTOMATIC_GROUPS = {
+    "Build: Sessions anlegen und Aufgaben übergeben, Projekte anlegen": ("session.handoff", "project.create"),
+    "Build: Automationen lesen, erstellen, ändern und starten": (
+        "automation.read", "automation.create", "automation.update", "automation.run",
+    ),
+}
+BUILD_AUTOMATIC = frozenset(capability for group in BUILD_AUTOMATIC_GROUPS.values() for capability in group)
+
 CONFIRMATION_ACTION_GROUPS = {
     "Variablen und Secrets verwenden": ("secrets.access",),
     "Browser verwenden (außer in Build und Interactive)": ("browser.use",),
     "Browser-Python ausführen (außer in Build und Interactive)": ("browser.code",),
+    "Private Übergaben an öffentliche Ziele freigeben": ("session.handoff_release",),
+    "Sessions übergeben und Projekte anlegen (außer in Build)": ("session.handoff", "project.create"),
 }
 CONFIRMATION_CAPABILITIES = frozenset(capability for group in CONFIRMATION_ACTION_GROUPS.values() for capability in group)
 
 
 def preset_policy(preset: ToolPermissionPreset, category: ToolActionCategory, capability: str | None = None, *, profile: AgentProfile | None = None) -> ToolExecutionPolicy:
+    if (capability in BUILD_AUTOMATIC and profile is not None
+            and (profile.base_profile_id or profile.id) == BUILD_PROFILE_ID and preset != "ask_all"):
+        return ToolExecutionPolicy.AUTO
     if capability in {"browser.use", "browser.code"}:
         build = profile is not None and (profile.base_profile_id or profile.id) in {BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}
         return ToolExecutionPolicy.AUTO if build and preset != "ask_all" else ToolExecutionPolicy.ASK
@@ -81,6 +94,9 @@ def preset_catalog(actions: Mapping[str, ToolAction]) -> list[dict]:
                     preset_policy(key, actions[capability].category) != preset_policy(key, actions[capability].category, capability)
                     for capability in capabilities
                 )
+            ] + [
+                label for label, capabilities in BUILD_AUTOMATIC_GROUPS.items()
+                if key != "ask_all" and any(actions[c].category not in preset.automatic_categories for c in capabilities)
             ],
             "additionalConfirmations": [
                 label for label, capabilities in CONFIRMATION_ACTION_GROUPS.items()

@@ -8,9 +8,13 @@ import mato_loop_backend.permissions.resolution as permissions_resolution
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
-from mato_loop_backend.agent.subagents import permission_origin
+from mato_loop_backend.agent.subagents import parent_run_for_child, permission_origin
 from mato_loop_backend.models import AgentRun, ExecutionAgent
-from mato_loop_backend.notifications import NotificationDraft, NotificationService
+from mato_loop_backend.notifications import (
+    NotificationDraft,
+    NotificationService,
+    run_notification_mode,
+)
 from mato_loop_backend.personal_variables import (
     get_personal_variable,
     get_personal_variable_by_name,
@@ -20,6 +24,7 @@ from mato_loop_backend.personal_variables import (
 from mato_loop_backend.settings import ToolExecutionPolicy
 from mato_loop_backend.tools.actions import _SECRETS_ACCESS, _SECRETS_WRITE
 from mato_loop_backend.tools.arguments import (
+    MAX_ACTIVE_SUBAGENTS,
     AdministratorQuestionTarget,
     NotifyArguments,
     ProtectedQuestionArguments,
@@ -28,6 +33,7 @@ from mato_loop_backend.tools.arguments import (
     QuestionArguments,
     SecretInputArguments,
     TaskArguments,
+    TaskStopArguments,
     TodoWriteArguments,
     ToolArguments,
     VariableReadArguments,
@@ -280,7 +286,7 @@ async def _variable_write(
     )
 
 
-async def _task(arguments: TaskArguments, context: ToolContext) -> ToolResult:
+async def _task(arguments: TaskArguments | TaskStopArguments, context: ToolContext) -> ToolResult:
     if context.task_handler is None:
         return ToolResult.unavailable("delegation_unavailable")
     return await context.task_handler(arguments)
@@ -292,6 +298,9 @@ async def _todo_write(arguments: TodoWriteArguments, _context: ToolContext) -> T
 
 async def _notify(arguments: NotifyArguments, context: ToolContext) -> ToolResult:
     session = await permission_origin(context.db, context.session)
+    origin_id = parent_run_for_child(context.run_id) or context.run_id
+    if await context.db.scalar(run_notification_mode(origin_id, session.id)) == "errors_only":
+        return ToolResult.json({"created": False, "updated": False, "suppressedBy": "errors_only"})
     notification_id, created = await NotificationService.upsert_agent_notice(context.db, NotificationDraft(
         user_id=session.user_id, session_id=session.id, kind="agent.notice",
         title=arguments.title, body=arguments.body, priority=arguments.priority,
@@ -307,7 +316,9 @@ async def _notify(arguments: NotifyArguments, context: ToolContext) -> ToolResul
     )
 
 
-async def _silence(_arguments: ToolArguments, _context: ToolContext) -> ToolResult:
+async def _silence(_arguments: ToolArguments, context: ToolContext) -> ToolResult:
+    if await context.db.scalar(run_notification_mode(context.run_id, context.session.id)) == "always":
+        return ToolResult.json({"silenced": False, "notificationMode": "always"})
     return ToolResult.json(
         {"silenced": True}, metadata={"suppressResponseNotification": True},
     )
@@ -318,7 +329,7 @@ NOTIFY = ToolDefinition(
     "Create or correct one persistent notification per run for the current user, linked to this session. "
     "Further calls replace its title, body, and priority without a new alert. "
     "Use for requested alerts or important findings, including during automations. "
-    "A successful call replaces this run's automatic completion notification. "
+    "A successful call replaces this run's automatic completion notification. errors_only blocks notices. "
     "Use a short plain-text title and body in the user's language, without priority symbols or labels. "
     "Priority: normal by default, warning for attention, urgent only for time-critical consequences. "
     "The host adds priority symbols; delivery and quiet-time rules stay unchanged.",
@@ -331,7 +342,7 @@ SILENCE = ToolDefinition(
     "Suppress this run's completion notification and unread indicators. Keep its final response in the session. "
     "Use for automation checks with no reportable change, or when the user asks for a quiet response. "
     "Do not silence normal chat merely because the response is short. "
-    "Errors, approvals, questions, and explicit notify notices are unaffected.",
+    "An automation set to always cannot be silenced. Errors, approvals, questions, and explicit notices are unaffected.",
     ToolArguments, _silence, group="agent", label="Abschluss ohne Benachrichtigung", icon="notifications_off",
 )
 
@@ -362,19 +373,22 @@ QUESTION = ToolDefinition(
 
 TASK = ToolDefinition(
             "task",
-            "Max 4 active children; no recursion. "
-            "Omit session_id to start; set it to resume or correct. "
-            "Stop: session_id, stop=true, no prompt. "
-            "input_files: individual parent temp files, read-only. Relay answers to pendingQuestions; "
-            "resume or stop awaitingInstruction children. Starts return receipts, not results. "
-            "Continue independent work; avoid write conflicts. If blocked, reply without tools and wait "
-            "for host updates. Do not poll or restart.",
+            "Start one subagent with description and prompt. Continue or correct with session_id and prompt. "
+            f"Use parallel calls for independent work. Max {MAX_ACTIVE_SUBAGENTS} active children; no recursion. "
+            "Relay answers to pendingQuestions; resume paused children or use task_stop. "
+            "Results arrive automatically. Continue independent work or reply without tools. Do not poll or restart.",
             TaskArguments,
             _task,
             group="agent",
-            label="Subagent starten",
+            label="Subagent starten oder fortsetzen",
             icon="account_tree",
         )
+
+TASK_STOP = ToolDefinition(
+    "task_stop",
+    "Stop one active direct subagent of this run by session_id. This does not undo completed actions.",
+    TaskStopArguments, _task, group="agent", label="Subagent stoppen", icon="stop_circle",
+)
 
 TODO_WRITE = ToolDefinition(
             "todo_write",

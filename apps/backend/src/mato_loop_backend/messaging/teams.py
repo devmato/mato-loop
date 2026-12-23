@@ -40,7 +40,9 @@ from mato_loop_backend.media.attachments import (
 from mato_loop_backend.media.processing import AttachmentProcessingError
 from mato_loop_backend.messaging.approvals import (
     MessagingApprovalError,
+    approval_deliverable,
     decode_approval_callback,
+    parse_approval_payload,
     resolve_approval_action,
 )
 from mato_loop_backend.messaging.endpoints import pairing_hash
@@ -59,7 +61,6 @@ from mato_loop_backend.messaging.questions import (
 from mato_loop_backend.messaging.sessions import (
     ChannelMessageError,
     fork_channel_session,
-    recent_chat_sessions,
     session_command,
     start_message,
 )
@@ -89,6 +90,7 @@ from mato_loop_backend.notifications import NotificationDraft, NotificationServi
 from mato_loop_backend.permissions.decisions import ApprovalDecisionError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.public_url import normalize_public_base_url
+from mato_loop_backend.sessions import controls
 from mato_loop_backend.sessions.commands import FORK_COMMAND, split_command
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 from mato_loop_backend.settings.models import TeamsChannelSettings
@@ -285,7 +287,7 @@ async def ingest_event(
 async def enqueue_session_picker(
     db: AsyncSession, endpoint: MessagingEndpoint, inbox: MessagingInbox, event: Event,
 ) -> None:
-    sessions = await recent_chat_sessions(db, endpoint, limit=8)
+    sessions = await controls.find_sessions(db, endpoint.user_id, limit=8)
     db.add(MessagingOutbox(
         endpoint_id=endpoint.id,
         inbox_id=inbox.id,
@@ -430,7 +432,7 @@ async def process_inbox(
             event = Event.model_validate(inbox.payload["envelope"])
             command_name, argument = split_command(event.text)
             endpoint = await available_endpoint(
-                db, endpoint_id, settings, lock_owner=event.kind == "message" and command_name == FORK_COMMAND.name,
+                db, endpoint_id, settings, lock_owner=True,
             )
             inbox = await db.get(MessagingInbox, inbox_id, with_for_update=True, populate_existing=True)
             if inbox is None or inbox.status != "processing":
@@ -640,6 +642,9 @@ async def deliver_outbox(
             if run_id and (origin is None or origin.status != "completed"):
                 raise TeamsServiceError("channel.pairingChanged")
             rendering_item = question_item or item
+            approval = parse_approval_payload(rendering_item.payload)
+            if approval and not await approval_deliverable(db, endpoint, approval):
+                raise TeamsServiceError("approval.notFound")
             if payload.get("kind") == "teamsSessionPicker":
                 if origin is None or origin.status != "completed":
                     raise TeamsServiceError("channel.pairingChanged")

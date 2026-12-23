@@ -22,7 +22,32 @@ Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop Ereignisse für Runs, Mode
 
 Wenn eine Modellanfrage scheitert, frag mit `get_diagnostics` nach `event_type: model.failed` und der `run_id`. Bei Provider-Fehlern siehst du den MatoLoop-Fehlercode (`errorCode`) und, falls vorhanden, den HTTP-Status (`statusCode`) sowie die gefilterte Provider-Kennung (`providerErrorCode`, `providerErrorType`). Nicht übernommene Werte erscheinen als `unrecognized`. In `model.transportFailed` siehst du auch die Retry-Entscheidung und gegebenenfalls das WebSocket-Fehlerereignis und die Wartezeitvorgabe des Providers. Rohe Provider-Antworten werden nicht gespeichert.
 
-Für Sprachsessions zeigen `voice.*`-Ereignisse unter anderem die Zeit von der erkannten Sprechpause bis zum Start des Audio-Puffers sowie die Wartezeit auf Aufgabenansagen. Die Erkennung der Sprechpause und die tatsächliche Wiedergabe auf deinem Gerät sind darin nicht enthalten. Die Sprachdiagnose speichert weder Audio noch Transkripte oder Tool-Argumente.
+## Sprachgespräche untersuchen
+
+**Bei aktivem Debug-Zugang können vertrauliche Gesprächsinhalte gespeichert werden.** Dazu gehören erkannte Sätze, Werkzeugargumente, Suchtreffer und Antworttexte. Auch nach der Pseudonymisierung können persönliche Angaben enthalten sein. MatoLoop speichert kein Audio. Erkannte Zugangsdaten, Antworten auf Freigaben, Bestätigungen und Rückfragen des Arbeitsagenten sind von den neuen Gesprächsdetails ausgenommen.
+
+### Missverständnisse nachvollziehen
+
+1. Aktiviere den Debug-Zugang **vor** dem Test und starte ein neues Sprachgespräch. Eine nachträgliche Aufzeichnung ist nicht möglich.
+2. Suche mit `get_diagnostics` nach deiner `session_id` und `component: voice`. Zusammen gehören Ereignisse mit derselben `correlationId` (Anruf) und `turnId` (Gesprächsbeitrag).
+3. Rufe `get_diagnostic_event` mit der jeweiligen `id` als `event_id` auf. Im JSON unter `content` zeigt `voice.decision` den erkannten Wortlaut (`details.transcript`), das Werkzeug (`name`) und die geprüften Argumente (`details.arguments`). Bei `source: audio_model` stammt der Wortlaut vom Audiomodell. Die Entscheidung allein belegt noch keine Ausführung.
+4. Vergleiche damit `voice.lookup`: Unter `details` findest du je nach Suche Treffer, Namensvorschläge oder die Fakten und die daraus formulierte Antwort. Bei Benachrichtigungen siehst du nur die Anzahl, nicht die Nachrichtentexte.
+
+### Wartezeiten im Sprachgespräch untersuchen
+
+1. Aktiviere den Debug-Zugang vor dem Gespräch. Rufe danach `get_diagnostics` mit `session_id` und `event_type: voice.speech_stopped` auf. Verwende die `correlationId` des Treffers als `correlation_id` für den ganzen Anruf, auch bei einem Sessionwechsel.
+2. Gruppiere die Ereignisse nach `turnId`. `voice.transcribed` und `voice.route` zeigen Spracherkennung und Entscheidung. `voice.navigation` nennt Gründe für eine Rückfrage oder einen abgelehnten Wechsel. `voice.task_dispatched` und `voice.task_finished` ordnen die Arbeit zu. `voice.acknowledgement` zeigt, ob die Zwischenmeldung angefordert oder verworfen wurde.
+3. Vergleiche je `playbackId` den ersten Audioblock (`voice.audio_started`) mit der Wiedergabemeldung des Geräts (`voice.playback_started`). `speechStoppedToClientMs` zählt ab dem erkannten Sprechende bis die Meldung beim Server eintrifft, einschließlich Rückweg. `voice.playback_ended` zeigt auch Unterbrechungen.
+
+Die Messung erfasst nicht den Schall am Lautsprecher. Bei WebRTC wird der Start anhand eines frischen Audiosignals und der laufenden Wiedergabe geschätzt. Fehlt die Meldung, ist der Gerätestart unbekannt. Die Zeitmessung speichert weder Ton noch zusätzliche Transkripte.
+
+## Fehler beim Vorlesen untersuchen
+
+Die Sprachdiagnose erfasst den Text, den MatoLoop nach der Aufbereitung an die Sprachausgabe übergibt. Freigabe- und Bestätigungsfragen, Rückfragen des Arbeitsagenten und erkannte Zugangsdaten sind ausgenommen.
+
+1. Rufe über MCP `get_diagnostics` mit deiner `session_id` und `event_type: voice.tts_input` auf.
+2. Gruppiere die Treffer nach `speechId` und sortiere sie nach `segment`, beginnend mit 1. Mit der `run_id` kannst du auf einen Auftrag eingrenzen.
+3. Rufe pro Treffer `get_diagnostic_event` mit der `id` als `event_id` auf. Im JSON unter `content` steht der gesendete Abschnitt in `text`. Vergleiche ihn mit der Chatantwort und dem Gehörten. Die Übermittlung belegt nicht, dass der Abschnitt vollständig abgespielt wurde.
 
 ## Langsame Aktionen untersuchen
 

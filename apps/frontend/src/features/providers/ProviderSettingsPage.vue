@@ -617,7 +617,7 @@ function providerStatus(provider) {
 
 function providerDescription(provider) {
   if (isAdaptive(provider)) return 'MatoLoop Adaptive · Automatische Modellauswahl'
-  if (isInternalRealtime(provider)) return 'Realtime · Interner Sprachstack'
+  if (isInternalRealtime(provider)) return 'Interner Sprachstack · Echtzeit-Sprachgespräche'
   if (isRealtime(provider)) {
     const service = provider.adapterType === 'azure-openai-realtime' ? 'Azure' : 'OpenAI'
     return `${provider.config?.baseUrl || provider.config?.base_url || 'Globale Verbindung'} · Realtime · ${service}`
@@ -667,8 +667,8 @@ function discoveryHint(provider) {
 }
 
 function emptyModelsHint(provider) {
-  if (isAdaptive(provider)) return 'Lege ein Chatmodell mit den Stufen Schnell, Gründlich und Experte an.'
-  if (isInternalRealtime(provider)) return 'Lege ein Realtime-Modell aus vorhandenen Modellen für Transkription, Chat und Sprachausgabe an.'
+  if (isAdaptive(provider)) return 'Lege ein Chatmodell mit Klassifikationsmodell und den Stufen Schnell, Gründlich und Experte an.'
+  if (isInternalRealtime(provider)) return 'Kombiniere vorhandene Modelle für Transkription, Gesprächssteuerung und Sprachausgabe.'
   if (provider.adapterType === 'github-copilot') {
     return provider.hasCredential
       ? 'Aktualisiere die Modelle, um die für dein Copilot-Abonnement verfügbaren Modelle zu laden.'

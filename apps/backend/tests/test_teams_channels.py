@@ -139,7 +139,7 @@ async def test_teams_pairing_card_routes_chat_buttons_under_the_current_binding(
     db.scalar.return_value = None
     latest = AsyncMock(return_value=[])
     command = AsyncMock()
-    monkeypatch.setattr(teams, "recent_chat_sessions", latest)
+    monkeypatch.setattr(teams.controls, "find_sessions", latest)
     monkeypatch.setattr(teams, "session_command", command)
 
     await teams.process_action(db, endpoint, inbox, click)
@@ -710,10 +710,10 @@ async def test_teams_session_picker_switches_chat_in_one_click(monkeypatch):
     latest = AsyncMock(return_value=sessions)
     monkeypatch.setattr(teams, "AsyncSessionFactory", lambda: nullcontext(db))
     monkeypatch.setattr(teams, "available_endpoint", AsyncMock(return_value=endpoint))
-    monkeypatch.setattr(teams, "recent_chat_sessions", latest)
+    monkeypatch.setattr(teams.controls, "find_sessions", latest)
     await teams.process_inbox(event.id, TeamsChannelSettings(), AsyncMock())
 
-    latest.assert_awaited_once_with(db, endpoint, limit=8)
+    latest.assert_awaited_once_with(db, endpoint.user_id, limit=8)
     item = db.add.call_args.args[0]
     item.id, item.status, item.external_message_ids = uuid4(), "delivered", ["card"]
     card = session_list_card(item)
