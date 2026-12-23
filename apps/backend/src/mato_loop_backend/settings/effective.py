@@ -522,11 +522,8 @@ async def load_effective_agent_profiles(
         await SettingsStore.load_optional(db, UserAgentProfilesSettings, user_id=user_id, for_update=for_update)
         if include_personal and await personal_settings_allowed(db, user_id, instance.personal_agents_enabled) else None
     )
-    shipped = [
-        apply_profile_overrides(profile, instance.builtin_access_overrides[profile.id])
-        if profile.id in instance.builtin_access_overrides else profile
-        for profile in shipped
-    ]
+    for overrides in (instance.builtin_access_overrides, instance.builtin_profile_overrides):
+        shipped = [apply_profile_overrides(p, overrides[p.id]) if p.id in overrides else p for p in shipped]
     bases = {profile.id: profile for profile in shipped}
     for profile in shipped:
         profile.enabled = instance.builtin_enabled.get(profile.id, True)

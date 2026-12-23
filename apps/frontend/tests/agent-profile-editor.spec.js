@@ -17,7 +17,7 @@ import { useAuthStore } from '../src/stores/auth'
 let app, root
 const builtinId = '00000000-0000-4000-8000-000000000001'
 async function mountEditor(path = '/agents/agent', extraAgents = [], personalAgentsEnabled = true, isAdmin = true) {
-  const builtin = { id: builtinId, scope: 'instance', protected: true, accessEditable: true, name: 'Allgemein', description: 'Standard', instructions: 'Follow the request.', maxToolCalls: 25, todoEnabled: false, delegationEnabled: false, sessionWritePaths: null, overrides: {}, accessBaseline: { instructions: 'Follow the request.', titleVisionFallbackEnabled: true } }
+  const builtin = { id: builtinId, scope: 'instance', protected: true, accessEditable: true, name: 'Allgemein', description: 'Standard', instructions: 'Follow the request.', maxToolCalls: 25, todoEnabled: false, delegationEnabled: false, sessionWritePaths: null, overrides: {}, accessBaseline: { description: 'Standard', instructions: 'Follow the request.' } }
   let agents = [builtin, { id: 'agent', scope: 'personal', protected: false, name: 'Recherche', instructions: 'Check sources.', maxToolCalls: null, todoEnabled: true, delegationEnabled: true, sessionWritePaths: [], baseProfileId: builtinId, overrides: { maxToolCalls: null, todoEnabled: true, delegationEnabled: true, sessionWritePaths: [], privatePermissions: { policies: { 'shell.write': 'ask' } } } }, ...extraAgents]
   api.get.mockImplementation(async () => ({ data: { defaultAgentProfileId: builtinId, baseProfiles: agents.filter((item) => item.protected), agents, effectiveAgents: agents, personalAgentsEnabled } }))
   api.put.mockImplementation(async (url, payload) => {
@@ -155,10 +155,16 @@ it('preserves all session write path meanings and validates paths', async () => 
   expect(page.sessionWritePathsRule()).not.toBe(true)
 })
 
-it('keeps built-in workflows read-only without model configuration', async () => {
+it('edits only built-in content and resets it even with an invalid draft', async () => {
   const page = await mountEditor(`/admin/agents/${builtinId}`)
-  expect(page.isProtected).toBe(true)
+  expect(root.querySelector('input').disabled).toBe(true)
+  expect(root.querySelectorAll('textarea')[1].disabled).toBe(false)
+  page.form.instructions = 'New task'
   await page.saveAgent()
-  expect(api.put).not.toHaveBeenCalled()
-  expect([...root.querySelectorAll('[role="tab"]')].map((item) => item.textContent)).not.toContain('Modelle')
+  expect(api.put.mock.calls[0][1].overrides.instructions).toBe('New task')
+  page.form.instructions = ''
+  await page.resetProfile()
+  expect(api.put).toHaveBeenLastCalledWith(`/agent-profiles/${builtinId}`, {
+    name: 'Allgemein', description: 'Standard', baseProfileId: builtinId, overrides: {}
+  }, { params: { scope: 'instance' } })
 })

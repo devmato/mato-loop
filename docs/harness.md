@@ -316,7 +316,9 @@ Group names, UI labels, external descriptions and model arguments never grant au
 
 ### Profiles and workflow
 
-Core profiles have protected IDs/names and workflow definitions. Administrators may override access settings; custom profiles inherit one core base, not another custom profile. Sparse absence inherits; explicit null/false/empty values replace where valid. Global disablement remains binding. Disabling personal customization retains stored values but ignores their effect. Integration permissions remain on connections, independently of these gates.
+Core profiles have protected IDs and names and cannot be deleted. Administrators edit them through the regular instance profile update using the core ID as `baseProfileId`. Only differences from shipped values persist. Reset sends the original description and empty overrides, preserving enablement, tool access, integrations, model and persona assignments.
+
+Custom profiles inherit one effective core base, not another custom profile. Sparse absence inherits; explicit null/false/empty values replace where valid. Global disablement remains binding. Disabling personal customization retains stored values but ignores their effect. Integration permissions remain on connections, independently of these gates.
 
 Plan asks for recognized file, shell and session-file writes/deletes, but its instructions still forbid implementation. Its analysis temp directory is not permission to change a project. Build implements only an actual user request, not merely a profile switch or approval. Sysadmin inspects state and requests authorization for changes. All three automatically allow ordinary computer reads, even for public models. Plan/Build ask for file access outside the workspace; Sysadmin allows that area. Shell is workspace-independent.
 

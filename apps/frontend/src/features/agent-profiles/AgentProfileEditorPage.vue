@@ -27,22 +27,24 @@
           <q-card flat class="app-surface q-mt-md">
             <q-card-section class="q-gutter-md">
               <q-input dense v-model="form.name" outlined maxlength="80" label="Name" :disable="isProtected" :rules="[requiredRule]" />
-              <q-input dense v-model="form.description" outlined maxlength="500" type="textarea" autogrow label="Beschreibung" :disable="isProtected" />
+              <q-input dense v-model="form.description" outlined maxlength="500" type="textarea" autogrow label="Beschreibung" :disable="accessProtected" />
+              <div v-if="isBuiltin" class="text-caption app-muted">Änderungen gelten für die gesamte Instanz und für Profile, die diese Werte erben.</div>
               <AppSelect dense v-if="!isProtected" v-model="form.baseProfileId" outlined emit-value map-options label="Basisprofil" :options="baseProfileOptions" @update:model-value="applyInheritedValues" />
               <div v-if="!isProtected" class="text-caption app-muted">Nicht angepasste Einstellungen werden vom Basisprofil übernommen.</div>
               <template v-for="field in textFields" :key="field.key">
                 <q-btn-toggle v-if="!isProtected" :model-value="ownership[field.key] ? 'own' : 'inherit'" unelevated no-caps toggle-color="primary" :options="inheritOptions" role="group" :aria-label="`${field.label} übernehmen oder anpassen`" @update:model-value="setOwnership(field.key, $event)" />
-                <q-input dense v-model="form[field.key]" outlined type="textarea" autogrow :label="field.label" :maxlength="field.max" :disable="isProtected || !ownership[field.key]" :rules="field.key === 'instructions' && ownership.instructions ? [requiredRule] : []" />
+                <q-input dense v-model="form[field.key]" outlined type="textarea" autogrow :label="field.label" :maxlength="field.max" :disable="accessProtected || !ownership[field.key]" :rules="field.key === 'instructions' && ownership.instructions ? [requiredRule] : []" />
               </template>
               <q-btn-toggle v-if="!isProtected" :model-value="ownership.maxToolCalls ? 'own' : 'inherit'" unelevated no-caps toggle-color="primary" :options="inheritOptions" @update:model-value="setOwnership('maxToolCalls', $event)" />
-              <q-checkbox dense :model-value="form.maxToolCalls === null" label="Tool-Aufrufe unbegrenzt" :disable="isProtected || !ownership.maxToolCalls" @update:model-value="form.maxToolCalls = $event ? null : 25" />
-              <q-input dense v-if="form.maxToolCalls !== null" v-model.number="form.maxToolCalls" outlined type="number" min="1" label="Maximale Tool-Aufrufe" :disable="isProtected || !ownership.maxToolCalls" :rules="[toolLimitRule]" />
+              <q-checkbox dense :model-value="form.maxToolCalls === null" label="Tool-Aufrufe unbegrenzt" :disable="accessProtected || !ownership.maxToolCalls" @update:model-value="form.maxToolCalls = $event ? null : 25" />
+              <q-input dense v-if="form.maxToolCalls !== null" v-model.number="form.maxToolCalls" outlined type="number" min="1" label="Maximale Tool-Aufrufe" :disable="accessProtected || !ownership.maxToolCalls" :rules="[toolLimitRule]" />
               <div class="text-caption app-muted">Unbegrenzte Aufrufe können Modell- und Dienstkosten erhöhen.</div>
-                <AppSelect dense v-for="field in booleanFields" :key="field.key" :model-value="modelValue(field.key)" outlined emit-value map-options :label="field.label" :hint="field.hint" :options="inheritedOptions(field.key, [{ label: 'An', value: true }, { label: 'Aus', value: false }])" :disable="isProtected" @update:model-value="setModelValue(field.key, $event)" />
-              <AppSelect dense :model-value="modelValue('assistantContext')" outlined emit-value map-options label="Assistenzkontext" :options="inheritedOptions('assistantContext', assistantContextOptions)" :disable="isProtected" @update:model-value="setModelValue('assistantContext', $event)" />
+              <AppSelect dense v-for="field in booleanFields" :key="field.key" :model-value="modelValue(field.key)" outlined emit-value map-options :label="field.label" :hint="field.hint" :options="inheritedOptions(field.key, [{ label: 'An', value: true }, { label: 'Aus', value: false }])" :disable="accessProtected" @update:model-value="setModelValue(field.key, $event)" />
+              <AppSelect dense :model-value="modelValue('assistantContext')" outlined emit-value map-options label="Assistenzkontext" :options="inheritedOptions('assistantContext', assistantContextOptions)" :disable="accessProtected" @update:model-value="setModelValue('assistantContext', $event)" />
               <q-btn-toggle v-if="!isProtected" :model-value="ownership.sessionWritePaths ? 'own' : 'inherit'" unelevated no-caps toggle-color="primary" :options="inheritOptions" @update:model-value="setOwnership('sessionWritePaths', $event)" />
-              <AppSelect dense v-model="form.sessionWriteMode" outlined emit-value map-options label="Schreiben in die Session-Ablage" :options="sessionWriteModeOptions" :disable="isProtected || !ownership.sessionWritePaths" />
-              <q-input dense v-if="form.sessionWriteMode === 'paths'" v-model="form.sessionWritePathsText" outlined type="textarea" autogrow label="Erlaubte relative Pfade" :disable="isProtected || !ownership.sessionWritePaths" :rules="[sessionWritePathsRule]" />
+              <AppSelect dense v-model="form.sessionWriteMode" outlined emit-value map-options label="Schreiben in die Session-Ablage" :options="sessionWriteModeOptions" :disable="accessProtected || !ownership.sessionWritePaths" />
+              <q-input dense v-if="form.sessionWriteMode === 'paths'" v-model="form.sessionWritePathsText" outlined type="textarea" autogrow label="Erlaubte relative Pfade" :disable="accessProtected || !ownership.sessionWritePaths" :rules="[sessionWritePathsRule]" />
+              <q-btn v-if="isBuiltin && !accessProtected" flat no-caps color="primary" icon="restore" label="Auf Werkseinstellungen zurücksetzen" :disable="!canReset" @click="resetProfile" />
             </q-card-section>
           </q-card>
         </q-tab-panel>
@@ -133,8 +135,9 @@ const scope = computed(() => admin.value ? 'instance' : 'personal')
 const listRoute = computed(() => admin.value ? 'admin-agents' : 'settings-agents')
 const isCreate = computed(() => ['settings-agent-create', 'admin-agent-create'].includes(route.name))
 const isProtected = computed(() => editingAgent.value?.protected === true)
+const isBuiltin = computed(() => admin.value && isProtected.value && Boolean(editingAgent.value?.accessBaseline))
 const accessProfileId = computed(() => editingAgent.value?.id)
-const accessProtected = computed(() => admin.value && !auth.isAdmin || isProtected.value)
+const accessProtected = computed(() => admin.value && !auth.isAdmin || isProtected.value && !isBuiltin.value)
 const blocked = computed(() => !admin.value && !auth.isAdmin && !agents.personalAgentsEnabled)
 const inheritOptions = [{ label: 'Erben', value: 'inherit' }, { label: 'Eigener Wert', value: 'own' }]
 const INHERIT_MODEL_VALUE = '__inherit__'
@@ -149,6 +152,7 @@ const baseProfiles = computed(() => agents.baseProfiles)
 const baseProfileOptions = computed(() => baseProfiles.value.map((agent) => ({ label: agent.name, value: agent.id })))
 const baseProfile = computed(() => editingAgent.value?.accessBaseline || baseProfiles.value.find((agent) => agent.id === form.baseProfileId))
 const dirty = computed(() => !accessProtected.value && Boolean(savedPayload.value) && JSON.stringify(requestPayload()) !== savedPayload.value)
+const canReset = computed(() => isBuiltin.value && !accessProtected.value && !agents.saving && !agents.loading && (editingAgent.value.customized || dirty.value))
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const toolLimitRule = (value) => Number.isSafeInteger(value) && value > 0 || 'Eine positive ganze Zahl eingeben.'
 const sessionWritePaths = () => form.sessionWritePathsText.split('\n').map((path) => path.trim()).filter(Boolean)
@@ -181,14 +185,15 @@ function setModelValue(field, value) {
   else applyInheritedValues()
 }
 function inheritedOptions(field, options, emptyLabel = 'Standard') {
+  if (isBuiltin.value) return options
   const inherited = baseProfile.value?.[field]
   return [{ label: `Erben: ${options.find((item) => item.value === inherited)?.label || (inherited ? 'Nicht verfügbar' : emptyLabel)}`, value: INHERIT_MODEL_VALUE }, ...options]
 }
 function assignForm(agent = null) {
   form.name = agent?.name || ''
   form.description = agent?.description || ''
-  form.baseProfileId = agent?.baseProfileId || baseProfiles.value[0]?.id
-  for (const field of Object.keys(ownership)) ownership[field] = Object.hasOwn(agent?.overrides || {}, field)
+  form.baseProfileId = isBuiltin.value ? agent.id : agent?.baseProfileId || baseProfiles.value[0]?.id
+  for (const field of Object.keys(ownership)) ownership[field] = isBuiltin.value || Object.hasOwn(agent?.overrides || {}, field)
   assignValues(agent || baseProfile.value)
   savedPayload.value = JSON.stringify(requestPayload())
 }
@@ -215,13 +220,27 @@ async function saveAgent() {
   const invalid = ownership.maxToolCalls && form.maxToolCalls !== null && toolLimitRule(form.maxToolCalls) !== true || ownership.sessionWritePaths && sessionWritePathsRule() !== true
   if (invalid || !form.name.trim() || ownership.instructions && !form.instructions.trim()) { section.value = 'profile'; await nextTick() }
   if (!await formRef.value?.validate() || invalid) return
+  await persistProfile()
+}
+async function resetProfile() {
+  if (!canReset.value) return
+  const agent = editingAgent.value
+  const confirmed = await confirm(
+    'Gespeicherte und ungespeicherte Änderungen im Reiter „Profil“ gehen verloren. Abgeleitete Profile übernehmen wieder die Werkseinstellungen für geerbte Werte. Tool-Rechte, Integrationen, Modell und Persona bleiben unverändert.',
+    `„${agent.name}“ zurücksetzen?`, { okLabel: 'Zurücksetzen' }
+  )
+  if (confirmed && editingAgent.value === agent && canReset.value) await persistProfile(true)
+}
+async function persistProfile(reset = false) {
   try {
     const creating = isCreate.value
-    const saved = editingAgent.value ? await agents.updateAgent(editingAgent.value.id, requestPayload()) : await agents.createAgent(requestPayload())
+    const payload = reset ? { name: form.name, description: baseProfile.value.description, baseProfileId: form.baseProfileId, overrides: {} } : requestPayload()
+    const saved = creating ? await agents.createAgent(payload) : await agents.updateAgent(editingAgent.value.id, payload)
     editingAgent.value = saved
     assignForm(saved)
+    if (reset) formRef.value?.resetValidation()
     if (creating) await router.replace({ name: admin.value ? 'admin-agent-edit' : 'settings-agent-edit', params: { agentId: saved.id } })
-    $q.notify({ type: 'positive', message: creating ? 'Agent erstellt' : 'Agent gespeichert' })
+    $q.notify({ type: 'positive', message: reset ? 'Profil auf Werkseinstellungen zurückgesetzt' : creating ? 'Agent erstellt' : 'Agent gespeichert' })
   } catch { /* Central API toast. */ }
 }
 async function confirmDiscardedChanges() {

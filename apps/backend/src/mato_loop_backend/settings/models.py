@@ -352,6 +352,10 @@ class AgentProfileOverrides(BaseModel):
         return value
 
 
+class BuiltinProfileOverrides(AgentProfileOverrides):
+    description: str | None = Field(default=None, max_length=500)
+
+
 def _normalize_media_overrides(overrides: AgentProfileAccessOverrides | AgentProfileOverrides) -> None:
     # Older profiles stored the transcription service restriction as a tool switch.
     switches = overrides.tool_availability
@@ -1220,14 +1224,21 @@ class AgentProfilesSettings(SettingsDocument):
 
     personal_agents_enabled: bool = True
     profiles: list[CustomAgentProfile] = Field(default_factory=list, max_length=99)
+    builtin_profile_overrides: dict[UUID, BuiltinProfileOverrides] = Field(default_factory=dict)
     builtin_access_overrides: dict[UUID, AgentProfileAccessOverrides] = Field(default_factory=dict)
     builtin_enabled: dict[UUID, StrictBool] = Field(default_factory=dict)
     default_profile_id: UUID = GENERAL_PROFILE_ID
 
     _validate_builtin_access = field_validator("builtin_access_overrides")(validate_builtin_access_overrides)
 
+    @field_serializer("builtin_profile_overrides")
+    def serialize_builtin_profiles(self, values: dict[UUID, BuiltinProfileOverrides], info: SerializationInfo) -> dict:
+        return {key: value.model_dump(by_alias=info.by_alias, exclude_unset=True) for key, value in values.items()}
+
     @model_validator(mode="after")
     def validate_default_profile(self) -> Self:
+        if self.builtin_profile_overrides.keys() - CORE_PROFILE_IDS:
+            raise ValueError("profile overrides require a built-in profile")
         if self.builtin_enabled.keys() - CORE_PROFILE_IDS:
             raise ValueError("only built-in profile enablement can be overridden")
         active_ids = {key for key in CORE_PROFILE_IDS if self.builtin_enabled.get(key, True)}

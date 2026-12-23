@@ -731,6 +731,34 @@ def test_builtin_access_documents_are_sparse_and_restrict_fields() -> None:
         AgentProfileAccessOverrides(publicPermissions=None)
 
 
+async def test_builtin_content_reset_preserves_access_and_child_overrides(monkeypatch) -> None:
+    user = UserAccount(id=uuid4(), is_admin=True)
+    base = next(p for p in core_profiles() if p.id == GENERAL_PROFILE_ID)
+    child = CustomAgentProfile(name="Child", description="", baseProfileId=base.id, overrides={"instructions": "Child task"})
+    settings = AgentProfilesSettings(profiles=[child], builtin_access_overrides={
+        base.id: {"integrationsEnabledByDefault": False, "assistantContext": "disabled"},
+    })
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda db, kind, **kw: settings if kind is AgentProfilesSettings else kind()))
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda db, kind, **kw: settings if kind is AgentProfilesSettings else None))
+    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+
+    async def update(**overrides):
+        payload = AgentProfileRequest(name=base.name, description=base.description, baseProfileId=base.id, overrides=overrides)
+        result = await update_agent_profile(base.id, payload, user, AsyncMock(), scope="instance")
+        return {item["name"]: item for item in result["agents"]}
+
+    with pytest.raises(ApiError, match="tools.usePermissionSettings"):
+        await update(integrationsEnabledByDefault=True)
+    agents = await update(instructions="New task", maxToolCalls=None, todoEnabled=base.todo_enabled)
+    assert agents[base.name]["customized"] and agents[child.name]["maxToolCalls"] is None
+    settings = AgentProfilesSettings.model_validate(settings.model_dump(mode="json"))
+    assert settings.builtin_profile_overrides[base.id].model_fields_set == {"instructions", "max_tool_calls"}
+    agents = await update()
+    assert not agents[base.name]["customized"] and not agents[base.name]["integrationsEnabledByDefault"]
+    assert agents[base.name]["assistantContext"] == base.assistant_context
+    assert agents[child.name]["maxToolCalls"] == base.max_tool_calls and agents[child.name]["instructions"] == "Child task"
+
+
 async def test_builtin_access_updates_require_administration_scope(monkeypatch) -> None:
     from mato_loop_backend.api.routes.tool_settings import (
         ProfileToolPermissionsRequest,

@@ -34,8 +34,10 @@ from mato_loop_backend.settings.effective import (
     integration_tool_loading,
     personal_settings_allowed,
 )
+from mato_loop_backend.settings.models import AgentProfileAccessOverrides, BuiltinProfileOverrides
 
 router = APIRouter(prefix="/agent-profiles", dependencies=[Depends(require_user)])
+LEGACY_CONTENT_FIELDS = {"assistant_context", "temporary_files_enabled"}
 
 
 def _camel_case(value: str) -> str:
@@ -191,6 +193,7 @@ async def _response(
         access = instance_profiles.builtin_access_overrides.get(builtin.id)
         profile.update(
             accessBaseline=builtin.model_dump(mode="json", by_alias=True),
+            customized=builtin.id in instance_profiles.builtin_profile_overrides or bool(access and access.model_fields_set & LEGACY_CONTENT_FIELDS),
             overrides=access.model_dump(mode="json", by_alias=True) if access else {},
         )
     return {
@@ -339,8 +342,26 @@ async def update_agent_profile(
     scope: SettingsApiScope = "personal",
 ) -> dict:
     settings, owner_id = await _load_scoped(db, scope, user, for_update=True)
-    if profile_id in {profile.id for profile in shipped_profiles()}:
-        raise ApiError(409, "agentProfile.defaultProtected")
+    builtin = next((item for item in shipped_profiles() if item.id == profile_id), None)
+    if builtin:
+        if owner_id is not None or payload.name != builtin.name or payload.base_profile_id != profile_id:
+            raise ApiError(409, "agentProfile.defaultProtected")
+        profile = await _profile_from_request(db, user, owner_id, payload, profile_id=profile_id)
+        values = profile.overrides.model_dump(exclude_unset=True)
+        values["description"] = profile.description
+        changes = {key: value for key, value in values.items() if value != getattr(builtin, key)}
+        if changes:
+            settings.builtin_profile_overrides[profile_id] = BuiltinProfileOverrides.model_validate(changes)
+        else:
+            settings.builtin_profile_overrides.pop(profile_id, None)
+        access = settings.builtin_access_overrides.get(profile_id)
+        if access and access.model_fields_set & LEGACY_CONTENT_FIELDS:
+            settings.builtin_access_overrides[profile_id] = AgentProfileAccessOverrides.model_validate(
+                access.model_dump(exclude=LEGACY_CONTENT_FIELDS)
+            )
+        await SettingsStore.save(db, settings)
+        await db.commit()
+        return await _response(db, user, settings, scope)
     index = next(
         (
             index

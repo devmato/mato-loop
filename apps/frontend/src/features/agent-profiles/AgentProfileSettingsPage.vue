@@ -60,6 +60,7 @@
           <q-item-section>
             <q-item-label class="settings-list-name text-subtitle1 text-weight-medium">
               {{ agent.name }} <q-badge outline color="grey-7" :label="agent.scope === 'instance' ? 'Global' : 'Persönlich'" />
+              <q-badge v-if="agent.customized" outline color="primary" label="Angepasst" />
               <q-badge v-if="agent.enabled === false" outline color="grey-7" label="Deaktiviert" />
               <q-badge v-if="agent.effective === false" outline color="warning" label="Nicht verfügbar" />
             </q-item-label>

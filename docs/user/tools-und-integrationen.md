@@ -27,9 +27,18 @@ Ohne Modelltrennung bearbeitest du unter **Alle Modelle** die privaten Werte. Ö
 !!! warning "Automatisch ist keine Sicherheitsgarantie"
     Deaktivierte Fähigkeiten, Eigentümergrenzen und technische Sperren gelten weiter. Ein erlaubter Shell-Befehl oder Website-Klick kann trotzdem löschen, obwohl das Preset Löschaktionen bestätigen lässt. Die Kategorien erkennen nicht jede Wirkung beliebiger Programme oder Webseiten. Sensible Inhalte werden ebenfalls nicht vollständig erkannt.
 
+## Mitgelieferte Agenten anpassen oder zurücksetzen
+
+Mit Adminrechten kannst du **Allgemein**, **Plan**, **Build**, **Interactive** und **Sysadmin** unter **Administration > Agenten** bearbeiten, aber nicht umbenennen oder löschen.
+
+1. Öffne das Profil und ändere im Reiter **Profil** zum Beispiel die Anweisungen oder die maximale Anzahl an Tool-Aufrufen.
+2. Wähle **Speichern**. Die Änderungen gelten für die gesamte Instanz. Abgeleitete Profile übernehmen sie nur für geerbte Werte. Die Übersicht markiert das Profil als **Angepasst**. Unveränderte Felder erhalten bei Updates weiterhin die mitgelieferten Vorgaben.
+
+Mit **Auf Werkseinstellungen zurücksetzen** stellst du die Vorgaben der installierten Version wieder her. Nach der Bestätigung gehen auch ungespeicherte Eingaben in diesem Reiter verloren. Prüfe danach bei Bedarf die Schreibregeln für die Session-Ablage und den temporären Arbeitsordner. Separat verwaltete Tool-Rechte, Integrationen, Modell, Persona und der Aktivierungsstatus bleiben unverändert.
+
 ## Rechte eines Agentenprofils anpassen
 
-**Allgemein**, **Plan**, **Build**, **Interactive** und **Sysadmin** sind mitgelieferte Profile. Ihre Namen und Arbeitsabläufe sind geschützt. Administratoren können deren Zugriffseinstellungen unter **Administration > Tools** anpassen; erlaubte persönliche Anpassungen stehen unter **Einstellungen > Tools** für eigene Profile zur Verfügung.
+Mit Adminrechten kannst du die Zugriffsrechte unter **Administration > Tools** anpassen. Erlaubte persönliche Anpassungen stehen unter **Einstellungen > Tools** für eigene Profile zur Verfügung.
 
 | Profil | Dateiaktionen im Arbeitsordner | Erkannte Shell-Aktionen |
 | --- | --- | --- |
