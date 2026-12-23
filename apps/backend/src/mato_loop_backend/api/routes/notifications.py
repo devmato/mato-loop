@@ -44,7 +44,11 @@ from mato_loop_backend.notification_content import (
 from mato_loop_backend.notifications import NotificationError, NotificationService
 from mato_loop_backend.push_content import MAX_REFS, notice_snapshot, pending_ids, request_snapshot
 from mato_loop_backend.security import CredentialCipher, require_admin, require_user
-from mato_loop_backend.sessions.presence import mark_user_present
+from mato_loop_backend.sessions.presence import (
+    PUSH_IDLE_SECONDS,
+    mark_user_present,
+    push_pause_remaining,
+)
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, WebPushSettings
 from mato_loop_backend.web_push import (
@@ -197,6 +201,7 @@ class NotificationPresenceRequest(BaseModel):
     client_id: UUID = Field(alias="clientId")
     session_id: UUID | None = Field(default=None, alias="sessionId")
     active: bool = True
+    push_seconds: int | None = Field(default=None, ge=0, le=PUSH_IDLE_SECONDS, alias="pushSeconds")
 
 
 @router.put("/presence", status_code=status.HTTP_204_NO_CONTENT)
@@ -205,18 +210,20 @@ async def mark_notification_presence(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: NotificationPresenceRequest | None = None,
 ) -> Response:
-    if payload is None:
-        mark_user_present(user.id)
-    else:
-        if payload.session_id is not None and await db.scalar(select(ChatSession.id).where(
-            ChatSession.id == payload.session_id, ChatSession.user_id == user.id,
-        )) is None:
-            raise ApiError(404, "session.notFound")
+    if payload and payload.session_id is not None and await db.scalar(select(ChatSession.id).where(
+        ChatSession.id == payload.session_id, ChatSession.user_id == user.id,
+    )) is None:
+        raise ApiError(404, "session.notFound")
+    before = push_pause_remaining(user.id)
+    if payload is not None:
         mark_user_present(
             user.id, client_id=payload.client_id, session_id=payload.session_id,
-            active=payload.active,
+            active=payload.active, push_seconds=payload.push_seconds,
         )
-    if payload is None or payload.active:
+    else:
+        mark_user_present(user.id)
+    after = push_pause_remaining(user.id)
+    if bool(before) != bool(after) or before - after > 1:
         NotificationService.push_block_changed(user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -458,7 +465,7 @@ class PushState(BaseModel):
 class PushAction(PushSync):
     refs: set[UUID] = Field(min_length=1, max_length=MAX_REFS)
     ticket: Annotated[SecretStr, Field(min_length=1, max_length=96)]
-    action: Literal["reply", "read", "yes", "no", "answer", "allow_once", "deny"]
+    action: Literal["reply", "read", "yes", "no", "answer", "allow_once", "allow_session", "deny"]
     text: SecretStr | None = Field(default=None, max_length=20_000)
 
 
@@ -528,17 +535,18 @@ async def push_action(
     ):
         raise ApiError(409, "http.conflict")
     ref = snapshot.refs[0]
+    is_approval = action in {"allow_once", "allow_session", "deny"}
     if action not in {"reply", "read"}:
         # Only the matching request notice is consumed with the decision. A reminder
         # may not have a notice at all when the original chat was already visible.
-        prefix = "approval" if action in {"allow_once", "deny"} else "question"
+        prefix = "approval" if is_approval else "question"
         notice = await db.scalar(select(Notification).where(
             Notification.user_id == user.id, Notification.deduplication_key == f"{prefix}:{ref}",
             Notification.kind == f"{prefix}.requested",
         ).with_for_update())
         if notice is not None:
             await db.delete(notice)
-    if action in {"allow_once", "deny"}:
+    if is_approval:
         await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(decision=action), user, db)
     elif action in {"yes", "no", "answer"}:
         question = (await db.get(QuestionRequest, ref, with_for_update=True)).questions[0]

@@ -10,11 +10,23 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import apns, push_content
+from mato_loop_backend.agent.run_support import _argument_edit_payload
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.api.routes import approvals, questions
 from mato_loop_backend.api.routes import notifications as routes
-from mato_loop_backend.api.routes import questions
-from mato_loop_backend.models import ChatSession, Notification, QuestionRequest
+from mato_loop_backend.execution import ShellInspectResult
+from mato_loop_backend.models import (
+    AgentRun,
+    ChatSession,
+    ExecutionAgent,
+    Notification,
+    QuestionRequest,
+)
+from mato_loop_backend.permissions.policy import shell_command_permissions
+from mato_loop_backend.permissions.requests import request_approval
+from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.security import CredentialCipher
+from mato_loop_backend.tools.computer import SHELL_RUN
 
 
 @pytest.fixture
@@ -116,3 +128,45 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     assert resolve.await_count == 1
     question.questions[0]["type"] = "free_text"
     assert push_content._question(question, chat).category == "ML_QUESTION"
+
+
+async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_scope(chat, monkeypatch, tmp_path):
+    db = AsyncMock(spec=AsyncSession)
+    cipher = CredentialCipher(tmp_path / "test.key")
+    key = base64.b64encode(AESGCM.generate_key(256)).decode()
+    device = SimpleNamespace(id=uuid4(), topic="test", environment="sandbox", encrypted_token=cipher.encrypt({"previewKey": key}))
+    monkeypatch.setattr(routes, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(routes, "_push_device", AsyncMock(return_value=device))
+    monkeypatch.setattr(routes, "effective_apns_configuration", AsyncMock(return_value=SimpleNamespace(available=True, settings=device)))
+    resolve = AsyncMock()
+    monkeypatch.setattr(approvals, "decide_approval", resolve)
+    command = "mkdir results"
+    agent = ExecutionAgent(id=uuid4(), user_id=chat.user_id, alias="Workstation")
+    request, = shell_command_permissions(agent.id, "/work", command, ShellInspectResult(
+        required_categories=["write"], targets=[], analysis_complete=True, classification="write",
+        commands=[], inspection_revision="a" * 64,
+    ))
+    call = ToolCall(id="call", name="shell_run", arguments={"command": command})
+    capture = AsyncMock(spec=AsyncSession)
+    capture.get.return_value = agent
+    capture.add.side_effect = InterruptedError
+    run = AgentRun(id=uuid4(), session_id=chat.id, trust_level="private")
+    with pytest.raises(InterruptedError):
+        await request_approval(SimpleNamespace(_pending_continuations={}), capture, run, chat, call, request,
+                               argument_edit=_argument_edit_payload(SHELL_RUN, call.arguments))
+    approval = capture.add.call_args.args[0]
+    approval.id, approval.status = uuid4(), "pending"
+    db.scalars.return_value = [approval.id]
+    db.get.return_value = approval
+    db.scalar.side_effect = lambda stmt: chat if "chat_sessions.id" in str(stmt) else None
+    snapshot = await push_content.request_snapshot(db, chat.user_id, {approval.id})
+    assert snapshot.category == "ML_APPROVAL_SESSION" and f"Shell-Befehl:\n{command}" in snapshot.body
+    args = routes.PushAction(subscription=device.id, refs={approval.id}, action="allow_session",
+                             ticket=snapshot.ticket(cipher, device.id, key, int(push_content.time.time())))
+    user = SimpleNamespace(id=chat.user_id)
+    await routes.push_action(args, None, user, db)
+    assert resolve.await_args.args[1] == approvals.ApprovalDecisionRequest(decision="allow_session")
+    approval.payload["sessionGrants"][0]["resourceType"] = "shell_computer"
+    with pytest.raises(ApiError):
+        await routes.push_action(args, None, user, db)
+    assert resolve.await_count == 1

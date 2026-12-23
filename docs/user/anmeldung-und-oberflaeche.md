@@ -89,7 +89,7 @@ Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt 
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 
-Hinweise auf Freigaben und Rückfragen öffnen den zugehörigen Chat. Neue [Memory-Vorschläge](memory-und-dreaming.md#anderungsrichtlinien) prüfst du im Chat **Persönlicher Assistent**; ältere bleiben in ihrer bisherigen Quell-Session erreichbar. Normale Antworten und Laufzeitfehler erzeugen ebenfalls Hinweise, sofern ihre Session nicht sichtbar und fokussiert ist. Antwort- und Sessionanfrage-Hinweise verschwinden nach dem Lesen; andere Hinweise können einen gelesenen Verlauf behalten. Lesen oder Löschen entscheidet niemals die zugrunde liegende Anfrage.
+Hinweise auf Freigaben und Rückfragen öffnen den zugehörigen Chat. Neue [Memory-Vorschläge](memory-und-dreaming.md#anderungsrichtlinien) prüfst du im Chat **Persönlicher Assistent**; ältere bleiben in ihrer bisherigen Quell-Session erreichbar. Normale Antworten und Laufzeitfehler erzeugen ebenfalls Hinweise, wenn du den Chat nicht gerade aktiv vor dir hast. Antwort- und Sessionanfrage-Hinweise verschwinden nach dem Lesen; andere Hinweise können einen gelesenen Verlauf behalten. Lesen oder Löschen entscheidet niemals die zugrunde liegende Anfrage.
 
 Wenn du eine Session löschst, werden auch alle mit ihr verknüpften Benachrichtigungen gelöscht. Hinweise ohne Sessionbezug bleiben erhalten.
 
@@ -101,7 +101,9 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.
 
-Solange MatoLoop auf einem deiner Geräte im Fokus ist und noch **zwei Minuten danach** pausieren Web Push und sichtbare Apple-Mitteilungen für dein gesamtes Konto. Ausgenommen sind [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) auf dem anfragenden Gerät. Hinweise in der App bleiben davon unberührt. Normale Hinweise aus der Pause und noch nicht verschickte Sammelmeldungen werden nicht nachgeschickt. Wartet MatoLoop am Ende der Pause noch auf Freigaben oder Antworten von dir, erhältst du dafür eine Erinnerung, unter iOS getrennt nach Session.
+Web Push und sichtbare Apple-Mitteilungen pausieren bis fünf Minuten nach deiner letzten Aktivität in MatoLoop. Ein kurzer Wechsel in eine andere App löst daher keinen Push aus. Ein nur geöffnetes Fenster verlängert die Pause nicht; wenn MatoLoop das Schließen des letzten aktiven Fensters erkennt, endet sie früher. MatoLoop erfasst keine Aktivität in anderen Apps. Hinweise in MatoLoop bleiben sichtbar. [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) auf dem anfragenden Gerät sind von der Pause ausgenommen.
+
+Endet die Pause, kommen noch ungelesene Hinweise als eine Sammelmeldung. Für weiterhin offene Freigaben und Rückfragen gibt es eine separate Erinnerung. Bereits gelesene Hinweise und erledigte Anfragen werden nicht nachgeschickt.
 
 Tippe auf die Erinnerung, um den betroffenen Chat zu öffnen. Bei mehreren Chats findest du die offenen Anfragen unter **Benachrichtigungen > Wartet auf dich**. Dort bleiben sie erreichbar, auch wenn du den ursprünglichen Hinweis gelesen oder gelöscht hast.
 
@@ -111,14 +113,14 @@ Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleibe
 
 In der separat über Xcode installierten iOS-App gibst du beim ersten Start die HTTPS-Adresse deiner Instanz ein. Du kannst sie im App-Menü unter **Serververbindung** ändern. Wenn der Server nicht erreichbar ist, kannst du dort die Adresse ändern oder die Verbindung erneut versuchen.
 
-Wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app), aktiviere im **Control Center > Benachrichtigungen** die **Push-Benachrichtigungen** und erlaube Mitteilungen in iOS. MatoLoop bündelt sie getrennt nach Session. Tippe auf eine Mitteilung, um ihr Ziel zu öffnen.
+Wenn [deine Instanz Apple Push anbietet](betrieb-und-datensicherung.md#apple-push-fur-die-native-ios-app), aktiviere im **Control Center > Benachrichtigungen** die **Push-Benachrichtigungen** und erlaube Mitteilungen in iOS. Tippe auf eine Mitteilung, um ihr Ziel zu öffnen. Die App räumt bereits zugestellte Mitteilungen nach dem Lesen oder Erledigen beim nächsten erfolgreichen Abgleich auf. Im Hintergrund kann das dauern.
 
 Verschlüsselte Vorschauen und passende Direktaktionen gehören automatisch dazu, auch bei bereits aktivem Push. Kann dein Gerät die Vorschau nicht entschlüsseln, bleibt der Hinweis neutral. Nach der Entschlüsselung können andere Personen Chat-Titel und Texte auf deinem Sperrbildschirm oder deiner Apple Watch sehen. Wähle in den iOS-Mitteilungseinstellungen für Vorschauen am besten **Wenn entsperrt**.
 
 Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
 
 - Antworte auf die letzte abgeschlossene Chatantwort oder markiere die angezeigten Hinweise als gelesen. Eine Chatantwort von dir startet einen neuen Auftrag. Bei einer einfachen Rückfrage beantwortest du dagegen genau diese Frage per Texteingabe oder mit **Ja** oder **Nein**. Gib hier keine Zugangsdaten ein.
-- Bei einem eindeutig begrenzten Lesezugriff auf eine einzelne Textdatei kannst du **Für diesen Lauf erlauben** oder **Ablehnen** wählen. Prüfe Datei und Ziel: Auch weitere passende Lesezugriffe in diesem Lauf sind dann erlaubt. Bei Unsicherheit, geschützten Eingaben, Verzeichnissen und umfangreicheren Freigaben prüfe die Details im Chat. **Später im Chat prüfen** lässt die Anfrage offen, ohne eine neue Erinnerung zu planen.
+- Wenn iOS den beantragten Umfang vollständig anzeigen kann, wähle **Für diesen Lauf erlauben**, **Für diese Session erlauben** oder **Ablehnen**, sofern MatoLoop die Option für diese Anfrage anbietet. Ein nativer Bestätigungsdialog zeigt den Umfang vollständig; er wählt keine weiter gefasste Berechtigung. Über **Details prüfen** öffnest du die konkrete Anfrage mit allen regulären Optionen. Nutze das insbesondere für umfangreiche Anfragen, andere Berechtigungsumfänge und geschützte Eingaben.
 
 Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest.
 

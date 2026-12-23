@@ -40,18 +40,47 @@ import UserNotifications
             return
         }
         let action = response.actionIdentifier
+        if let preview, action == preview.category + ".review",
+           preview.category == response.notification.request.content.categoryIdentifier {
+            await Push.shared.open(subscription: id, path: Push.path(for: target ?? [:]))
+            return
+        }
         guard action != UNNotificationDismissActionIdentifier, !action.hasSuffix(".later"),
               let content = preview, let refs = content.refs ?? (payload["refs"] as? [String]),
               content.category == response.notification.request.content.categoryIdentifier,
               let ticket = content.action, action.hasPrefix(content.category + ".") else { return }
+        let decision = String(action.dropFirst(content.category.count + 1))
+        if content.category == "ML_APPROVAL" || content.category == "ML_APPROVAL_SESSION" {
+            await Push.shared.review(.init(subscription: id, action: decision, refs: refs, ticket: ticket,
+                                           target: target, title: content.title, body: content.body))
+            return
+        }
         let text = (response as? UNTextInputNotificationResponse)?.userText
-        await Push.shared.perform(subscription: id, action: String(action.dropFirst(content.category.count + 1)),
+        await Push.shared.perform(subscription: id, action: decision,
                                   refs: refs, ticket: ticket, text: text, target: target)
     }
 }
 
 @MainActor final class Push: ObservableObject {
     struct Route: Equatable { let id = UUID(); let path: String }
+    struct ApprovalConfirmation: Identifiable {
+        let id = UUID()
+        let subscription: UUID
+        let action: String
+        let refs: [String]
+        let ticket: String
+        let target: [String: String]?
+        let title: String
+        let body: String
+
+        var label: String {
+            switch action {
+            case "allow_once": "Für diesen Lauf erlauben"
+            case "allow_session": "Für diese Session erlauben"
+            default: "Ablehnen"
+            }
+        }
+    }
     static let shared = Push()
     static var categories: Set<UNNotificationCategory> {
         func category(_ name: String, _ hint: String, _ actions: [(String, String, String)]) -> UNNotificationCategory {
@@ -62,6 +91,13 @@ import UserNotifications
                     return UNTextInputNotificationAction(identifier: id, title: title, options: [.authenticationRequired],
                                                          icon: icon, textInputButtonTitle: "Senden", textInputPlaceholder: "Antwort")
                 }
+                if kind == "review" {
+                    return UNNotificationAction(identifier: id, title: title, options: [.foreground, .authenticationRequired], icon: icon)
+                }
+                if name == "ML_APPROVAL" || name == "ML_APPROVAL_SESSION" {
+                    return UNNotificationAction(identifier: id, title: title,
+                        options: kind == "deny" ? [.foreground, .authenticationRequired, .destructive] : [.foreground, .authenticationRequired], icon: icon)
+                }
                 return UNNotificationAction(identifier: id, title: title,
                     options: kind == "deny" ? [.authenticationRequired, .destructive] : [.authenticationRequired], icon: icon)
             }
@@ -71,14 +107,20 @@ import UserNotifications
         let read = ("read", "Als gelesen markieren", "envelope.open")
         // Apple Watch Double Tap selects the first nondestructive action. Never consent by gesture.
         let later = ("later", "Später im Chat prüfen", "clock")
+        let review = ("review", "Details prüfen", "text.bubble")
+        let allowRun = ("allow_once", "Für diesen Lauf erlauben", "checkmark")
+        let deny = ("deny", "Ablehnen", "xmark")
         return [category("ML_MESSAGE", "Neue Antwort", [("reply", "Antworten", "arrowshape.turn.up.left"), read]),
                 category("ML_READ", "Neuer Hinweis", [read]),
                 category("ML_QUESTION", "Rückfrage", [("answer", "Antworten", "text.bubble")]),
                 category("ML_YESNO", "Rückfrage", [later, ("yes", "Ja", "checkmark"), ("no", "Nein", "xmark")]),
-                category("ML_APPROVAL", "Freigabe erforderlich", [later, ("allow_once", "Für diesen Lauf erlauben", "checkmark"),
-                                                               ("deny", "Ablehnen", "xmark")])]
+                category("ML_APPROVAL", "Freigabe erforderlich", [review, allowRun, deny]),
+                category("ML_APPROVAL_SESSION", "Freigabe erforderlich", [review, allowRun,
+                         ("allow_session", "Für diese Session erlauben", "checkmark.circle"), deny]),
+                category("ML_APPROVAL_REVIEW", "Freigabe erforderlich", [review])]
     }
     @Published private(set) var pending: Route?
+    @Published var approvalConfirmation: ApprovalConfirmation?
     static let changed = Notification.Name("MatoLoop.pushChanged")
     private var status = "" {
         didSet { NotificationCenter.default.post(name: Self.changed, object: nil) }
@@ -260,6 +302,7 @@ import UserNotifications
 
     func cookieLost() {
         refresh?.cancel()
+        approvalConfirmation = nil
         confirmed = false
         registration = nil
         pending = nil
@@ -269,6 +312,19 @@ import UserNotifications
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.setBadgeCount(0, withCompletionHandler: nil)
+    }
+
+    func review(_ approval: ApprovalConfirmation) {
+        guard accepts(subscription: approval.subscription),
+              ["allow_once", "allow_session", "deny"].contains(approval.action) else { return }
+        approvalConfirmation = approval
+    }
+
+    func confirm(_ approval: ApprovalConfirmation) async {
+        guard approvalConfirmation?.id == approval.id else { return }
+        approvalConfirmation = nil
+        await perform(subscription: approval.subscription, action: approval.action, refs: approval.refs,
+                      ticket: approval.ticket, text: nil, target: approval.target)
     }
 
     func perform(subscription: UUID, action: String, refs: [String], ticket: String, text: String?,
@@ -337,7 +393,9 @@ import UserNotifications
         func uuid(_ key: String) -> String? { target[key].flatMap(UUID.init(uuidString:))?.uuidString.lowercased() }
         switch target["type"] {
         case "session", "memoryApproval":
-            if let id = uuid("sessionId") { return "/?session=\(id)" }
+            if let id = uuid("sessionId") {
+                return "/?session=\(id)" + (uuid("approvalId").map { "&approval=\($0)" } ?? "")
+            }
             if target["type"] == "memoryApproval", let id = uuid("approvalId") { return "/settings/memory?tab=dreaming&approval=\(id)" }
         case "automationRun":
             if let automation = uuid("automationId"), let run = uuid("runId") { return "/settings/automations/\(automation)?run=\(run)" }

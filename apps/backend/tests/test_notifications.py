@@ -107,16 +107,13 @@ async def test_response_and_agent_notice_share_one_push_batch(monkeypatch, focus
     await notifications._push_batches[user.id].task
 
     assert 29 < waits[0] <= 30
-    assert len(waits) == 1
-    if focused:
-        deliver.assert_not_awaited()
-        return
+    assert waits[1:] == ([15] if focused else [])
     deliver.assert_awaited_once()
     payload = deliver.await_args.args[1].notification
     assert (payload.title, payload.target.type, payload.notification_id) == ("2 neue Session-Hinweise", "actions", None)
 
 
-async def test_focus_during_push_preparation_discards_unread_batch(monkeypatch) -> None:
+async def test_activity_during_push_preparation_defers_unread_batch_until_away(monkeypatch) -> None:
     user = _user()
     notice = _notification(user.id)
     db = AsyncMock(spec=AsyncSession)
@@ -127,28 +124,38 @@ async def test_focus_during_push_preparation_discards_unread_batch(monkeypatch) 
     send = AsyncMock()
     preparing = asyncio.Event()
     prepared = asyncio.Event()
+    waiting_for_absence = asyncio.Event()
 
     async def prepare(_user_id):
         preparing.set()
         await prepared.wait()
         return object()
 
+    wait_for_push = notifications._wait_for_push
+
+    async def wait(batch, delay):
+        send.assert_not_awaited()
+        waiting_for_absence.set()
+        await wait_for_push(batch, delay)
+
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", prepare)
     monkeypatch.setattr(notifications.WebPushService, "send", send)
+    monkeypatch.setattr(notifications, "_wait_for_push", wait)
     monkeypatch.setitem(notifications._push_batches, user.id, batch)
     async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
         tasks.create_task(notifications._deliver_push_batch(user.id, batch))
         await preparing.wait()
         await mark_notification_presence(user, db, NotificationPresenceRequest(clientId=client_id))
         prepared.set()
+        await waiting_for_absence.wait()
         await mark_notification_presence(user, db, NotificationPresenceRequest(clientId=client_id, active=False))
 
-    send.assert_not_awaited()
+    send.assert_awaited_once()
 
 
 @pytest.mark.parametrize("still_pending", [True, False])
-async def test_pause_only_reminds_once_for_unresolved_requests(monkeypatch, still_pending) -> None:
+async def test_pause_reminds_once_for_unresolved_requests(monkeypatch, still_pending) -> None:
     user, session_id = _user(), uuid4()
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
@@ -163,14 +170,12 @@ async def test_pause_only_reminds_once_for_unresolved_requests(monkeypatch, stil
 
     async def wait(batch, delay):
         nonlocal remaining
-        assert not batch.notices and delay == 120
+        assert delay == 120
         remaining = 0
 
     monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: remaining)
     monkeypatch.setattr(notifications, "_wait_for_push", wait)
-    await NotificationService._dispatch_push(_notification(user.id))
-    assert user.id not in notifications._push_batches
-    assert NotificationService.defer_request_if_paused(user.id, request_id)
+    await NotificationService.deliver_request_after_commit(user.id, request_id, None)
     decision = _notification(user.id)
     decision.kind, decision.approval_id = "memory.approval", uuid4()
     await NotificationService._dispatch_push(decision)

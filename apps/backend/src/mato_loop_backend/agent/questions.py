@@ -134,8 +134,7 @@ async def request_question(
                 "activityLabel": run_activity_label("waiting_input"),
             },
         )
-        if not NotificationService.defer_request_if_paused(origin.user_id, question_id) and notification_id is not None:
-            await NotificationService.deliver_after_commit(notification_id)
+        await NotificationService.deliver_request_after_commit(origin.user_id, question_id, notification_id)
         from mato_loop_backend.agent.session_execution import interaction_wait
 
         async with interaction_wait(run_id):

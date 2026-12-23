@@ -667,10 +667,11 @@ it.each([true, false])('acknowledges only a focused visible session (unread=%s)'
   useChatStore().liveTranscriptSessionId = 'standalone'
   await vi.waitFor(() => expect(useChatStore().markSessionRead).toHaveBeenCalledWith(useChatStore().current))
 
-  notifications.markPresent.mockClear()
   focus.mockReturnValue(false)
   window.dispatchEvent(new Event('blur'))
-  await vi.waitFor(() => expect(notifications.markPresent).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, sessionId: null })))
+  await vi.waitFor(() => expect(notifications.markPresent).toHaveBeenLastCalledWith(expect.objectContaining({
+    active: false, sessionId: null, pushSeconds: 295
+  })))
   useChatStore().markSessionRead.mockClear()
   useChatStore().current = { ...useChatStore().current, messages: [{ id: 'new' }] }
   await nextTick()
@@ -680,6 +681,8 @@ it.each([true, false])('acknowledges only a focused visible session (unread=%s)'
   visibility.mockReturnValue('hidden')
   window.dispatchEvent(new Event('focus'))
   await vi.waitFor(() => expect(notifications.markPresent).toHaveBeenLastCalledWith(expect.objectContaining({ active: false, sessionId: null })))
+  window.dispatchEvent(new Event('pagehide'))
+  await vi.waitFor(() => expect(notifications.markPresent).toHaveBeenLastCalledWith(expect.objectContaining({ pushSeconds: 0 }), true))
 
   focus.mockRestore()
   visibility.mockRestore()

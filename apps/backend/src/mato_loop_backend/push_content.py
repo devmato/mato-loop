@@ -32,6 +32,7 @@ MAX_REFS = 16
 ACTIONS = {
     "ML_MESSAGE": {"read", "reply"}, "ML_READ": {"read"}, "ML_QUESTION": {"answer"},
     "ML_YESNO": {"yes", "no"}, "ML_APPROVAL": {"allow_once", "deny"},
+    "ML_APPROVAL_SESSION": {"allow_once", "allow_session", "deny"},
 }
 
 
@@ -52,6 +53,7 @@ class Snapshot:
     category: str = ""
     revision: str = ""
     session_id: UUID | None = None
+    approval_id: UUID | None = None
 
     def ticket(self, cipher: CredentialCipher, subscription: UUID, key: str, issued: int) -> str:
         # The device key alone must not allow creating or widening a server action.
@@ -83,9 +85,11 @@ class Snapshot:
             aps["thread-id"] = cipher.derive_key(b"ios-thread-v1:" + subscription.bytes + self.session_id.bytes).hex()
         if not key:
             return
+        if self.approval_id and self.session_id:
+            target = {"type": "session", "sessionId": str(self.session_id), "approvalId": str(self.approval_id)}
         content = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
                    "category": self.category, "target": target, "refs": self.refs}
-        if self.category:
+        if self.category in ACTIONS:
             content["action"] = self.ticket(cipher, subscription, key, int(time.time()))
         nonce = os.urandom(12)
         aad = f"MatoLoop.push.v1:{subscription}".encode()
@@ -153,15 +157,24 @@ async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, loc
     if approval:
         if approval.status != "pending" or approval.user_id != owner:
             return None
-        fallback = Snapshot(refs, "Eine Freigabe wartet auf dich.", session_id=approval.session_id)
-        if not approval.session_id or not (summary := push_approval_summary(approval)):
+        fallback = Snapshot(refs, "Eine Freigabe wartet auf dich.", category="ML_APPROVAL_REVIEW",
+                            session_id=approval.session_id, approval_id=approval.id)
+        if not approval.session_id:
             return fallback
         session = await _chat(db, owner, approval.session_id)
         if not session:
             return fallback
-        revision = _digest(_session_context(session), *(getattr(approval, c.key) for c in ApprovalRequest.__table__.columns))
-        return Snapshot(refs, fallback.fallback, f"Freigabe · {session.title[:70]}", summary,
-                        "ML_APPROVAL", revision, session.id)
+        preview = replace(fallback, title=f"Freigabe · {session.title[:70]}")
+        decisions = set(approval.available_decisions)
+        if decisions not in (ACTIONS["ML_APPROVAL"], ACTIONS["ML_APPROVAL_SESSION"]):
+            return preview
+        summary = push_approval_summary(approval)
+        if not summary:
+            return preview
+        revision = _digest(summary, _session_context(session),
+                           *(getattr(approval, c.key) for c in ApprovalRequest.__table__.columns))
+        category = "ML_APPROVAL_SESSION" if "allow_session" in decisions else "ML_APPROVAL"
+        return replace(preview, body=summary, category=category, revision=revision)
     question = await db.get(QuestionRequest, refs[0], with_for_update=lock)
     if not question or question.status != "pending":
         return None

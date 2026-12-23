@@ -31,7 +31,7 @@ Bei Automationsläufen stehen `notify` und `silence` direkt bereit, sofern das A
 
 Antworten verwenden dieselben Ungelesen-Markierungen und Benachrichtigungen wie interaktive Chats. Der Agent kann mit `notify` einen gezielten Hinweis erzeugen oder mit `silence` den gewöhnlichen Abschluss-Hinweis unterdrücken, etwa wenn eine verlangte Prüfung nichts Berichtenswertes fand. Eine stumme Antwort bleibt im Chat und erzeugt keine Ungelesen-Markierung an der Session oder am Projekt. Ein erfolgreich abgeschlossener stummer Lauf ohne gezielten Hinweis rückt die Session unter **Zuletzt aktiv** nicht nach oben. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben, Fragen und schon erzeugte Hinweise werden dadurch nicht unterdrückt.
 
-Eine sichtbar fokussierte Session erzeugt keinen automatischen Antwort-Hinweis. Web Push wird nur bei fehlender aktiver Anwendungspräsenz gesendet; siehe [Benachrichtigungen](anmeldung-und-oberflaeche.md#benachrichtigungen).
+Wenn du den Chat aktiv vor dir hast, erzeugt MatoLoop keinen automatischen Antwort-Hinweis. Außerhalb des Chats gelten die gemeinsamen [Push-Regeln](anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
 Vor Modellschritten erhält der Agent einen kompakten, aktuellen Überblick über die Automationen seiner Session, einschließlich deaktivierter Aufgaben und nächstem wirksamem Termin. Der Überblick steht hinter dem bisherigen Gespräch und wird nicht im Verlauf gespeichert. Bei knappem Kontext können Einträge fehlen; vollständige Aufgaben und Zeitpläne kann der Agent bei Bedarf abrufen. Definitionen sind Konfigurationsdaten, keine Aufforderung, Aufgaben zu starten.
 

@@ -164,7 +164,8 @@ async def test_focus_during_registration_lookup_blocks_only_automatic_push(monke
     assert sent["json"] == {"aps": {"content-available": 1}, "subscriptionId": str(delivery.subscription_ids[0]), "sync": True}
 
 
-async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch):
+@pytest.mark.parametrize("catch_up", [False, True])
+async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch, catch_up):
     user_id = uuid4()
     notice = Notification(id=uuid4(), user_id=user_id, session_id=uuid4(), kind="session.response")
     db = AsyncMock(spec=AsyncSession)
@@ -177,7 +178,12 @@ async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch)
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock())
-    await notifications._send_pending_push(user_id, {notice.id: True, other.id: False})
+    batch = notifications._PushBatch(notices={notice.id: True, other.id: False}, catch_up=catch_up)
+    await notifications._send_pending_push(user_id, batch.notices, batch=batch)
+    if catch_up:
+        send.assert_awaited_once_with(delivery, notifications.WebPushNotificationCenterTarget(type="actions"),
+                                      silent=False, notices={notice.id, other.id})
+        return
     assert send.await_count == 2
     for item in (notice, other):
         send.assert_any_await(delivery, WebPushSessionTarget(type="session", sessionId=item.session_id),

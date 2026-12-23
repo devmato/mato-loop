@@ -176,7 +176,7 @@ const questions = useQuestionStore()
 const pendingRequests = computed(() => [
   ...approvals.pending.filter(item => item.sessionId || item.requestType === 'memory_change').map(item => ({
     id: item.id, kind: 'Freigabe', title: item.title,
-    target: item.sessionId ? { type: 'session', sessionId: item.sessionId } : { type: 'memoryApproval', approvalId: item.id }
+    target: item.sessionId ? { type: 'session', sessionId: item.sessionId, approvalId: item.id } : { type: 'memoryApproval', approvalId: item.id }
   })),
   ...questions.pending.map(item => ({
     id: item.id, kind: 'Rückfrage', title: item.questions[0]?.question || 'Im Chat antworten',

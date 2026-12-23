@@ -395,7 +395,7 @@ class NativePushService:
                 "apns-topic": delivery.settings.topic,
                 "apns-push-type": "alert",
                 "apns-priority": "10",
-                "apns-expiration": "0",
+                "apns-expiration": str(int(time.time()) + 300) if notices and not (test or sync or siri_result) else "0",
             }
             if sync:
                 headers.update({"apns-push-type": "background", "apns-priority": "5",

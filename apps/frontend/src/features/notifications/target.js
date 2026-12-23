@@ -5,7 +5,7 @@ export function notificationTargetRoute(target) {
     return { name: 'settings-memory', query: { tab: 'dreaming', approval: target.approvalId } }
   }
   if (target?.type === 'session' && target.sessionId) {
-    return { name: 'chat', query: { session: target.sessionId } }
+    return { name: 'chat', query: { session: target.sessionId, ...(target.approvalId ? { approval: target.approvalId } : {}) } }
   }
   if (target?.type === 'automationRun' && target.automationId && target.runId) {
     return {

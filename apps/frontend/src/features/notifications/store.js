@@ -100,8 +100,11 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       saveNotificationSoundSetting(enabled)
       if (enabled) void unlockNotificationSound({ preview: true, enabled: () => this.soundEnabled })
     },
-    async markPresent(presence = null) {
-      await api.put('/notifications/presence', presence, { suppressErrorToast: true })
+    async markPresent(presence = null, leaving = false) {
+      await api.put('/notifications/presence', presence, {
+        suppressErrorToast: true,
+        ...(leaving && !device ? { adapter: 'fetch', fetchOptions: { keepalive: true } } : {})
+      })
     },
     async fetchLatest(config = {}) {
       return queueRefresh(this, config, async (revision) => {

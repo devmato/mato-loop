@@ -37,7 +37,8 @@ import { useQuestionStore } from 'stores/questions'
 
 const props = defineProps({
   approvals: { type: Array, default: () => [] },
-  questions: { type: Array, default: () => [] }
+  questions: { type: Array, default: () => [] },
+  linkedApprovalId: { type: String, default: null }
 })
 const emit = defineEmits(['open-approval-draft'])
 const approvalStore = useApprovalStore()
@@ -45,6 +46,7 @@ const questionStore = useQuestionStore()
 const busy = computed(() => approvalStore.submittingId !== null || questionStore.submittingId !== null)
 const element = ref(null)
 const selectedId = ref(null)
+const linkedEntry = computed(() => props.approvals.find((request) => request.id === props.linkedApprovalId))
 const entries = computed(() => [
   ...props.approvals.map((request) => ({ id: `approval:${request.id}`, kind: 'approval', request })),
   ...props.questions.map((request) => ({ id: `question:${request.id}`, kind: 'question', request }))
@@ -59,6 +61,10 @@ watch(entries, (next, previous = []) => {
   if (next.some((entry) => entry.id === selectedId.value)) return
   const oldIndex = previous.findIndex((entry) => entry.id === selectedId.value)
   selectedId.value = next[Math.max(0, Math.min(oldIndex, next.length - 1))]?.id || null
+}, { immediate: true })
+
+watch(linkedEntry, (entry, previous) => {
+  if (entry && entry.id !== previous?.id) selectedId.value = `approval:${entry.id}`
 }, { immediate: true })
 
 function select(position) {

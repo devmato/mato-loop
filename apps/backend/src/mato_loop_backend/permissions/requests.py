@@ -208,8 +208,7 @@ async def request_approval(
                 "activityLabel": run_activity_label("waiting_approval"),
             },
         )
-        if not NotificationService.defer_request_if_paused(approval.user_id, approval_id) and notification_id is not None:
-            await NotificationService.deliver_after_commit(notification_id)
+        await NotificationService.deliver_request_after_commit(approval.user_id, approval_id, notification_id)
         from mato_loop_backend.agent.session_execution import interaction_wait
 
         wait_started_at = time.monotonic()

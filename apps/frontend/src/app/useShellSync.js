@@ -31,6 +31,8 @@ import { randomUuid } from 'src/utils/random-id'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
 const PRESENCE_REFRESH_MS = 5000
+const IDLE_AFTER_MS = 300_000
+const ACTIVITY_EVENTS = ['keydown', 'pointerdown', 'wheel']
 
 export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const $q = useQuasar()
@@ -73,9 +75,9 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   let disposed = false
   const pendingChanges = new Map()
   const presenceClientId = randomUuid(window.crypto)
-  const focused = ref(appIsFocused())
+  const activeView = ref(appIsFocused())
   const visibleSessionId = computed(() => (
-    focused.value && !chat.loading && route.name === 'chat' && !route.query.subagent
+    activeView.value && !chat.loading && route.name === 'chat' && !route.query.subagent
     && routeSessionId.value === chat.current?.id
     && routeSessionId.value === chat.liveTranscriptSessionId
     && !(controlCenterVisible.value && $q.screen.lt.md)
@@ -84,6 +86,8 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   ))
   let presenceRequest = Promise.resolve()
   let lastPresence = null
+  let lastInteraction = activeView.value ? Date.now() : -Infinity
+  let suspended = false
 
   function handleSearchShortcut(event) {
     const action = searchShortcutAction(event, search.dialogOpen)
@@ -101,18 +105,45 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   function refreshAppPresence(event) {
     if (disposed) return
-    focused.value = appIsFocused()
-    const presence = { clientId: presenceClientId, sessionId: visibleSessionId.value, active: focused.value }
-    const heartbeat = event === 'heartbeat'
-    if (lastPresence?.active === presence.active && lastPresence.sessionId === presence.sessionId
-      && !(heartbeat && presence.active)) return
+    const focused = !suspended && appIsFocused()
+    const active = focused && Date.now() - lastInteraction < IDLE_AFTER_MS
+    activeView.value = active
+    const presence = { clientId: presenceClientId, sessionId: visibleSessionId.value, active }
+    const leaving = event === 'leave'
+    if (!leaving && lastPresence?.active === active && lastPresence.sessionId === presence.sessionId
+      && !(event === 'heartbeat' && active)) return
     lastPresence = presence
     presenceRequest = presenceRequest.then(() => {
       if (lastPresence !== presence) return
-      return notifications.markPresent(presence)
+      const pushSeconds = suspended ? 0 : Math.min(300, Math.max(0, Math.ceil((IDLE_AFTER_MS + lastInteraction - Date.now()) / 1000)))
+      const report = { ...presence, pushSeconds }
+      return leaving ? notifications.markPresent(report, true) : notifications.markPresent(report)
     }).catch(() => {
       if (lastPresence === presence) lastPresence = null
     })
+  }
+
+  function recordInteraction(event) {
+    if (!event.isTrusted) return
+    lastInteraction = Date.now()
+    refreshAppPresence()
+  }
+
+  function focusApp() {
+    // Returning to the window counts once. Remaining focused does not keep it active.
+    if (appIsFocused()) lastInteraction = Date.now()
+    refreshAppPresence()
+  }
+
+  function leavePage() {
+    suspended = true
+    refreshAppPresence('leave')
+    chat.flushDraftWrite()
+  }
+
+  function resumePage() {
+    suspended = false
+    focusApp()
   }
 
   function refreshSessionsWhenVisible() {
@@ -454,19 +485,19 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
 
   onMounted(async () => {
     window.addEventListener('keydown', handleSearchShortcut)
-    window.addEventListener('focus', refreshAppPresence)
+    window.addEventListener('focus', focusApp)
     window.addEventListener('blur', refreshAppPresence)
     window.addEventListener('beforeunload', preventDiscardOnUnload)
-    window.addEventListener('pagehide', chat.flushDraftWrite)
+    window.addEventListener('pagehide', leavePage)
+    window.addEventListener('pageshow', resumePage)
+    for (const type of ACTIVITY_EVENTS) window.addEventListener(type, recordInteraction, { capture: true, passive: true })
     document.addEventListener('visibilitychange', refreshSessionsWhenVisible)
     window.addEventListener('matoloop:service-worker-ready', refreshPushState)
     window.addEventListener('storage', syncSoundSetting)
     window.addEventListener('click', unlockSoundAfterInteraction, true)
     window.addEventListener('keydown', unlockSoundAfterInteraction, true)
     window.navigator.serviceWorker?.addEventListener('message', handlePushMessage)
-    presenceTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') refreshAppPresence('heartbeat')
-    }, PRESENCE_REFRESH_MS)
+    presenceTimer = window.setInterval(() => refreshAppPresence('heartbeat'), PRESENCE_REFRESH_MS)
     connectChanges()
     refreshAppPresence()
     await Promise.allSettled([
@@ -484,13 +515,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     window.clearTimeout(homeRefreshTimer)
     applyBranding(appearance)
     window.removeEventListener('keydown', handleSearchShortcut)
-    window.removeEventListener('focus', refreshAppPresence)
+    window.removeEventListener('focus', focusApp)
     window.removeEventListener('blur', refreshAppPresence)
     presenceRequest = presenceRequest.catch(() => {}).then(() => notifications.markPresent({
-      clientId: presenceClientId, sessionId: null, active: false
+      clientId: presenceClientId, sessionId: null, active: false, pushSeconds: 0
     })).catch(() => {})
     window.removeEventListener('beforeunload', preventDiscardOnUnload)
-    window.removeEventListener('pagehide', chat.flushDraftWrite)
+    window.removeEventListener('pagehide', leavePage)
+    window.removeEventListener('pageshow', resumePage)
+    for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, recordInteraction, true)
     chat.flushDraftWrite()
     terminal.release()
     browser.release()

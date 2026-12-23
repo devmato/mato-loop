@@ -103,6 +103,7 @@
             :key="chat.current?.id"
             :approvals="sessionApprovals"
             :questions="sessionQuestions"
+            :linked-approval-id="typeof route.query.approval === 'string' ? route.query.approval : null"
             :class="showVoice ? 'q-pa-sm' : 'q-mt-md'"
             @open-approval-draft="openApprovalDraft"
           />

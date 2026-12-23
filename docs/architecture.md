@@ -49,7 +49,7 @@ The owner-scoped browser outbox uses stable request IDs and FIFO follow-up deliv
 
 The service worker caches the application shell, not authenticated APIs, files or chats. A user-confirmed update reloads app windows and can lose unsaved memory-only state. API and documentation requests stay outside the shell cache.
 
-Web Push uses encrypted owner/device subscriptions and allowlisted browser push services. After commit, the notification service batches ordinary notices per owner and dispatches requests immediately when away. Focus on any device suppresses Web Push and APNs for that owner until two minutes after leaving. Ordinary pushes are dropped; one reminder covers requests still pending after the pause. Session visibility for read tracking is independent of this grace period. Presence and batches are process-local. Delivery is best effort, never a transaction prerequisite. See [Push setup](user/betrieb-und-datensicherung.md#app-und-push-benachrichtigungen).
+Web Push uses encrypted owner/device subscriptions and allowlisted browser push services. After commit, the notification service batches ordinary notices per owner and dispatches requests immediately when away. Recent activity in any MatoLoop client pauses Web Push and APNs for up to five minutes after the last interaction; leaving the page releases that client's pause when reported. This pause does not count as chat visibility for read tracking. When the last client's pause ends, unread deferred notices are grouped into one push and still-pending requests into one reminder. Presence and batches are process-local. Delivery is best effort, never a transaction prerequisite. See [Push behavior](user/anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
 ## Configuration Boundaries
 
