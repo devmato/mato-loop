@@ -5,9 +5,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ notify: vi.fn(), copyToClipboard: vi.fn(), api: { post: vi.fn(), get: vi.fn(), patch: vi.fn(), delete: vi.fn() }, recorder: null, mobile: false, touch: false }))
+const mocks = vi.hoisted(() => ({ notify: vi.fn(), copyToClipboard: vi.fn(), api: { post: vi.fn(), get: vi.fn(), patch: vi.fn(), delete: vi.fn() }, recorder: null, mobile: false, ipad: false, touch: false }))
 vi.mock('src/boot/axios', () => ({ api: mocks.api }))
-vi.mock('quasar', () => ({ Screen: { lt: { get md() { return mocks.mobile } } }, copyToClipboard: mocks.copyToClipboard, useQuasar: () => ({ notify: mocks.notify, platform: { is: { mobile: mocks.mobile }, has: { get touch() { return mocks.touch } } }, screen: { gt: { xs: !mocks.mobile, sm: !mocks.mobile }, lt: { sm: mocks.mobile } } }) }))
+vi.mock('quasar', () => ({ Screen: { lt: { get md() { return mocks.mobile } } }, copyToClipboard: mocks.copyToClipboard, useQuasar: () => ({ notify: mocks.notify, platform: { is: { mobile: mocks.mobile, get ipad() { return mocks.ipad } }, has: { get touch() { return mocks.touch } } }, screen: { gt: { xs: !mocks.mobile, sm: !mocks.mobile }, lt: { sm: mocks.mobile } } }) }))
 vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm: async () => true }) }))
 vi.mock('src/features/chat/audio-recorder', () => ({
   useAudioRecorder: (options) => { mocks.onAutoStopped = options.onAutoStopped; return mocks.recorder },
@@ -80,6 +80,7 @@ async function click(label) {
 
 beforeEach(async () => {
   mocks.mobile = false
+  mocks.ipad = false
   mocks.touch = false
   mocks.scrollTarget = null
   setActivePinia(createPinia())
@@ -1438,6 +1439,26 @@ describe('voice attachment composer', () => {
     expect([chat.sessionSettingsPending, input.disabled, document.activeElement,
       root.querySelector('button[aria-label="Nachricht senden"]').disabled])
       .toEqual([1, false, input, false])
+  })
+
+  it('cycles on each iPadOS Command-period until Command is released', async () => {
+    mocks.ipad = true
+    chat.selectedSessionId = 'session-1'
+    chat.current.agentProfileId = 'agent-a'
+    useAgentProfileStore().agents = [{ id: 'agent-a' }, { id: 'agent-b' }]
+    await nextTick()
+    const input = root.querySelector('.chat-composer__input')
+    input.focus()
+    const escape = () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', bubbles: true }))
+      return chat.activeAgentProfileId
+    }
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta', code: 'MetaLeft', metaKey: true, bubbles: true }))
+    const first = escape()
+    const second = escape()
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta', code: 'MetaLeft', bubbles: true }))
+    expect([first, second, escape()]).toEqual(['agent-b', 'agent-a', 'agent-a'])
   })
 
   it('cycles only the template keyboard agents and stays on a manually selected excluded agent', async () => {

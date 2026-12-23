@@ -50,6 +50,7 @@
           @update:model-value="updateDraft($event || '')"
           @keydown="handleComposerKeydown"
           @keydown.enter.exact.prevent="submit"
+          @blur="resetIpadProfileShortcut"
           @paste="handlePaste"
         />
         <ComposerAttachments
@@ -300,6 +301,7 @@ const attachmentInput = ref(null)
 const fileDragDepth = ref(0)
 const sendMode = ref('interrupt')
 const queueModifier = ref(false)
+let ipadProfileShortcutTarget = null
 const queueSend = computed(() => queueModifier.value || (props.running ? sendMode.value === 'queue' : props.queueMode))
 const commandList = ref(null)
 const commandMenu = ref(null)
@@ -519,13 +521,26 @@ function submit(event, fromSendButton = false) {
 
 function updateQueueModifier(event) {
   queueModifier.value = event.ctrlKey || event.metaKey
+  if (event.type === 'keyup' && event.key === 'Meta') resetIpadProfileShortcut()
 }
 
-function resetQueueModifier() {
+function resetKeyboardModifiers() {
   queueModifier.value = false
+  resetIpadProfileShortcut()
+}
+
+function resetIpadProfileShortcut() {
+  ipadProfileShortcutTarget = null
 }
 
 function handleComposerKeydown(event) {
+  const ignoreShortcut = inputDisabled.value || event.defaultPrevented || event.repeat || event.isComposing || event.altKey
+  const ipadChord = $q.platform.is.ipad && !ignoreShortcut && !event.ctrlKey && !event.shiftKey
+    && event.target === document.activeElement
+  // iPadOS can report every period as unmodified Escape while Command stays held.
+  if (ipadChord && event.key === 'Meta' && event.metaKey) ipadProfileShortcutTarget = event.target
+  const ipadProfileShortcut = ipadChord && ipadProfileShortcutTarget === event.target
+    && event.key === 'Escape' && event.code === 'Escape' && !event.metaKey
   if (paletteOpen.value && !event.isComposing && ['ArrowDown', 'ArrowUp', 'Escape', 'Tab'].includes(event.key)) {
     if (event.key === 'Escape') dismissCommands()
     else if (event.key === 'Tab') { if (!commandList.value?.select()) return }
@@ -540,15 +555,12 @@ function handleComposerKeydown(event) {
     if (!event.repeat) submit(event)
     return
   }
-  if (
-    inputDisabled.value || event.defaultPrevented || event.repeat || event.isComposing || event.altKey
-    || event.ctrlKey === event.metaKey || event.code !== 'Period'
-  ) return
+  if (ignoreShortcut || (!ipadProfileShortcut && (event.ctrlKey === event.metaKey || event.code !== 'Period'))) return
   if (event.shiftKey) {
     if (!props.running || props.stopping) return
     sendMode.value = sendMode.value === 'queue' ? 'interrupt' : 'queue'
   } else {
-    if (inputDisabled.value || agentProfiles.loading) return
+    if (agentProfiles.loading) return
     const { agentIds, keyboardAgentIds } = props.session?.sessionProfile ?? {}
     const switchIds = keyboardAgentIds ?? agentIds
     const agents = agentProfiles.agents.filter((agent) => !switchIds || switchIds.includes(agent.id))
@@ -731,7 +743,8 @@ watch([() => props.session?.id, () => chat.sessionsProjectId, () => chat.draftOw
 onMounted(() => {
   window.addEventListener('keydown', updateQueueModifier, true)
   window.addEventListener('keyup', updateQueueModifier, true)
-  window.addEventListener('blur', resetQueueModifier)
+  window.addEventListener('blur', resetKeyboardModifiers)
+  if ($q.platform.is.ipad) document.addEventListener('visibilitychange', resetIpadProfileShortcut)
 })
 
 onBeforeUnmount(() => {
@@ -739,7 +752,8 @@ onBeforeUnmount(() => {
   clearTimeout(stopLockTimer)
   window.removeEventListener('keydown', updateQueueModifier, true)
   window.removeEventListener('keyup', updateQueueModifier, true)
-  window.removeEventListener('blur', resetQueueModifier)
+  window.removeEventListener('blur', resetKeyboardModifiers)
+  document.removeEventListener('visibilitychange', resetIpadProfileShortcut)
 })
 
 defineExpose({
