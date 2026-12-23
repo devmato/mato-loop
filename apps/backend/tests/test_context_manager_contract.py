@@ -6424,6 +6424,7 @@ def _unavailable_tools(history):
     return set(notices[-1].strip().split(", "))
 
 
+@pytest.mark.usefixtures("skill_library")
 @pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
 @pytest.mark.parametrize("continuation", [False, True])
 async def test_voice_provenance_preserves_chat_prefix_and_direct_tools(
