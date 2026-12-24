@@ -198,6 +198,7 @@ class DiscoveredModel(BaseModel):
             "context_length",
             "max_model_len",
             "max_context_window",
+            "context_window",
             "recipe",
             "supports_image_input",
             "supports_reasoning",

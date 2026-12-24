@@ -902,10 +902,11 @@ async def test_provider_efforts_override_fallback_only_while_advertised(monkeypa
     assert synced["models"][0]["reasoningEfforts"] == ["high"]
     assert synced["models"][0]["reasoningEffort"] == "high"
     effort = {"supported_levels": ["low", "high", "max"], "default_level": "high"}
-    discover.return_value = [DiscoveredModel(id="local", effort=effort)]
+    discover.return_value = [DiscoveredModel(id="local", effort=effort, context_window=1_048_576)]
     synced = await sync_provider_models(provider.id, _db())
     updated = synced["models"][0]
     assert (updated["reasoningEfforts"], updated["reasoningEffort"]) == (["low", "high", "max"], "high")
+    assert (updated["discoveredContextWindowTokens"], updated["contextWindowTokens"]) == (1_048_576, 128_000)
 
 
 @pytest.mark.parametrize("metadata,expected", [

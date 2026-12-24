@@ -246,7 +246,7 @@ def _ensure_unique_model_id(
 
 def _discovered_context_window(metadata: dict[str, Any], adapter_type: str) -> int | None:
     keys = ("max_context_window",) if adapter_type == "openai-codex" else (
-        "context_length", "max_context_window", "max_model_len",
+        "context_length", "max_context_window", "max_model_len", "context_window",
     )
     for key in keys:
         value = metadata.get(key)
