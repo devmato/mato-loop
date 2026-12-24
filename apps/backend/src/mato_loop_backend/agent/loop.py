@@ -506,6 +506,14 @@ async def execute_loop_body(
         memory_overview_prefetched = memory_turn.overview_prefetched
         context_timings["memoryMs"] = round((time.monotonic() - memory_started) * 1000)
         tools_started = time.monotonic()
+        # A run can start offline. Use the same connection snapshot for tool
+        # availability, the execution client and the reported connection state.
+        operations = (
+            execution_agent_connections.snapshot(selected_execution_agent.id)
+            if selected_execution_agent is not None else None
+        )
+        if operations is not None and operations != frozenset(run.execution_operations or ()):
+            run.execution_operations = sorted(operations)
         turn_tools = select_turn_tools(
             run, chat_session,
             model=model, ai_settings=ai_settings, tool_settings=tool_settings,
@@ -583,9 +591,7 @@ async def execute_loop_body(
                 read_cache=repository_read_cache,
                 timings=context_timings,
             )
-        connected = selected_execution_agent is not None and execution_agent_connections.is_connected(
-            selected_execution_agent.id,
-        )
+        connected = operations is not None
         current_workspace = ContextManager.workspace(current_user, turn_metadata) if current_user is not None else {}
         separate_selection = (main_chat and selected_execution_agent is not None
             and current_workspace.get("binding") == {"executionAgentId": str(run.execution_agent_id),

@@ -671,6 +671,8 @@ An admission rejection, such as a selected computer being offline, does not esta
 
 Keep the historical computer selection (ID, original label and working directory) at its originating user turn. Append changes to the live selection, name, connection and system details in Computer Guidance. A historical selection cannot select a workspace, restore a revoked computer or authorize any action. Live bindings require current ownership and an unrevoked computer.
 
+After a reconnect, the next tool selection in the same run uses the selected computer's current operations. This changes runtime availability, not the native schemas or retained prompt prefix. Reconnecting neither grants permission nor replays a command.
+
 When computer switching is available, Tool Guidance tells the model to list computers before selecting a connected match if the task needs a computer and none is selected, or if it clearly needs a different computer. Discovery does not change the system prompt, schemas or permissions.
 
 A vision-capable model receives images at the retained upload or tool exchange. Screenshots, images from `read` and rendered pages are internal attachments, not downloadable results. Reuse an identical published revision in the same session; do not reread a computer path during replay. Uploaded PDF previews belong to the source revision and are removed with it. If storage fails, use available text and report that the preview is missing. Request visual pages again with `read` and `pdf_pages` under current permissions. A filename, path or ID alone never restores an evicted image.

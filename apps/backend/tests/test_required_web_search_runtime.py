@@ -14,7 +14,9 @@ from runtime_helpers import (
     SOURCE_ID,
     SOURCE_TITLE,
     SOURCE_URL,
+    _assert_wire_append,
     _assistant_messages,
+    _enable_runtime_wire_context,
     _runtime_setup,
     _search_call,
     _search_result,
@@ -333,6 +335,29 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
             assert '"status": "offline"' in prompt
         else:
             assert "Selected computer context:" not in prompt
+
+
+async def test_reconnected_computer_restores_shell_in_same_run_without_changing_prefix(monkeypatch):
+    db, run, requests, _, _ = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("lookup", "search_tools", {"query": "list_execution_agents"})]),
+        ProviderResult(tool_calls=[ToolCall("inspect", "shell_run", {"command": "pwd"})]),
+        ProviderResult(content="Done"),
+    ], execution_agent_id=uuid4(), tool_result=ToolResult.json({"exitCode": 0}))
+    await _enable_runtime_wire_context(monkeypatch, db, run, "chat_completions")
+    session = db.get.return_value
+    agent = ExecutionAgent(id=run.execution_agent_id, user_id=session.user_id, alias="Computer")
+    run.current_directory_snapshot = "/work"
+    db.get.side_effect = lambda model, _id, **_: agent if model is ExecutionAgent else session
+    monkeypatch.setattr(
+        mock_agent_loop.execution_agent_connections, "snapshot",
+        lambda agent_id: frozenset({"shell.inspect", "shell.run"}) if requests and agent_id == agent.id else None,
+    )
+
+    await AgentRuntime._execute_loop(db, run)
+
+    before, after = (_chat_body(item["prepared_request"].request) for item in requests[:2])
+    _assert_wire_append(before, after, "messages")
+    assert json.loads(_tool_messages(db)[-1].content) == {"exitCode": 0}
 
 
 @pytest.mark.parametrize("profile_id", [PLAN_PROFILE_ID, BUILD_PROFILE_ID])
