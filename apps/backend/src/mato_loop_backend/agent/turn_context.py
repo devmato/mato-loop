@@ -35,7 +35,7 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession
 from mato_loop_backend.providers.output_budget import output_token_limit
-from mato_loop_backend.providers.service import ProviderService
+from mato_loop_backend.providers.service import PreparationCache, ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
@@ -51,6 +51,11 @@ class TurnCounts:
     """One limit for the entire model request, including changes to the discovery set."""
     remaining: int = 3
     counts: dict[str, int] = field(default_factory=dict)
+    preparation_cache: PreparationCache = field(default_factory=PreparationCache, repr=False)
+
+    def next_request(self) -> TurnCounts:
+        """Reset server probes and prices; keep only independent preparation work."""
+        return TurnCounts(preparation_cache=self.preparation_cache)
 
 
 async def build_turn_context(
@@ -157,7 +162,7 @@ async def build_turn_context(
         previous = prepared_request
         prepared_request = await ProviderService.prepare_request(
             messages=messages, chat=True, run_id=run_id,
-            prepared_request=prepared_request, **request_options,
+            prepared_request=prepared_request, preparation_cache=counts.preparation_cache, **request_options,
         )
         native_documents.clear()
         native_documents.update(prepared_request.document_tokens)

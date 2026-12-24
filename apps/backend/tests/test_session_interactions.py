@@ -297,7 +297,7 @@ async def test_database_pairing_preserves_hidden_barriers_and_reused_approval_id
             add(2, "tool", tool_call_id="x", content="Unverified result")
             add(3, "assistant", tool_calls=calls, provider_data=host)
             add(4, "tool", tool_call_id="x", content="Earlier result", provider_data=host)
-            add(5, "assistant", tool_calls=calls, provider_data=host)
+            add(5, "assistant", content="Checking the move", tool_calls=calls, provider_data=host)
             permission = PermissionRequest(capability="calendar.write", resource_type="event", resource_scope="event",
                                            action_kind="update", risk_level="medium", title="Update", summary="Update")
             approval = ApprovalRequest(user_id=owner.id, session_id=session.id, run_id=waiting.id, status="approved",
@@ -313,6 +313,9 @@ async def test_database_pairing_preserves_hidden_barriers_and_reused_approval_id
             assert len(rows) == 5 and "Unverified result" not in projected and "Earlier result" in projected
             other = AgentRun(id=uuid4())
             assert await existing_action(db, session, other, call, permission) is approval
+            db.expire(rows[-1], ["content"])
+            review, _ = await interaction_context(db, session, other, rows)
+            assert (review[-1].content, review[-1].tool_calls) == ("Checking the move", [])
             add(7, "tool", tool_call_id="x", provider_data=host)
             await db.flush()
             assert await existing_action(db, session, other, call, permission) is None

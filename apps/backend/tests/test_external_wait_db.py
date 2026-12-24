@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from mato_loop_backend.agent import memory_context, runtime
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.repository_instructions import repository_rules
+from mato_loop_backend.agent.todos import session_todos
 from mato_loop_backend.api import workspace_service
 from mato_loop_backend.api.routes import sessions as session_routes
 from mato_loop_backend.api.routes import workspace
@@ -28,7 +30,14 @@ from mato_loop_backend.execution.protocol import (
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.integrations.browser.adapter import _ensure_browser
 from mato_loop_backend.memory.policy import EffectiveMemory
-from mato_loop_backend.models import AgentRun, ChatSession, ExecutionAgent, Message, UserAccount
+from mato_loop_backend.models import (
+    AgentRun,
+    ChatSession,
+    ContextSummary,
+    ExecutionAgent,
+    Message,
+    UserAccount,
+)
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.security import create_login_session
@@ -65,6 +74,49 @@ async def one_connection(request):
                 await db.execute(delete(UserAccount).where(UserAccount.id == owner_id))
         finally:
             await engine.dispose()
+
+
+async def test_checkpoint_window_survives_append_but_not_an_archive_edit(one_connection):
+    sessions, _, session_id, _ = one_connection
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    run = AgentRun(id=uuid4(), input_message_id=uuid4())
+    async with sessions.begin() as db:
+        user = Message(id=run.input_message_id, session_id=session_id, role="user", content="Search", created_at=start)
+        earlier = Message(session_id=session_id, role="assistant", content="Earlier", created_at=start + timedelta(seconds=1))
+        calls = Message(session_id=session_id, role="assistant", created_at=start + timedelta(seconds=2),
+                        tool_calls=[{"id": key, "name": "todo_write", "arguments": {}} for key in ("saved", "error")])
+        saved = Message(session_id=session_id, role="tool", tool_call_id="saved", created_at=start + timedelta(seconds=3),
+                        provider_data={"_matoloop": {"toolName": "todo_write"}},
+                        content='{"todos":[{"content":"Verify","status":"pending"}]}')
+        end = Message(session_id=session_id, role="tool", tool_call_id="error", created_at=start + timedelta(seconds=4),
+                      provider_data={"_matoloop": {"toolName": "todo_write", "errorCode": "tool.invalidArguments"}})
+        db.add_all([user, earlier, calls, saved, end])
+        await db.flush()
+        summary = ContextSummary(session_id=session_id, covered_through_message_id=end.id, content="Summary", estimated_tokens=1)
+        db.add(summary)
+    other = create_async_engine(get_runtime_config().database_url)
+    try:
+        async with other.begin() as writer:
+            await writer.execute(delete(Message).where(Message.id == earlier.id))
+            async with sessions.begin() as db:
+                await ContextManager.index_checkpoint(db, summary)
+                assert await db.scalar(select(ContextSummary.history_dependencies).where(ContextSummary.id == summary.id)) is None
+            await writer.rollback()
+    finally:
+        await other.dispose()
+    async with sessions.begin() as db:
+        await ContextManager.index_checkpoint(db, summary)
+    async with sessions.begin() as db:
+        appended = Message(session_id=session_id, role="assistant", content="Continue", created_at=start + timedelta(seconds=5))
+        db.add(appended)
+    async with sessions.begin() as db:
+        rows = await runtime.AgentRuntime._records(db, session_id, for_context=True)
+        history, _ = await ContextManager.turn_history(db, await db.get(ChatSession, session_id), run, rows, delegated=False)
+        assert history.omitted_count == 2 and [row.id for row in history.active] == [appended.id]
+        assert session_todos(history.covered) == [{"content": "Verify", "status": "pending"}]
+        await db.execute(delete(Message).where(Message.id == earlier.id))
+    async with sessions() as db:
+        assert await db.scalar(select(ContextSummary.history_dependencies).where(ContextSummary.id == summary.id)) is None
 
 
 @pytest.mark.parametrize("path", ["shell", "git", "embedding", "repository", "browser-open", "browser-existing"])

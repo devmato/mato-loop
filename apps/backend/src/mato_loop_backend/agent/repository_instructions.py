@@ -109,6 +109,26 @@ async def repository_boundary(
     return ancestors, "limit_reached"
 
 
+def repository_sources(records):
+    """Ordered evidence only. A matching source never authorizes a directory or a read."""
+    for record in records:
+        metadata = (record.provider_data or {}).get("_matoloop", {})
+        if record.role != "tool" or record.error_code or not isinstance(metadata, dict) or metadata.get("errorCode"):
+            continue
+        bindings = [(metadata.get("computerRead"), False), (metadata.get("repositoryInstructionTargets"), True)]
+        bindings.extend((action, action.get("kind") in {"directory", "path"})
+                        for action in metadata.get("fileActions", []) if action.get("root") == "workspace")
+        for binding, inspect in bindings:
+            if not isinstance(binding, dict):
+                continue
+            agent, cwd = binding.get("executionAgentId"), binding.get("currentDirectory")
+            if not isinstance(agent, str) or not isinstance(cwd, str):
+                continue
+            for path in [binding.get("path"), binding.get("sourcePath"), *binding.get("paths", [])]:
+                if is_absolute_path(path):
+                    yield (agent, cwd, path), record.id, inspect
+
+
 async def repository_rules(
     client: ExecutionClient,
     records: list[Message],
@@ -241,23 +261,11 @@ async def repository_rules(
     directories = set(ancestors if boundary_status == "found" else [cwd])
     paths = list(target_paths)
     target_sources: dict[str, UUID | None] = dict.fromkeys(target_paths)
-    for record in records:
-        metadata = (record.provider_data or {}).get("_matoloop", {})
-        if record.role != "tool" or record.error_code or not isinstance(metadata, dict) or metadata.get("errorCode"):
-            continue
-        bindings = [(metadata.get("computerRead"), False), (metadata.get("repositoryInstructionTargets"), True)]
-        bindings.extend((action, action.get("kind") in {"directory", "path"})
-                        for action in metadata.get("fileActions", []) if action.get("root") == "workspace")
-        for binding, inspect in bindings:
-            if (not isinstance(binding, dict)
-                    or binding.get("executionAgentId") != str(client.agent_id)
-                    or binding.get("currentDirectory") != cwd):
-                continue
-            bound_paths = [path for path in [binding.get("path"), binding.get("sourcePath"), *binding.get("paths", [])]
-                           if is_absolute_path(path)]
-            paths.extend(bound_paths)
+    for (agent, directory, path), source, inspect in repository_sources(records):
+        if agent == str(client.agent_id) and directory == cwd:
+            paths.append(path)
             if inspect:
-                target_sources.update((path, record.id) for path in bound_paths)
+                target_sources[path] = source
     unique_paths = dict.fromkeys(paths)
     for path in unique_paths:
         directory = parent(path)

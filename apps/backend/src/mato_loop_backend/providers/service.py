@@ -90,6 +90,7 @@ from mato_loop_backend.providers.openai_compatible import (
 )
 from mato_loop_backend.providers.output_budget import (
     ESTIMATION_POLICY,
+    InputLengths,
     allocate_output_tokens,
     document_input_tokens,
     estimate_request_input_tokens,
@@ -220,6 +221,64 @@ def _project_provider_tools(
     return [project(tool) for tool in tools]
 
 
+@dataclass(slots=True, repr=False)
+class _PreparedTools:
+    key: tuple[ApiType, bool, str]
+    source: list[dict]
+    projected: list[dict]
+    lengths: InputLengths = field(default_factory=InputLengths)
+
+
+@dataclass(slots=True, repr=False)
+class PreparationCache:
+    """One run's independent preparation work. No requests, replay or restoration state."""
+
+    _tools: _PreparedTools | None = None
+    _tool_text: dict[tuple, str | bool] = field(default_factory=dict)
+    _characters: int = 0
+
+    def tool_text(
+        self, content: str, provenance: str, omitted: bool, render: Callable[[], str], *, protected: bool,
+    ) -> str:
+        # Bind the actual post-browser text, ordered provenance and live omission
+        # decision. Only unprotected requests may retain a rewritten string.
+        key = (protected, hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest(),
+               hashlib.sha256(provenance.encode("utf-8", "surrogatepass")).digest() if provenance else None, omitted)
+
+        def append_provenance() -> str:
+            return content[:-1] + ("," if len(content) > 2 else "") + provenance[1:]
+
+        saved = self._tool_text.get(key)
+        if isinstance(saved, str):
+            return saved
+        if saved is not None:
+            return append_provenance() if saved else content
+        result = render()
+        if len(self._tool_text) < 1024:
+            if result == content:
+                self._tool_text[key] = False
+            elif not protected and self._characters + len(result) <= 2_000_000:
+                self._tool_text[key] = result
+                self._characters += len(result)
+            elif provenance and not omitted and result == append_provenance():
+                # Only use a splice proven byte-identical to the normal renderer
+                # for this exact input. Never trust a field supplied by the tool.
+                self._tool_text[key] = True
+        return result
+
+    def _project(
+        self, provider: LlmProviderConfig, model: ModelConfig, tools: list[dict], api_type: ApiType,
+    ) -> _PreparedTools:
+        # Schema encoding depends only on the API, llama.cpp stripping and ordered
+        # declarations. Check the actual values even if the caller reused a list.
+        key = (api_type, _is_llamacpp_model(provider, model),
+               json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
+        if self._tools is None or self._tools.key != key:
+            source = deepcopy(tools)
+            self._tools = _PreparedTools(key, source, _project_provider_tools(provider, model, source))
+        return self._tools
+
+
 def normalize_provider_image(data: bytes, validated: ValidatedImage) -> tuple[bytes, str]:
     if (
         validated.size_bytes <= _MODEL_IMAGE_MAX_BYTES
@@ -321,6 +380,8 @@ async def _provider_projection(
     selected_media: list[ProviderMediaSelection] | None = None,
     document_tokens: dict[str, int] | None = None,
     characters_per_token: float = 4.0,
+    preparation_cache: PreparationCache | None = None,
+    protected: bool = True,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
     selected = selected_media
     if selected is None:
@@ -331,8 +392,10 @@ async def _provider_projection(
     from mato_loop_backend.agent.context import ContextManager
 
     direct = media_inputs or []
-    projected_messages = ContextManager.render_provider_messages(
+    projected_messages = await asyncio.to_thread(
+        ContextManager.render_provider_messages,
         messages, selected=selected, modalities=modalities, direct=direct,
+        preparation_cache=preparation_cache, protected=protected,
     )
     if "image" not in modalities:
         direct = [item for item in direct if item.modality != "image"]
@@ -522,6 +585,19 @@ async def _with_retries(
     raise ProviderError("Provider request failed", code="provider.requestFailed")
 
 
+def _same_json_order(left: Any, right: Any) -> bool:
+    """Check ordering and scalar types that Python equality ignores on otherwise equal inputs."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return tuple(left) == tuple(right) and all(_same_json_order(left[k], right[k]) for k in left)
+    if isinstance(left, (list, tuple)):
+        return all(_same_json_order(a, b) for a, b in zip(left, right, strict=True))
+    return not isinstance(left, float) or repr(left) == repr(right)
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class _RequestInputs:
     provider: LlmProviderConfig
@@ -540,6 +616,37 @@ class _RequestInputs:
     binding: dict | None
     chat: bool
     run_id: UUID | None
+
+    def snapshot(self, schemas: _PreparedTools | None) -> _RequestInputs:
+        # Keep each row private but copy only nested state, not scalar fields or
+        # the already detached schema tree. Most attachment lists are empty and
+        # computer bindings contain only strings.
+        memo = {id(schemas.source): schemas.source} if schemas else {}
+        for source in self.messages:
+            if id(source) in memo:
+                continue
+            row = memo[id(source)] = dict(source)
+            for key, value in source.items():
+                if value is None or type(value) in (str, bool, int, float):
+                    continue
+                if type(value) is list and not value:
+                    row[key] = memo.setdefault(id(value), [])
+                elif type(value) is dict and all(v is None or type(v) is str for v in value.values()):
+                    row[key] = memo.setdefault(id(value), value.copy())
+                else:
+                    row[key] = deepcopy(value, memo)
+        return deepcopy(self, memo)
+
+    def matches(self, other: _RequestInputs) -> bool:
+        return (
+            self == other
+            and _same_json_order(self.tools, other.tools)
+            and _same_json_order(self.messages, other.messages)
+            and _same_json_order(self.binding, other.binding)
+            and _same_json_order(self.provider.config, other.provider.config)
+            and _same_json_order(self.model.config, other.model.config)
+            and _same_json_order(self.model.discovery_metadata, other.model.discovery_metadata)
+        )
 
 
 @dataclass(repr=False, frozen=True)
@@ -853,18 +960,12 @@ class ProviderService:
         prompt_cache_key: str | None = None,
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
+        preparation_cache: PreparationCache | None = None,
         selected_media: list[ProviderMediaSelection] | None = None,
         chat: bool = False,
         run_id: UUID | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
-        inputs = _RequestInputs(
-            provider, model, messages, tools, tool_choice, timeout, target_trust_level,
-            pseudonymization_enabled, pseudonymization_key, media_inputs,
-            prompt_cache_key, reasoning_effort, selected_media, replay_binding, chat, run_id,
-        )
-        if prepared_request is not None and prepared_request._inputs == inputs:
-            return prepared_request
         if model.provider_id != provider.id:
             raise ProviderError(
                 "Model and provider do not belong together",
@@ -880,8 +981,21 @@ class ProviderService:
             raise ProviderError(
                 "Unsupported provider adapter", code="provider.configurationInvalid"
             )
-        model_trust_level = target_trust_level or effective_model_trust(provider, model)
         api_type = adapter.api_type(provider, model)
+        schemas = preparation_cache._project(provider, model, tools, api_type) if preparation_cache else None
+        inputs = _RequestInputs(
+            provider, model, messages, schemas.source if schemas else tools, tool_choice, timeout, target_trust_level,
+            pseudonymization_enabled, pseudonymization_key, media_inputs,
+            prompt_cache_key, reasoning_effort, selected_media, replay_binding, chat, run_id,
+        )
+        if prepared_request is not None and prepared_request._inputs.matches(inputs):
+            return prepared_request
+        # Snapshot before yielding. Render and protect from this private source instead
+        # of deep-copying both the source and the finished provider request afterwards.
+        inputs = inputs.snapshot(schemas)
+        provider, model, messages = inputs.provider, inputs.model, inputs.messages
+        replay_binding, media_inputs, selected_media = inputs.binding, inputs.media, inputs.selected
+        model_trust_level = target_trust_level or effective_model_trust(provider, model)
         use_pseudonymization = (
             pseudonymization_enabled
             if pseudonymization_enabled is not None
@@ -928,7 +1042,8 @@ class ProviderService:
 
             if selected_media is not None or media_inputs is not None:
                 raise RuntimeError("Chat media must come from the projected messages")
-            messages, selected_media = ContextManager.provider_inputs(
+            messages, selected_media = await asyncio.to_thread(
+                ContextManager.provider_inputs,
                 messages, modalities=modalities, evicted=evicted, active_run_id=str(run_id) if run_id else None,
             )
         provider_messages, media = await _provider_projection(
@@ -937,6 +1052,7 @@ class ProviderService:
             media_inputs=media_inputs,
             selected_media=selected_media,
             document_tokens=document_tokens, characters_per_token=model.characters_per_token,
+            preparation_cache=preparation_cache if chat else None, protected=use_pseudonymization,
         )
         pseudonymizer = (
             RequestPseudonymizer(
@@ -968,7 +1084,7 @@ class ProviderService:
         request = ProviderRequest(
             model=wire_model,
             messages=provider_messages,
-            tools=_project_provider_tools(provider, model, tools),
+            tools=schemas.projected if schemas else _project_provider_tools(provider, model, inputs.tools),
             tool_choice=tool_choice,
             stream=model.supports_streaming,
             include_usage=model.supports_streaming and adapter.include_stream_usage,
@@ -1022,8 +1138,6 @@ class ProviderService:
             request.reasoning_effort, updates, request.reasoning_configuration = reasoning_configuration(
                 messages, continuation_scope, request.reasoning_effort,
             )
-        # Snapshot shared inputs before yielding. The worker only reads the private request.
-        request, inputs = deepcopy((request, inputs))
         if updates or any(message.get(CONFIGURATION_MARKER) for message in request.messages):
             # Strip host positions on every adapter. Remap after privacy processing,
             # which may have prepended a system message. Two changes can be adjacent.
@@ -1058,6 +1172,7 @@ class ProviderService:
                 body, characters_per_token,
                 reasoning_token_estimates=reasoning_token_estimates,
                 document_tokens=tuple(document_tokens.values()),
+                lengths=schemas.lengths if schemas else None,
             )
 
         # Reuse the revision and digest verified by read_source. No second read,

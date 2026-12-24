@@ -45,6 +45,8 @@ class ToolPairs:
     """Stable message IDs survive filtered views and detached projection snapshots."""
 
     def __init__(self, records):
+        self.window = None
+        self.evidence = ()
         latest, results = tool_batches(records)
         self.latest = {key: records[index].id for key, index in latest.items()}
         self.results = {}
@@ -205,6 +207,10 @@ async def interaction_context(db, session, run, records):
                         and (foreign_live or (run_id, call.get("id")) in pending_calls
                              and pairs.latest.get((item.session_id, run_id, call.get("id"))) == item.id)}
         if item.role == "assistant" and hidden_calls:
+            # The detached review copy may become active if the cut is rejected.
+            # It cannot participate in the later ORM body reload.
+            if isinstance(item, Message) and "content" not in vars(item):
+                await db.refresh(item, ["content"])
             projected = projection_copy(item) if hasattr(item, "__table__") else SimpleNamespace(**vars(item))
             projected.tool_calls = [call for call in item.tool_calls if call.get("id") not in hidden_calls]
             projected.provider_data = {key: value for key, value in (item.provider_data or {}).items()

@@ -442,8 +442,8 @@ async def execute_loop_body(
         records = await cls._records(db, chat_session.id, for_context=True, previous=canonical_records)
         history_loaded = time.monotonic()
         history_cpu = time.thread_time() - history_cpu
-        canonical_records = records
         history, review_context = await ContextManager.turn_history(db, chat_session, run, records, delegated=delegated)
+        canonical_records = history.canonical
         records = history.visible
         history_processed = time.monotonic()
         context_timings = {
@@ -452,7 +452,7 @@ async def execute_loop_body(
             "historyLoadMs": round((history_loaded - history_started) * 1000),
             "historyLoadThreadCpuMs": round(history_cpu * 1000),
             "historyProcessingMs": round((history_processed - history_loaded) * 1000),
-            "historyRecordCount": len(canonical_records),
+            "historyRecordCount": len(canonical_records) + history.omitted_count,
         }
         current_user = history.current_user
         if current_user is not None and current_user.id != provider_turn_message_id:
@@ -822,7 +822,7 @@ async def execute_loop_body(
                 provider_turn_state=provider_turn_state,
             )
         except ProviderContextRejected:
-            counts = TurnCounts()
+            counts = counts.next_request()
             if overflow_recovery_used:
                 raise
             overflow_recovery_used = force_checkpoint = True
@@ -831,7 +831,7 @@ async def execute_loop_body(
             await discard_model_response(retry_hint=model_repair_hint)
             continue
         except UnresolvedToolPlaceholder as exc:
-            counts = TurnCounts()
+            counts = counts.next_request()
             if privacy_repair_used or tool_repair_finalization:
                 await discard_model_response()
                 raise AgentRunError("privacy.toolCallPlaceholderUnresolved") from exc
@@ -860,7 +860,7 @@ async def execute_loop_body(
         streamed_reasoning_state = model_turn.streamed_reasoning
         diagnostics_active = model_turn.diagnostics_active
         model_correlation_id = f"model:{model_requests + 1}"
-        counts = TurnCounts()
+        counts = counts.next_request()
         model_requests += 1
         normalized_calls = list(result.tool_calls)
         if noninteractive and normalized_calls and (not schemas or tool_execution_stopped):

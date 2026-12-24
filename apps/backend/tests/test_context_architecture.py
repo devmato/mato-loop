@@ -39,7 +39,7 @@ CALLERS = {
     "_safe_tool_arguments": {"agent/run_support.py"},
     "tool_call_fields": {"agent/loop.py", "agent/run_support.py", "permissions/requests.py"},
     "cache_diagnostics.observe": {SERVICE},
-    "latest_checkpoint": {CONTEXT, "agent/runtime.py"},
+    "latest_checkpoint": {CONTEXT, "agent/history_loading.py"},
     **dict.fromkeys((
         "ContextManager._assemble", "ContextManager.stage_snapshot", "ContextManager.select_history", "ContextHistory",
         "_SealedChat", "_repair_tool_pairs", "model_browser_observations", "compaction_messages", "_model_order",

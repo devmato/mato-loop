@@ -442,6 +442,7 @@ class ContextSummary(Base):
     previous_summary_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("context_summaries.id", ondelete="SET NULL"), nullable=True
     )
+    history_dependencies: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     estimated_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     model_config_id: Mapped[UUID | None] = mapped_column(nullable=True)

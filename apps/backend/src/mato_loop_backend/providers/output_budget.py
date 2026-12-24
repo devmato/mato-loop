@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+from dataclasses import dataclass, field
 from typing import Any
 
 from mato_loop_backend.providers.base import ProviderError
@@ -116,11 +118,30 @@ def fitting_documents(costs: dict[str, int], budget: int) -> set[str]:
     return admitted
 
 
+@dataclass(slots=True, repr=False)
+class InputLengths:
+    """JSON character counts for one ordered tool projection, never token counts or text."""
+
+    tools: int | None = None
+    texts: dict[bytes, int] = field(default_factory=dict)
+
+    def escaped_length(self, text: str) -> int:
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+        length = self.texts.get(digest)
+        if length is None:
+            if len(self.texts) >= 1024:
+                self.texts.clear()
+            length = len(json.dumps(text, ensure_ascii=False)) - 2
+            self.texts[digest] = length
+        return length
+
+
 def estimate_request_input_tokens(
     body: dict[str, Any], characters_per_token: float = 4.0,
     *,
     reasoning_token_estimates: dict[int, int] | None = None,
     document_tokens: tuple[int, ...] = (),
+    lengths: InputLengths | None = None,
 ) -> int:
     """Estimate serialized input framing, instructions, tools, and continuation.
 
@@ -141,9 +162,15 @@ def estimate_request_input_tokens(
         )
     # Each serialized document already receives the unknown-input floor below.
     media_reserve = sum(tokens - UNKNOWN_INPUT_RESERVE_TOKENS for tokens in document_tokens)
+    # Keep quotes, brackets and all other framing in the ordinary serialization.
+    # Add only the omitted interiors, before converting to tokens and rounding once.
+    omitted_characters = 0
 
     def without_payloads(value: Any, opaque_tokens: int | None = None) -> Any:
-        nonlocal media_reserve
+        nonlocal media_reserve, omitted_characters
+        if lengths is not None and type(value) is str and len(value) >= 2048:
+            omitted_characters += lengths.escaped_length(value)
+            return ""
         if isinstance(value, list):
             return [without_payloads(item) for item in value]
         if not isinstance(value, dict):
@@ -185,7 +212,13 @@ def estimate_request_input_tokens(
     inputs = {}
     for key, value in body.items():
         if key == "tools":
-            inputs[key] = value
+            if lengths is None:
+                inputs[key] = value
+            else:
+                if lengths.tools is None:
+                    lengths.tools = len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) - 2
+                omitted_characters += lengths.tools
+                inputs[key] = []
         elif key == "input" and isinstance(value, list):
             inputs[key] = [
                 without_payloads(item, (reasoning_token_estimates or {}).get(index))
@@ -194,4 +227,4 @@ def estimate_request_input_tokens(
         elif key in {"messages", "input", "instructions", "system"}:
             inputs[key] = without_payloads(value)
     text = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
-    return math.ceil(len(text) / characters_per_token) + media_reserve
+    return math.ceil((len(text) + omitted_characters) / characters_per_token) + media_reserve

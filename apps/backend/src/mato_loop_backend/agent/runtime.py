@@ -9,15 +9,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import ARRAY, Boolean, case, cast, delete, func, select, tuple_, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, selectinload
-from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.agent.run_support as agent_run_support
 from mato_loop_backend.agent.activity import run_activity_label
-from mato_loop_backend.agent.context import latest_checkpoint
+from mato_loop_backend.agent.history_loading import load_records
 from mato_loop_backend.agent.interaction_context import PairedRecords, ToolPairs
 from mato_loop_backend.agent.noninteractive import NoninteractiveRun, noninteractive_policy
 from mato_loop_backend.agent.run_contracts import (
@@ -71,7 +70,6 @@ from mato_loop_backend.models import (
     ApprovalRequest,
     AutomationRun,
     ChatSession,
-    ContextSummary,
     ExecutionAgent,
     Message,
     MessageAttachment,
@@ -1681,58 +1679,15 @@ class AgentRuntime:
         db: AsyncSession, session_id: UUID, *, for_context: bool = False, latest_user_only: bool = False,
         previous: list[Message] | None = None,
     ) -> list[Message]:
+        if for_context:
+            return await load_records(db, session_id, previous)
         query = select(Message).options(selectinload(Message.attachments)).where(Message.session_id == session_id)
         if latest_user_only:
             query = query.where(Message.role == "user").order_by(Message.created_at.desc(), Message.id.desc()).limit(1)
         else:
             query = query.order_by(Message.created_at, Message.id)
-        if not for_context:
-            records = (await db.scalars(query)).all()
-            return PairedRecords((item for item in records if item.error_code is None), ToolPairs(records))
-
-        host = Message.provider_data["_matoloop"]
-        visible = Message.error_code.is_(None) & host["projectDirectoryNotice"].as_boolean().is_distinct_from(True)
-        boundary = (latest_checkpoint(session_id).with_only_columns(Message.created_at, Message.id).select_from(ContextSummary)
-                    .join(Message, Message.id == ContextSummary.covered_through_message_id)
-                    .where(Message.session_id == session_id).correlate(None))
-        covered = ((tuple_(Message.created_at, Message.id) <= boundary.scalar_subquery())
-                   & (Message.role == "tool")
-                   & host["toolName"].astext.in_(("grep", "glob", "shell_run", "read", "webfetch"))
-                   & host["skillReferenceRead"].is_(None)).is_(True)
-        # Recheck membership and order in SQL. Don't transfer large fields the ORM
-        # would discard for already populated instances in this same session.
-        fields = (Message.content, Message.provider_data, Message.tool_calls, Message.public_reasoning)
-        # A checkpoint can omit the body while all three metadata fields remain loaded.
-        loaded = [item for item in previous or () if item in db and "id" in vars(item)
-                  and all(field.key in vars(item) for field in fields[1:])]
-        if loaded:
-            # One join rather than searching an array of IDs for every column and row.
-            known = func.unnest(
-                cast([item.id for item in loaded], ARRAY(Message.id.type)),
-                cast(["content" in vars(item) for item in loaded], ARRAY(Boolean)),
-            ).table_valued("id", "has_body").render_derived()
-            query = query.outerjoin(known, known.c.id == Message.id)
-            reuse = known.c.id.is_not(None)
-            columns = (
-                case((known.c.has_body.is_not(True) & visible & ~covered, Message.content)),
-                *(case((reuse, None), else_=field) for field in fields[1:]),
-            )
-        else:
-            # On the first pass only the body needs conditional loading. Let the ORM load JSON directly.
-            fields = (Message.content,)
-            columns = (case((visible & ~covered, Message.content)),)
-        query = query.options(*(defer(field) for field in fields)).add_columns(visible, *columns)
-        # Hidden rows interrupt unbound legacy batches even though they never enter the view.
-        canonical = []
-        records = []
-        async for message, include, *values in await db.stream(query.execution_options(yield_per=256)):
-            for field, value in zip(fields, values, strict=True):
-                if field.key not in vars(message) and not (field is Message.content and value is None):
-                    set_committed_value(message, field.key, value)
-            canonical.append(message)
-            if include:
-                records.append(message)
-        return PairedRecords(records, ToolPairs(canonical))
+        records = (await db.scalars(query)).all()
+        return PairedRecords((item for item in records if item.error_code is None), ToolPairs(records))
 
     @staticmethod
     async def _terminalize_incomplete_tool_calls(

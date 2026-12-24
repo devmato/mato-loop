@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 import mato_loop_backend.agent.projection as agent_projection
 from mato_loop_backend.agent.background_compaction import (
@@ -23,6 +23,13 @@ from mato_loop_backend.agent.background_compaction import (
     CompactionDraft,
     background_compactions,
     preparation_skip,
+)
+from mato_loop_backend.agent.history_loading import (
+    checkpoint_structure,
+    latest_checkpoint,
+    load_records,
+    readback_sources,
+    store_window,
 )
 from mato_loop_backend.agent.interaction_context import (
     PairedRecords,
@@ -42,13 +49,14 @@ from mato_loop_backend.agent.projection import (
 from mato_loop_backend.agent.repository_instructions import (
     render_rules,
     repository_instruction_update,
+    repository_sources,
 )
 from mato_loop_backend.agent.skill_context import (
     UNAVAILABLE_SKILL_LOAD,
     UNAVAILABLE_SKILL_REFERENCE,
     guarded_skill_result,
 )
-from mato_loop_backend.agent.todos import session_todos, todo_context
+from mato_loop_backend.agent.todos import session_todos, todo_context, todo_snapshot
 from mato_loop_backend.media.attachments import (
     AttachmentService,
     latest_media_references,
@@ -122,11 +130,6 @@ def record_media_evictions(records: list[Message], ids: set[str]) -> bool:
     return changed
 
 
-def latest_checkpoint(session_id: UUID):
-    return (select(ContextSummary).where(ContextSummary.session_id == session_id)
-            .order_by(ContextSummary.created_at.desc(), ContextSummary.id.desc()).limit(1))
-
-
 async def load_missing_attachments(db: AsyncSession, records: list[Message]) -> None:
     # A partial Memory reload can also leave scalar fields unloaded on the same
     # instance. Restore the complete affected rows before synchronous projection.
@@ -139,7 +142,7 @@ async def load_missing_attachments(db: AsyncSession, records: list[Message]) -> 
 async def load_context_bodies(db: AsyncSession, active: list[Message]) -> None:
     missing = [item.id for item in active if isinstance(item, Message) and "content" not in vars(item)]
     if missing:
-        await db.scalars(select(Message).where(Message.id.in_(missing)))
+        await db.scalars(select(Message).where(Message.id.in_(missing)).options(load_only(Message.content)))
 
 
 def _projection_record(item: Message) -> SimpleNamespace:
@@ -217,6 +220,11 @@ class ContextHistory:
 
     def advance(self, checkpoint):
         return ContextManager.select_history(self.visible, self.canonical, checkpoint)
+
+    @property
+    def omitted_count(self):
+        window = self.pairs.window
+        return window.count - len(window.positions) if window else 0
 
     def require_current_offers(self, previous):
         if any((row.provider_data or {}).get("_matoloop", {}).get("toolDiscovery")
@@ -711,11 +719,22 @@ class ContextManager:
         from mato_loop_backend.agent.session_execution import session_runs
 
         others = {str(key) for key in session_runs(session.id) if key != run.id} if not delegated else set()
+        window = ToolPairs.for_view(canonical).window
+        if window:
+            input_id = run.input_message_id
+            resumable = window.tail in {(str(input_id), str(run.id)), (str(input_id), None)}
+            if others or not (delegated or resumable or any(row.id == input_id and row.id not in window.positions for row in canonical)):
+                canonical = await load_records(db, session.id, canonical, compact=False)
         visible = canonical if delegated else run_records(canonical, run, other_runs=others)
         review = ""
         if others:
             visible, review = await interaction_context(db, session, run, visible)
-        return await ContextManager.history(db, session.id, visible, canonical), review
+        try:
+            return await ContextManager.history(db, session.id, visible, canonical), review
+        except RebuildTurn:
+            canonical = await load_records(db, session.id, canonical, compact=False)
+            visible = canonical if delegated else run_records(canonical, run)
+            return await ContextManager.history(db, session.id, visible, canonical), review
 
     @staticmethod
     async def seal_chat(db, projection: ContextProjection, candidate, usage, *, records, canonical_records=None,
@@ -743,6 +762,7 @@ class ContextManager:
             raise RuntimeError("Chat budget changed after context preparation")
         selected = list(records)
         canonical = list(canonical_records) if canonical_records is not None else None
+        window = records.pairs.window if isinstance(records, PairedRecords) else None
 
         async def commit():
             if identity != _checkpoint_identity(checkpoint):
@@ -752,6 +772,9 @@ class ContextManager:
                 on_updates(transmitted_context_updates(sent, sources))
                 return
             freeze_turn_context(selected, receipt, canonical_records=canonical, evicted=private.evicted)
+            if (isinstance(checkpoint, ContextSummary) and inspect(checkpoint).persistent
+                    and (not window or window.checkpoint_id != checkpoint.id)):
+                await ContextManager.index_checkpoint(db, checkpoint)
             await db.commit()
 
         projection.prepared_request = _SealedChat(private, usage, commit, checkpoint.id if checkpoint else None,
@@ -847,26 +870,148 @@ class ContextManager:
         return contexts
 
     @staticmethod
+    async def index_checkpoint(db, checkpoint):
+        """Publish references only for a complete, independently replayable prefix."""
+        rows = await checkpoint_structure(db, checkpoint)
+        if not rows or rows[-1].id != checkpoint.covered_through_message_id:
+            return
+        anchor = agent_projection.checkpoint_header(checkpoint.content).get("anchorMessageId")
+        dependencies = await asyncio.to_thread(ContextManager._dependencies, rows, anchor)
+        if dependencies is not None:
+            await store_window(db, checkpoint, len(rows), *dependencies)
+
+    @staticmethod
+    def _dependencies(rows, anchor):
+        from mato_loop_backend.providers.token_counting import ChatUsageSample
+
+        ordered = _model_order(rows, rows.pairs)
+        positions = {row.id: i for i, row in enumerate(rows)}
+        # Do not freeze a recovery decision which depends on a later user/run.
+        if len(rows) not in agent_projection._compaction_boundaries(ordered, rows.pairs, positions, 0, None):
+            return
+        needed = {row.id for row in ordered if row.dependency}
+        checklists = [row for row in ordered if row.provider_data["_matoloop"].get("toolName") == "todo_write"]
+        if checklists:
+            needed.add(next((row.id for row in reversed(checklists) if todo_snapshot(row) is not None), checklists[-1].id))
+        turns = [i for i, row in enumerate(ordered) if row.role == "user"]
+        previous_user = turns[-2] if len(turns) >= 2 else -1
+        users = [ordered[i] for i in turns]
+        needed.update(row.id for row in users if str(row.id) == anchor)
+        needed.update(row.id for row in users[-3:])
+        needed.update([row.id for row in users if row.content.strip()][-2:])
+        # Presence matters to bootstrap. Historical browsing matters only since
+        # the previous user, and the usage sample follows canonical order.
+        assistants = [row for row in rows if row.role == "assistant"]
+        if assistants:
+            needed.add(assistants[-1].id)
+            sample = next((row for row in reversed(assistants) if ChatUsageSample.restore(row.usage)), None)
+            if sample:
+                needed.add(sample.id)
+        for i, row in enumerate(ordered):
+            for call in row.tool_calls or ():
+                if call.get("name") in {"memory_browse", "memory_retrieve"} and i > previous_user:
+                    needed.add(row.id)
+                if call.get("name") == "load_skill":
+                    needed.update(rows.pairs.results.get(row.id, {}).values())
+        first, latest = {}, {}
+        for path, source, check_directory in repository_sources(ordered):
+            first.setdefault(path, source)
+            if check_directory:
+                latest[path] = source
+        needed.update(first.values())
+        needed.update(latest.values())
+        owners = {str(result): str(owner) for result, owner in rows.pairs.owners.items() if result in needed and owner in positions}
+        needed.update(UUID(key) for key in owners.values())
+        refs = [(str(row.id), i) for i, row in enumerate(ordered) if row.id in needed]
+        # A mid-turn checkpoint can only stand in for the current input if no
+        # other run's exchange in its tail would require per-run filtering.
+        tail = None
+        if users:
+            last = next(row for row in reversed(rows) if row.role == "user")
+            runs = {row.provider_data["_matoloop"]["runId"] for row in rows[positions[last.id] + 1:]} - {None}
+            if last is users[-1] and len(runs) <= 1:
+                tail = (str(last.id), next(iter(runs), None))
+        return refs, owners, tail
+
+    @staticmethod
     async def history(db, session_id, records, canonical_records=None) -> ContextHistory:
-        checkpoint = await db.scalar(latest_checkpoint(session_id)) if records else None
-        return ContextManager.select_history(records, canonical_records, checkpoint)
+        pairs = ToolPairs.for_view(records, canonical_records)
+        query = latest_checkpoint(session_id).execution_options(populate_existing=True)
+        if window := pairs.window:
+            query = query.where(window.current(session_id))
+        checkpoint = await db.scalar(query) if records else None
+        if window:
+            if not checkpoint or window.checkpoint_id != checkpoint.id or window.through != checkpoint.covered_through_message_id:
+                raise RebuildTurn
+        history = ContextManager.select_history(records, canonical_records, checkpoint)
+        if history.covered:
+            sources = {result for row in history.covered for call in row.tool_calls or ()
+                       if call.get("name") in agent_projection._PROTECTED_RESULTS
+                       if (result := pairs.results.get(row.id, {}).get(call.get("id"))) is not None}
+            await load_context_bodies(db, [row for row in history.covered if row.role == "tool" and (
+                row.id in sources or guarded_skill_result(row)
+                or (row.provider_data or {}).get("_matoloop", {}).get("toolName") in {"load_skill", "read_skill_file", "todo_write"}
+            )])
+        if window and not pairs.evidence:
+            targets = set()
+            for row in history.active:
+                for call in row.tool_calls or ():
+                    if call.get("name") == "session_tool_result_read":
+                        try:
+                            targets.add(UUID(str(call["arguments"]["message_id"])))
+                        except (TypeError, ValueError, KeyError):
+                            raise RebuildTurn from None
+            targets.difference_update(row.id for row in history.canonical)
+            if targets:
+                resolved = await readback_sources(db, session_id, window, targets)
+                if resolved is None:
+                    raise RebuildTurn
+                owners, pairs.evidence = resolved
+                pairs.owners = {**owners, **pairs.owners}
+        return history
 
     @staticmethod
     def select_history(records, canonical_records, checkpoint) -> ContextHistory:
         canonical = records if canonical_records is None else canonical_records
         pairs = ToolPairs.for_view(records, canonical)
         positions = {item.id: i for i, item in enumerate(row for row in canonical if row.error_code is None)}
-        ordered = _model_order([row for row in records if row.error_code is None], pairs)
+        start = 0
+        if window := pairs.window:
+            start = len(window.positions)
+            prefix = {row.id: row for row in records[:start]}
+            suffix = records[start:]
+            if (prefix.keys() != window.positions.keys() or any(getattr(row, "_parallel_history", False) for row in prefix.values())
+                    or any(row.role == "tool" and row.id not in pairs.owners for row in canonical[start:])
+                    or any("forkReadbackSource" in (row.provider_data or {}).get("_matoloop", {}) for row in suffix)
+                    or any(call.get("name") == "session_read"
+                           for row in suffix for call in row.tool_calls or ())):
+                raise RebuildTurn
+            if any((row.provider_data or {}).get("_matoloop", {}).get("deferredMessageIds") for row in suffix):
+                suffix_ids = {str(row.id) for row in canonical[start:]}
+                if any(key not in suffix_ids for row in suffix
+                       for key in (row.provider_data or {}).get("_matoloop", {}).get("deferredMessageIds", ())):
+                    raise RebuildTurn
+            active = _model_order(suffix, pairs)
+            if active and active[0].role == "tool":
+                raise RebuildTurn
+            ordered = PairedRecords([*(prefix[key] for key in window.positions), *active], pairs)
+            positions[window.through] = start - 1
+        else:
+            ordered = _model_order([row for row in records if row.error_code is None], pairs)
         if checkpoint is not None and checkpoint.covered_through_message_id in positions:
             end = positions[checkpoint.covered_through_message_id] + 1
-            if end in ContextManager._checkpoint_cuts(ordered, positions):
+            if end - start in ContextManager._checkpoint_cuts(ordered, positions, start):
                 return ContextHistory(ordered, records, canonical, positions, checkpoint, ordered[:end], ordered[end:])
+        if pairs.window:
+            raise RebuildTurn
         return ContextHistory(ordered, records, canonical, positions, None, [], ordered)
 
     @staticmethod
-    def _checkpoint_cuts(ordered, positions):
+    def _checkpoint_cuts(ordered, positions, start=0):
+        if start:
+            ordered = ordered[start:]
         last_turn = next((i for i in reversed(range(len(ordered))) if is_current_user_record(ordered[i])), 0)
-        return agent_projection._compaction_boundaries(ordered, ordered.pairs, positions, 0, None, recover_before=last_turn)
+        return agent_projection._compaction_boundaries(ordered, ordered.pairs, positions, start, None, recover_before=last_turn)
 
     @staticmethod
     def fork_history(records, pending_inputs, summaries):
@@ -972,8 +1117,36 @@ class ContextManager:
         return messages, [item for item in selected if not item.attachment.get("over_budget")]
 
     @staticmethod
-    def render_provider_messages(messages, *, selected, modalities, direct) -> list[dict[str, Any]]:
+    def render_provider_messages(
+        messages, *, selected, modalities, direct, preparation_cache=None, protected=True,
+    ) -> list[dict[str, Any]]:
         """Place media notices and authoritative tool provenance before protection and pricing."""
+        def tool_text(content, computer, omitted):
+            try:
+                payload = json.loads(content)
+            except (TypeError, ValueError):
+                payload = content
+            if not (computer or omitted or isinstance(payload, dict) and "hostSelectedComputer" in payload):
+                return content
+            if not isinstance(payload, dict):
+                payload = {"result": payload}
+            elif payload is content:
+                payload = dict(payload)
+            if omitted:
+                payload["note"] = "Full document not sent. Use read with offset or pdf_pages."
+            payload.pop("hostSelectedComputer", None)
+            if computer:
+                payload["hostSelectedComputer"] = computer
+            return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+        def render_tool(content, computer, omitted):
+            if preparation_cache is None or type(content) is not str:
+                return tool_text(content, computer, omitted)
+            provenance = json.dumps({"hostSelectedComputer": computer}, ensure_ascii=False, separators=(",", ":")) if computer else ""
+            return preparation_cache.tool_text(
+                content, provenance, omitted, lambda: tool_text(content, computer, omitted), protected=protected,
+            )
+
         selected_ids = {item.attachment.get("id") for item in selected}
         unavailable = set()
         labels: dict[int, list[str]] = {}
@@ -992,19 +1165,25 @@ class ContextManager:
                 if label := attachment.get("pdf_preview_label"):
                     labels.setdefault(index, []).append(f"[Document preview, image {numbers[index]}: {label}]")
 
+        hidden = {HOST_RUNTIME_CONTEXT, PARALLEL_USER_TURN, "source_message_id", "_host_checkpoint",
+                  _SNAPSHOT, _RECEIPT, TOOL_DIAGNOSTIC, "attachments", "image_attachment", "recorded_computer"}
         projected = []
         for index, source in enumerate(messages):
-            message = dict(source)
+            unavailable_image = index in unavailable or source.get("image_attachment") and "image" not in modalities
+            plain = not (source.get("attachments") or unavailable_image or index in labels or source.get("role") == "tool")
+            if preparation_cache is not None and plain and hidden.isdisjoint(source):
+                # The provider already owns a detached snapshot. No host fields or edits.
+                projected.append(source)
+                continue
+            message = {key: value for key, value in source.items() if key not in hidden}
+            projected.append(message)
+            if plain:
+                continue
             omitted = [
-                item.get("filename") for item in message.pop("attachments", None) or ()
+                item.get("filename") for item in source.get("attachments") or ()
                 if isinstance(item, dict) and item.get("kind") == "document" and item.get("id") not in selected_ids
                 and (item.get("media_evicted") or eligible_modality(item, modalities))
             ]
-            for key in (HOST_RUNTIME_CONTEXT, PARALLEL_USER_TURN, "source_message_id", "_host_checkpoint",
-                        _SNAPSHOT, _RECEIPT, TOOL_DIAGNOSTIC):
-                message.pop(key, None)
-            image = message.pop("image_attachment", None)
-            computer = message.pop("recorded_computer", None)
             notices = []
             if message.get("role") == "user":
                 if omitted:
@@ -1013,23 +1192,13 @@ class ContextManager:
                 notices.extend(labels.get(index, ()))
             elif message.get("role") == "tool" and not message.get("_host_replayed_context"):
                 content = message.get("content") or ""
-                try:
-                    payload = json.loads(content)
-                except (TypeError, ValueError):
-                    payload = content
-                if computer or omitted or isinstance(payload, dict) and "hostSelectedComputer" in payload:
-                    payload = payload if isinstance(payload, dict) else {"result": payload}
-                    if omitted:
-                        payload["note"] = "Full document not sent. Use read with offset or pdf_pages."
-                    payload.pop("hostSelectedComputer", None)
-                    if computer:
-                        payload["hostSelectedComputer"] = computer
-                    message["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            if index in unavailable or image and "image" not in modalities:
+                rendered = render_tool(content, source.get("recorded_computer"), bool(omitted))
+                if rendered != content:
+                    message["content"] = rendered
+            if unavailable_image:
                 notices.append("[Image content unavailable to this model. Only image metadata is available.]")
             if notices:
                 message["content"] = "\n\n".join([message.get("content") or "", *notices])
-            projected.append(message)
         return projected
 
     @staticmethod
@@ -1177,7 +1346,7 @@ class ContextManager:
         run_id = attachment_service.run_id if attachment_service else None
         runtime = agent_projection.shell_completion_turn(selected, run_id) or current
         batch = next((i + 1 for i in reversed(range(len(selected))) if selected[i].role != "tool"), 0)
-        order = {row.id: i for i, row in enumerate(available)}
+        order = {row.id: getattr(row, "_source_order", i) for i, row in enumerate(available)}
         previous_memory = previous_selection = previous_profile = None
         for index, item in enumerate(selected):
             if item.role == "tool" and item.tool_call_id and item.id not in history.names:
@@ -1365,12 +1534,16 @@ class ContextManager:
         # attached to this session for updating replay and compaction state.
         snapshot_started = time.monotonic()
         projection_records = {item.id: _projection_record(item) for item in records}
+        if window := history.pairs.window:
+            for i, item in enumerate(projection_records.values()):
+                item._source_order = window.positions.get(item.id, i + history.omitted_count)
         current_user = history.current_user
         host_turn = agent_projection.shell_completion_turn(
             records, attachment_service.run_id if attachment_service else None,
         )
         available_records = list(projection_records.values())
-        tool_history = await asyncio.to_thread(agent_projection._ToolHistory, available_records, history.pairs)
+        tool_history = await asyncio.to_thread(agent_projection._ToolHistory,
+                                               [*history.pairs.evidence, *available_records], history.pairs)
         snapshot_ms = round((time.monotonic() - snapshot_started) * 1000)
         profile_json = json.dumps(user_profile, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         has_profile = bool(user_profile and any(value is not None for value in user_profile.values()))

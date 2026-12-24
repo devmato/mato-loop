@@ -15,7 +15,6 @@ from context_helpers import _build_context, _request_estimator
 from document_helpers import pdf_bytes, png
 from pypdf import PdfWriter
 from runtime_helpers import _assert_wire_append, _enable_runtime_wire_context
-from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -467,6 +466,7 @@ def _attach_image(
 async def test_checkpoint_history_load_preserves_serialized_requests(request, readback, name):
     if not request.config.getoption("--memory-db"):
         pytest.skip("requires the migrated development PostgreSQL database")
+    from mato_loop_backend.agent.history_loading import latest_checkpoint
     from mato_loop_backend.agent.interaction_context import run_records
     from mato_loop_backend.agent.runtime import AgentRuntime
 
@@ -518,6 +518,9 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                 db.expunge_all()
                 chat_session = await db.get(ChatSession, session_id)
                 history = await AgentRuntime._records(db, session_id, for_context=for_context)
+                if for_context:
+                    assert output_id not in {row.id for row in history}
+                    assert db.identity_key(Message, output_id) not in db.identity_map
                 if for_context and readback:
                     # The next round can see new rows and partially expired instances.
                     db.expire(history[0], ["content"])
@@ -525,8 +528,12 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                     db.expunge(history[-1])
                     history = await AgentRuntime._records(db, session_id, for_context=True, previous=history)
                     assert history[0].content == "Search the source."
-                history = run_records(history, run)
-                covered = next(item for item in history if item.id == output_id)
+                if for_context:
+                    view, _ = await ContextManager.turn_history(db, chat_session, run, history, delegated=False)
+                    assert view.omitted_count and db.identity_key(Message, output_id) not in db.identity_map
+                    history = view.visible
+                else:
+                    history = run_records(history, run)
                 projection = await _build_context(
                     db, chat_session=chat_session, records=history, system_prompt="System", tool_schemas=[],
                     model=model, settings=_settings(), summarize=AsyncMock(),
@@ -540,10 +547,21 @@ async def test_checkpoint_history_load_preserves_serialized_requests(request, re
                         provider=provider, model=model, messages=projection.messages, tools=[],
                     )
                     payloads.append(json.dumps(serialize(prepared.request)))
-                return payloads, "content" in inspect(covered).unloaded
+                return payloads
 
-            baseline, _ = await wire(False)
-            assert await wire(True) == (baseline, True)
+            baseline = await wire(False)
+            await ContextManager.index_checkpoint(db, await db.scalar(latest_checkpoint(session_id)))
+            assert await wire(True) == baseline
+            if not readback:
+                # The same checkpoint ID is not a validity proof. Reopening a batch
+                # inside its prefix must invalidate the outline and expose the gap.
+                rows = await AgentRuntime._records(db, session_id, for_context=True)
+                pending = await db.get(Message, call.id)
+                pending.tool_calls = [*pending.tool_calls, {"id": "late", "name": name, "arguments": {}}]
+                await db.flush()
+                rows = await AgentRuntime._records(db, session_id, for_context=True, previous=rows)
+                view, _ = await ContextManager.turn_history(db, session, run, rows, delegated=True)
+                assert view.checkpoint is None and pending.id in {row.id for row in view.active}
     finally:
         await engine.dispose()
 

@@ -18,17 +18,25 @@ from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
+from mato_loop_backend.agent import context as context_module
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import ContextProjection, message_dict
 from mato_loop_backend.agent.run_contracts import _VisibleResponse
 from mato_loop_backend.agent.runtime import AgentRuntime
+from mato_loop_backend.agent.turn_context import TurnCounts
 from mato_loop_backend.events import run_events
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import AttachmentService, validate_image
 from mato_loop_backend.media.processing import document_mime_type
 from mato_loop_backend.models import AgentRun, ChatSession, Message
-from mato_loop_backend.providers import anthropic, lemonade, openai_compatible, token_counting
+from mato_loop_backend.providers import (
+    anthropic,
+    lemonade,
+    openai_compatible,
+    output_budget,
+    token_counting,
+)
 from mato_loop_backend.providers import service as service_module
 from mato_loop_backend.providers.base import (
     HOST_RUNTIME_CONTEXT,
@@ -136,6 +144,76 @@ async def test_usage_calibration_scales_growth_without_a_serialized_prefix(api_t
         await prepare([{"role": "system", "content": "Summary", "_host_checkpoint": "end"}, *extended]),
     ):
         assert sample.calibrated_tokens(changed.usage_history, 110) is None
+
+
+async def test_preparation_reuses_only_unchanged_schema_and_message_work(monkeypatch):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id="test", discovery_metadata={"owned_by": "llamacpp"})
+    parameters = {"type": "object", "properties": {"x": {"type": "string", "maxLength": 10}}}
+    tools = [{"name": "inspect", "parameters": parameters}]
+    text = 'λ"\\\n' * 1024
+    computer = {"executionAgentId": "one", "executionAgentAlias": "local"}
+    messages = [
+        {"role": "user", "content": text},
+        {"role": "assistant", "tool_calls": [{"id": "0", "name": "inspect", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "0", "content": '{"value":42,"hostSelectedComputer":"spoof"}',
+         "recorded_computer": computer},
+    ]
+    project = Mock(wraps=service_module._project_provider_tools)
+    encode = Mock(wraps=json.dumps)
+    decode = Mock(wraps=json.loads)
+    monkeypatch.setattr(context_module, "json", SimpleNamespace(loads=decode, dumps=json.dumps))
+    monkeypatch.setattr(service_module, "_project_provider_tools", project)
+    monkeypatch.setattr(output_budget, "json", SimpleNamespace(dumps=encode))
+
+    async def prepare(counts, previous=None):
+        candidate = await ProviderService.prepare_request(
+            provider=provider, model=model, tools=tools, messages=messages, chat=True,
+            preparation_cache=counts.preparation_cache, prepared_request=previous,
+        )
+        body = (_responses_body if candidate.api_type == "responses" else _chat_body)(candidate.request)
+        assert candidate.estimated_input_tokens == estimate_request_input_tokens(body, model.characters_per_token)
+        return candidate
+
+    counts = TurnCounts()
+    first = await prepare(counts)
+    messages.append({"role": "system", "content": "Guidance"})
+    await prepare(counts, first)
+    messages.extend([
+        {"role": "assistant", "tool_calls": [{"id": "1", "name": "inspect", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "1", "content": "result"},
+    ])
+    counts = counts.next_request()
+    current = await prepare(counts)
+    assert project.call_count == sum(call.args[0] == text for call in encode.call_args_list) == 1
+    assert sum(call.args[0] == messages[2]["content"] for call in decode.call_args_list) == 1
+
+    # Equal dictionaries can produce different wire bytes, even on a full-candidate lookup.
+    computer["executionAgentId"] = computer.pop("executionAgentId")
+    current = await prepare(counts, current)
+    assert current.request.messages[2]["content"] == json.dumps(
+        {"value": 42, "hostSelectedComputer": computer}, separators=(",", ":"),
+    )
+    parameters["type"] = parameters.pop("type")
+    reordered = await prepare(counts, current)
+    assert list(reordered.request.tools[0]["parameters"]) == ["properties", "type"]
+    model.discovery_metadata.clear()
+    unstripped = await prepare(counts, reordered)
+    assert unstripped.request.tools == tools
+    provider.config["api_type"] = "responses"
+    switched = await prepare(counts, unstripped)
+    messages[0]["content"] = "x" * len(text)
+    changed = await prepare(counts, switched)
+    cold = await ProviderService.prepare_request(provider=provider, model=model, tools=tools, messages=messages, chat=True)
+    assert json.dumps(_responses_body(changed.request)) == json.dumps(_responses_body(cold.request))
+
+    # Protected requests may reuse verified formatting, not the rewritten text.
+    messages[2]["content"] = '{"value":42}'
+    options = dict(modalities=frozenset(), preparation_cache=counts.preparation_cache, protected=True)
+    for _ in range(2):
+        projected, _media = await service_module._provider_projection(messages, **options)
+        assert projected[2]["content"] == current.request.messages[2]["content"]
+    assert sum(call.args[0] == messages[2]["content"] for call in decode.call_args_list) == 1
 
 
 async def test_stale_server_count_cannot_bypass_final_budget():
@@ -652,7 +730,7 @@ async def test_run_privacy_keeps_serialized_prefix_and_request_scope(monkeypatch
     )
     model = ModelConfig(provider_id=provider.id, model_id="public-model")
     options = dict(provider=provider, model=model, tools=[], pseudonymization_key=b"r" * 32,
-                   pseudonymization_cache=service_module.ProtectionCache())
+                   pseudonymization_cache=service_module.ProtectionCache(), preparation_cache=service_module.PreparationCache())
     source = [{"role": "user", "content": "Contact anna@example.com"}]
     first = await ProviderService.prepare_request(messages=source, **options)
     # Candidate preparation neither changes identities nor grants later restoration access.
