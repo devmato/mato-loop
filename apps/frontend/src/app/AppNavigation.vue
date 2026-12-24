@@ -1,10 +1,10 @@
 <template>
   <q-drawer
     id="app-navigation-drawer"
-    v-model="drawerOpen"
-    show-if-above
+    :model-value="drawerOpen"
+    @update:model-value="onDrawerChange"
     bordered
-    :width="288"
+    :width="width"
     :breakpoint="1023"
     class="app-drawer"
   >
@@ -332,7 +332,7 @@ import { useWorkspaceStore } from 'stores/workspace'
 import { useConfirm } from 'src/composables/confirm'
 import { automationStatus } from 'src/features/automations/status'
 
-const props = defineProps({ confirmDiscardedEdit: { type: Function, required: true } })
+const props = defineProps({ width: { type: Number, required: true }, confirmDiscardedEdit: { type: Function, required: true } })
 const drawerOpen = defineModel({ type: Boolean, required: true })
 const $q = useQuasar()
 const route = useRoute()
@@ -475,6 +475,11 @@ function revealHome(event) {
   // A click on Home can leave the current route unchanged while the chat is covered.
   if (route.name === 'chat' && !['session', 'project', 'new', 'personal', 'subagent', 'message']
     .some(key => Object.hasOwn(route.query, key))) restoreSplit?.()
+}
+
+// Only the overlay handles gestures. Quasar's breakpoint restoration is not a user choice.
+function onDrawerChange(open) {
+  if ($q.screen.lt.md) drawerOpen.value = open
 }
 
 function closeDrawerOnMobile() {

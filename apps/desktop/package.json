@@ -31,6 +31,7 @@
     "productName": "MatoLoop",
     "icon": "logo.png",
     "publish": null,
+    "afterPack": "./native/package.cjs",
     "files": ["*.cjs", "*.html", "*.css", "*.js", "logo.png", "!*.test.cjs"],
     "extraResources": [
       {
@@ -40,7 +41,13 @@
       }
     ],
     "win": { "target": "nsis" },
-    "mac": { "target": ["dmg", "zip"] },
+    "mac": {
+      "target": ["dmg", "zip"], "icon": "MatoLoop.icns", "files": ["TrayTemplate*.png"],
+      "extendInfo": {
+        "NSUserNotificationAlertStyle": "alert",
+        "NSMicrophoneUsageDescription": "MatoLoop verwendet das Mikrofon für deine Spracheingabe und Sprachnachrichten."
+      }
+    },
     "linux": {
       "target": ["deb", "AppImage"],
       "syncDesktopName": true,

@@ -47,11 +47,19 @@
         <q-item class="app-surface-tonal rounded-borders q-mb-md">
           <q-item-section avatar><q-icon name="notifications_active" color="primary" /></q-item-section>
           <q-item-section>
-            <q-item-label>Push-Benachrichtigungen</q-item-label>
+            <q-item-label>{{ notifications.desktopOwner ? 'Desktop-Benachrichtigungen' : 'Push-Benachrichtigungen' }}</q-item-label>
             <q-item-label caption aria-live="polite">{{ pushStatus }}</q-item-label>
             <q-item-label v-if="device" caption>Wer Vorschauen auf dem Sperrbildschirm sehen kann, bestimmst du in den iOS-Einstellungen.</q-item-label>
             <q-btn v-if="deviceFailed" flat dense no-caps color="primary" label="Erneut versuchen" @click="refreshDevice" />
             <q-btn v-else-if="state?.permission === 'denied'" flat dense no-caps color="primary" label="iOS-Einstellungen öffnen" @click="openNotificationSettings" />
+            <template v-if="notifications.desktopPushOwner && desktop?.notificationStatus">
+              <q-btn v-if="permission === 'prompt'" flat dense no-caps color="primary" label="Berechtigung anfragen"
+                data-desktop-notices="request" :loading="desktopBusy" @click="checkDesktop('request')" />
+              <q-btn v-else-if="!['denied', 'unavailable', 'unregistered'].includes(permission)" flat dense no-caps color="primary"
+                data-desktop-notices="test" label="Testbenachrichtigung senden" :loading="desktopBusy" @click="checkDesktop('test')" />
+              <q-btn v-if="desktop.openNotificationSettings" flat dense no-caps color="primary" label="Systemeinstellungen öffnen"
+                data-desktop-notices="settings" :disable="desktopBusy" @click="openNotificationSettings" />
+            </template>
           </q-item-section>
           <q-item-section side>
             <q-btn
@@ -67,8 +75,9 @@
               v-else-if="device || notifications.desktopOwner || (notifications.pushConfigured && notifications.pushServerEnabled)"
               color="primary"
               :model-value="device ? Boolean(state?.pushEnabled) : notifications.pushSubscribed"
-              :disable="device ? !state || saving || deviceFailed : !notifications.desktopOwner && pushToggleDisabled"
-              aria-label="Push-Benachrichtigungen aktivieren"
+              :disable="device ? !state || saving || deviceFailed : notifications.desktopOwner ? desktopBusy : pushToggleDisabled"
+              :data-desktop-notices="notifications.desktopOwner ? 'request' : null"
+              :aria-label="notifications.desktopOwner ? 'Desktop-Benachrichtigungen aktivieren' : 'Push-Benachrichtigungen aktivieren'"
               @update:model-value="setPushEnabled"
             />
           </q-item-section>
@@ -147,7 +156,7 @@
 </template>
 
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
@@ -158,6 +167,7 @@ import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useQuestionStore } from 'stores/questions'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
 import { notificationTargetRoute } from 'src/features/notifications/target'
+import { desktopBridge } from './desktop'
 import { device } from 'src/mobile/client'
 import { useDeviceSettings } from 'src/mobile/useDeviceSettings'
 
@@ -169,6 +179,10 @@ const auth = useAuthStore()
 const controlCenter = useControlCenterStore()
 const { restoreSplit } = inject('controlCenterLayout', {})
 const notifications = useInAppNotificationStore()
+const desktop = desktopBridge()
+const desktopBusy = ref(false)
+const permission = ref('unknown')
+let desktopCheck = 0
 const { state, failed: deviceFailed, saving, refresh: refreshDevice, change } = useDeviceSettings()
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
@@ -196,9 +210,20 @@ const pushToggleDisabled = computed(() => (
   || notifications.pushLoading
 ))
 const pushStatus = computed(() => {
-  if (notifications.desktopOwner) return notifications.pushSubscribed
-    ? 'Die laufende Desktop-App zeigt Vorschauen an, sofern das Betriebssystem dies zulässt.'
-    : 'Vorschauen in der Desktop-App sind ausgeschaltet.'
+  if (notifications.desktopOwner) {
+    if (!notifications.pushSubscribed) return 'Vorschauen in der Desktop-App sind ausgeschaltet.'
+    if (desktopBusy.value) return 'Mitteilungen werden geprüft …'
+    switch (permission.value) {
+      case 'granted': return 'Die laufende App zeigt lokale Mitteilungen, wenn sie nicht im Vordergrund ist.'
+      case 'quiet': return 'Mitteilungen sind erlaubt, aber Banner sind ausgeschaltet.'
+      case 'prompt': return 'Die Freigabe durch das Betriebssystem steht noch aus.'
+      case 'denied': return 'Das Betriebssystem blockiert Mitteilungen für MatoLoop.'
+      case 'unregistered': return 'MatoLoop ist nicht im Startmenü registriert. Installiere die Windows-App erneut.'
+      case 'unavailable': return 'Kein Benachrichtigungsdienst verfügbar.'
+      case 'service': return 'Der Benachrichtigungsdienst ist erreichbar. Ob Banner erlaubt sind, kann die App nicht prüfen.'
+      default: return 'Vorschauen sind in MatoLoop eingeschaltet. Die Systemfreigabe konnte nicht geprüft werden.'
+    }
+  }
   if (device) {
     if (deviceFailed.value) return 'Die iOS-Einstellungen konnten nicht geladen werden.'
     if (!state.value) return 'Push-Einstellungen werden geladen.'
@@ -220,8 +245,45 @@ const pushStatus = computed(() => {
 })
 let timestampTimer = null
 
+async function checkDesktop(action = 'status') {
+  if (!desktop?.notificationStatus || !notifications.desktopPushOwner || desktopBusy.value) return
+  const check = ++desktopCheck
+  desktopBusy.value = action !== 'status'
+  try {
+    const result = await (action === 'request' ? desktop.requestNotifications()
+      : action === 'test' ? desktop.testNotification() : desktop.notificationStatus())
+    if (check !== desktopCheck) return
+    if (action === 'test' && ['sent', 'unconfirmed', 'failed', 'busy', 'unknown'].includes(result)) {
+      if (result === 'sent') $q.notify({ type: 'positive', message: 'Testbenachrichtigung an das System übergeben.' })
+      else $q.notify({ type: 'warning', message: 'Test nicht bestätigt. Prüfe die Mitteilungseinstellungen und den Fokusmodus.' })
+    } else permission.value = result
+  } catch {
+    if (check !== desktopCheck) return
+    permission.value = 'unknown'
+    if (action !== 'status') $q.notify({ type: 'negative', message: 'Mitteilungen konnten nicht geprüft werden.' })
+  } finally {
+    if (check === desktopCheck) desktopBusy.value = false
+  }
+}
+
+function refreshDesktop() {
+  if (controlCenter.open && controlCenter.activeContentId === 'notifications') void checkDesktop()
+}
+watch(() => notifications.desktopOwner, () => {
+  desktopCheck++
+  desktopBusy.value = false
+  permission.value = 'unknown'
+  refreshDesktop()
+}, { flush: 'sync' })
+watch([() => controlCenter.open, () => controlCenter.activeContentId], refreshDesktop)
+
 async function setPushEnabled(enabled) {
-  if (notifications.desktopOwner) return notifications.setDesktopPush(enabled)
+  if (notifications.desktopOwner) {
+    notifications.setDesktopPush(enabled)
+    if (enabled) await checkDesktop('request')
+    else { desktopCheck++; permission.value = 'unknown' }
+    return
+  }
   if (device) return change(() => device.setPush({ enabled }))
   try {
     if (enabled) await notifications.enablePush()
@@ -232,6 +294,11 @@ async function setPushEnabled(enabled) {
 }
 
 async function openNotificationSettings() {
+  if (notifications.desktopOwner) {
+    try { if (await desktop.openNotificationSettings() === true) return } catch { /* Show the same hint below. */ }
+    $q.notify({ type: 'negative', message: 'Die Systemeinstellungen konnten nicht geöffnet werden.' })
+    return
+  }
   try {
     await device.openNotificationSettings()
   } catch {
@@ -241,6 +308,7 @@ async function openNotificationSettings() {
 
 async function refresh() {
   if (refreshing.value) return
+  void checkDesktop()
   refreshing.value = true
   timestampNow.value = new Date()
   await Promise.allSettled([
@@ -295,9 +363,12 @@ async function loadMore() {
 
 onMounted(() => {
   void refresh()
+  if (desktop) window.addEventListener('focus', refreshDesktop)
   timestampTimer = window.setInterval(() => { timestampNow.value = new Date() }, 60_000)
 })
 onBeforeUnmount(() => {
+  desktopCheck++
+  window.removeEventListener('focus', refreshDesktop)
   window.clearInterval(timestampTimer)
 })
 </script>

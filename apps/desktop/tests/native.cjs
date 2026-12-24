@@ -20,14 +20,20 @@ app.whenReady().then(async () => {
   let state
   for await (const line of createInterface({ input: child.stdout })) {
     const data = JSON.parse(line)
-    if (state) assert(!browser.show(state))
+    if (state) assert(!browser.show(state, sessionId))
     state = { ...data, x: 10, y: 80, width: 640, height: 480 }
-    assert(!browser.show({ ...state, nativeView: randomUUID() }))
-    assert(browser.show(state))
-    const visible = win.contentView.children.filter(view => view.getBounds().x >= 0)
+    assert(!browser.show({ ...state, nativeView: randomUUID() }, sessionId))
+    assert(browser.show(state, sessionId))
+    const visible = win.contentView.children.filter(view => view.getVisible())
     assert.equal(visible.length, data.manual ? 1 : 2)
     assert.notEqual(visible[0].webContents.session, win.webContents.session)
     assert.equal(await visible[0].webContents.executeJavaScript('typeof window.require'), 'undefined')
+    if (!data.manual) {
+      // The worker must still be able to click, type and capture the hidden tab.
+      const next = randomUUID()
+      browser.hideOtherSessions(next)
+      assert(!browser.show(state, next) && !win.contentView.children.some(view => view.getVisible()))
+    }
     child.stdin.write('ok\n')
   }
   const [code] = await finished

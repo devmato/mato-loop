@@ -17,4 +17,19 @@ function sameOrigin(value, origin) {
   } catch { return false }
 }
 
-module.exports = { originOf, sameOrigin }
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+
+// Rebuild the link instead of copying search, fragment or transient tool state.
+function sessionReference(url, server) {
+  if (!sameOrigin(url, server)) return null
+  const { pathname, searchParams } = new URL(url)
+  const id = searchParams.get('session')
+  if (!['/', '/chat'].includes(pathname) || !uuid.test(id) || searchParams.getAll('session').length !== 1) return null
+  const link = new URL(server)
+  const project = searchParams.get('project')
+  if (uuid.test(project)) link.searchParams.set('project', project)
+  link.searchParams.set('session', id)
+  return { id, link: link.href }
+}
+
+module.exports = { originOf, sameOrigin, sessionReference }

@@ -37,6 +37,15 @@ body.q-ios-padding .app-shell::after {
   --app-top-session-tabs-height: 33px;
 }
 
+@media (min-width: 1024px) {
+  :root { --app-top-session-tabs-height: 40px; }
+
+  .app-shell--top-session-tabs .app-drawer .drawer-toolbar,
+  .app-shell--top-session-tabs .session-tabs--top .session-tabs__list .session-tabs__tab {
+    min-height: var(--app-top-session-tabs-height);
+  }
+}
+
 .app-shell--chat > .q-page-container,
 .app-shell > .q-page-container:has(> .settings-page) {
   display: flex;

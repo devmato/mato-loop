@@ -120,6 +120,38 @@ it('only prepares an eligible desktop view and falls back to the control socket 
   expect(browser.socket.url).toContain('sessionId=session-1')
 })
 
+it('offers the native view again before reconnecting after a worker loss', async () => {
+  vi.useFakeTimers()
+  await open()
+  const prepareBrowser = vi.fn().mockResolvedValue(true)
+  vi.stubGlobal('matoDesktop', { prepareBrowser })
+  socket.onclose({ code: 1006 })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(prepareBrowser).toHaveBeenCalledWith({ sessionId: context.sessionId, agentId: context.agentId })
+  expect(browser.socket.url).toContain('expectedBrowserId=runtime-1')
+})
+
+it('keeps the existing worker when only the native surface failed', async () => {
+  const viewer = await open()
+  browser.desktopOffer = true
+  viewer.state = { nativeView: 'local-view' }
+  viewer.dispatchEvent(new Event('ready'))
+  browser.restartDesktop()
+  expect([browser.reconnectTarget, socket.send.mock.calls.length]).toEqual(['view', 0])
+})
+
+it('waits for the streaming worker to close before starting the requested replacement', async () => {
+  await open()
+  browser.desktopOffer = true
+  const prepareBrowser = vi.fn().mockResolvedValue(true)
+  vi.stubGlobal('matoDesktop', { prepareBrowser })
+  browser.restartDesktop()
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'close' }))
+  expect(prepareBrowser).not.toHaveBeenCalled()
+  socket.onclose()
+  expect(prepareBrowser).toHaveBeenCalledOnce()
+})
+
 it('binds a viewer without a model attachment handshake', async () => {
   const viewer = await open()
   expect(viewer.url).toContain('sessionId=session-1&browserId=runtime-1&viewId=view-1')

@@ -176,7 +176,7 @@ it('shows effective status, keeps cached sessions on failure and offers a retry 
   }
   expect({ menus, path: router.currentRoute.value.path }).toEqual({
     menus: [
-      { insideLink: false, items: ['Anheften', 'Umbenennen', 'Verschieben', 'Archivieren', 'Löschen'] },
+      { insideLink: false, items: ['Anheften', 'Umbenennen', 'Verschieben', 'Session-Link kopieren', 'Session-ID kopieren', 'Archivieren', 'Löschen'] },
       { insideLink: false, items: ['Automation bearbeiten', 'Automation löschen'] }
     ],
     path: '/home'

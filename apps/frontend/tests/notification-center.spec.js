@@ -75,7 +75,7 @@ describe('notification center', () => {
     expect(api.get).not.toHaveBeenCalledWith('/notifications/push/config', expect.anything())
     const router = await mountCenter()
     expect(store.desktopPushOwner).toBeNull()
-    root.querySelector('[aria-label="Push-Benachrichtigungen aktivieren"]').click()
+    root.querySelector('[aria-label="Desktop-Benachrichtigungen aktivieren"]').click()
     const listener = listenForDesktopPush(router, store)
     const click = bridge.onNotificationClick.mock.calls[0][0]
     const notificationId = crypto.randomUUID()
@@ -92,6 +92,48 @@ describe('notification center', () => {
     store.setDesktopOwner(null)
     expect(bridge.setAuthenticated).toHaveBeenLastCalledWith(false)
     listener.dispose()
+  })
+
+  it('binds a quick reply to the issued request without passing its ticket to Electron or navigating', async () => {
+    const bridge = window.matoDesktop = {
+      setAuthenticated: vi.fn(), notify: vi.fn(), onNotificationClick: vi.fn(() => vi.fn())
+    }
+    const router = { push: vi.fn() }
+    const listener = listenForDesktopPush(router, { desktopPushOwner: 'owner' })
+    const click = bridge.onNotificationClick.mock.calls[0][0]
+    const ref = crypto.randomUUID(), sessionId = crypto.randomUUID()
+    const notice = { ref, title: 'Frage', body: 'Wann?', ticket: 'fixture', category: 'ML_QUESTION',
+      target: { type: 'session', sessionId, questionId: ref } }
+    listener.show({ version: 1, notification: notice })
+    expect(bridge.notify).toHaveBeenCalledWith({ id: ref, title: 'Frage', body: 'Wann?', category: 'ML_QUESTION' })
+    await click(ref, 'answer', 'Heute')
+    await click(ref, 'answer', 'Morgen')
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
+      refs: [ref], ticket: 'fixture', action: 'answer', text: 'Heute'
+    }, expect.anything())
+    expect(router.push).not.toHaveBeenCalled()
+    listener.dispose()
+  })
+
+  it('asks only on desktop opt-in and does not mistake the saved switch for system approval', async () => {
+    const bridge = window.matoDesktop = {
+      setAuthenticated: vi.fn(), notify: vi.fn(), onNotificationClick: vi.fn(),
+      notificationStatus: vi.fn().mockResolvedValue('granted'), requestNotifications: vi.fn().mockResolvedValue('denied'),
+      openNotificationSettings: vi.fn().mockResolvedValue(true), testNotification: vi.fn().mockResolvedValue('sent')
+    }
+    await useAuthStore().applyIdentity({ userId: 'owner' }, true)
+    await mountCenter()
+    app.config.globalProperties.$q.notify = vi.fn()
+    expect(bridge.requestNotifications).not.toHaveBeenCalled()
+    root.querySelector('[aria-label="Desktop-Benachrichtigungen aktivieren"]').click()
+    await vi.waitFor(() => expect(root.textContent).toContain('blockiert'))
+    root.querySelector('[data-desktop-notices="settings"]').click()
+    expect(bridge.openNotificationSettings).toHaveBeenCalledOnce()
+    root.querySelector('[aria-label="Benachrichtigungen aktualisieren"]').click()
+    await vi.waitFor(() => expect(root.textContent).toContain('Testbenachrichtigung senden'))
+    root.querySelector('[data-desktop-notices="test"]').click()
+    expect(bridge.testNotification).toHaveBeenCalledOnce()
+    expect(bridge.requestNotifications).toHaveBeenCalledOnce()
   })
 
   it('uses a single native push switch without a preview opt-in', async () => {

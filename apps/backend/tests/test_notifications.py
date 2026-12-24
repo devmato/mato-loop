@@ -76,7 +76,8 @@ async def test_mark_notification_presence_is_user_scoped(monkeypatch) -> None:
     mark.assert_called_once_with(user.id)
 
 
-async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeypatch) -> None:
+async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeypatch, tmp_path) -> None:
+    from mato_loop_backend import push_content
     from mato_loop_backend.api.routes import events
 
     user = _user()
@@ -84,9 +85,12 @@ async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeyp
     item.session_id = uuid4()
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.scalars.return_value = MagicMock(all=MagicMock(return_value=[item]))
-    for service in (notifications.WebPushService, notifications.NativePushService):
-        monkeypatch.setattr(service, "prepare_delivery", AsyncMock(return_value=None))
+    db.scalars.return_value = [item]
+    cipher = push_content.CredentialCipher(tmp_path / "test.key")
+    monkeypatch.setattr(push_content, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(events, "require_login_session", AsyncMock(return_value=MagicMock(id=uuid4())))
+    monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: 300)
+    monkeypatch.setitem(notifications._push_batches, user.id, notifications._PushBatch())
     for module in (notifications, events):
         monkeypatch.setattr(module, "AsyncSessionFactory", lambda: db)
     monkeypatch.setattr(events, "require_user", AsyncMock(side_effect=[user, ApiError(401, "auth.sessionExpired")]))
@@ -94,8 +98,9 @@ async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeyp
     response = await events.stream_changes(request, user, db)
     async with asyncio.timeout(2), aclosing(response.body_iterator) as stream, notifications.desktop_pushes(uuid4()) as other:
         await anext(stream)  # Initial reconciliation
-        await notifications._send_pending_push(user.id, {item.id: True})
-        await notifications._send_pending_push(user.id, {item.id: False})
+        await NotificationService._dispatch_push(item, silent=True)
+        assert all(queue.empty() for queue in notifications._desktop_clients[user.id])
+        await NotificationService._dispatch_push(item)
         frame = await anext(stream)
         assert other.empty()
         assert frame.startswith("event: desktop-push\ndata: ")
@@ -103,7 +108,7 @@ async def test_desktop_only_push_is_live_owner_scoped_and_rechecks_login(monkeyp
         assert (payload["notificationId"], payload["target"]["sessionId"], payload["silent"]) == (
             str(item.id), str(item.session_id), False,
         )
-        await notifications._send_pending_push(user.id, {item.id: False})
+        await NotificationService._dispatch_push(item)
         assert await anext(stream, None) is None
     assert user.id not in notifications._desktop_clients
 

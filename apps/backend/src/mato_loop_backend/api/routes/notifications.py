@@ -42,7 +42,13 @@ from mato_loop_backend.notification_content import (
     notification_title,
 )
 from mato_loop_backend.notifications import NotificationError, NotificationService
-from mato_loop_backend.push_content import MAX_REFS, notice_snapshot, pending_ids, request_snapshot
+from mato_loop_backend.push_content import (
+    DESKTOP_CONTEXT,
+    MAX_REFS,
+    notice_snapshot,
+    pending_ids,
+    request_snapshot,
+)
 from mato_loop_backend.security import CredentialCipher, require_admin, require_user
 from mato_loop_backend.sessions.presence import (
     PUSH_IDLE_SECONDS,
@@ -462,11 +468,16 @@ class PushState(BaseModel):
     active: list[UUID]
 
 
-class PushAction(PushSync):
+class NotificationAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     refs: set[UUID] = Field(min_length=1, max_length=MAX_REFS)
     ticket: Annotated[SecretStr, Field(min_length=1, max_length=96)]
     action: Literal["reply", "read", "yes", "no", "answer", "allow_once", "allow_session", "deny"]
     text: SecretStr | None = Field(default=None, max_length=20_000)
+
+
+class PushAction(NotificationAction):
+    subscription: UUID
 
 
 async def _push_device(db: AsyncSession, login: LoginSession, device_id: UUID, *, lock=False) -> NativePushSubscription:
@@ -500,13 +511,6 @@ async def push_action(
     payload: PushAction, login: Annotated[LoginSession, Depends(require_login_session)],
     user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> Response:
-    from mato_loop_backend.api.routes import approvals, questions, sessions
-    from mato_loop_backend.sessions.contracts import SendMessageRequest
-
-    action = payload.action
-    text = payload.text.get_secret_value().strip() if payload.text is not None else ""
-    if (action in {"answer", "reply"}) != bool(text):
-        raise ApiError(422, "validation.invalid", field="text")
     device = await _push_device(db, login, payload.subscription, lock=True)
     config = await effective_apns_configuration(db)
     if not config.available or not config.settings or (config.settings.environment, config.settings.topic) != (
@@ -515,6 +519,30 @@ async def push_action(
         raise ApiError(409, "nativePush.unavailable")
     cipher = CredentialCipher()
     key = cipher.decrypt(device.encrypted_token).get("previewKey")
+    return await _apply_notification_action(payload, user, db, cipher, device.id, key)
+
+
+@router.post("/desktop/action", status_code=status.HTTP_204_NO_CONTENT)
+async def desktop_action(
+    payload: NotificationAction, login: Annotated[LoginSession, Depends(require_login_session)],
+    user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    if login.user_id != user.id or len(payload.refs) != 1:
+        raise ApiError(409, "http.conflict")
+    return await _apply_notification_action(payload, user, db, CredentialCipher(), login.id, DESKTOP_CONTEXT)
+
+
+async def _apply_notification_action(
+    payload: NotificationAction, user: UserAccount, db: AsyncSession, cipher: CredentialCipher,
+    identity: UUID, key: str,
+) -> Response:
+    from mato_loop_backend.api.routes import approvals, questions, sessions
+    from mato_loop_backend.sessions.contracts import SendMessageRequest
+
+    action = payload.action
+    text = payload.text.get_secret_value().strip() if payload.text is not None else ""
+    if (action in {"answer", "reply"}) != bool(text):
+        raise ApiError(422, "validation.invalid", field="text")
     if action in {"read", "reply"}:
         # Match the order of the normal send/read paths and serialize duplicate replies.
         await db.scalar(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update())
@@ -531,7 +559,7 @@ async def push_action(
             raise ApiError(422, "validation.invalid", field="refs")
         snapshot = await request_snapshot(db, user.id, payload.refs, lock=True)
     if not snapshot or set(snapshot.refs) != payload.refs or not snapshot.accepts(
-        cipher, device.id, key, action, payload.ticket.get_secret_value(),
+        cipher, identity, key, action, payload.ticket.get_secret_value(),
     ):
         raise ApiError(409, "http.conflict")
     ref = snapshot.refs[0]

@@ -10,7 +10,7 @@
     }"
     :style="route.name === 'chat' ? { minHeight: 0 } : undefined"
   >
-    <AppNavigation ref="navigation" v-model="drawerOpen" :confirm-discarded-edit="confirmDiscardedEdit" />
+    <AppNavigation ref="navigation" v-model="drawerOpen" :width="drawerWidth" :confirm-discarded-edit="confirmDiscardedEdit" />
 
     <div v-if="showFloatingControls" class="app-floating-controls" aria-label="Schnellaktionen">
       <q-btn
@@ -81,7 +81,7 @@ import { fileCommentComposerKey } from 'src/features/files/file-comments'
 defineOptions({ name: 'MainLayout' })
 
 const $q = useQuasar()
-const drawerOpen = ref(!$q.screen.lt.md)
+const drawerWidth = 288
 const navigation = ref(null)
 provide('deleteActions', {
   sessions: (session, options = { permanent: true }) => navigation.value?.removeSession(session, options),
@@ -99,6 +99,34 @@ const automations = useAutomationStore()
 const notifications = useInAppNotificationStore()
 const controlCenterVisible = computed(() => controlCenter.open)
 const controlCenterMaximized = ref(false)
+const drawerKey = 'matoLoopDesktopDrawerOpen'
+const desktopDrawer = ref(true)
+try { desktopDrawer.value = localStorage.getItem(drawerKey) !== 'false' } catch { /* Storage is optional. */ }
+const mobileDrawer = ref(false)
+const crowded = computed(() => {
+  if ($q.screen.lt.md || route.name !== 'chat' || !controlCenterVisible.value || controlCenterMaximized.value) return false
+  // Use the width with the drawer open so hiding it cannot trigger a resize loop.
+  const workspaceWidth = $q.screen.width - drawerWidth
+  const chatWidth = workspaceWidth * controlCenter.splitRatio / 100
+  return Math.min(chatWidth, workspaceWidth - chatWidth - 16) < 320
+})
+const temporarilyHidden = ref(crowded.value)
+watch(crowded, value => { temporarilyHidden.value = value })
+watch([() => $q.screen.lt.md, controlCenterVisible], ([mobile, open]) => {
+  if (!mobile || open) mobileDrawer.value = false
+})
+const drawerOpen = computed({
+  get: () => $q.screen.lt.md ? mobileDrawer.value : desktopDrawer.value && !temporarilyHidden.value,
+  set(open) {
+    if ($q.screen.lt.md) {
+      mobileDrawer.value = open
+      return
+    }
+    temporarilyHidden.value = false
+    desktopDrawer.value = open
+    try { localStorage.setItem(drawerKey, String(open)) } catch { /* Keep the choice in memory. */ }
+  }
+})
 const showControlCenterNavigation = computed(() => (
   route.name === 'chat' && !$q.screen.lt.md && controlCenterVisible.value
   && controlCenterMaximized.value && !drawerOpen.value

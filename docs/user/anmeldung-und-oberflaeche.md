@@ -10,11 +10,15 @@ Administratorrechte erlauben gemeinsame Konfiguration und Kontoverwaltung, keine
 
 ## Navigation
 
+Auf dem Desktop ist die Seitenleiste zunächst geöffnet. Öffnest oder schließt du sie selbst, merkt sich die App deine Wahl lokal. Bleibt neben dem Control Center zu wenig Platz, klappt die Seitenleiste vorübergehend ein. Sobald wieder Platz ist, kehrt sie zu deiner Wahl zurück. Auf kleinen Bildschirmen öffnet sie sich über dem Inhalt.
+
 Die Seitenleiste enthält **Home**, **Assistent**, **Automationen**, **Projekte** und **Sessions** in dieser Reihenfolge sowie Suche, **Variablen & Secrets**, **Archiv**, direkt darunter **Papierkorb** und das Benutzermenü. **Assistent** öffnet deinen persönlichen Chat ohne Einrichtung. **Home** und das Anwendungslogo führen zur Startübersicht. Statussymbole zeigen aktive Arbeit, offene Anfragen und ungelesene Antworten. Projekt-Sessions werden beim Aufklappen geladen; **Mehr anzeigen** lädt weitere Einträge. Listenfehler können direkt erneut versucht werden.
 
 Der persönliche Chat erscheint nicht zusätzlich unter **Sessions**. Home zeigt zuletzt aktive Unterhaltungen, offene Anfragen, kommende Automationen und Computerstatus. Manche Übersichtselemente sind auf kleinen Bildschirmen ausgeblendet; der Chat bleibt nutzbar. Eine ausdrückliche neue Unterhaltung öffnet einen leeren Entwurf.
 
 Klicke auf eine Projektzeile, um ihre Sessions ein- oder auszuklappen. Die Ordnerkontur zeigt, ob das Projekt geöffnet ist. In der Session-Tab-Leiste erkennst du das Projekt am selben Kürzel und Farbton.
+
+Wähle **Session-Link kopieren** oder **Session-ID kopieren** im Aktionsmenü der Session auf **Home** oder in der Seitenleiste. Bei offenen Tabs geht das auch per Rechtsklick oder langem Drücken. In der Mac-App findest du beide Aktionen für die aktive Session unter **Tabs**. Der Link vergibt keine Zugriffsrechte. Neue Entwürfe haben noch keine Session-ID.
 
 Unter **Projekt bearbeiten** kannst du ein **Projektkürzel** aus bis zu zwei Buchstaben oder Ziffern und eine **Projektfarbe** aus der Palette wählen. Lass das Kürzel leer, um es aus dem Projektnamen abzuleiten. **Automatisch** vergibt die Farben in der Erstellungsreihenfolge der Projekte und beginnt nach zehn Farben wieder von vorne. Beim Archivieren oder Löschen können automatische Farben nachrücken; manuell gewählte Farben bleiben gleich. Der Farbton bleibt beim Wechsel zwischen Hell- und Dunkelmodus wiedererkennbar.
 
@@ -103,9 +107,19 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Bestätige die Installation nur für einen vertrauenswürdigen Server: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Erstelle unter **Einstellungen > Computer** den Computer und gib ID und Einmaltoken nur im geöffneten Terminal ein. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend, ob der Computer verbunden ist.
 
-Aktiviere unter **Control Center > Benachrichtigungen** die **Push-Benachrichtigungen**, wenn du Vorschauen im Betriebssystem sehen möchtest. Dazu muss die Desktop-App laufen, verbunden sein und Mitteilungen anzeigen dürfen. Inhalte können auf dem Sperrbildschirm erscheinen. Die Aktivitätspause gilt auch hier. Andere Geräte und separat abonnierte Browser behalten ihre eigenen Benachrichtigungen.
+Aktiviere unter **Control Center > Benachrichtigungen** die **Desktop-Benachrichtigungen**. Wenn du in einer anderen App arbeitest oder MatoLoop minimiert ist, zeigt dir die laufende, verbundene Desktop-App neue Hinweise lokal an. Sie wartet nicht auf die fünfminütige Push-Pause. Inhalte können auf dem Sperrbildschirm erscheinen. Bei aktivem MatoLoop-Fenster oder nach dem Beenden erscheinen keine neuen Desktop-Mitteilungen. Push auf anderen Geräten bleibt unabhängig davon.
+
+Klicke auf die Mitteilung, um die zugehörige Session oder Anfrage zu öffnen. Je nach System kannst du direkt antworten, Ja oder Nein wählen oder eine Freigabe für den Lauf oder die Session auswählen. Vor der Entscheidung zeigt dir MatoLoop die Freigabedetails zur Bestätigung. Komplexe Anfragen und Änderungen bearbeitest du in der Session. Ist eine Aktion nach 15 Minuten abgelaufen oder nicht bestätigt, prüfe zuerst den aktuellen Stand in der App.
+
+Der Schalter speichert deine Wahl für dieses Konto. macOS fragt beim Aktivieren nach der Freigabe, falls noch keine Entscheidung vorliegt. Steht die Freigabe noch aus, wähle **Berechtigung anfragen**. Bei einer Sperre kannst du auf dem Mac und unter Windows **Systemeinstellungen öffnen**. Unter Linux kann die App den Dienst prüfen, aber nicht die Bannerfreigabe deiner Desktop-Umgebung.
+
+Mit **Testbenachrichtigung senden** prüfst du die Anzeige ohne Wartezeit und ohne Chat-Inhalte. Die Übergabe ans System garantiert kein sichtbares Banner: Prüfe bei Bedarf auch den Fokusmodus oder „Nicht stören“.
+
+Beim Start einer Sprachnachricht oder des Sprachmodus fragt macOS nach dem Mikrofonzugriff, falls du noch nicht entschieden hast. Ändere die Freigabe bei Bedarf unter **Systemeinstellungen > Datenschutz & Sicherheit > Mikrofon**. Für eingebettete Webseiten gilt sie nicht.
 
 Mit dem Symbol im Infobereich kannst du das geschlossene Fenster wieder öffnen. **Bei Anmeldung starten** schaltet den Autostart der installierten App um. **Beenden** beendet die App und ihre [lokalen Browser-Tabs](browser.md#desktop-ansicht), nicht den Agent-Dienst. Die Desktop-Testpakete aktualisieren sich nicht automatisch. Updates der Weboberfläche sind davon unabhängig.
+
+Auf dem Mac öffnet **⌘ N** einen neuen Chat, **⌘ ,** die Einstellungen und **⌘ B** die Seitenleiste oder blendet sie aus. Das Menü **Tabs** zeigt die Namen der offenen Sessions und markiert die aktive. **⌘ 1–9** wählt die ersten neun Einträge, **⌘ W** schließt den aktiven Tab. Im integrierten Browser gelten diese Tab-Befehle für Webseiten statt für Sessions. Mit **⌘ ⇧ W** schließt du das Fenster. Die App merkt sich seine Position und Größe. Die Zahl im Dock entspricht den ungelesenen Benachrichtigungen, auch wenn Vorschauen ausgeschaltet sind.
 
 ## App und Push verwenden
 

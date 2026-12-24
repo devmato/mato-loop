@@ -56,6 +56,15 @@ it('switches once to native state-only viewing, without relaying input or waitin
     .toEqual([{ kind: 'native', nativeView: 'local-view' }])
 })
 
+it('retries a refused native surface once without waiting for a resize', async () => {
+  vi.useFakeTimers()
+  const desktop = nativeViewport()
+  desktop.showBrowser.mockResolvedValueOnce(false)
+  view.receive(packet({ ...frame, type: 'state', nativeView: 'local-view' }).buffer)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(view.nativeActive).toBe('local-view')
+})
+
 it('keeps JPEG input usable when a desktop reply is stale and the current view is refused', async () => {
   const desktop = nativeViewport()
   view.receive(packet({ ...frame, nativeView: 'other-view' }).buffer)

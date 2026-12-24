@@ -396,7 +396,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     const source = new EventSource(query ? `/api/events?${query}` : '/api/events')
     changeSource = source
     if (desktopPush) source.addEventListener('desktop-push', event => {
-      if (disposed || source !== changeSource || suspended || Date.now() - lastInteraction < IDLE_AFTER_MS) return
+      if (disposed || source !== changeSource || suspended || appIsFocused()) return
       desktopPush?.show(JSON.parse(event.data))
     })
     const heartbeat = () => {
@@ -447,13 +447,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   watch(() => [visibleSessionId.value, chat.current?.hasUnreadMessages, chat.current?.messages?.length], ([id, unread], previous = []) => {
     if (id && (unread || id !== previous[0])) void chat.markSessionRead(chat.current).catch(() => {})
   }, { immediate: true, flush: 'post' })
-
-  watch(
-    () => [controlCenterVisible.value, $q.screen.lt.lg],
-    ([open, narrow]) => {
-      if (open && narrow) drawerOpen.value = false
-    }
-  )
 
   watch(
     () => [

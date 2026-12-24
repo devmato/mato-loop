@@ -14,7 +14,10 @@ export function pushTargetPath(target) {
     return `/settings/memory?tab=dreaming&approval=${encodeURIComponent(target.approvalId)}`
   }
   if (target?.type === 'session' && UUID_PATTERN.test(target.sessionId || '')) {
-    return `/?session=${encodeURIComponent(target.sessionId)}`
+    const path = `/?session=${encodeURIComponent(target.sessionId)}`
+    if (UUID_PATTERN.test(target.approvalId || '')) return `${path}&approval=${target.approvalId}`
+    if (UUID_PATTERN.test(target.questionId || '')) return `${path}&question=${target.questionId}`
+    return path
   }
   if (
     target?.type === 'automationRun'

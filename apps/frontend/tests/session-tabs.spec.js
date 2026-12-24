@@ -32,6 +32,7 @@ afterEach(() => {
   if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
   else delete HTMLElement.prototype.scrollIntoView
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 async function mount({ restoring = false } = {}) {
@@ -111,6 +112,23 @@ it('retains the active tab when navigation is cancelled', async () => {
   await vi.waitFor(() => expect(tabs.items.map(tab => tab.key)).toEqual(['a']))
 })
 
+it('copies a project link from a background tab rather than the current route', async () => {
+  const { tabs, settings } = await mount()
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  app.config.globalProperties.$q.notify = vi.fn()
+  settings.sessionTabsEnabled = true
+  settings.sessionTabsOrder = 'added'
+  tabs.visit(b, { keep: true })
+  await nextTick()
+  const tab = root.querySelector('[role="tab"][aria-label="Beta"]')
+  tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
+  const item = [...document.querySelectorAll('.q-menu .q-item')].find(el => el.textContent.includes('Session-Link kopieren'))
+  item.click()
+  expect(writeText).toHaveBeenCalledWith(`${location.origin}/?project=project&session=b`)
+})
+
 it('moves focus with plain arrows without swallowing the session reorder shortcut', async () => {
   const { tabs, settings } = await mount()
   settings.sessionTabsEnabled = true
@@ -142,6 +160,8 @@ it('makes room for a newly opened tab by dropping the least recently visited tab
 })
 
 it('follows sidebar project order while preserving standalone tabs and order within a project', async () => {
+  const setSessionTabs = vi.fn()
+  vi.stubGlobal('matoDesktop', { setSessionTabs })
   const { tabs, settings } = await mount()
   const projects = useProjectStore()
   projects.items = [
@@ -157,6 +177,9 @@ it('follows sidebar project order while preserving standalone tabs and order wit
   const before = labels()
   projects.items.reverse()
   await nextTick()
+  expect(setSessionTabs.mock.lastCall[0].map(tab => [tab.label, tab.active])).toEqual([
+    ['Alpha', true], ['Zweiter Tab · Alpha-Projekt', false], ['Erster im Alphabet · Alpha-Projekt', false], ['Beta · MatoLoop', false]
+  ])
   expect([before, labels()]).toEqual([
     ['Alpha, Vorschau', 'Beta · MatoLoop', 'Zweiter Tab · Alpha-Projekt', 'Erster im Alphabet · Alpha-Projekt'],
     ['Alpha, Vorschau', 'Zweiter Tab · Alpha-Projekt', 'Erster im Alphabet · Alpha-Projekt', 'Beta · MatoLoop']

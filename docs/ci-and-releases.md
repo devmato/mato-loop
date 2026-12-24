@@ -38,6 +38,8 @@ Pull requests run the main CI checks and production-image builds, but registry l
 
 Run `./scripts/dev.sh test desktop` for the Node tests. This uses the frontend development image without installing dependencies or launching Electron. After changing `apps/desktop/package.json` dependencies, run `./scripts/dev.sh lock desktop` and review `package-lock.json`.
 
+For macOS, `native/package.cjs` builds the universal notification module with Xcode's Clang and the build Node installation's Node-API headers before signing. Build on a Mac. Cross-packaging requires the matching Mac-built `native/notifications.node` in the build directory; do not commit generated binaries. Check permission prompts and delivery in the signed application, not an unsigned CI artifact.
+
 The separate **Desktop** workflow runs for pull requests and `develop` pushes affecting the desktop client, bundled Agent installers or workflow, and on manual dispatch. It uses `npm ci`, runs the tests on each native runner and smoke-tests sandboxed Electron under Xvfb on Linux. It retains Windows NSIS, macOS DMG and ZIP, and Linux deb and AppImage test artifacts for seven days. It does not publish releases, create tags, receive signing secrets or gate image publication.
 
 Treat these artifacts as untrusted test builds, not updates. The npm version is a placeholder, not a release sequence. No update feed is configured, and the client neither checks for nor automatically installs updates. Before enabling updates, require a trusted release job, monotonically increasing package versions mapped to the existing release revisions, authenticated metadata and verified platform signatures (including a pinned signing key for Linux). Never take an update URL or signing identity from the connected server.

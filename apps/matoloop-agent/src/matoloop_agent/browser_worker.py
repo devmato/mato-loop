@@ -121,6 +121,7 @@ class BrowserWorker:
         self.input_writer = None
         self.view_tabs: dict[object, str] = {}
         self.desktop = None
+        self.desktop_failed = False
         self.native_views: dict[object, str] = {}
         self.native_writers: set[object] = set()
         self.dialogs = {}
@@ -209,6 +210,7 @@ class BrowserWorker:
                 await channel.send("MatoLoop.lock", {"locked": False})
         except (TimeoutError, PlaywrightError, AgentError):
             self.context = self.desktop = None
+            self.desktop_failed = True
             if browser:
                 with contextlib.suppress(PlaywrightError):
                     await browser.close()
@@ -723,6 +725,7 @@ class BrowserWorker:
                     cursor = "default"
                 state = {
                     **({"nativeView": native_view} if native_view else {}),
+                    **({"nativeFallback": "connection"} if self.desktop_failed else {}),
                     "tabId": tab_id,
                     "activeTabId": self.active_tab_id,
                     "preview": preview is not None,

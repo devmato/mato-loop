@@ -18,6 +18,7 @@ export const useBrowserStore = defineStore('browser', {
     requestController: null, stoppedContext: null, reconnectError: null, restoreNoticePending: false,
     socket: null, generation: 0, status: 'closed', busy: false,
     viewer: null, dialog: null, viewHost: null, viewParent: null, viewGeneration: 0, viewStatus: 'closed',
+    nativeActive: false, desktopOffer: null, nativeReason: '',
     previews: markRaw(new Map()), observedTabs: null, observedActiveTabId: null,
     previewTabId: null, viewPreview: false, selectingPreview: null, previewNode: null,
     downloads: [], uploadId: null, transferring: false, scaleViewport: true,
@@ -88,19 +89,23 @@ export const useBrowserStore = defineStore('browser', {
       if (!resume) this.release({ keepPreviews: true })
       const generation = this.generation
       Object.assign(this, { integrationId, sessionId, agentId, status: 'connecting', stoppedContext: null, reconnectEligible: eligible })
-      if (!resume && eligible && !document.hidden && window.matoDesktop?.prepareBrowser) {
-        // A local preference is only a hint. Never depend on desktop IPC to open the relay.
+      if (eligible && !document.hidden && window.matoDesktop?.prepareBrowser) {
+        // A reconnect may start a fresh worker, e.g. after an Agent update.
         let timer
+        let offer = 'unavailable'
         try {
-          await Promise.race([
+          const prepared = await Promise.race([
             window.matoDesktop.prepareBrowser({ sessionId, agentId }),
-            new Promise(resolve => { timer = setTimeout(resolve, 3000) })
+            new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), 3000) })
           ])
+          if (prepared === true || prepared === 'timeout') offer = prepared
         } catch { /* Continue with the normal browser connection. */ }
         finally { clearTimeout(timer) }
         if (generation !== this.generation || this.socket || this.reconnectTarget) return
+        this.desktopOffer = offer
         if (!this.ownsDisplay || !this.reconnectEligible || document.hidden) {
-          this.status = 'closed'
+          if (resume) this.reconnectTarget = 'control'
+          else this.status = 'closed'
           this.activationAttempted = false
           return
         }
@@ -197,6 +202,30 @@ export const useBrowserStore = defineStore('browser', {
       this.release({ stop: true })
       if (foreground) notifyError({ error }, undefined, agentId)
     },
+    restartDesktop() {
+      if (!this.canNavigate || this.nativeActive || !this.desktopOffer || this.dialog) return
+      if (this.nativeReason === 'view') {
+        // The worker is already native. Only replace this viewer, never the tabs.
+        this.reconnect('view')
+        return
+      }
+      // Wait for the server to retire the old worker. A local socket.close()
+      // would race the replacement and can reattach the streaming browser.
+      const { socket, integrationId, sessionId, agentId } = this
+      socket.send(JSON.stringify({ type: 'close' }))
+      this.socket = null
+      this.release({ stop: true })
+      this.reconnectEligible = true
+      const generation = this.generation
+      const deadline = setTimeout(() => socket.close(), 20000)
+      socket.onclose = (event) => {
+        clearTimeout(deadline)
+        if ([4401, 4403].includes(event?.code)) return
+        if (generation === this.generation && this.displayedSessionId === sessionId && this.reconnectEligible && !document.hidden) {
+          void this.connect({ integrationId, sessionId, agentId })
+        }
+      }
+    },
     reconnect(target, error) {
       if (error) this.reconnectError = error
       if (this.viewer) this.clearView({ keepImage: true })
@@ -289,6 +318,8 @@ export const useBrowserStore = defineStore('browser', {
       this.transferring = false
       this.viewer?.releaseInput()
       this.viewStatus = 'closed'
+      this.nativeActive = false
+      this.nativeReason = ''
       this.updateViewOnly()
       const viewer = this.viewer
       this.viewer = null
@@ -349,6 +380,8 @@ export const useBrowserStore = defineStore('browser', {
         })
         viewer.addEventListener('ready', () => {
           if (!current()) return
+          this.nativeActive = Boolean(viewer.nativeActive)
+          this.nativeReason = viewer.state?.nativeView ? 'view' : viewer.state?.nativeFallback || ''
           const restoreFocus = this.viewHost?.contains(document.activeElement)
           this.viewHost = viewHost
           this.reconnectAttempts = 0

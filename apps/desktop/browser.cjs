@@ -71,9 +71,11 @@ function attachWorker(socket, parent, proof, onClose) {
     if (!parent.isDestroyed()) {
       if (!current.view.webContents.isDestroyed()) {
         if (current.view.webContents.isFocused()) parent.webContents.focus()
-        current.view.setBounds({ x: -geometry.width, y: 0, ...geometry })
+        current.view.setVisible(false)
+        current.view.setBounds({ x: 0, y: 0, ...geometry })
       }
       if (shield) parent.contentView.removeChildView(shield)
+      if (process.platform === 'darwin') parent.webContents.send('mac-browser-focus', false)
     }
     current = null
   }
@@ -110,6 +112,7 @@ function attachWorker(socket, parent, proof, onClose) {
     current = { view, nativeView: request.nativeView, inputEpoch: item.inputEpoch }
     view.setBounds({ x, y, width, height })
     inputGuard()
+    view.setVisible(true)
     return true
   }
   async function createPage() {
@@ -118,9 +121,17 @@ function attachWorker(socket, parent, proof, onClose) {
       contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: false,
       backgroundThrottling: false, navigateOnDragDrop: false, focusOnNavigation: false } })
     const contents = view.webContents
-    // Keep a compositor surface even before the viewer joins, without painting
-    // an unbound tab over the application.
-    view.setBounds({ x: -geometry.width, y: 0, ...geometry })
+    if (process.platform === 'darwin') {
+      // On macOS isFocused() also tests whether the application is frontmost.
+      const focus = active => {
+        if (!parent.isDestroyed() && current?.view === view) parent.webContents.send('mac-browser-focus', active)
+      }
+      contents.on('focus', () => focus(true))
+      contents.on('blur', () => focus(false))
+    }
+    // Negative coordinates alone don't keep a child hidden across native resizes.
+    view.setVisible(false)
+    view.setBounds({ x: 0, y: 0, ...geometry })
     parent.contentView.addChildView(view)
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('will-navigate', (event, url) => { if (!allowed(url)) event.preventDefault() })
@@ -209,7 +220,7 @@ function attachWorker(socket, parent, proof, onClose) {
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || width > 3840 || height < 240 || height > 2160) throw Error()
         geometry = { width, height }
         for (const { view } of pages.values()) {
-          if (current?.view !== view) view.setBounds({ x: -width, y: 0, ...geometry })
+          if (current?.view !== view) view.setBounds({ x: 0, y: 0, ...geometry })
         }
         return {}
       }
@@ -265,7 +276,9 @@ function desktopBrowser(parent, origin) {
   async function prepare({ sessionId, agentId }) {
     if (stopped || typeof sessionId !== 'string' || typeof agentId !== 'string' || !uuid.test(sessionId) || !uuid.test(agentId)) return false
     const id = createHash('sha256').update([origin,agentId,sessionId].join('\n')).digest('hex')
-    if (active.has(id) || pending.has(id)) return true
+    if (active.has(id)) return true
+    // A resumed control socket can need a new worker just as the first offer expires.
+    if (pending.has(id)) return pending.get(id).renew()
     if (pending.size + active.size >= 8) return false
     const { WebSocketServer } = require('ws')
     const token = randomBytes(32).toString('hex')
@@ -283,16 +296,21 @@ function desktopBrowser(parent, origin) {
         created = false
       }
     }
-    pending.set(id, dispose)
+    const renew = () => {
+      if (!created) return false
+      clearTimeout(timer)
+      timer = setTimeout(dispose, 30000)
+      return true
+    }
+    pending.set(id, { dispose, renew })
     try {
       await once(server, 'listening')
       if (stopped) { dispose(); return false }
       server.on('connection', socket => {
         if (!pending.has(id) || stopped || active.has(id)) { socket.terminate(); return }
         dispose()
-        active.set(id, attachWorker(socket, parent, proof, () => active.delete(id)))
+        active.set(id, { sessionId, ...attachWorker(socket, parent, proof, () => active.delete(id)) })
       })
-      timer = setTimeout(dispose, 30000)
       if (fs.existsSync(path)) {
         const info = fs.lstatSync(path)
         if (!info.isFile() || info.size > 512 || Date.now() - info.mtimeMs < 30000) throw Error()
@@ -300,16 +318,26 @@ function desktopBrowser(parent, origin) {
       }
       fs.writeFileSync(path, JSON.stringify({ token, proof, port: server.address().port }), { mode: 0o600, flag: 'wx' })
       created = true
-      return true
+      return renew()
     } catch { dispose(); return false }
   }
   return {
     prepare,
-    show: data => [...active.values()].some(worker => worker.show(data)),
+    show(data, sessionId) {
+      for (const worker of active.values()) {
+        if (worker.sessionId !== sessionId || !worker.show(data)) continue
+        for (const other of active.values()) if (other !== worker) other.hide()
+        return true
+      }
+      return false
+    },
+    hideOtherSessions(sessionId) {
+      for (const worker of active.values()) if (worker.sessionId !== sessionId) worker.hide()
+    },
     hide: id => active.forEach(worker => worker.hide(id)),
     close() {
       stopped = true
-      pending.forEach(dispose => dispose())
+      pending.forEach(item => item.dispose())
       active.forEach(worker => worker.close())
     }
   }

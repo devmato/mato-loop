@@ -16,10 +16,13 @@ export function attachNativeBrowser(host, { nativeView, tabId, inputEpoch }, rea
     try { await desktop.hideBrowser(nativeView) } catch { /* The desktop may already be closing. */ }
   }
 
-  async function show(bounds) {
+  async function show(bounds, retry = true) {
     let shown = false
     try { shown = await desktop.showBrowser(bounds) } catch { /* Keep the stream. */ }
-    if (shown && request === bounds) ready(nativeView)
+    if (request !== bounds) return
+    if (shown) ready(nativeView)
+    // macOS may still be restoring the window when the first bounds arrive.
+    else if (retry) timer = setTimeout(() => show(bounds, false), 250)
   }
 
   function sync() {

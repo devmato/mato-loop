@@ -168,7 +168,7 @@ beforeEach(async () => {
   document.head.innerHTML = '<title>MatoLoop</title><link rel="icon" type="image/svg+xml" href="/icons/matoloop.svg">'
   useAutomationStore().items = []
   quasar.dark.isActive = false
-  quasar.screen = reactive({ lt: { sm: false, md: false, lg: false } })
+  quasar.screen = reactive({ width: 1440, lt: { sm: false, md: false, lg: false } })
   useChatStore().current = null
   useRoute().name = 'chat'
   useRoute().query = {}
@@ -246,6 +246,18 @@ beforeEach(async () => {
 })
 afterEach(() => { app?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
+it('restores a space-constrained drawer when the split fits, even below lg', async () => {
+  quasar.screen.lt.lg = true
+  quasar.screen.width = 1050
+  Object.assign(useControlCenterStore(), { desktopOpen: true, splitRatio: 60 })
+  await nextTick()
+  const collapsed = () => Boolean(root.querySelector('#app-navigation-toggle'))
+  const narrow = collapsed()
+  quasar.screen.width = 1280
+  await nextTick()
+  expect([narrow, collapsed()]).toEqual([true, false])
+})
+
 it('restores the split for chat destinations, not for tool navigation', async () => {
   const router = useRouter()
   const go = async (query) => {
@@ -288,6 +300,30 @@ it('changes the folder outline but keeps the project initials when collapsing th
   header.click()
   await nextTick()
   expect([icon.textContent.trim(), icon.querySelector('path').getAttribute('d') === openPath]).toEqual(['AL', false])
+})
+
+it('delivers local alerts immediately after focus loss, not while the desktop is active', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const bridge = { notify: vi.fn(), setAuthenticated: vi.fn(), onNotificationClick: () => vi.fn() }
+  vi.stubGlobal('matoDesktop', bridge)
+  const store = useInAppNotificationStore()
+  try {
+    store.desktopOwner = store.desktopPushOwner = 'owner'
+    await nextTick()
+    window.dispatchEvent(new Event('focus'))
+    const receive = EventSource.instances.at(-1).listeners['desktop-push']
+    const send = title => receive({ data: JSON.stringify({ version: 1, notification: { title, notificationId: crypto.randomUUID() } }) })
+    send('Vordergrund')
+    focus.mockReturnValue(false)
+    window.dispatchEvent(new Event('blur'))
+    send('Hintergrund')
+    expect(bridge.notify.mock.calls.map(([notice]) => notice.title)).toEqual(['Hintergrund'])
+  } finally {
+    store.desktopOwner = store.desktopPushOwner = null
+    visibility.mockRestore()
+    focus.mockRestore()
+  }
 })
 
 it('badges unread notifications received in the background until read', async () => {

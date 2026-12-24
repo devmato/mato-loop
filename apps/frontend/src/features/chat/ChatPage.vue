@@ -104,6 +104,7 @@
             :approvals="sessionApprovals"
             :questions="sessionQuestions"
             :linked-approval-id="typeof route.query.approval === 'string' ? route.query.approval : null"
+            :linked-question-id="typeof route.query.question === 'string' ? route.query.question : null"
             :class="showVoice ? 'q-pa-sm' : 'q-mt-md'"
             @open-approval-draft="openApprovalDraft"
           />

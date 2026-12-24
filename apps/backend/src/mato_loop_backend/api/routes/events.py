@@ -19,6 +19,7 @@ from starlette.types import Send
 
 from mato_loop_backend.agent.background_compaction import CompactionPreview, background_compactions
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.change_events import (
     MAX_BATCH_CHANGES,
     PROJECT_RESOURCES,
@@ -34,8 +35,8 @@ from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.models import Project, UserAccount
 from mato_loop_backend.notifications import desktop_pushes
 from mato_loop_backend.project_status import project_status_rows
+from mato_loop_backend.push_content import notice_snapshot, request_snapshot
 from mato_loop_backend.security import require_user
-from mato_loop_backend.sessions.presence import push_pause_remaining
 from mato_loop_backend.sessions.service import list_sessions
 
 router = APIRouter(prefix="/events")
@@ -153,6 +154,7 @@ async def stream_changes(
     token = request.cookies.get(get_runtime_config().session_cookie_name)
     cursor = request.headers.get("last-event-id") or request.query_params.get("cursor")
     desktop = request.query_params.get("desktopOwner") == str(user_id)
+    login_id = (await require_login_session(db, token)).id if desktop else None
     await db.rollback()
 
     async def events():
@@ -194,10 +196,16 @@ async def stream_changes(
                     if not await authorized(force=pushing):
                         return
                     if pushing:
-                        payload = next_push.result()
+                        notice = next_push.result()
                         next_push = asyncio.create_task(previews.get())
-                        if not push_pause_remaining(user_id):
-                            yield f"event: desktop-push\ndata: {payload.model_dump_json(by_alias=True)}\n\n"
+                        async with AsyncSessionFactory() as preview_db:
+                            if notice.request_id:
+                                snapshot = await request_snapshot(preview_db, user_id, {notice.request_id})
+                            else:
+                                snapshot = await notice_snapshot(preview_db, user_id, {notice.notification_id})
+                        if snapshot and login_id:
+                            payload = snapshot.desktop_payload(login_id, notice.notification_id)
+                            yield f"event: desktop-push\ndata: {json.dumps(payload)}\n\n"
                     if discarded and projecting is not None and projecting[1].done():
                         previous, task = projecting
                         previous.changes.release_projection(task)

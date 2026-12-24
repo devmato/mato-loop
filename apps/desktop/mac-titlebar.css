@@ -1,12 +1,24 @@
 /* Loaded only in the macOS shell. The native controls stay at the window's
    left edge, independently of the drawer and the server's theme. */
-:root {
+html:root {
   --mac-controls: 96px;
   --mac-bar: 44px;
   --app-top-session-tabs-height: var(--mac-bar);
 }
 
-.app-shell .drawer-toolbar {
+body { font-family: system-ui, -apple-system, sans-serif; }
+
+/* Older PWAs disable the relay input only after confirming the native view. */
+@media (min-width: 600px) {
+  .browser-app:has(.browser-view-input:disabled) [aria-label="Browsersteuerung"] [role="status"]:not([data-browser-mode])::after {
+    content: ' · Nativ';
+  }
+  .browser-app:has(canvas[width]:not([width="0"]) + .browser-view-input:enabled) [aria-label="Browsersteuerung"] [role="status"]:not([data-browser-mode])::after {
+    content: ' · Streaming';
+  }
+}
+
+.app-shell .app-drawer .drawer-toolbar {
   padding-left: var(--mac-controls);
   min-height: var(--mac-bar);
 }
@@ -18,7 +30,8 @@
 }
 
 .drawer-toolbar .app-logo { width: 28px; height: 28px; }
-.app-shell .session-tabs--top { min-height: var(--mac-bar); }
+.app-shell .session-tabs--top,
+.app-shell .session-tabs--top .session-tabs__tab { min-height: var(--mac-bar); }
 .drawer-toolbar, .session-tabs--top { -webkit-app-region: drag; }
 .drawer-toolbar :is(a, button), .session-tabs--top .session-tabs__tab { -webkit-app-region: no-drag; }
 
@@ -41,7 +54,12 @@
   margin-left: var(--mac-controls);
 }
 
-@media (display-mode: fullscreen) {
-  :root { --mac-controls: 8px; }
-  .app-shell:has(#app-navigation-toggle)::before { display: none; }
+html[data-mac-fullscreen] {
+  --mac-controls: 8px;
+  --mac-bar: 40px;
 }
+
+[data-mac-fullscreen] :is(.drawer-toolbar, .session-tabs--top) { -webkit-app-region: no-drag; }
+[data-mac-fullscreen] .app-shell:has(#app-navigation-toggle)::before,
+[data-mac-fullscreen] .auth-shell::before,
+[data-mac-fullscreen] body:not(:has(#q-app))::before { display: none; }

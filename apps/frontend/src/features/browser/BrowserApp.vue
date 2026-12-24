@@ -26,7 +26,7 @@
         :readonly="!browser.canNavigate || !browser.activeTab" :loading="connectingView || (browser.ownsDisplay && browser.navigationPending)" @focus="editAddress" @blur="resetAddress" @update:model-value="editAddress"
         @keydown.enter.prevent="submitAddress" @keydown.esc.prevent="resetAddress">
         <template #append>
-          <span role="status" class="text-caption text-no-wrap app-muted">{{ connectionStatus }}</span>
+          <span role="status" class="text-caption text-no-wrap app-muted" data-browser-mode>{{ [connectionStatus, !$q.screen.lt.sm && displayMode].filter(Boolean).join(' · ') }}</span>
         </template>
       </q-input>
       <template v-if="!$q.screen.lt.sm">
@@ -45,6 +45,14 @@
                 :options="options" :disable="browser.ownsDisplay && browser.status !== 'closed'" />
             </q-item-section></q-item>
             <q-item><q-item-section><q-item-label>{{ options.find((item) => item.value === selectedId)?.label || 'Browser' }}</q-item-label><q-item-label caption role="status">{{ browserStatusLabel(status) }}</q-item-label></q-item-section></q-item>
+            <q-item v-if="displayMode"><q-item-section>
+              <q-item-label>{{ displayMode }}</q-item-label>
+              <q-item-label v-if="!browser.nativeActive" caption>{{ streamReason }}</q-item-label>
+            </q-item-section></q-item>
+            <q-item v-if="displayMode && !browser.nativeActive && browser.desktopOffer" clickable v-close-popup
+              :disable="!browser.canNavigate || !!browser.dialog" @click="restartDesktop">
+              <q-item-section>Native Ansicht erneut versuchen …</q-item-section>
+            </q-item>
             <q-item clickable v-close-popup :disable="!available || checking" @click="checkStatus"><q-item-section avatar><q-icon name="refresh" /></q-item-section><q-item-section>Status prüfen</q-item-section></q-item>
             <q-item clickable v-close-popup :disable="!browser.ready" @click="retryResize"><q-item-section avatar><q-icon name="aspect_ratio" /></q-item-section><q-item-section>Auflösung an Fenster anpassen</q-item-section></q-item>
             <q-item clickable v-close-popup :disable="!browser.ready" @click="browser.toggleViewportScale()"><q-item-section avatar><q-icon :name="browser.scaleViewport ? 'zoom_in' : 'fit_screen'" /></q-item-section><q-item-section>{{ browser.scaleViewport ? 'Skalierung ausschalten (1:1)' : 'Ansicht einpassen' }}</q-item-section></q-item>
@@ -227,6 +235,15 @@ const confirmed = computed(() => controlCenter.confirmedState.activeAppId === 'b
   && controlCenter.confirmedState.tabs.some((tab) => tab.appId === 'browser'))
 const connectingView = computed(() => visible.value && confirmed.value && available.value && viewAvailable.value
   && browser.displayStatus !== 'closed' && !browser.ready)
+const displayMode = computed(() => visible.value && browser.ready && window.matoDesktop?.prepareBrowser
+  ? (browser.nativeActive ? 'Nativ' : 'Streaming') : '')
+const streamReason = computed(() => {
+  if (browser.nativeReason === 'view') return 'Die native Ansicht ist in diesem Fenster nicht verfügbar. Du kannst die Ansicht ohne Browser-Neustart erneut verbinden.'
+  if (browser.nativeReason === 'connection') return 'Der Agent konnte die Verbindung zur Desktop-App nicht herstellen.'
+  if (browser.desktopOffer === 'timeout') return 'Die Desktop-App hat nicht rechtzeitig geantwortet.'
+  if (browser.desktopOffer !== true) return 'Die Desktop-App konnte die native Ansicht nicht vorbereiten.'
+  return 'Der Browser läuft außerhalb dieser App, z. B. auf einem anderen Computer oder bereits im Hintergrund.'
+})
 const connectionStatus = computed(() => {
   if (!visible.value) return ''
   if (selectedAgent.value?.connected === false) return 'Computer offline'
@@ -307,6 +324,15 @@ async function refreshView() {
 function visibilityChanged() { invalidateInput(); activate(); void refreshView() }
 function isWorkingTab(tabId) { return browser.busy && browser.workTabId === tabId }
 function retryResize() { if (browser.ownsDisplay) { browser.resizeLast = null; void refreshView() } }
+
+async function restartDesktop() {
+  if (browser.nativeReason === 'view') return browser.restartDesktop()
+  const id = browser.browserId
+  if (await confirm(
+    'Browser für alle Ansichten dieses Chats neu starten? Ungespeicherte Eingaben und Anmeldungen können verloren gehen. Tab-Adressen werden nach Möglichkeit wiederhergestellt. Nur mit dem lokalen Agent ist die native Ansicht möglich.',
+    'Native Ansicht erneut versuchen', { okLabel: 'Neu starten' }
+  ) && browser.browserId === id && visible.value) browser.restartDesktop()
+}
 
 async function closeBrowser() {
   const browserId = browser.browserId

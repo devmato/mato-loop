@@ -75,6 +75,16 @@ it.each([[1400, false], [390, true]])('keeps website navigation available in the
   expect([connecting, status?.textContent]).toEqual(['Verbinde …', 'Du steuerst'])
 })
 
+it('shows native rendering only after the desktop has accepted the view', async () => {
+  vi.stubGlobal('matoDesktop', { prepareBrowser: vi.fn() })
+  await mount()
+  const status = root.querySelector('[data-browser-mode]')
+  const initial = status.textContent
+  browser.nativeActive = true
+  await nextTick()
+  expect([initial, status.textContent]).toEqual(['Du steuerst · Streaming', 'Du steuerst · Nativ'])
+})
+
 it('offers a toolbar reconnect action without a second error message after retries fail', async () => {
   await mount()
   browser.connectionFailed()

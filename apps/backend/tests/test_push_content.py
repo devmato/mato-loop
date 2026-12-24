@@ -130,7 +130,8 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     assert push_content._question(question, chat).category == "ML_QUESTION"
 
 
-async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_scope(chat, monkeypatch, tmp_path):
+@pytest.mark.parametrize("desktop", [False, True])
+async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_scope(chat, monkeypatch, tmp_path, desktop):
     db = AsyncMock(spec=AsyncSession)
     cipher = CredentialCipher(tmp_path / "test.key")
     key = base64.b64encode(AESGCM.generate_key(256)).decode()
@@ -161,12 +162,22 @@ async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_s
     db.scalar.side_effect = lambda stmt: chat if "chat_sessions.id" in str(stmt) else None
     snapshot = await push_content.request_snapshot(db, chat.user_id, {approval.id})
     assert snapshot.category == "ML_APPROVAL_SESSION" and f"Shell-Befehl:\n{command}" in snapshot.body
-    args = routes.PushAction(subscription=device.id, refs={approval.id}, action="allow_session",
-                             ticket=snapshot.ticket(cipher, device.id, key, int(push_content.time.time())))
     user = SimpleNamespace(id=chat.user_id)
-    await routes.push_action(args, None, user, db)
+    login = SimpleNamespace(id=uuid4(), user_id=user.id)
+    if desktop:
+        monkeypatch.setattr(push_content, "CredentialCipher", lambda: cipher)
+        preview = snapshot.desktop_payload(login.id, uuid4())["notification"]
+        args = routes.NotificationAction(refs={preview["ref"]}, action="allow_session", ticket=preview["ticket"])
+        submit = routes.desktop_action
+        with pytest.raises(ApiError):
+            await submit(args, SimpleNamespace(id=uuid4(), user_id=user.id), user, db)
+    else:
+        args = routes.PushAction(subscription=device.id, refs={approval.id}, action="allow_session",
+                                 ticket=snapshot.ticket(cipher, device.id, key, int(push_content.time.time())))
+        submit = routes.push_action
+    await submit(args, login, user, db)
     assert resolve.await_args.args[1] == approvals.ApprovalDecisionRequest(decision="allow_session")
     approval.payload["sessionGrants"][0]["resourceType"] = "shell_computer"
     with pytest.raises(ApiError):
-        await routes.push_action(args, None, user, db)
+        await submit(args, login, user, db)
     assert resolve.await_count == 1

@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { createScreenWakeLock } from 'src/shared/screen-wake-lock'
+import { apiErrorMessage } from 'src/utils/api-errors'
 
 const TARGET_SAMPLE_RATE = 16_000
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000
@@ -69,6 +70,7 @@ export function recorderErrorMessage(error) {
     return 'Dieser Browser unterstützt keine Mikrofonaufnahme.'
   }
   if (['NotAllowedError', 'SecurityError'].includes(error?.name)) {
+    if (globalThis.window?.matoDesktop?.nativeMicrophone) return apiErrorMessage({ code: 'voice.microphoneDenied' })
     return 'Der Mikrofonzugriff wurde nicht erlaubt. Prüfe die Browserberechtigung.'
   }
   if (['NotFoundError', 'DevicesNotFoundError'].includes(error?.name)) {

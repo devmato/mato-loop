@@ -143,6 +143,7 @@
               :color="recording ? 'negative' : undefined"
               type="button"
               :aria-label="recording ? 'Sprachnachricht beenden' : 'Sprachnachricht aufnehmen'"
+              :data-microphone-start="recording ? null : ''"
               :loading="starting || finalizing"
               :disable="inputDisabled || starting || finalizing"
               @click="toggleVoiceRecording"
@@ -208,7 +209,7 @@
             <q-btn
               v-if="showVoiceStart"
               flat round dense icon="headset_mic" class="composer-action" type="button" color="primary"
-              aria-label="Sprachmodus starten"
+              aria-label="Sprachmodus starten" data-microphone-start
               :loading="voicePanel?.starting"
               :disable="voiceStartDisabled"
               @click="voicePanel.start()"

@@ -39,10 +39,13 @@
           </span>
         </template>
         <template #menu>
-          <q-menu v-if="projectOrder" touch-position context-menu>
+          <q-menu v-if="projectOrder || tab.sessionId" touch-position context-menu>
             <q-list dense>
-              <q-item clickable v-close-popup :disable="!canMove(index, -1)" @click="move(index, -1)"><q-item-section>Nach links verschieben</q-item-section></q-item>
-              <q-item clickable v-close-popup :disable="!canMove(index, 1)" @click="move(index, 1)"><q-item-section>Nach rechts verschieben</q-item-section></q-item>
+              <SessionCopyItems v-if="tab.sessionId" :session-id="tab.sessionId" :project-id="tab.projectId" />
+              <template v-if="projectOrder">
+                <q-item clickable v-close-popup :disable="!canMove(index, -1)" @click="move(index, -1)"><q-item-section>Nach links verschieben</q-item-section></q-item>
+                <q-item clickable v-close-popup :disable="!canMove(index, 1)" @click="move(index, 1)"><q-item-section>Nach rechts verschieben</q-item-section></q-item>
+              </template>
             </q-list>
           </q-menu>
         </template>
@@ -52,10 +55,11 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ClosePopup, QTabs, QMenu, QList, QItem, QItemSection, QResizeObserver } from 'quasar'
 import AppClosableTab from 'src/shared/ui/AppClosableTab.vue'
 import SessionStatusIndicator from './SessionStatusIndicator.vue'
+import SessionCopyItems from './SessionCopyItems.vue'
 import ProjectIcon from 'src/features/projects/ProjectIcon.vue'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useTabReorder } from 'src/shared/ui/useTabReorder'
@@ -106,6 +110,14 @@ const displayTabs = computed(() => props.tabs.items.map(tab => {
 }).sort((a, b) => projectOrder.value
   ? a.projectRank - b.projectRank || (a.projectId || '').localeCompare(b.projectId || '')
   : (a.addedAt ?? 0) - (b.addedAt ?? 0)))
+// The native menu has room for the full sorted list, not just the tabs that fit.
+const publishTabs = window.matoDesktop?.setSessionTabs
+if (publishTabs) {
+  watch([displayTabs, () => props.activeKey, () => props.enabled], ([tabs, active, enabled]) => {
+    publishTabs(enabled ? tabs.map(({ key, label }) => ({ key, label, active: key === active })) : [], select)
+  }, { immediate: true })
+  onBeforeUnmount(() => publishTabs([]))
+}
 const visibleTabs = computed(() => {
   const list = displayTabs.value
   const fitWidth = tab => Math.max(minTabWidth, tab.minWidth)

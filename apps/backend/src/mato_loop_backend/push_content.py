@@ -1,4 +1,4 @@
-"""Private iOS notification snapshots. Rebuild under lock before accepting an action."""
+"""Private notification snapshots. Rebuild under lock before accepting an action."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from mato_loop_backend.permissions.push import push_approval_summary
 from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
 
 MAX_REFS = 16
+DESKTOP_CONTEXT = "desktop-login-v1"
 ACTIONS = {
     "ML_MESSAGE": {"read", "reply"}, "ML_READ": {"read"}, "ML_QUESTION": {"answer"},
     "ML_YESNO": {"yes", "no"}, "ML_APPROVAL": {"allow_once", "deny"},
@@ -54,6 +55,24 @@ class Snapshot:
     revision: str = ""
     session_id: UUID | None = None
     approval_id: UUID | None = None
+
+    def desktop_payload(self, login_id: UUID, notification_id: UUID | None) -> dict:
+        target = {"type": "actions"}
+        if self.session_id:
+            target = {"type": "session", "sessionId": str(self.session_id)}
+        if self.approval_id:
+            if not self.session_id:
+                target = {"type": "memoryApproval"}
+            target["approvalId"] = str(self.approval_id)
+        elif self.session_id and self.category in ("", "ML_QUESTION", "ML_YESNO"):
+            target["questionId"] = str(self.refs[0])
+        notice = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
+                  "target": target, "silent": False, "category": self.category, "ref": str(self.refs[0])}
+        if notification_id:
+            notice["notificationId"] = str(notification_id)
+        if self.category in ACTIONS:
+            notice["ticket"] = self.ticket(CredentialCipher(), login_id, DESKTOP_CONTEXT, int(time.time()))
+        return {"version": 1, "notification": notice}
 
     def ticket(self, cipher: CredentialCipher, subscription: UUID, key: str, issued: int) -> str:
         # The device key alone must not allow creating or widening a server action.

@@ -21,7 +21,9 @@ page to an isolated `WebContentsView`. No PWA or other chat target is advertised
 The normal authorized viewer relay conveys a per-view identifier and state. A
 matching desktop confirms display through that relay to suppress JPEG frames for
 that viewer only. A worker control change fences native input before model actions;
-previews are read-only. Other viewers still use the stream. Downloads enter the
+previews are read-only. Only the worker for the current chat may display a tab.
+Inactive pages stay attached but hidden so switching chats does not close tabs
+or interrupt the worker. Other viewers still use the stream. Downloads enter the
 private Playwright staging directory, subject to a best-effort progress limit and
 the worker's final size check, not the worker's POSIX process limit.
 

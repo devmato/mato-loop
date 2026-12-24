@@ -105,7 +105,9 @@ const messages = {
   'voice.taskNotFound': () => 'Die Anfrage ist in dieser Session nicht mehr verfügbar.',
   'voice.taskOutcomeUnknown': () => 'Es ist unklar, ob die Anfrage angekommen ist. Prüfe den Chat, bevor du sie wiederholst.',
   'voice.browserUnsupported': () => 'Der Sprachmodus benötigt HTTPS oder localhost, Mikrofonzugriff und einen Browser, der den Audiotransport des gewählten Realtime-Modells unterstützt.',
-  'voice.microphoneDenied': () => 'Der Mikrofonzugriff wurde nicht erlaubt.',
+  'voice.microphoneDenied': () => globalThis.window?.matoDesktop?.nativeMicrophone
+    ? 'Erlaube MatoLoop den Mikrofonzugriff unter Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon.'
+    : 'Der Mikrofonzugriff wurde nicht erlaubt.',
   'voice.microphoneFailed': () => 'Das Mikrofon konnte nicht verwendet werden.',
   'voice.playbackFailed': () => 'Der Browser konnte die Sprache nicht abspielen. Prüfe die Audioberechtigungen.',
   'voice.playbackOverflow': () => 'Die Sprachausgabe wurde beendet, weil zu viel Audio auf Wiedergabe wartete. Starte den Sprachmodus bei Bedarf neu.',

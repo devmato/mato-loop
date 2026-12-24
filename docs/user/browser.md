@@ -15,7 +15,9 @@ Bei nativen Agent-Updates bleibt die eingerichtete Browser-Unterstützung erhalt
 
 ## Desktop-Ansicht
 
-Öffnest du den Browser in der Desktop-App mit dem lokalen Agent unter demselben Benutzerkonto, kann die Webseite direkt im Fenster laufen. Mit einem entfernten Computer, Docker oder einem bereits ohne Desktop gestarteten Browser bleibt es bei der Bildübertragung. Eine laufende Sitzung wechselt nicht zwischen beiden Varianten.
+Öffnest du den Browser in der Desktop-App mit dem lokalen Agent unter demselben Benutzerkonto, kann die Webseite direkt im Fenster laufen (**Nativ**). Mit einem entfernten Computer, Docker oder einem bereits ohne Desktop gestarteten Browser bleibt es bei der Bildübertragung (**Streaming**).
+
+Unter **Weitere Browseraktionen** siehst du den Modus und bei Streaming einen Hinweis zur Ursache. **Native Ansicht erneut versuchen …** verbindet die Ansicht neu, wenn der Browser schon nativ läuft. Andernfalls fragt die App vor einem Neustart für alle Ansichten des Chats nach. Sichere offene Eingaben vorher.
 
 Die Desktop-Ansicht teilt sich die Tabs mit dem Agenten, aber nicht die Website-Anmeldungen des normalen Agent-Browsers. Die Adressen können wiederhergestellt werden. Nach dem Beenden der Desktop-App oder Schließen des Chat-Browsers musst du dich auf Webseiten gegebenenfalls neu anmelden. Pop-ups und Gerätezugriffe sind in der Desktop-Ansicht gesperrt.
 
