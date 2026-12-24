@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.privacy import RequestPseudonymizer
 from mato_loop_backend.privacy.pseudonymization import contains_secret
+from mato_loop_backend.providers.adaptive_config import model_reasoning_profile
 from mato_loop_backend.providers.base import (
     ProviderError,
     ProviderMediaInput,
@@ -137,7 +138,10 @@ async def complete(
     media_inputs: list[ProviderMediaInput] | None = None, short: bool = True,
 ) -> BaseModel | str | None:
     schemas = {'respond': route} if route and not isinstance(route, dict) else route
-    effort = reasoning_effort if reasoning_effort is not None else model.reasoning_effort
+    effort = reasoning_effort
+    if effort is None:
+        profile = model_reasoning_profile(provider, model)
+        effort = profile.default_effort if profile else model.reasoning_effort
     model = model.model_copy(update={"supports_parallel_tool_calls": False})
     if effort == ReasoningEffort.NONE:
         model.config = {"temperature": 0, **model.config}

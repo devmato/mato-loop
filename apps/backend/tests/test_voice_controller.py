@@ -28,13 +28,17 @@ async def ask(config):
     )
 
 
-async def test_short_reply_uses_only_recent_context_and_configured_target(target):
+@pytest.mark.parametrize("advertised", [False, True])
+async def test_short_reply_uses_only_recent_context_and_configured_target(target, advertised):
     complete, config = target
+    if advertised:
+        config["model"].discovery_metadata = {"reasoning_efforts": ["high"], "default_reasoning_effort": "high"}
     complete.return_value = ProviderResult(tool_calls=[ToolCall("a", "respond", {"action": "reply", "reply": " Ich habe das nicht gelöscht. "})])
     assert await ask(config) == controller.Respond(action='reply', reply='Ich habe das nicht gelöscht.')
     request = complete.call_args.kwargs
     assert request["usage_context"] == UsageContext(config["user_id"], "voice_controller", config["session_id"])
-    assert request["pseudonymization_enabled"] and request["reasoning_effort"] == ReasoningEffort.LOW
+    assert request["pseudonymization_enabled"]
+    assert request["reasoning_effort"] == (ReasoningEffort.HIGH if advertised else ReasoningEffort.LOW)
     assert json.loads(request["messages"][-1]["content"]) == {
         "history": [["Hallo", "Hi!"]], "utterance": "Und du?",
     }
