@@ -24,7 +24,7 @@ Mit **Einstellungen > Grundeinstellungen > Sessions pro Ladeschritt** legst du f
 
 Für ein eigenes Thema öffne eine **neue Session**, wähle die Startvorgaben und sende eine Nachricht. Erst das Senden oder Öffnen einer sessiongebundenen Control-Center-App speichert diese neue Session. Explizit ausgewählte Sessions und Projektentwürfe werden nicht durch den persönlichen Chat ersetzt.
 
-Deine Nachricht erscheint direkt nach dem Absenden im Chat. **Wird gesendet …** bleibt sichtbar, während der Browser sie lokal sichert, Anhänge hochlädt und auf die Serverbestätigung wartet. Der Platz für den Antwortstatus wird dabei bereits freigehalten; **Verarbeite Anfrage** erscheint erst nach der Serverbestätigung. Schlägt die lokale Sicherung fehl, bleiben Text und Anhänge im Entwurf erhalten.
+Deine Nachricht erscheint direkt nach dem Absenden im Chat. **Wird gesendet …** bleibt sichtbar, während der Browser sie lokal sichert, Anhänge hochlädt und auf die Serverbestätigung wartet. Der Platz für den Antwortstatus wird dabei bereits freigehalten; **Arbeiten** erscheint erst nach der Serverbestätigung. Schlägt die lokale Sicherung fehl, bleiben Text und Anhänge im Entwurf erhalten.
 
 Der vorläufige Titel zeigt den Anfang deiner ersten Nachricht oder ihres Transkripts (bis zu 40 Zeichen). Nach der Antwort erstellt MatoLoop einen Titel mit bis zu 50 Zeichen. Brichst du die erste Antwort ab, versucht es MatoLoop bei der nächsten Nachricht erneut. Einen selbst vergebenen Titel behältst du.
 
@@ -162,7 +162,9 @@ Mit **Nachricht rückgängig machen** holst du Text und Anhänge in den Entwurf 
 
 Der Stoppknopf beendet den Agentenlauf. Direkt nach dem Absenden über den Sendeknopf ignoriert Stopp weitere Tipps für eine halbe Sekunde, damit ein Doppeltipp den Lauf nicht versehentlich abbricht. Ein Browserdisconnect beendet den Lauf nicht; beim Wiederverbinden lädt MatoLoop den gespeicherten Zustand nach.
 
-Eine verfügbare Reasoning-Zusammenfassung ersetzt die Bezeichnung **Nachdenken**. Die Zeile lässt sich nur aufklappen, wenn zusätzlicher Reasoning-Text vorhanden ist. Zusammenfassungen zeigen Modellangaben, keine garantiert vollständigen internen Gedankengänge.
+**Arbeiten** erscheint, während MatoLoop den Kontext vorbereitet oder auf das Modell wartet. Sobald ein Tool fertig ist, wechselt die Anzeige zurück zu **Arbeiten**. Auch fehlgeschlagene Aufrufe findest du im Verlauf.
+
+**Nachdenken** erscheint, sobald das Modell Reasoning meldet, auch wenn noch kein Text sichtbar ist. Eine verfügbare Reasoning-Zusammenfassung ersetzt die Bezeichnung **Nachdenken**. Die Zeile lässt sich nur aufklappen, wenn zusätzlicher Reasoning-Text vorhanden ist. Zusammenfassungen zeigen Modellangaben, keine garantiert vollständigen internen Gedankengänge.
 
 Klappe **Gesprächskontext wird verdichtet** auf, um die Zusammenfassung zu lesen. Bis Text vorliegt, steht dort **Warte auf Zusammenfassung …**.
 

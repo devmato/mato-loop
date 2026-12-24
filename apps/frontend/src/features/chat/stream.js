@@ -7,6 +7,7 @@ import { useOneDriveStore } from 'src/stores/onedrive'
 import { useQuestionStore } from 'src/stores/questions'
 import { useSubagentStore } from 'src/stores/subagents'
 import { useWorkspaceStore } from 'src/stores/workspace'
+import { afterToolCompletion, withReasoningLabel } from 'src/features/chat/agent-activity'
 import { mergeResearchSources } from 'src/features/chat/research-sources'
 import { managedSessionFileTarget, toolFileActions, toolOutputAttachments } from 'src/features/files/attachments'
 import { notifyError } from 'src/utils/notifications'
@@ -201,12 +202,7 @@ export const streamActions = {
         if (this.eventSource !== source) return
         const payload = JSON.parse(event.data)
         this.streamReasoning = payload.reasoning
-        if (typeof payload.activityLabel === 'string' && payload.activityLabel.trim()) {
-          const reasoningLabel = payload.activityLabel.trim()
-          if (reasoningLabel !== 'Nachdenken' || !this.activity.reasoningLabel) {
-            this.activity = { ...this.activity, reasoningLabel }
-          }
-        }
+        this.activity = withReasoningLabel(this.activity, payload.activityLabel)
       })
       source.addEventListener('context.summary.updated', (event) => {
         if (this.eventSource !== source) return
@@ -323,6 +319,7 @@ export const streamActions = {
           payload.metadata?.sources
         )
         this.completedToolCallId = payload.toolCallId || null
+        this.activity = afterToolCompletion(this.activity, payload.toolCallId)
         if (payload.tool === 'end_turn' && !payload.metadata?.errorCode && payload.messageId
           && payload.toolCallId && payload.createdAt && this.current?.id === sessionId) {
           const messages = this.current.messages || []

@@ -22,9 +22,9 @@ def test_duration_display_keeps_whole_minutes(minutes, expected):
 @pytest.mark.parametrize(
     ("phase", "expected"),
     [
-        ("submitting", "Verarbeite Anfrage"),
-        ("queued", "Verarbeite Anfrage"),
-        ("preparing_context", "Verarbeite Anfrage"),
+        ("submitting", "Arbeiten"),
+        ("queued", "Arbeiten"),
+        ("preparing_context", "Arbeiten"),
         ("compacting_context", "Kontext verdichten"),
         ("waiting_approval", "Freigabe erforderlich"),
         ("waiting_input", "Antwort erforderlich"),
@@ -62,7 +62,7 @@ def test_run_activity_labels_model_requests(details: dict, expected: str) -> Non
 
 
 def test_context_preparation_uses_the_upcoming_model_request() -> None:
-    assert run_activity_label("preparing_context", model_request=2) == "Verarbeite Anfrage"
+    assert run_activity_label("preparing_context", model_request=2) == "Arbeiten"
 
 
 def test_tool_activity_labels_are_short_and_specific() -> None:

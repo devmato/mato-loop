@@ -972,6 +972,7 @@ async def test_telegram_relays_typing_and_native_drafts(monkeypatch) -> None:
         "🧠 Nachdenken · Vorgehen prüfen",
         "Zwischenstand",
         "📁 Pfad lesen · note_*_[1].md",
+        "✨ Arbeiten",
         "Antwort",
     ]
     assert "secret" not in "".join(drafts)
@@ -982,7 +983,7 @@ async def test_telegram_relays_typing_and_native_drafts(monkeypatch) -> None:
     )
     assert [
         payload["parse_mode"] for kind, payload in calls if kind == "draft"
-    ] == [None, None, telegram.ParseMode.HTML, None, telegram.ParseMode.HTML]
+    ] == [None, None, telegram.ParseMode.HTML, None, None, telegram.ParseMode.HTML]
 
 
 async def test_telegram_replaces_snapshot_text_and_resets_on_continuation(monkeypatch) -> None:
@@ -1099,7 +1100,7 @@ async def test_telegram_keeps_typing_during_native_draft(monkeypatch) -> None:
 
     assert sum(kind == "typing" for kind, _text in calls) >= 2
     drafts = [text for kind, text in calls if kind == "draft"]
-    assert drafts == ["⚙️ Verarbeite Anfrage", "Antwort"]
+    assert drafts == ["✨ Arbeiten", "Antwort"]
 
 
 async def test_telegram_clears_stale_activity_when_finalizing_without_text(monkeypatch) -> None:
@@ -1134,7 +1135,7 @@ async def test_telegram_clears_stale_activity_when_finalizing_without_text(monke
 
     await telegram._relay_run_progress(uuid4())
 
-    assert drafts == ["⚙️ Verarbeite Anfrage", telegram.DRAFT_CLEAR_TEXT]
+    assert drafts == ["✨ Arbeiten", telegram.DRAFT_CLEAR_TEXT]
 
 
 async def test_telegram_previews_completed_message_without_streamed_deltas(monkeypatch) -> None:
@@ -1174,7 +1175,7 @@ async def test_telegram_previews_completed_message_without_streamed_deltas(monke
     await telegram._relay_run_progress(uuid4())
 
     assert drafts == [
-        ("⚙️ Verarbeite Anfrage", None),
+        ("✨ Arbeiten", None),
         ("<b>Fertig</b>", telegram.ParseMode.HTML),
     ]
 

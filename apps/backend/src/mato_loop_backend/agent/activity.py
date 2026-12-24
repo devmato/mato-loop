@@ -3,9 +3,9 @@ import re
 from mato_loop_backend.tools.display import TOOL_ACTIVITY_LABELS
 
 PHASE_ACTIVITY_LABELS = {
-    "submitting": "Verarbeite Anfrage",
-    "queued": "Verarbeite Anfrage",
-    "preparing_context": "Verarbeite Anfrage",
+    "submitting": "Arbeiten",
+    "queued": "Arbeiten",
+    "preparing_context": "Arbeiten",
     "compacting_context": "Kontext verdichten",
     "waiting_approval": "Freigabe erforderlich",
     "waiting_input": "Antwort erforderlich",
@@ -23,8 +23,6 @@ def run_activity_label(
 ) -> str | None:
     if phase == "waiting_model":
         return None
-    if phase == "preparing_context":
-        return "Verarbeite Anfrage"
     if phase == "processing_tool":
         return TOOL_ACTIVITY_LABELS.get(tool, "Tool ausführen")
     return PHASE_ACTIVITY_LABELS.get(phase, "Agent arbeitet")

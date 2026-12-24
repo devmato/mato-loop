@@ -2,9 +2,10 @@ import { reasoningBlocks, reasoningHistoryPresentation, reasoningStatusLabel } f
 import { toolActivityLabel, toolSummary } from 'src/features/chat/tool-display'
 
 const LABELS = {
-  submitting: 'Verarbeite Anfrage',
-  queued: 'Verarbeite Anfrage',
-  preparing_context: 'Verarbeite Anfrage',
+  submitting: 'Arbeiten',
+  queued: 'Arbeiten',
+  preparing_context: 'Arbeiten',
+  waiting_model: 'Arbeiten',
   compacting_context: 'Gesprächskontext wird verdichtet',
   waiting_approval: 'Freigabe erforderlich',
   waiting_input: 'Antwort erforderlich',
@@ -28,10 +29,10 @@ const WARNING_PRESENTATIONS = {
 }
 
 const ACTIVITY_ICONS = {
-  submitting: 'settings',
-  queued: 'settings',
-  preparing_context: 'settings',
-  waiting_model: 'settings',
+  submitting: 'auto_awesome',
+  queued: 'auto_awesome',
+  preparing_context: 'auto_awesome',
+  waiting_model: 'auto_awesome',
   compacting_context: 'compress',
   waiting_approval: 'pending_actions',
   waiting_input: 'help_outline',
@@ -61,9 +62,6 @@ export function agentActivityLabel(activity) {
   if (activity?.phase === 'compacting_context') return LABELS.compacting_context
   const suppliedLabel = typeof activity?.activityLabel === 'string' ? activity.activityLabel.trim() : ''
   if (suppliedLabel) return activity.activityLabel
-  if (['preparing_context', 'waiting_model'].includes(activity?.phase)) {
-    return 'Verarbeite Anfrage'
-  }
   if (activity?.phase === 'processing_tool') {
     return toolActivityLabel({ name: activity.tool, toolDisplay: activity.toolDisplay })
   }
@@ -91,7 +89,7 @@ export function mergeAgentActivity(current, details) {
   const next = { ...current, revision: current.revision + 1 }
   if (details.phase) {
     for (const key of ['tool', 'toolDisplay', 'toolCallId']) {
-      next[key] = details[key] || (['preparing_context', 'waiting_model'].includes(details.phase) ? current[key] : null)
+      next[key] = details[key] || null
     }
     for (const key of ['modelRequest', 'providerAttempt', 'providerAttemptTotal', 'index', 'total']) {
       next[key] = Number.isInteger(details[key]) ? details[key] : null
@@ -116,6 +114,17 @@ export function mergeAgentActivity(current, details) {
     next.activeDurationUpdatedAt = details.activeDurationRunning ? new Date().toISOString() : null
   }
   return next
+}
+
+export function afterToolCompletion(activity, toolCallId) {
+  if (activity.phase !== 'processing_tool' || (activity.toolCallId && activity.toolCallId !== toolCallId)) return activity
+  return mergeAgentActivity(activity, { phase: 'preparing_context' })
+}
+
+export function withReasoningLabel(activity, label) {
+  const reasoningLabel = typeof label === 'string' ? label.trim() : ''
+  if (!reasoningLabel || (reasoningLabel === 'Nachdenken' && activity.reasoningLabel)) return activity
+  return { ...activity, reasoningLabel }
 }
 
 export function agentRunPresentation({
@@ -164,14 +173,10 @@ export function agentRunPresentation({
     : ''
   const selectedTool = activity?.phase === 'processing_tool'
     ? toolItems.find((item) => activity.toolCallId ? item.tool.id === activity.toolCallId : item.active)
-    : ['preparing_context', 'waiting_model'].includes(activity?.phase) && !reasoningSummary && !streamContextSummary?.content
-      ? activity.toolCallId
-        ? toolItems.find((item) => item.tool.id === activity.toolCallId)
-        : toolItems.findLast((item) => item.current !== false && (item.result || item.completed))
-      : null
-  const argumentsRejected = hiddenToolRepair(selectedTool, running)
-  const presentationTool = argumentsRejected ? null : selectedTool?.tool || (
-    ['preparing_context', 'processing_tool', 'waiting_model'].includes(activity?.phase) && activity.tool && !reasoningSummary && !streamContextSummary?.content
+    : null
+  if (selectedTool?.completed || selectedTool?.result) activity = { phase: 'preparing_context' }
+  const presentationTool = activity?.phase !== 'processing_tool' ? null : selectedTool?.tool || (
+    activity.tool
       ? { id: activity.toolCallId, name: activity.tool, arguments: {}, toolDisplay: activity.toolDisplay }
       : null
   )
@@ -182,8 +187,8 @@ export function agentRunPresentation({
       : question
         ? 'Antwort erforderlich'
         : reasoningSummary ? 'Nachdenken'
-          : presentationTool ? toolActivityLabel(presentationTool, selectedTool?.result?.resultSummary)
-            : argumentsRejected ? 'Verarbeite Anfrage' : agentActivityLabel(activity)
+          : presentationTool ? toolActivityLabel(presentationTool)
+            : agentActivityLabel(activity)
   const summary = activity?.phase === 'compacting_context'
     ? ''
     : approval?.title

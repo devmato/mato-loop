@@ -2011,14 +2011,14 @@ describe('chat drafts', () => {
       modelRequest: 1,
       providerAttempt: 2,
       providerAttemptTotal: 3,
-      activityLabel: 'Verarbeite Anfrage'
+      activityLabel: 'Arbeiten'
     })
     expect(chat.activity).toMatchObject({
       phase: 'waiting_model',
       modelRequest: 1,
       providerAttempt: 2,
       providerAttemptTotal: 3,
-      activityLabel: 'Verarbeite Anfrage'
+      activityLabel: 'Arbeiten'
     })
     expect(chat.streamUserMessageId).toBe('source-user')
 
@@ -2034,7 +2034,7 @@ describe('chat drafts', () => {
       activityLabel: 'Nachdenken'
     })
     source.emit('run.phase', {
-      phase: 'waiting_model', modelRequest: 1, activityLabel: 'Verarbeite Anfrage'
+      phase: 'waiting_model', modelRequest: 1, activityLabel: 'Arbeiten'
     })
     expect(chat.activity.reasoningLabel).toBe('Plan prüfen')
 

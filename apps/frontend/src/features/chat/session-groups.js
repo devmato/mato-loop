@@ -28,6 +28,6 @@ export function sessionSidebarStatus(session, approvalCount = 0, questionCount =
   if (session?.activeRunStatus === 'waiting_input') {
     return { kind: 'approval', count: 0, label: 'Antwort erforderlich' }
   }
-  if (submitting) return { kind: 'active', count: 0, label: 'Verarbeite Anfrage' }
+  if (submitting) return { kind: 'active', count: 0, label: 'Arbeiten' }
   return null
 }

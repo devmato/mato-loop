@@ -2883,7 +2883,7 @@ async def test_tool_call_limit_applies_after_search(monkeypatch) -> None:
 
 async def test_exact_tool_call_limit_allows_tool_free_final_response(monkeypatch) -> None:
     answer = f"Abschluss aus bestätigten Ergebnissen {SOURCE_CITATION}"
-    db, run, requests, projections, _events = await _runtime_setup(
+    db, run, requests, projections, events = await _runtime_setup(
         monkeypatch,
         [
             ProviderResult(
@@ -2905,6 +2905,12 @@ async def test_exact_tool_call_limit_allows_tool_free_final_response(monkeypatch
     assert "Tool budget exhausted. Do not call tools." in requests[1]["messages"][-1]["content"]
     assert projections[1]["system_prompt"] == projections[0]["system_prompt"]
     assert _assistant_messages(db)[-1].content == answer
+
+    events.clear()
+    await requests[1]["on_reasoning"]("**Held summary**", "summary")
+    await requests[1]["on_reasoning"]("Held details", "content")
+    await requests[1]["on_delta"]("Held answer")
+    assert events == [{"type": "reasoning.updated", "reasoning": None, "activityLabel": "Nachdenken"}]
 
 
 async def test_oversized_tool_batch_executes_nothing(monkeypatch) -> None:

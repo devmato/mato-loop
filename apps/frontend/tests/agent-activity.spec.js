@@ -21,14 +21,14 @@ describe('agent activity', () => {
       phase: 'waiting_model', providerAttempt: 4, providerAttemptTotal: 4, providerRetryDelay: 10
     } }).label).toBe('Erneuter Modellversuch 4 von 4 (Wartezeit: 10 s)')
     expect(agentActivityLabel({ phase: 'preparing_context' }))
-      .toBe('Verarbeite Anfrage')
+      .toBe('Arbeiten')
     expect(agentActivityLabel({ phase: 'waiting_model', modelRequest: 1 }))
-      .toBe('Verarbeite Anfrage')
+      .toBe('Arbeiten')
     expect(agentActivityLabel({ phase: 'waiting_model', modelRequest: 2 }))
-      .toBe('Verarbeite Anfrage')
+      .toBe('Arbeiten')
     expect(agentActivityLabel({
       phase: 'waiting_model', modelRequest: 2, providerAttempt: 2, providerAttemptTotal: 3
-    })).toBe('Verarbeite Anfrage')
+    })).toBe('Arbeiten')
   })
 
   it('prefers non-empty backend activity labels for every phase kind', () => {
@@ -83,10 +83,10 @@ describe('agent activity', () => {
     const activity = { phase: 'waiting_model', modelRequest: 1 }
     expect(agentRunPresentation({ running: true, activity })).toMatchObject({
       showActivity: true,
-      label: 'Verarbeite Anfrage',
+      label: 'Arbeiten',
       summary: '',
-      announcement: 'Verarbeite Anfrage',
-      entry: { presentation: { icon: 'settings' } }
+      announcement: 'Arbeiten',
+      entry: { presentation: { icon: 'auto_awesome' } }
     })
     expect(agentRunPresentation({
       running: true,
@@ -218,7 +218,7 @@ describe('agent activity', () => {
     expect(agentRunPresentation({
       running: true,
       activity: { phase: 'waiting_model', modelRequest: 2 }
-    })).toMatchObject({ showActivity: true, label: 'Verarbeite Anfrage' })
+    })).toMatchObject({ showActivity: true, label: 'Arbeiten' })
     expect(agentRunPresentation({
       running: true,
       activity: { phase: 'waiting_model', modelRequest: 2 },
@@ -264,7 +264,7 @@ describe('agent activity', () => {
         streamContextSummary: { content: 'Stale live summary' }
       })
       expect(presentation.entry.type).toBe('reasoning')
-      expect(presentation.entry.presentation.title).toBe('Verarbeite Anfrage')
+      expect(presentation.entry.presentation.title).toBe('Arbeiten')
     }
     expect(transcript.messages[0].workHistory.entries).toEqual([completedSummary])
     expect(agentRunPresentation({

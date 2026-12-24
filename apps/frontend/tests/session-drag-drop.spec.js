@@ -821,7 +821,7 @@ it('shows compact activity times and prioritizes approval over the unread dot', 
   expect([row.querySelector('time').textContent, row.querySelector('[role="status"]').getAttribute('aria-label')]).toEqual(['2m', 'Ungelesene Antwort'])
   useChatStore().pendingSendId = 'standalone'
   await nextTick()
-  expect(row.querySelector('[role="status"]').getAttribute('aria-label')).toBe('Verarbeite Anfrage')
+  expect(row.querySelector('[role="status"]').getAttribute('aria-label')).toBe('Arbeiten')
   session.activeRunStatus = 'waiting_approval'
   await nextTick()
   expect(row.querySelector('[role="status"]').getAttribute('aria-label')).toBe('Freigabe erforderlich')

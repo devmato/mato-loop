@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 import { emptyActivity } from 'src/features/chat/state'
 import { mergeMessages } from 'src/features/chat/model'
-import { mergeAgentActivity } from 'src/features/chat/agent-activity'
+import { afterToolCompletion, mergeAgentActivity, withReasoningLabel } from 'src/features/chat/agent-activity'
 import { useApprovalStore } from 'src/stores/approvals'
 import { useQuestionStore } from 'src/stores/questions'
 import { mergeResearchSources } from 'src/features/chat/research-sources'
@@ -315,7 +315,10 @@ export const useSubagentStore = defineStore('subagents', () => {
       if (typeof payload.delta === 'string') streamContent.value += payload.delta
       if (activity.value.phase !== 'streaming') activity.value = mergeAgentActivity(activity.value, { phase: 'streaming' })
     })
-    on('reasoning.updated', (payload) => { streamReasoning.value = payload.reasoning })
+    on('reasoning.updated', (payload) => {
+      streamReasoning.value = payload.reasoning
+      activity.value = withReasoningLabel(activity.value, payload.activityLabel)
+    })
     on('context.summary.updated', (payload) => {
       activity.value = mergeAgentActivity(activity.value, { phase: 'compacting_context' })
       streamContextSummary.value = payload.summary
@@ -367,6 +370,7 @@ export const useSubagentStore = defineStore('subagents', () => {
             payload.metadata?.sources
           )
           completedToolCallId.value = payload.toolCallId || null
+          activity.value = afterToolCompletion(activity.value, payload.toolCallId)
         }
         if (name === 'context.compacted') {
           streamContextSummary.value = null

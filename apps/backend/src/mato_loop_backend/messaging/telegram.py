@@ -1353,8 +1353,8 @@ def _progress_activity(event: dict) -> str | None:
                 return f"{emoji} {label}{f' · {summary}' if isinstance(summary, str) else ''}"
     supplied = event.get("activityLabel")
     supplied = supplied.strip() if isinstance(supplied, str) else ""
-    if event_type == "run.started":
-        return f"⚙️ {run_activity_label('preparing_context')}"
+    if event_type in {"run.started", "tool.completed"}:
+        return f"✨ {run_activity_label('preparing_context')}"
     if event_type == "run.phase":
         phase = event.get("phase")
         if not isinstance(phase, str):
@@ -1369,6 +1369,10 @@ def _progress_activity(event: dict) -> str | None:
         if label is None:
             return None
         icon = {
+            "preparing_context": "✨",
+            "queued": "✨",
+            "submitting": "✨",
+            "waiting_model": "✨",
             "compacting_context": "🗜️",
             "waiting_approval": "🔐",
             "waiting_input": "❓",
@@ -1570,11 +1574,6 @@ async def _relay_run_progress(run_id: UUID) -> None:
                                 and reasoning_label
                             ):
                                 next_activity = reasoning_label
-                            if event_type == "run.phase" and phase in {
-                                "preparing_context",
-                                "waiting_model",
-                            } and activity:
-                                next_activity = None
                             if event_type == "run.phase" and phase == "finalizing" and not content:
                                 next_activity = ""
                             if next_activity is not None and next_activity != activity:

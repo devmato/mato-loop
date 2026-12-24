@@ -95,6 +95,12 @@ async def complete_model_turn(
         if not text:
             return
         mark_first_signal("firstReasoningMs")
+        if hold_response and not streamed_reasoning["text"]:
+            # Signal activity once without publishing gated text or its summary.
+            await run_events.publish(run.id, {
+                "type": "reasoning.updated", "reasoning": None,
+                "activityLabel": reasoning_activity_label(None),
+            })
         streamed_reasoning["kind"] = kind
         streamed_reasoning["text"] += text
         summary_became_available = False
