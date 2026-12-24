@@ -182,7 +182,7 @@ Bei direkten Modellen konfigurierst du Kontextfenster, Auto-/manuelles Ausgabeli
 
 Bei virtuellen Providern gelten die Datenschutzvorgaben für alle zugehörigen Modelle. Eine Memory-Sperre des Providers oder des ausführenden Chatmodells bleibt wirksam. Ist die Pseudonymisierung am virtuellen Provider oder am jeweiligen Ziel aktiv, schützt MatoLoop den Text für dieses Ziel. Das Mikrofon-Audio wird nicht pseudonymisiert.
 
-Bei OpenAI-kompatiblen Chatmodellen und Lemonade haben gültige **Reasoning-Stufen** aus der Modellsynchronisierung Vorrang. Meldet der Provider nur, dass das Modell nachdenken kann, kennt MatoLoop damit noch keine Stufen.
+Bei OpenAI-kompatiblen Chatmodellen und Lemonade haben gültige **Reasoning-Stufen** aus der Modellsynchronisierung Vorrang. Synchronisiere bereits eingerichtete DeepSeek-Modelle erneut, damit MatoLoop die gemeldeten Stufen und den Standard übernimmt. Meldet der Provider nur, dass das Modell nachdenken kann, kennt MatoLoop damit noch keine Stufen.
 
 Öffne **Erweiterte Laufzeit → Reasoning-Stufen (Ersatzwerte)** und wähle die vom Modell unterstützten Stufen aus. Für NemoChonk Nano kannst du beispielsweise **Niedrig**, **Hoch** und **Maximum** hinterlegen und **Hoch** als Standard auswählen. **Providerstandard** lässt die Stufe bei einer Anfrage ohne eigene Auswahl offen.
 

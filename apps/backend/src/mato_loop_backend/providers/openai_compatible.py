@@ -67,18 +67,24 @@ _MAX_MULTILINE_SSE_EVENT_CHARS = 8 * 1024 * 1024
 
 def _reasoning_metadata(value: dict[str, Any], flags: dict, defaults: dict) -> dict[str, Any]:
     # A thinking switch alone does not advertise any particular effort levels.
-    for source in (value, flags):
-        for key in ("reasoning_efforts", "supported_reasoning_efforts", "supported_reasoning_levels",
-                    "reasoning_levels", "reasoning_effort"):
-            raw = source.get(key)
-            if not isinstance(raw, list):
-                continue
-            levels = [item.get("effort") if isinstance(item, dict) else item for item in raw]
-            efforts = list(dict.fromkeys(level for level in levels if isinstance(level, str) and level in ReasoningEffort))
-            if efforts:
-                default = value.get("default_reasoning_effort") or value.get("default_reasoning_level")
-                default = default or flags.get("default_reasoning_effort") or defaults.get("reasoning_effort")
-                return {"reasoning_efforts": efforts, "default_reasoning_effort": default if default in efforts else None}
+    keys = ("reasoning_efforts", "supported_reasoning_efforts", "supported_reasoning_levels",
+            "reasoning_levels", "reasoning_effort")
+    default = value.get("default_reasoning_effort") or value.get("default_reasoning_level")
+    default = default or flags.get("default_reasoning_effort") or defaults.get("reasoning_effort")
+    candidates = [(source.get(key), default) for source in (value, flags) for key in keys]
+    effort = value.get("effort")
+    if isinstance(effort, dict):
+        candidates.append((effort.get("supported_levels"), effort.get("default_level")))
+    for raw, default_level in candidates:
+        if not isinstance(raw, list):
+            continue
+        levels = [item.get("effort") if isinstance(item, dict) else item for item in raw]
+        efforts = list(dict.fromkeys(level for level in levels if isinstance(level, str) and level in ReasoningEffort))
+        if efforts:
+            return {
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": default_level if default_level in efforts else None,
+            }
     return {"reasoning_efforts": None, "default_reasoning_effort": None}
 
 
