@@ -289,6 +289,7 @@ spec = importlib.util.spec_from_file_location('installer', source / 'scripts/mat
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 installer.copy_source(source, snapshot)
+shutil.copy2(source / 'scripts/install.ps1', snapshot / 'scripts')
 shutil.copytree(source / 'apps/matoloop-agent/tests', snapshot / 'apps/matoloop-agent/tests',
                 ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 (snapshot / 'libs/python/version/src/matoloop_version/build-version.txt').write_text(sys.argv[2] + '\n')

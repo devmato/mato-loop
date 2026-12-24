@@ -16,6 +16,9 @@ on:
       revision:
         required: true
         type: string
+      develop:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -31,19 +34,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: linux-x64
-            desktop: true
-          - os: ubuntu-24.04-arm
-            target: linux-arm64
-          - os: windows-latest
-            target: windows-x64
-            desktop: true
-          - os: macos-15
-            target: macos-arm64
-            desktop: true
-    runs-on: ${{ matrix.os }}
+        target: [linux-x64, linux-arm64, windows-x64, macos-arm64]
+        exclude: ${{ fromJSON(inputs.develop && '[{"target":"macos-arm64"}]' || '[]') }}
+    runs-on: >-
+      ${{ fromJSON('{
+        "linux-x64": "ubuntu-24.04",
+        "linux-arm64": "ubuntu-24.04-arm",
+        "windows-x64": "windows-latest",
+        "macos-arm64": "macos-15"
+      }')[matrix.target] }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -76,21 +75,13 @@ jobs:
           ./scripts/install-matoloop-agent.ps1 -Build
           ./scripts/install-matoloop-agent.ps1 -FromPackage "dist/matoloop-agent-$env:BUILD_REVISION-${{ matrix.target }}.zip" -VerifyOnly
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: matrix.desktop
+        if: matrix.target != 'linux-arm64'
         with:
           node-version: '22'
-      - name: Bundle the shared frontend
-        if: matrix.desktop
-        working-directory: apps/frontend
-        run: |
-          corepack yarn install --immutable
-          corepack yarn quasar build -m spa
-      - run: npm ci --ignore-scripts
-        if: matrix.desktop
-      - run: npm test
-        if: matrix.desktop
+      - run: npm run bundle && npm test
+        if: matrix.target != 'linux-arm64'
       - name: Smoke-test sandboxed Electron
-        if: matrix.desktop && runner.os == 'Linux'
+        if: matrix.target == 'linux-x64'
         timeout-minutes: 5
         run: |
           node node_modules/electron/install.js
@@ -106,11 +97,11 @@ jobs:
           uv sync --frozen --project ../matoloop-agent
           HOME="$(mktemp -d)" xvfb-run -a node_modules/electron/dist/electron tests/native.cjs "$PWD/../matoloop-agent/.venv/bin/python"
       - run: npm run dist
-        if: matrix.desktop
+        if: matrix.target != 'linux-arm64'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Name desktop downloads and checksum final files
-        if: matrix.desktop
+        if: matrix.target != 'linux-arm64'
         working-directory: .
         run: python scripts/ci/native-assets.py '${{ matrix.target }}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

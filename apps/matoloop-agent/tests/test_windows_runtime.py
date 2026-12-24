@@ -503,6 +503,59 @@ class WindowsRuntimeTests(unittest.TestCase):
         )
         self.assertIn("Elevation must use the installing Windows account", result.stderr)
 
+    def test_unified_status_finds_both_supported_agent_locations_offline(self) -> None:
+        installer = Path(__file__).parents[3] / "scripts/install.ps1"
+        root = Path(self.temporary.name) / "MatoLoop/agent"
+        root.mkdir(parents=True)
+        (root / ".managed-by-matoloop-agent").touch()
+        (root / "install.json").write_text(json.dumps({"packageRevision": "a" * 40}))
+        for location in (root, Path(self.temporary.name) / "matoloop-agent"):
+            if location != root:
+                root.rename(location)
+            result = subprocess.run(
+                [
+                    self.process.shell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-File",
+                    str(installer),
+                    "status",
+                    "--agent",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                env={**os.environ, "LOCALAPPDATA": self.temporary.name},
+            )
+            self.assertIn(f"package {'a' * 40} ({location})", result.stdout, result.stderr)
+
+    def test_unified_source_preserves_unadopted_agent(self) -> None:
+        installer = Path(__file__).parents[3] / "scripts/install.ps1"
+        root = Path(self.temporary.name) / "matoloop-agent"
+        root.mkdir()
+        (root / ".managed-by-matoloop-agent").touch()
+        state = root / "install.json"
+        original = json.dumps({"packageRevision": "a" * 40})
+        state.write_text(original)
+        result = subprocess.run(
+            [
+                self.process.shell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(installer),
+                "source",
+                "local",
+                "--agent",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env={**os.environ, "LOCALAPPDATA": self.temporary.name},
+        )
+        self.assertIn("adopt --agent", result.stderr)
+        self.assertEqual(state.read_text(), original)
+
     def test_installer_preserves_unexpanded_user_path_and_registry_type(self) -> None:
         installer = Path(__file__).parents[3] / "scripts/install-matoloop-agent.ps1"
         # Redirect HKCU only inside the child process; never edit the user's real PATH.
@@ -517,7 +570,7 @@ class WindowsRuntimeTests(unittest.TestCase):
                 "$env:TEST_INSTALLER, [ref]$tokens, [ref]$errors); "
                 "$ast.FindAll({ param($node) "
                 "$node -is [Management.Automation.Language.FunctionDefinitionAst] "
-                "-and $node.Name -eq 'Set-CommandPath' "
+                "-and $node.Name -eq 'Remove-LegacyCommandPath' "
                 "}, $true) | ForEach-Object { . ([ScriptBlock]::Create($_.Extent.Text)) }; "
                 "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; "
                 'public static class TestRegistry { [DllImport("advapi32.dll")] '
@@ -525,12 +578,13 @@ class WindowsRuntimeTests(unittest.TestCase):
                 "$name='Software\\MatoLoop-Tests\\'+[Guid]::NewGuid().ToString('N'); "
                 "$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($name); "
                 "$environment=$key.CreateSubKey('Environment'); "
-                "$environment.SetValue('Path','%MATOLOOP_PATH_TEST_HOME%\\bin;C:\\existing', "
+                "$environment.SetValue('Path',"
+                "'%MATOLOOP_PATH_TEST_HOME%\\bin;C:\\agent\\bin;C:\\existing', "
                 "[Microsoft.Win32.RegistryValueKind]::ExpandString); $environment.Dispose(); "
                 "try { "
                 "if ([TestRegistry]::RegOverridePredefKey([IntPtr](-2147483647), "
                 "$key.Handle.DangerousGetHandle()) -ne 0) { throw 'Registry isolation failed' }; "
-                "$commandDirectory='C:\\agent\\bin'; Set-CommandPath $true; "
+                "$commandDirectory='C:\\agent\\bin'; Remove-LegacyCommandPath; "
                 "$environment=$key.OpenSubKey('Environment'); "
                 "@{value=$environment.GetValue('Path',$null, "
                 "[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); "
@@ -553,7 +607,7 @@ class WindowsRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(
             json.loads(result.stdout),
-            {"value": "%MATOLOOP_PATH_TEST_HOME%\\bin;C:\\existing;C:\\agent\\bin", "kind": 2},
+            {"value": "%MATOLOOP_PATH_TEST_HOME%\\bin;C:\\existing", "kind": 2},
         )
 
     def test_installer_rollback_preserves_error_when_the_task_is_missing(self) -> None:

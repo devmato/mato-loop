@@ -50,7 +50,7 @@ for configuration and lifecycle details.
 }
 ```
 
-`homeDirectory` is mandatory and canonicalized at startup. The configuration file's parent directory is the agent data directory for credentials, transfers, and cache data. Native Linux lifecycle installations read `${XDG_DATA_HOME:-~/.local/share}/matoloop-agent/data/config.json` by default; macOS uses `~/Library/Application Support/MatoLoop Agent/data/config.json`. `MATOLOOP_AGENT_CONFIG` or `--config` selects another file, including `/data/config.json`.
+`homeDirectory` is mandatory and canonicalized at startup. The configuration file's parent directory is the agent data directory for credentials, transfers, and cache data. New native Linux installations read `${XDG_DATA_HOME:-~/.local/share}/matoloop/agent/data/config.json` by default; macOS uses `~/Library/Application Support/MatoLoop/agent/data/config.json`. Existing installations keep their previous paths. `MATOLOOP_AGENT_CONFIG` or `--config` selects another file, including `/data/config.json`.
 
 Personal terminal.open and terminal.run require POSIX PTYs and a configured
 `shellExecutable`. Unsupported operations are omitted from the advertisement.
@@ -75,10 +75,10 @@ after validation if the local account has sufficient access.
 
 ## Native Linux installation
 
-From a MatoLoop checkout, run the interactive installer as a normal user:
+From a MatoLoop checkout, run the [shared installer](../../docs/computer-maintenance.md#native-setup) as a normal user:
 
 ```bash
-./scripts/install-matoloop-agent.sh
+./scripts/install.sh install --agent
 ```
 
 Or copy the instance-specific command from **Einstellungen > Computer**:
@@ -87,7 +87,7 @@ Or copy the instance-specific command from **Einstellungen > Computer**:
 curl -fsSL https://mato.example/api/execution-agents/install.sh | sh -s -- --instance-url https://mato.example
 ```
 
-Standalone setup uses a native archive under `~/.local/share/matoloop-agent`,
+Standalone setup uses a native archive under `~/.local/share/matoloop/agent`,
 without a separate Git, Python or uv installation. It offers to install only missing
 Debian/Ubuntu system packages and never changes shell profiles. Chromium and browser
 host dependencies are installed later through the browser integration. The setup asks for the Agent home directory
@@ -96,8 +96,8 @@ pairing prompt. An `http://` instance enables insecure transport; use `https://`
 local network.
 
 The systemd system service starts at boot and runs with the installing user's permissions. The
-installer uses `sudo` only to manage that service and optional system packages. Repeating `install`
-deploys the checkout as it currently exists and repairs an interrupted installation. The same script is
+installer uses `sudo` only to manage that service and optional system packages. Use `--from-source`
+in a checkout to deploy local development changes. The same script is
 installed as the `matoloop-agent` command; there is no second wrapper implementation:
 
 ```bash
@@ -137,7 +137,7 @@ In **Einstellungen > Computer**, select **macOS (Apple Silicon)** and run the di
 command in Terminal as the user who will own the Agent. The existing `install.sh`
 endpoint selects the OS automatically. Intel Macs and Rosetta are not supported.
 No Homebrew, root account, or sudo is required. The installer keeps the background
-bundle `MatoLoop Agent.app` under `~/Library/Application Support/MatoLoop Agent`; it does not
+bundle `MatoLoop Agent.app` under `~/Library/Application Support/MatoLoop/agent`; it does not
 modify shell profiles. Use `~/.local/bin/matoloop-agent` if that directory is not on
 your `PATH`. Pair with the Computer ID and one-time token from the UI.
 
@@ -180,17 +180,15 @@ by the implementation or by passing Linux suites.
 Open **Windows PowerShell as a regular user under the account that should own the Agent**.
 Copy the Windows installation command from **Einstellungen > Computer** and approve
 UAC for task registration with that same account, not another administrator account.
-The script installs a standalone release under `%LOCALAPPDATA%\matoloop-agent` and creates
+The script installs a standalone release under `%LOCALAPPDATA%\MatoLoop\agent` and creates
 `%USERPROFILE%\mato-loop-agent\workspace` as the default Agent home. A startup
 Scheduled Task runs under the installing account, using a password supplied only
-to Windows Task Scheduler at installation. Only the optional source path needs Git
-to stamp the local version. Use `-FromSource` in the repository. No system Git installation
-or machine-wide `PATH` change is made. Only the stable launcher directory is added
-to the user `PATH`, preserving existing variable references and the registry value
-type. Windows PowerShell is the shell for `shell_run`.
+to Windows Task Scheduler at installation. Use `-FromSource` in the repository for development.
+The installer does not add directories to the user or system `PATH`.
+Windows PowerShell is the shell for `shell_run`.
 
 Interactive setup starts pairing with the backend URL supplied; enter the computer
-ID and token from the UI. Restart the terminal to use `matoloop-agent pair`, `update`,
+ID and token from the UI. Use `bin\matoloop-agent.cmd` under the Agent root for `pair`, `update`,
 `status`, `uninstall`, or `uninstall -Purge`. CLI setup finishes before stopping an
 existing Agent; a failed version switch may keep the compatible launcher. Pairing
 failure leaves the installed Agent intact.

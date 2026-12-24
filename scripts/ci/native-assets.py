@@ -1,4 +1,4 @@
-"""Collect native runner output and publish one complete set per source revision."""
+"""Collect native runner output and publish revision-pinned develop or release assets."""
 
 import base64
 import hashlib
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 DESKTOP = {"linux-x64": ("AppImage", "deb"), "macos-arm64": ("dmg", "zip"), "windows-x64": ("exe",)}
-AGENT_TARGETS = (*DESKTOP, "linux-arm64")
+DEVELOP_TARGETS = ("linux-x64", "linux-arm64", "windows-x64")
 
 
 def digest(path: Path) -> str:
@@ -35,9 +35,29 @@ def prepare(target: str, revision: str) -> None:
         (output / f"matoloop-desktop-{revision}.json").write_text(json.dumps(metadata))
 
 
-def publish(root: Path, revision: str) -> None:
+def packages(revision: str, target: str) -> list[str]:
+    archive = "zip" if target.startswith("windows-") else "tar.gz"
+    return [f"matoloop-agent-{revision}-{target}.{archive}"] + [
+        f"matoloop-desktop-{revision}-{target}.{ext}" for ext in DESKTOP.get(target, ())
+    ]
+
+
+def asset_names(packages: list[str]) -> set[str]:
+    return set(packages) | {name + ".sha256" for name in packages}
+
+
+def publish(root: Path, revision: str, mode: str) -> None:
+    if mode not in ("develop", "release"):
+        raise SystemExit("Expected develop or release publication")
     tag = f"native-{revision}"
     metadata = root / f"matoloop-desktop-{revision}.json"
+    common = [name for target in DEVELOP_TARGETS for name in packages(revision, target)]
+    macos = packages(revision, "macos-arm64")
+    develop = asset_names(common) | {metadata.name}
+    complete = develop | asset_names(macos)
+    expected = develop if mode == "develop" else complete
+    if {path.name for path in root.iterdir()} != expected:
+        raise SystemExit(f"Native artifacts do not match the {mode} package set")
     manifest = json.loads(metadata.read_text())
     if manifest != {
         "revision": revision,
@@ -47,41 +67,42 @@ def publish(root: Path, revision: str) -> None:
         "build": int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"])),
     }:
         raise SystemExit("Desktop metadata does not match the publication checkout")
-    files = [metadata]
     # Pin the updater to the final, renamed assets in this release, not to latest.
     manifest["sha512"] = {}
-    for target in AGENT_TARGETS:
-        archive = "zip" if target.startswith("windows-") else "tar.gz"
-        names = [f"matoloop-agent-{revision}-{target}.{archive}"]
-        names.extend(
-            f"matoloop-desktop-{revision}-{target}.{ext}" for ext in DESKTOP.get(target, ())
-        )
-        for name in names:
-            path, checksum = root / name, root / (name + ".sha256")
-            if checksum.read_text().split() != [digest(path), name]:
-                raise SystemExit(f"Incorrect native package checksum: {name}")
-            if name.endswith((".exe", ".AppImage")):
-                with path.open("rb") as stream:
-                    value = hashlib.file_digest(stream, "sha512").digest()
-                manifest["sha512"][name] = base64.b64encode(value).decode("ascii")
-            files.extend([path, checksum])
+    for name in common + (macos if mode == "release" else []):
+        path, checksum = root / name, root / (name + ".sha256")
+        if checksum.read_text().split() != [digest(path), name]:
+            raise SystemExit(f"Incorrect native package checksum: {name}")
+        if name.endswith((".exe", ".AppImage")):
+            with path.open("rb") as stream:
+                value = hashlib.file_digest(stream, "sha512").digest()
+            manifest["sha512"][name] = base64.b64encode(value).decode("ascii")
 
     # A tag push and a develop push can refer to the same commit. Never replace
     # a published archive with the output of a second, non-identical build.
     existing = subprocess.run(
-        ["gh", "release", "view", tag, "--json", "assets,targetCommitish,isDraft"],
+        ["gh", "release", "view", tag, "--json", "assets,targetCommitish,isDraft,isPrerelease"],
         capture_output=True,
         text=True,
     )
     if existing.returncode == 0:
         release = json.loads(existing.stdout)
+        published = {item["name"] for item in release["assets"]}
         if (
             release["targetCommitish"] != revision
             or release["isDraft"]
-            or {item["name"] for item in release["assets"]} != {p.name for p in files}
+            or not release["isPrerelease"]
+            or published not in (develop, complete)
+            or any(item["state"] != "uploaded" for item in release["assets"])
         ):
             raise SystemExit("Native release is incomplete or points to a different commit")
+        # The updater manifest covers only Linux and Windows. Keep it with its original builds.
+        if published == develop and mode == "release":
+            additions = [root / name for name in sorted(complete - develop)]
+            subprocess.run(["gh", "release", "upload", tag, *additions], check=True)
         return
+    if existing.stderr.strip() != "release not found":
+        existing.check_returncode()
     metadata.write_text(json.dumps(manifest), encoding="ascii")
     subprocess.run(
         [
@@ -97,7 +118,7 @@ def publish(root: Path, revision: str) -> None:
             f"MatoLoop native packages {revision[:8]}",
             "--notes",
             "Native downloads. SHA-256 files are checksums, not signatures.",
-            *files,
+            *(root / name for name in sorted(expected)),
         ],
         check=True,
     )
@@ -106,6 +127,7 @@ def publish(root: Path, revision: str) -> None:
 if __name__ == "__main__":
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if sys.argv[1] == "publish":
-        publish(Path(sys.argv[2]), head)
+        _, _, directory, mode = sys.argv
+        publish(Path(directory), head, mode)
     else:
         prepare(sys.argv[1], head)

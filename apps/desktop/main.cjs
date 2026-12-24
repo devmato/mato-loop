@@ -10,6 +10,7 @@ const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { checkUpdates, download, verifyInstaller } = require('./updates.cjs')
 const { desktopBrowser } = require('./browser.cjs')
 const { setupAgent } = require('./agent.cjs')
+const { desktopSetup, useSetupProfile, prepareUpdate } = require('./setup.cjs')
 const { loginItem } = require('./login.cjs')
 const { restoreWindow, saveWindow } = require('./window-state.cjs')
 const mac = process.platform === 'darwin' ? require('./macos.cjs') : null
@@ -21,6 +22,8 @@ const setup = pathToFileURL(path.join(__dirname, 'connect.html')).href
 const logo = path.join(__dirname, 'logo.png')
 const macTitleBar = mac
   ? fs.readFileSync(path.join(__dirname, 'mac-titlebar.css'), 'utf8') : null
+const managed = app.isPackaged && desktopSetup()
+if (managed) useSetupProfile(app, managed)
 const config = path.join(app.getPath('userData'), 'desktop.json')
 const placement = path.join(app.getPath('userData'), 'window.json')
 let window, tray, browser, quitting, failed, server, authenticated, prompted
@@ -55,6 +58,7 @@ function closeBanners() {
 
 function clearNotices() {
   updateCheck++
+  updateOffer?.setup?.cancel()
   updateOffer = null
   closeBanners()
   microphoneUntil = 0
@@ -245,9 +249,11 @@ async function checkDesktopUpdate(win = window) {
     isClient(win.webContents.getURL(), server)
   if (!app.isPackaged || !active() || (updating && updateOffer)) return
   const check = ++updateCheck
-  const offer = await checkUpdates(win.webContents.session, server).catch(() => null)
+  const current = managed && desktopSetup()
+  const offer = managed && !current ? null : await checkUpdates(win.webContents.session, server, current).catch(() => null)
   if (!active() || check !== updateCheck) return
-  if (offer && offer.url === updateOffer?.url && offer.sha512 === updateOffer.sha512) return
+  if (offer && offer.target.revision === updateOffer?.target.revision && offer.sha512 === updateOffer.sha512) return
+  updateOffer?.setup?.cancel()
   updateOffer = offer
   win.webContents.send('desktop-update', offer?.target ?? null)
 }
@@ -255,35 +261,53 @@ async function checkDesktopUpdate(win = window) {
 // Only the main process selects the verified asset. Never open a renderer-supplied URL.
 ipcMain.handle('desktop-update-action', async (event, revision, action) => {
   const offer = updateOffer
-  if (!app.isPackaged || !trusted(event) || !authenticated || updating || !offer ||
+  const active = () => !quitting && offer === updateOffer && authenticated && trusted(event)
+  if (!app.isPackaged || updating || !offer || !active() ||
       revision !== offer.target.revision || action !== offer.target.action) return false
   updating = true
   updateCheck++
   try {
     if (action === 'manual') await shell.openExternal(offer.url)
-    else if (action === 'download') {
-      const updater = await download(offer)
-      if (offer !== updateOffer) return false
-      offer.updater = updater
+    else if (action === 'download' || action === 'setup') {
+      if (action === 'setup') {
+        const current = managed && desktopSetup()
+        if (!current || current.origin !== server || current.mode === 'checkout') return false
+        if (current.mode === 'auto' && process.platform !== 'win32' && (await dialog.showMessageBox(window, {
+          message: `MatoLoop Desktop auf ${offer.target.version} aktualisieren?`,
+          detail: 'Falls kein GitHub-Paket verfügbar ist, wird die App jetzt und bei künftigen Updates lokal aus den offiziellen Quellen gebaut.',
+          buttons: ['Abbrechen', 'Update vorbereiten'], defaultId: 1, cancelId: 0
+        })).response !== 1) return null
+        if (!active()) return false
+        offer.setup = await prepareUpdate(current, revision)
+      } else offer.updater = await download(offer)
+      if (!active()) { offer.setup?.cancel(); return false }
       offer.target.action = 'restart'
       event.sender.send('desktop-update', offer.target)
     } else if (action === 'restart') {
-      await verifyInstaller(offer)
-      if (offer !== updateOffer) return false
-      offer.updater.once('error', () => manualFallback(offer))
+      await (offer.setup ? offer.setup.verify() : verifyInstaller(offer))
+      if (!active()) { offer.setup?.cancel(); return false }
+      if (offer.setup) {
+        await offer.setup.activate()
+        updateOffer = null
+        app.quit()
+        return true
+      }
+      offer.updater.once('error', () => updateFallback(offer))
       offer.updater.quitAndInstall(false, true)
       return offer.target.action === 'restart'
     } else return false
     return true
   } catch {
-    if (action !== 'manual') manualFallback(offer)
+    if (action !== 'manual') updateFallback(offer)
     return false
   } finally { updating = false }
 })
 
-function manualFallback(offer) {
+function updateFallback(offer) {
   if (offer !== updateOffer) return
-  offer.target.action = 'manual'
+  offer.setup?.cancel()
+  offer.setup = null
+  offer.target.action = offer.url ? 'manual' : 'setup'
   window.webContents.send('desktop-update', offer.target)
 }
 
@@ -413,7 +437,7 @@ else {
       const saved = JSON.parse(fs.readFileSync(config, 'utf8'))
       server = originOf(saved.server)
       prompted = saved.prompted === true
-    } catch { server = null }
+    } catch (error) { server = error.code === 'ENOENT' && managed ? managed.origin : null }
     try {
       const icon = mac ? nativeImage.createFromPath(path.join(__dirname, 'TrayTemplate.png'))
         : nativeImage.createFromPath(logo).resize({ width: 20, height: 20 })

@@ -88,12 +88,15 @@ const outageDismissed = ref(false)
 const restarting = ref(false)
 const updateLabel = computed(() => {
   if (!desktop) return 'Jetzt neu laden'
-  if (targetBuild.value?.action === 'download') return 'Jetzt aktualisieren'
+  if (['setup', 'download'].includes(targetBuild.value?.action)) return 'Jetzt aktualisieren'
   if (targetBuild.value?.action === 'restart') return 'Jetzt neu starten'
   return 'Download öffnen'
 })
 const desktopStatus = computed(() => {
-  if (targetBuild.value?.action === 'restart') return 'Download abgeschlossen. Beim Neustart wird das Update installiert.'
+  if (targetBuild.value?.action === 'setup') return restarting.value
+    ? 'Das Setup bereitet das Update vor. Ein lokaler Build kann einige Minuten dauern …'
+    : 'Das Setup verwendet deine Installationsquelle. Erst beim bestätigten Neustart wird die App ersetzt.'
+  if (targetBuild.value?.action === 'restart') return 'Update bereit. Beim Neustart wird es installiert.'
   if (targetBuild.value?.action === 'download') return restarting.value
     ? 'Update wird heruntergeladen und geprüft …' : 'Nicht signiert. Installation erst nach deiner Bestätigung beim Neustart.'
   return 'Nicht signiert. Prüfe den GitHub-Download vor der manuellen Installation.'
@@ -174,6 +177,7 @@ async function applyUpdate() {
       if (action === 'restart') rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)
       const accepted = await desktop.applyUpdate(revision, action)
       if (revision !== targetBuild.value?.revision || owner !== auth.userId) return
+      if (action === 'setup' && accepted === null) return
       if (!accepted) throw new Error('Desktop update unavailable')
       if (action === 'manual') {
         rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)

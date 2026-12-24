@@ -40,9 +40,15 @@ Run `./scripts/dev.sh test desktop` for the Node tests. This uses the frontend d
 
 For macOS, `native/package.cjs` builds the universal notification module with Xcode's Clang and the build Node installation's Node-API headers before signing. Build on a Mac. Cross-packaging requires the matching Mac-built `native/notifications.node` in the build directory; do not commit generated binaries. Check permission prompts and delivery in the signed application, not an unsigned CI artifact.
 
-**Native packages** (`desktop.yml`) builds the Agent through its setup scripts on Linux (x64 and ARM64), Windows x64 and macOS ARM64. Each runner verifies its archive without registering a service. Only Linux x64 (AppImage/deb), Windows x64 (NSIS) and macOS ARM64 (DMG/ZIP) also bundle the Quasar SPA, test and package Electron. Linux x64 smoke-tests sandboxed Electron under Xvfb. Relevant pull requests and manual native workflow runs produce seven-day test artifacts only.
+**Native packages** (`desktop.yml`) builds the Agent through its setup scripts and verifies each archive without registering a service. Desktop runners use the same `npm run bundle` and `npm run dist` commands as local setup. Linux x64 smoke-tests sandboxed Electron under Xvfb.
 
-CI for accepted `develop` pushes and release tags, and the manual **Release** workflow, call this same workflow on the exact publication commit. The publishing job checks the complete set and uploads it as a GitHub prerelease `native-<full SHA>` before publishing images. A stable release links to that set. Keep these assets available as long as their backend is supported. A retry never overwrites an existing set. Investigate an incomplete draft before retrying publication.
+- Accepted `develop` pushes require Linux x64 (Agent and AppImage/deb), Linux ARM64 (Agent only) and Windows x64 (Agent and NSIS). Neither native publication nor image publication waits for a macOS runner.
+- Release tags and the manual **Release** workflow require those targets plus macOS ARM64 (Agent and DMG/ZIP).
+- Relevant pull requests and manual **Native packages** runs build all targets as seven-day test artifacts only. They never publish.
+
+Before publishing images, the publishing job verifies the exact native file set, metadata and checksums for the publication commit. It publishes the downloads as a GitHub prerelease `native-<full SHA>`. A stable release links to that set. Keep these assets available as long as their backend is supported.
+
+If both workflows publish the same revision, the stable run adds only the macOS files and checksums to an existing `develop` set. Neither run replaces artifacts or the updater manifest. A complete set also satisfies a later `develop` retry. Investigate drafts and unexpected or partial asset sets before retrying publication.
 
 Desktop packages use the commit count from full history as a build sequence. Only a higher build matching the instance revision can trigger an offer. Publication includes SHA-512 digests for the final NSIS and AppImage assets in the existing desktop JSON manifest. `electron-updater` uses this exact release, not a moving feed. The instance cannot specify download URLs. GitHub and HTTPS are the trust boundary: checksums are not independent signatures. There is no signing secret or unattended installation.
 
@@ -50,7 +56,7 @@ Desktop packages use the commit count from full history as a build sequence. Onl
 
 GitHub CI uses GitHub-hosted `ubuntu-latest` runners, plus `windows-latest` for the `windows-agent` job. That job tests the native Windows runtime and browser, including setup, automation, authenticated streaming, file staging, and chat isolation. It gates publication alongside the Linux jobs. Linux native test jobs keep the same pinned toolchains and system packages as the Forgejo jobs. The migration job publishes its PostgreSQL service port and connects through `localhost`; Forgejo job containers use the `db` hostname.
 
-The separate **macOS Agent** workflow uses `macos-15` for native ARM64 verification. It runs on pull requests and `develop` pushes that change the agent, the shared version library, the macOS installer, or the workflow itself. It can also be run manually under **Actions > macOS Agent** once the workflow is on the default branch. Runner cancellations and test failures are reported in that workflow and do not block main CI, image builds, or publication.
+The separate **macOS Agent** workflow uses `macos-15` for native ARM64 verification. It runs on pull requests that change the agent, the shared version library, the macOS installer, or the workflow itself, or manually under **Actions > macOS Agent**. Its results do not block main CI, image builds, or publication.
 
 The GitHub Agent test step runs its installed virtual-environment Python as root, matching the development container and supporting device-node and ownership fixtures. The publication helper copies the caller's Docker `config.json` into a private temporary directory so existing runner authentication remains available; cleanup removes only the temporary copy. No personal Docker Hub token is required.
 

@@ -9,6 +9,7 @@
   "main": "main.cjs",
   "desktopName": "matoloop-desktop.desktop",
   "scripts": {
+    "bundle": "cd ../frontend && corepack yarn install --immutable && corepack yarn quasar build -m spa && cd ../desktop && npm ci --ignore-scripts",
     "test": "node --test *.test.cjs",
     "smoke": "electron . --smoke-test",
     "dist": "electron-builder --config builder.cjs --publish never"
@@ -39,7 +40,7 @@
       {
         "from": "../../scripts",
         "to": "installers",
-        "filter": ["install-matoloop-agent.ps1", "install-matoloop-agent.sh", "matoloop-agent-installer.py"]
+        "filter": ["install.ps1", "install-matoloop-agent.ps1", "install-matoloop-agent.sh", "matoloop-agent-installer.py"]
       }
     ],
     "win": { "target": "nsis" },

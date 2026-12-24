@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('install', 'update', 'status', 'uninstall', 'pair', 'run', 'maintenance-run')]
+    [ValidateSet('install', 'update', 'status', 'uninstall', 'pair', 'run', 'maintenance-run', 'adopt', 'source')]
     [string] $Command = 'install',
     [string] $InstanceUrl,
     [Alias('Home')]
@@ -9,6 +9,8 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $Source,
     [switch] $FromSource,
+    [switch] $FromGitHub,
+    [switch] $BuildLocal,
     [ValidateNotNullOrEmpty()]
     [string] $FromPackage,
     [switch] $VerifyOnly,
@@ -18,14 +20,18 @@ param(
     [string] $OutputDir,
     [switch] $Purge,
     [switch] $Yes,
-    [switch] $Desktop
+    [switch] $Desktop,
+    [switch] $Unified,
+    [ValidateSet('auto','github','local')][string] $Preference
 )
 
 $ErrorActionPreference = 'Stop'
 function Fail([string] $Message) { throw "MatoLoop Agent: $Message" }
 
 if ($Source) { $FromSource = $true }
-if (($Desktop -and ($Build -or $FromSource -or $FromPackage -or $VerifyOnly)) -or
+if ((($BuildLocal -or $FromGitHub) -and ($Build -or $FromSource -or $FromPackage -or $Desktop -or
+        $Command -notin @('install', 'update') -or ($BuildLocal -and $FromGitHub))) -or
+    ($Desktop -and ($Build -or $FromSource -or $FromPackage -or $VerifyOnly)) -or
     ($FromSource -and ($FromPackage -or $Revision)) -or ($VerifyOnly -and -not $FromPackage) -or
     ($OutputDir -and -not $Build) -or ($Build -and ($FromSource -or $FromPackage -or $Revision)) -or
     (($Build -or $VerifyOnly) -and $Command -ne 'install') -or
@@ -147,9 +153,13 @@ if ($VerifyOnly) {
     return
 }
 
-$root = Join-Path $env:LOCALAPPDATA 'matoloop-agent'
+$legacy = Join-Path $env:LOCALAPPDATA 'matoloop-agent'
+$root = Join-Path $env:LOCALAPPDATA 'MatoLoop\agent'
 if ($PSCommandPath -and (Split-Path -Leaf $PSCommandPath) -eq 'installer.ps1') {
     $root = $PSScriptRoot
+} elseif (Test-Path -LiteralPath $legacy) {
+    if (Test-Path -LiteralPath $root) { Fail 'Both Windows Agent directories exist. Resolve the conflict first.' }
+    $root = $legacy
 }
 $data = Join-Path $root 'data'
 $stateFile = Join-Path $root 'install.json'
@@ -159,19 +169,15 @@ $marker = Join-Path $root '.managed-by-matoloop-agent'
 $commandDirectory = Join-Path $root 'bin'
 
 # Managed state and executable paths must never traverse directory junctions.
-$current = [IO.DirectoryInfo] $root
-while ($current) {
-    if ($current.Exists -and ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Fail 'The installation path contains a reparse point.'
-    }
-    $current = $current.Parent
-}
-foreach ($path in @($data, $stateFile, $marker, (Join-Path $root 'venvs'), (Join-Path $root 'installer.ps1'))) {
+function Assert-PlainPath([string] $Path) {
     if ((Test-Path -LiteralPath $path) -and
         ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         Fail 'The installation path contains a reparse point.'
     }
 }
+for ($dir = [IO.DirectoryInfo]$root; $dir; $dir = $dir.Parent) { Assert-PlainPath $dir.FullName }
+foreach ($path in @($data, $stateFile, "$stateFile.new", $marker, $commandDirectory, "$root\venvs", "$root\installer.ps1",
+        "$root\sources", "$root\tools", "$root\cache", "$data\config.json", "$data\agent-state")) { Assert-PlainPath $path }
 function State {
     if (-not (Test-Path -LiteralPath $stateFile -PathType Leaf)) { return $null }
     return (Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json)
@@ -181,7 +187,29 @@ function Save-State($Value) {
     [IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $temporary -Destination $stateFile -Force
 }
-function Task { return Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue }
+function Task($Name = $taskName) { Get-ScheduledTask -TaskPath '\' -TaskName $Name -ErrorAction SilentlyContinue }
+function Assert-AgentTasks {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($name in @($taskName, $maintenanceTask)) {
+        $job = Task $name
+        if (-not $job) { continue }
+        $owner = $job.Principal.UserId
+        if ($owner -notmatch '^S-1-') {
+            $owner = [Security.Principal.NTAccount]::new($owner).Translate([Security.Principal.SecurityIdentifier]).Value
+        }
+        $action = if ($name -eq $taskName) { 'run' } else { 'maintenance-run' }
+        $expected = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $root 'installer.ps1') + '" ' + $action
+        if (-not (State) -or $owner -ne $sid -or $job.Actions.Count -ne 1 -or $job.Actions[0].Arguments -ne $expected -or
+            $job.Actions[0].Execute -ne (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')) {
+            Fail "The scheduled task '$name' does not belong to this installation."
+        }
+    }
+}
+function Assert-NoJunctions([IO.DirectoryInfo] $Directory) {
+    if ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail 'Refusing to remove a linked directory.' }
+    if ([IO.File]::Exists("$Directory\.git") -or [IO.Directory]::Exists("$Directory\.git")) { Fail 'Refusing to modify a checkout.' }
+    foreach ($child in $Directory.EnumerateDirectories()) { Assert-NoJunctions $child }
+}
 function Runtime($Value) {
     if (-not $Value) { Fail 'The agent is not installed.' }
     if ($Value.packageRevision) { return Join-Path $Value.activeVenv 'bin\matoloop-agent.exe' }
@@ -199,15 +227,15 @@ function Stop-Agent {
     }
 }
 
-function Set-CommandPath([bool] $Installed) {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+function Remove-LegacyCommandPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if (-not $key) { return }
     try {
         $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $kind = if ($null -ne $value) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
-        $entries = @()
-        if ($null -ne $value) { $entries = @($value -split ';' | Where-Object { $_.TrimEnd('\') -ine $commandDirectory }) }
-        if ($Installed) { $entries += $commandDirectory }
-        if ($entries.Count) { $key.SetValue('Path', ($entries -join ';'), $kind) }
+        if ($null -eq $value) { return }
+        $entries = @($value -split ';' | Where-Object { $_.TrimEnd('\') -ine $commandDirectory })
+        if (($entries -join ';') -ceq $value) { return }
+        if ($entries.Count) { $key.SetValue('Path', ($entries -join ';'), $key.GetValueKind('Path')) }
         else { $key.DeleteValue('Path', $false) }
     } finally { $key.Dispose() }
     if (-not ('MatoLoopEnvironment' -as [type])) {
@@ -223,9 +251,6 @@ public static class MatoLoopEnvironment {
     }
     $result = [UIntPtr]::Zero
     [void] [MatoLoopEnvironment]::SendMessageTimeout([IntPtr] 0xffff, 0x1a, [IntPtr]::Zero, 'Environment', 2, 1000, [ref] $result)
-    $entries = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $commandDirectory })
-    if ($Installed) { $entries += $commandDirectory }
-    $env:PATH = $entries -join ';'
 }
 
 function Resolve-Git {
@@ -367,7 +392,7 @@ function Register-AgentTasks {
 }
 
 $installerMutex = $null
-if ($Desktop -or $Command -in @('install', 'update', 'uninstall', 'maintenance-run')) {
+if ($Desktop -or $Command -in @('install', 'update', 'uninstall', 'maintenance-run', 'adopt', 'source')) {
     $normalizedRoot = ([IO.Path]::GetFullPath($root)).ToLowerInvariant().TrimEnd('\', '/')
     $hash = [Security.Cryptography.SHA256]::Create()
     try { $suffix = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($normalizedRoot))).Replace('-', '').ToLowerInvariant() }
@@ -487,29 +512,89 @@ if ($Command -eq 'status') {
     Get-ScheduledTaskInfo -TaskName $taskName | Select-Object LastRunTime, LastTaskResult
     exit
 }
+if ($Command -in @('source','adopt')) {
+    $state = State
+    if (-not $state -or -not (Test-Path -LiteralPath $marker -PathType Leaf) -or -not (Task) -or
+        -not (Test-Path -LiteralPath "$root\installer.ps1" -PathType Leaf)) { Fail 'Missing managed Agent installation or task.' }
+    Assert-AgentTasks
+    $acl = Get-Acl -LiteralPath $root
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid -or
+        ($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @($sid,'S-1-5-18','S-1-5-32-544')
+        })) { Fail 'Unexpected Agent directory owner or permissions.' }
+    if ($state.PSObject.Properties['packageRevision'] -and -not $state.packageRevision) {
+        Fail 'Use -FromSource from the original checkout. Development installations cannot be adopted or switched offline.'
+    }
+    $active = $state.activeVenv
+    if ($active -isnot [string] -or $active -notmatch ('\A' + [regex]::Escape("$root\venvs\") + '[a-f0-9]{32}\z') -or
+        -not $state.homeDirectory -or -not $state.instanceUrl -or ($InstanceUrl -and $InstanceUrl.TrimEnd('/') -cne $state.instanceUrl)) {
+        Fail 'Unexpected Agent path or instance.'
+    }
+    $runtimePath = Runtime $state
+    foreach ($path in @($active,(Split-Path -Parent $runtimePath),$runtimePath,"$data\config.json")) { Assert-PlainPath $path }
+    if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf) -or -not (Test-Path -LiteralPath "$data\config.json" -PathType Leaf)) {
+        Fail 'Incomplete Agent installation.'
+    }
+    if ($state.packageRevision) {
+        Assert-PlainPath "$active\revision.txt"
+        if ($state.packageRevision -cnotmatch '\A[0-9a-f]{40}\z' -or $state.source -ne $active -or
+            [IO.File]::ReadAllText("$active\revision.txt").Trim() -cne $state.packageRevision) { Fail 'Invalid package revision.' }
+    } else {
+        $snapshot = $state.source
+        if ($snapshot -isnot [string] -or $snapshot -notmatch ('\A' + [regex]::Escape("$root\sources\") + '[a-f0-9]{32}\z') -or
+            (Test-Path -LiteralPath "$snapshot\.git")) { Fail 'Only managed source snapshots can be adopted.' }
+        Assert-NoJunctions $snapshot
+        $stamp = "$snapshot\libs\python\version\src\matoloop_version\build-version.txt"
+        Assert-PlainPath $stamp
+        $version = [IO.File]::ReadAllText($stamp).Trim()
+        if ($version -cnotmatch '\A\d{4}-\d{2}-\d{2}-[a-f0-9]{8}\z') { Fail 'Unverified source snapshot.' }
+        $state | Add-Member -NotePropertyName version -NotePropertyValue $version -Force
+    }
+    if ($Command -eq 'source' -and (-not $state.setupManaged -or -not $Preference)) { Fail 'Run matoloop adopt --agent first.' }
+    if (-not $Preference) { $Preference = if ($state.buildLocal) { 'local' } elseif ($state.sourceMode) { $state.sourceMode } else { 'auto' } }
+    if ($Command -eq 'adopt') {
+        if ((Test-Path -LiteralPath "$root\.git") -or -not [IO.Path]::IsPathRooted($state.homeDirectory)) { Fail 'Unexpected Agent directory.' }
+        $workspace = [IO.Path]::GetFullPath($state.homeDirectory).TrimEnd('\')
+        if ($workspace -eq $root -or $workspace.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase)) { Fail 'Workspace overlaps the Agent.' }
+        # The existing tasks and CLI must use the current controller, not an old source updater.
+        $staged = Join-Path $root ([Guid]::NewGuid().ToString('N'))
+        try {
+            [IO.File]::Copy($PSCommandPath, $staged)
+            [IO.File]::Replace($staged, "$root\installer.ps1", [NullString]::Value)
+        } finally { [IO.File]::Delete($staged) }
+    }
+    $state | Add-Member -NotePropertyMembers @{setupManaged=$true;sourceMode=$Preference;buildLocal=($Preference -eq 'local')} -Force
+    Save-State $state
+    return
+}
 if ($Command -eq 'uninstall') {
     $state = State
     if (-not $state -and -not $Purge) { Fail 'The agent is not installed.' }
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { Fail 'Installation marker is missing.' }
-    $job = Task
-    $expected = Join-Path $root 'installer.ps1'
-    if ($job -and ($job.Actions.Count -ne 1 -or $job.Actions[0].Arguments -notlike "*${expected}*")) {
-        Fail 'The startup task was replaced; no files were removed.'
+    Assert-AgentTasks
+    $prompt = if ($Purge) { 'Remove the Agent AND its local data including pairing?' } else { 'Remove MatoLoop Agent?' }
+    if (-not $Yes -and (Read-Host "$prompt [y/N]") -notin @('y', 'Y', 'yes', 'ja')) { exit }
+    $names = @('venvs', 'source', 'sources', 'tools', 'cache', 'bin', 'install.json', 'installer.ps1')
+    if ($Purge) { $names += 'data' }
+    foreach ($name in $names) {
+        $path = Join-Path $root $name
+        if (Test-Path -LiteralPath $path -PathType Container) { Assert-NoJunctions $path }
     }
-    if (-not $Yes -and (Read-Host 'Remove MatoLoop Agent? [y/N]') -notin @('y', 'Y', 'yes', 'ja')) { exit }
     Stop-Agent
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $maintenanceTask -Confirm:$false -ErrorAction SilentlyContinue
-    Set-CommandPath $false
+    foreach ($name in @($taskName, $maintenanceTask)) {
+        if (Task $name) {
+            Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
+        }
+    }
+    if ($root -eq $legacy -and $state -and $state.legacyPath -ne $false) { Remove-LegacyCommandPath }
+    foreach ($name in $names) {
+        $path = Join-Path $root $name
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
     if ($Purge) {
-        Remove-Item -LiteralPath $root -Recurse -Force
-    } else {
-        foreach ($name in @('venvs', 'source', 'sources', 'tools', 'cache', 'bin', 'install.json', 'installer.ps1')) {
-            Remove-Item -LiteralPath (Join-Path $root $name) -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        foreach ($child in Get-ChildItem -LiteralPath $data -ErrorAction SilentlyContinue) {
-            if ($child.Name -ne 'agent-state') { Remove-Item -LiteralPath $child.FullName -Recurse -Force }
-        }
+        [IO.File]::Delete($marker)
+        if (-not (Get-ChildItem -LiteralPath $root -Force)) { [IO.Directory]::Delete($root) }
     }
     Write-Host 'MatoLoop Agent removed. The workspace was preserved.'
     exit
@@ -519,15 +604,22 @@ if ($Command -eq 'update' -and -not (State)) { Fail 'The agent is not installed.
 if ($Desktop -and (Test-Path -LiteralPath $root)) { Fail 'An Agent installation already exists.' }
 $existing = State
 if ($existing -and -not (Test-Path -LiteralPath $marker -PathType Leaf)) { Fail 'Installation marker is missing.' }
+if ($Unified -and $existing -and -not $existing.setupManaged) { Fail 'Run matoloop adopt --agent first.' }
+if ($existing -and $existing.source -and (Test-Path -LiteralPath (Join-Path $existing.source '.git'))) {
+    Fail 'Refusing to replace an Agent checkout.'
+}
 # Legacy managed snapshots have no packageRevision property. An explicitly empty
 # revision is written only by -FromSource and must not trigger a package switch.
-if ($Command -eq 'update' -and -not ($FromSource -or $FromPackage) -and
+if ($existing -and -not ($FromSource -or $FromPackage -or $FromGitHub -or $BuildLocal) -and
     $existing.PSObject.Properties['packageRevision'] -and -not $existing.packageRevision) {
     Fail 'Local source installation. Run the setup script with -FromSource from your checkout.'
 }
 if (-not $existing -and -not (Test-Path -LiteralPath $marker) -and ((Test-Path -LiteralPath $root) -and
     (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1))) { Fail 'The installation directory is not empty.' }
-if (-not $existing -and (Task)) { Fail 'An unmanaged MatoLoop Agent task already exists.' }
+Assert-AgentTasks
+$mode = if ($FromSource) { 'checkout' } elseif ($FromGitHub -or $FromPackage) { 'github' }
+    elseif ($BuildLocal -or $existing.buildLocal) { 'local' } elseif ($existing.sourceMode -eq 'github') { 'github' } else { 'auto' }
+$BuildLocal = $mode -eq 'local'
 
 $connection = Read-AgentCredential
 $pairedInstance = if ($connection) {
@@ -564,13 +656,19 @@ if ($FromSource) {
     }
     $Revision = $target.revision
 }
-if (-not $HomeDirectory) { $HomeDirectory = if ($existing) { $existing.homeDirectory } else {
+$configFile = Join-Path $data 'config.json'
+$config = if (Test-Path -LiteralPath $configFile) {
+    Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
+} else { [pscustomobject] @{} }
+if (-not $HomeDirectory) { $HomeDirectory = if ($config.homeDirectory) { $config.homeDirectory } elseif ($existing) { $existing.homeDirectory } else {
     Join-Path $env:USERPROFILE 'mato-loop-agent\workspace'
 } }
 $HomeDirectory = [IO.Path]::GetFullPath($HomeDirectory).TrimEnd('\')
-if ($HomeDirectory.Equals($root, [StringComparison]::OrdinalIgnoreCase) -or
-    $HomeDirectory.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase) -or
-    $root.StartsWith($HomeDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) { Fail 'Workspace must be outside the installation.' }
+foreach ($directory in @($root, (Join-Path $env:LOCALAPPDATA 'MatoLoop'))) {
+    if ($HomeDirectory.Equals($directory, [StringComparison]::OrdinalIgnoreCase) -or
+        $HomeDirectory.StartsWith($directory + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        $directory.StartsWith($HomeDirectory + '\', [StringComparison]::OrdinalIgnoreCase)) { Fail 'Workspace must be outside the installation.' }
+}
 New-Item -ItemType Directory -Path $root, $data, (Join-Path $root 'venvs') -Force | Out-Null
 if (-not (Test-Path -LiteralPath $marker)) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -636,16 +734,64 @@ function New-SourceSnapshot {
     }
 }
 
+function Invoke-WithEnvironment($Variables, [scriptblock] $Action) {
+    $saved = @{}
+    try {
+        foreach ($key in $Variables.Keys) {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+            [Environment]::SetEnvironmentVariable($key, $Variables[$key], 'Process')
+        }
+        & $Action
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    }
+}
+
+function Build-AgentPackage([string] $Directory) {
+    # Build exactly the official target, never the caller's working tree or a moving ref.
+    $tree = Join-Path $Directory 'src'
+    if (-not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        Fail 'Local builds require uv on PATH. Use -FromGitHub for a prebuilt package.'
+    }
+    $git = Resolve-Git
+    $buildEnv = @{
+        PATH=(Split-Path -Parent $git) + ';' + $env:PATH; BUILD_REVISION=$Revision
+        GIT_CONFIG_NOSYSTEM='1'; GIT_CONFIG_GLOBAL='NUL'; GIT_TERMINAL_PROMPT='0'
+        UV_CACHE_DIR="$Directory\cache"; UV_PYTHON_INSTALL_DIR="$Directory\python"; UV_PYTHON_INSTALL_BIN='0'
+        PYINSTALLER_CONFIG_DIR="$Directory\pyinstaller"
+    }
+    foreach ($key in Get-ChildItem Env:GIT_* -Name) { if (-not $buildEnv.ContainsKey($key)) { $buildEnv[$key] = $null } }
+    Invoke-WithEnvironment $buildEnv {
+        & $git init --quiet $tree
+        if ($LASTEXITCODE) { Fail 'Could not prepare the temporary checkout.' }
+        & $git -C $tree remote add origin https://github.com/devmato/mato-loop.git
+        if ($LASTEXITCODE) { Fail 'Cannot set official source.' }
+        & $git -C $tree fetch --filter=blob:none --no-tags origin refs/heads/develop:refs/remotes/origin/develop refs/heads/main:refs/remotes/origin/main
+        if ($LASTEXITCODE) { Fail 'Could not fetch official Agent history.' }
+        & $git -C $tree merge-base --is-ancestor $Revision refs/remotes/origin/develop
+        if ($LASTEXITCODE) {
+            & $git -C $tree merge-base --is-ancestor $Revision refs/remotes/origin/main
+            if ($LASTEXITCODE) { Fail 'Agent revision is not in official develop or main history.' }
+        }
+        & $git -C $tree checkout --quiet --detach $Revision
+        if ($LASTEXITCODE -or (& $git -C $tree rev-parse HEAD) -cne $Revision) { Fail 'Agent checkout revision mismatch.' }
+        & uv.exe run --no-project --python 3.13 (Join-Path $tree 'scripts\build-agent.py') --output-dir $Directory
+        if ($LASTEXITCODE) { Fail 'Local Agent build failed.' }
+    }
+}
+
 function Get-AgentPackage {
     $name = "matoloop-agent-$Revision-$platform.zip"
     $url = "https://github.com/devmato/mato-loop/releases/download/native-$Revision/$name"
-    $temporary = Join-Path $root ([Guid]::NewGuid().ToString('N'))
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temporary | Out-Null
     try {
         $archive = Join-Path $temporary $name
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$archive.sha256" -TimeoutSec 60
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 900
+        if ($BuildLocal) { Build-AgentPackage $temporary } else {
+            Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$archive.sha256" -TimeoutSec 60
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 900
+        }
         Expand-AgentPackage $archive $newVenv $Revision
     } finally { Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -656,7 +802,6 @@ $previousInstaller = if (Test-Path -LiteralPath $installer) { [IO.File]::ReadAll
 $browserInstallation = Join-Path $root 'tools\browser'
 $checkBrowser = Test-Path -LiteralPath $browserInstallation -PathType Container
 $snapshot = $null
-$commandInstalled = $false
 $previousCommands = @{}
 try {
     if ($FromSource) {
@@ -681,24 +826,11 @@ try {
             MATOLOOP_BROWSER_ROOT = (Join-Path $data 'tools\browser-update')
             MATOLOOP_BROWSER_INSTALLATION = $browserInstallation
         }
-        $previousBrowserEnvironment = @{}
-        try {
-            foreach ($name in $browserEnvironment.Keys) {
-                $previousBrowserEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-                [Environment]::SetEnvironmentVariable($name, $browserEnvironment[$name], 'Process')
-            }
+        Invoke-WithEnvironment $browserEnvironment {
             & $executable browser-install
             if ($LASTEXITCODE) { Fail 'The new Agent browser failed its startup check.' }
-        } finally {
-            foreach ($name in $previousBrowserEnvironment.Keys) {
-                [Environment]::SetEnvironmentVariable($name, $previousBrowserEnvironment[$name], 'Process')
-            }
         }
     }
-    $configFile = Join-Path $data 'config.json'
-    $config = if (Test-Path -LiteralPath $configFile) {
-        Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    } else { [pscustomobject] @{} }
     $config | Add-Member -NotePropertyName homeDirectory -NotePropertyValue $HomeDirectory -Force
     $config | Add-Member -NotePropertyName allowInsecure -NotePropertyValue ($instance.Scheme -eq 'http') -Force
     if (-not $config.shellExecutable) {
@@ -709,13 +841,12 @@ try {
     if (-not (Test-Path -LiteralPath $sourceInstaller -PathType Leaf)) {
         Fail 'The source checkout has no Windows installer.'
     }
-    foreach ($path in @($commandDirectory, (Join-Path $commandDirectory 'matoloop-agent.cmd'), (Join-Path $commandDirectory 'cli.ps1'))) {
-        if ((Test-Path -LiteralPath $path) -and
-            ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            Fail 'The command path contains a reparse point.'
-        }
+    # A downgrade must not bring back automatic PATH edits or forget the local build mode.
+    if (-not (Select-String -LiteralPath $sourceInstaller -SimpleMatch '[switch] $Unified' -Quiet)) {
+        $sourceInstaller = $PSCommandPath
     }
     # Keep the previous launcher until activation succeeds, including package-to-source transitions.
+    foreach ($path in @($commandDirectory, "$commandDirectory\matoloop-agent.cmd", "$commandDirectory\cli.ps1")) { Assert-PlainPath $path }
     if (Test-Path -LiteralPath (Join-Path $checkout 'scripts\matoloop-agent.cmd') -PathType Leaf) {
         New-Item -ItemType Directory -Path $commandDirectory -Force | Out-Null
         foreach ($name in @('matoloop-agent.cmd', 'cli.ps1')) {
@@ -736,14 +867,10 @@ try {
             }
         }
     }
-    if (Test-Path -LiteralPath (Join-Path $commandDirectory 'matoloop-agent.cmd') -PathType Leaf) {
-        $commandInstalled = $true
-        Set-CommandPath $true
-    }
     if (-not [string]::Equals($sourceInstaller, $installer, [StringComparison]::OrdinalIgnoreCase)) {
         Copy-Item -LiteralPath $sourceInstaller -Destination $installer -Force
     }
-    if (-not (Task) -or -not (Get-ScheduledTask -TaskName $maintenanceTask -ErrorAction SilentlyContinue)) {
+    if (-not (Task) -or -not (Task $maintenanceTask)) {
         $user = [Security.Principal.WindowsIdentity]::GetCurrent()
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if (([Security.Principal.WindowsPrincipal]::new($user)).IsInRole(
@@ -777,7 +904,13 @@ try {
     try {
         [IO.File]::WriteAllText($configFile, ($config | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
         $newState = [pscustomobject] @{activeVenv=$newVenv; packageRevision=$Revision; source=$checkout; sourceUrl=$sourceUrl;
+            setupManaged=($Unified -or $existing.setupManaged); sourceMode=$mode;
+            buildLocal=[bool]$BuildLocal; legacyPath=($root -eq $legacy -and $existing -and $existing.legacyPath -ne $false);
             homeDirectory=$HomeDirectory; instanceUrl=$InstanceUrl.TrimEnd('/'); maintenanceReady=$true}
+        if ($FromSource) {
+            $stamp = Join-Path $checkout 'libs\python\version\src\matoloop_version\build-version.txt'
+            $newState | Add-Member -NotePropertyName version -NotePropertyValue ([IO.File]::ReadAllText($stamp).Trim())
+        }
         Save-State $newState
         Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
         Start-Sleep -Seconds 2
@@ -812,7 +945,6 @@ try {
 } catch {
     $failure = $_
     try {
-        if (-not $existing -and $commandInstalled) { Set-CommandPath $false }
         Remove-Item -LiteralPath $newVenv -Recurse -Force -ErrorAction SilentlyContinue
         if ($snapshot) { Remove-Item -LiteralPath $snapshot -Recurse -Force -ErrorAction SilentlyContinue }
         if ($previousInstaller) { [IO.File]::WriteAllBytes($installer, $previousInstaller) } else {
@@ -840,13 +972,11 @@ try {
     throw $failure
 }
 Write-Host "MatoLoop Agent installed. Workspace: $HomeDirectory"
-$pairCommand = "& '$installer' pair"
+$pairCommand = "& '" + $installer.Replace("'", "''") + "' pair"
 if (Test-Path -LiteralPath (Join-Path $commandDirectory 'matoloop-agent.cmd') -PathType Leaf) {
-    $pairCommand = 'matoloop-agent pair'
-    Write-Host 'Commands: matoloop-agent pair | status | update | uninstall. Restart your terminal to use the command.'
-} else {
-    Write-Host "Pair with: $pairCommand"
+    $pairCommand = "& '" + (Join-Path $commandDirectory 'matoloop-agent.cmd').Replace("'", "''") + "' pair"
 }
+Write-Host "Pair with: $pairCommand"
 if ($Command -eq 'install' -and -not $desktopNonInteractive -and -not $Yes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
     -not (Test-Path -LiteralPath (Join-Path $data 'agent-state\credential.dat'))) {
     Write-Host 'Create a computer under Einstellungen > Computer, then enter its values.'

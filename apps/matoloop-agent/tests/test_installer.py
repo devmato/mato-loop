@@ -239,6 +239,103 @@ class InstallerTests(unittest.TestCase):
         )
         self.assertIn("Usage:", result.stdout)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX setup with Linux AppImage")
+    def test_setup_protects_desktop_and_agent_on_update_and_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            root = home / "My Data/matoloop"
+            agent = root / "agent"
+            agent.mkdir(parents=True)
+            (agent / ".managed-by-matoloop-agent").touch()
+            (agent / "install.json").write_text("{}")
+            script = INSTALLER_PATH.with_name("install-matoloop-agent.sh")
+            tools = home / "tools"
+            tools.mkdir()
+            # Only the OS identity and downloads are simulated. No Agent service is invoked.
+            for name, body in {
+                "id": "echo 1000",
+                "uname": 'if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi',
+                "curl": """echo request >> "$HOME/requests"
+for url; do :; done
+case "$url" in
+  */installation-target) echo "$TARGET" ;;
+  *.json) echo "$MANIFEST" ;;
+  *) while [ "$1" != --output ] && [ "$1" != -o ]; do shift; done
+     case "$url" in
+       *.sha256) echo "$REV" | sha256sum > "$2"; [ "$1" = -o ] || printf 200 ;;
+       *.AppImage) echo "$PAYLOAD" > "$2" ;;
+       *) exit 2 ;;
+     esac ;;
+esac""",
+            }.items():
+                (tools / name).write_text("#!/bin/sh\nset -eu\n" + body)
+                (tools / name).chmod(0o700)
+
+            def setup(*args, rev="a", payload="a", build=2, success=True, handoff=None):
+                options = (
+                    ["--setup", *args, "--desktop"] if handoff is None else ["--desktop-update"]
+                )
+                result = subprocess.run(
+                    ["sh", script, *options],
+                    input=handoff,
+                    env={
+                        "PATH": f"{tools}:/usr/bin:/bin",
+                        "HOME": temporary,
+                        "XDG_DATA_HOME": str(root.parent),
+                        "REV": rev * 40,
+                        "PAYLOAD": payload * 40,
+                        "TARGET": json.dumps(
+                            {"revision": rev * 40, "version": "2026-01-01-" + rev * 8}
+                        ),
+                        "MANIFEST": json.dumps({"revision": rev * 40, "build": build}),
+                        "MATOLOOP_DESKTOP_REVISION": rev * 40,
+                        "MATOLOOP_DESKTOP_CURRENT": "a" * 40,
+                        "MATOLOOP_DESKTOP_ORIGIN": "https://mato.invalid",
+                        "MATOLOOP_DESKTOP_MODE": "auto",
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertFalse(list(root.glob(".setup*")))
+                return result.stdout
+
+            external = home / "Applications/MatoLoop.AppImage"
+            external.parent.mkdir()
+            external.write_text("unrelated")
+            external.chmod(0o700)
+            args = ("--instance-url", "https://mato.invalid")
+            setup("install", *args, success=False)
+            setup("adopt", "--yes", *args, success=False)
+            self.assertEqual(external.read_text(), "unrelated")
+            external.write_text("a" * 40 + "\n")
+            setup("adopt", "--yes", *args)
+            self.assertEqual(Path(f"{external}.before-matoloop").read_text(), "a" * 40 + "\n")
+            script = home / ".local/bin/matoloop"
+            desktop = root / "desktop/MatoLoop.AppImage"
+            requests = (home / "requests").read_text()
+            for mode in ("github", "local", "auto"):
+                setup("source", mode)
+                self.assertEqual(setup("source").strip(), f"Desktop: {mode}")
+            self.assertEqual((home / "requests").read_text(), requests)
+            setup("update", rev="b", build=3, success=False)
+            setup("update", rev="b", payload="b", build=1, success=False)
+            # Even after re-verification, closing the app must not activate a staged update.
+            output = setup(rev="b", payload="b", build=3, success=False, handoff="restart\n")
+            self.assertEqual(output.splitlines(), ["ready", "verified"])
+            self.assertEqual(desktop.read_text().strip(), "a" * 40)
+            setup("update", rev="b", payload="b", build=3)
+            self.assertEqual(desktop.read_text().strip(), "b" * 40)
+            foreign = desktop.parent / "user-file"
+            foreign.touch()
+            setup("uninstall", "--yes", "--purge", success=False)
+            foreign.unlink()
+            setup("uninstall", "--yes")
+            self.assertFalse(desktop.exists())
+            self.assertTrue((agent / "install.json").exists())
+            self.assertTrue((root / "data/desktop").exists())
+            self.assertTrue(script.exists())
+
     def test_backend_url_validation_and_conversion(self) -> None:
         self.assertEqual(
             installer.backend_url("https://mato.example/base/"),
@@ -277,10 +374,10 @@ class InstallerTests(unittest.TestCase):
             text = layout["wrapper"].read_text()
             self.assertIn('exec "$PYTHON" "$MANAGER" "$@"', text)
             self.assertIn('export MATOLOOP_AGENT_CONFIG="$INSTALL_ROOT/data/config.json"', text)
-            self.assertIn('exec "$INSTALL_ROOT/venv/bin/matoloop-agent" "$@"', text)
+            self.assertIn('exec "$AGENT" "$@"', text)
             self.assertIn("*/bin/matoloop-agent)", text)
             self.assertIn('INSTALL_ROOT=$(dirname "$(dirname "$RESOLVED_SCRIPT")")', text)
-            self.assertIn('UV_UNMANAGED_INSTALL="$TOOLS_DIR/bin"', text)
+            self.assertIn('private_uv "$TOOLS_DIR"', text)
             self.assertIn("export UV_PYTHON_INSTALL_BIN=0", text)
             self.assertIn("export UV_MANAGED_PYTHON=1", text)
 
@@ -518,6 +615,8 @@ class InstallerTests(unittest.TestCase):
                 installer.update(in_process=True, revision="a" * 40)
             state = installer.read_state(layout)
             self.assertEqual((state["sourceType"], state["source"]), ("checkout", str(source)))
+            with patch.dict(os.environ, environment), self.assertRaises(SystemExit):
+                installer.package_source("github")
 
             # Simulate the managed snapshot left by the last source-only installer.
             state.update(sourceType="managed", source=str(layout["source"]))
@@ -534,9 +633,13 @@ class InstallerTests(unittest.TestCase):
             config = layout["data"] / "config.json"
             installer.write_json(config, {"shellExecutable": "/custom/bash"})
 
+            modes = []
+
             def stage(*command, **kwargs):
                 if command[:2] == (root / "bin/matoloop-agent", "--stage-package"):
                     self.assertEqual(command[2], "b" * 40)
+                    modes.append(command[4])
+                    (Path(command[3]) / "package-source").write_text("local\n")
                     return shutil.copytree(source, Path(command[3]) / "package")
                 return fake_run(*command, **kwargs)
 
@@ -547,9 +650,22 @@ class InstallerTests(unittest.TestCase):
                 patch.object(installer.time, "sleep"),
                 patch.object(installer, "run", side_effect=stage),
             ):
-                installer.update(in_process=True, revision="b" * 40)
+                with patch.dict(os.environ, {"MATOLOOP_ADOPT_AGENT": "1"}):
+                    service = layout["service"].read_bytes()
+                    layout["service"].write_text("foreign service")
+                    with self.assertRaisesRegex(SystemExit, "service was replaced"):
+                        installer.update(in_process=True, revision="b" * 40)
+                    layout["service"].write_bytes(service)
+                    installer.update(in_process=True, revision="b" * 40)
+                installer.package_source("github")
                 with patch.object(sys, "frozen", True, create=True):
                     installer.update(in_process=True, revision="b" * 40)
+                    layout["service"].write_text("replacement service")
+                    with self.assertRaisesRegex(SystemExit, "service was replaced"):
+                        installer.update(in_process=True, revision="b" * 40)
+                    self.assertEqual(layout["service"].read_text(), "replacement service")
+            self.assertEqual(modes, ["auto", "auto", "github", "local"])
+            self.assertTrue(installer.read_state(layout)["setupManaged"])
             self.assertEqual(installer.read_state(layout)["sourceType"], "package")
             self.assertEqual(json.loads(config.read_text())["shellExecutable"], "/custom/bash")
             self.assertEqual(json.loads(credential.read_text()), identity)
@@ -673,7 +789,7 @@ class InstallerTests(unittest.TestCase):
                 with patch.object(installer, "run", side_effect=fake_run):
                     installer.uninstall(purge=False, yes=True)
                 self.assertTrue((layout["data"] / "agent-state/credential.json").exists())
-                self.assertFalse((layout["data"] / "config.json").exists())
+                self.assertEqual((layout["data"] / "config.json").read_text(), "configuration")
                 self.assertFalse((layout["data"] / "cache").exists())
                 self.assertFalse(layout["venv"].exists())
                 self.assertFalse(layout["wrapper"].exists())
@@ -1025,7 +1141,7 @@ class MacOSInstallerTests(unittest.TestCase):
             layout = installer.paths()
             job = plistlib.loads(installer.service_text(layout).encode())
         self.assertEqual(
-            layout["root"], Path("/Users/test/Library/Application Support/MatoLoop Agent")
+            layout["root"], Path("/Users/test/Library/Application Support/MatoLoop/agent")
         )
         self.assertEqual(job["ProgramArguments"], [str(layout["wrapper"]), "run"])
         self.assertTrue(job["RunAtLoad"])

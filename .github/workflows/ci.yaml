@@ -328,6 +328,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       revision: ${{ github.sha }}
+      develop: ${{ github.ref == 'refs/heads/develop' }}
 
   publish-images:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/'))
@@ -381,7 +382,7 @@ jobs:
         if: github.ref != 'refs/heads/develop' || steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native"
+        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native" ${{ github.ref == 'refs/heads/develop' && 'develop' || 'release' }}
       - name: Publish all images
         if: github.ref != 'refs/heads/develop' || steps.freshness.outputs.current == 'true'
         env:

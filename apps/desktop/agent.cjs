@@ -6,6 +6,7 @@ const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { instancePartition, sameOrigin } = require('./server.cjs')
+const { agentRoot } = require('./setup.cjs')
 
 function checkOrigin(origin) {
   const url = new URL(origin)
@@ -14,14 +15,6 @@ function checkOrigin(origin) {
       (url.protocol !== 'https:' && !loopback) || url.port === '0') {
     throw new Error('Invalid instance origin')
   }
-}
-
-function installRoot() {
-  const home = os.homedir()
-  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA, 'matoloop-agent')
-  if (process.env.MATOLOOP_AGENT_INSTALL_ROOT) return process.env.MATOLOOP_AGENT_INSTALL_ROOT
-  if (process.platform === 'darwin') return path.join(home, 'Library/Application Support/MatoLoop Agent')
-  return path.join(process.env.XDG_DATA_HOME || path.join(home, '.local/share'), 'matoloop-agent')
 }
 
 async function stat(file) {
@@ -212,7 +205,7 @@ async function setupAgent(parentBrowserWindow, serverOrigin, onboarding = false)
   finally { busy = false }
 }
 
-async function configureAgent(win, origin, onboarding, { app, dialog, session }, root = installRoot(), run = runInstaller) {
+async function configureAgent(win, origin, onboarding, { app, dialog, session }, root, run = runInstaller) {
   const contents = win.webContents
   const profile = contents.session
   // The packaged UI is local, served at the selected HTTPS origin. Also check
@@ -244,6 +237,8 @@ async function configureAgent(win, origin, onboarding, { app, dialog, session },
       return await show('Verwende für die Einrichtung HTTPS oder eine lokale Loopback-Adresse.')
     }
     if (!active() || profile !== session.fromPartition(instancePartition(origin, app.isPackaged))) return
+    root ??= agentRoot()
+    if (!root) return await show('Es gibt zwei lokale Agent-Installationen. Prüfe die Installationsordner, bevor du den Agent koppelst.')
     const action = await detectAgent(root, origin)
     if (onboarding && action !== 'install' && action !== 'pair') return
     if (action === 'preserve') return await show('Für diesen Agent sind bereits Kopplungsdaten vorhanden. Sie bleiben unverändert. Prüfe den Status unter Einstellungen → Computer.')
@@ -280,7 +275,9 @@ async function configureAgent(win, origin, onboarding, { app, dialog, session },
     }
     const directory = app.isPackaged ? path.join(process.resourcesPath, 'installers') : path.resolve(__dirname, '../../scripts')
     if (target) {
-      failure = 'Die Installation wurde nicht abgeschlossen. Prüfe die Systemvoraussetzungen und die Installation, bevor du es erneut versuchst.'
+      failure = process.platform === 'darwin'
+        ? 'Die Installation wurde nicht abgeschlossen. Falls für diesen Stand kein macOS-Paket verfügbar ist, installiere den Agent im Terminal mit dem MatoLoop-Setup:\n\nmatoloop install --agent --build-local\n\nAlternativ kannst du den Installationsbefehl unter Einstellungen → Computer verwenden.'
+        : 'Die Installation wurde nicht abgeschlossen. Prüfe die Systemvoraussetzungen und die Installation, bevor du es erneut versuchst.'
       await unchanged('install')
       working = true
       win.setProgressBar(2)
@@ -311,4 +308,4 @@ async function configureAgent(win, origin, onboarding, { app, dialog, session },
   }
 }
 
-module.exports = { setupAgent, detectAgent, installationTarget, configureAgent, runInstaller }
+module.exports = { setupAgent, detectAgent, installationTarget, configureAgent, runInstaller, readJson }

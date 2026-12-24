@@ -84,7 +84,7 @@ jobs:
       - name: Publish native packages for the release commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native"
+        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native" release
       - name: Build and publish release
         run: |
           export GITHUB_SHA="$RELEASE_REVISION"

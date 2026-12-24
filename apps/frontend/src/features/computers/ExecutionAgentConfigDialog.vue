@@ -68,7 +68,7 @@
                 </div>
                 <div class="text-body2 app-muted">
                   {{ installationPlatform === 'windows'
-                    ? 'PowerShell als Administrator unter dem späteren Task-Benutzer öffnen. Für den Start beim Hochfahren wird dessen Passwort einmalig abgefragt.'
+                    ? 'PowerShell als normaler Benutzer öffnen. Bestätige die Aufgabenregistrierung mit demselben Konto. Für den Start beim Hochfahren wird dessen Passwort einmalig abgefragt.'
                     : installationPlatform === 'darwin'
                     ? 'Auf einem Mac mit Apple Silicon als normaler Benutzer ausführen. Der Agent startet bei der Anmeldung und läuft nach der Abmeldung nicht weiter.'
                     : 'Auf dem Zielcomputer als normaler Benutzer ausführen.' }}
@@ -204,8 +204,8 @@ const installationPlatforms = [
   { label: 'macOS (Apple Silicon)', value: 'darwin', icon: fabApple }
 ]
 const installationCommand = computed(() => installationPlatform.value === 'windows'
-  ? `$installer = Join-Path $env:TEMP 'install-matoloop-agent.ps1'; Invoke-WebRequest -UseBasicParsing -Uri '${serverOrigin()}/api/execution-agents/install.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}'`
-  : `curl -fsSL ${serverOrigin()}/api/execution-agents/install.sh | sh -s -- --instance-url ${serverOrigin()}`)
+  ? `$installer = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri '${serverOrigin()}/api/execution-agents/install.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}' } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }`
+  : `(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsS '${serverOrigin()}/api/execution-agents/install.sh' -o "$f" && sh "$f" --agent --instance-url '${serverOrigin()}')`)
 const alias = ref('')
 const autoUpdateEnabled = ref(null)
 const sudoCredentialId = ref(null)

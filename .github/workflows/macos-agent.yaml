@@ -8,14 +8,6 @@ on:
       - 'scripts/install-matoloop-agent.sh'
       - 'scripts/matoloop-agent-installer.py'
       - '.github/workflows/macos-agent.yaml'
-  push:
-    branches: [develop]
-    paths:
-      - 'apps/matoloop-agent/**'
-      - 'libs/python/version/**'
-      - 'scripts/install-matoloop-agent.sh'
-      - 'scripts/matoloop-agent-installer.py'
-      - '.github/workflows/macos-agent.yaml'
   workflow_dispatch:
 
 permissions:

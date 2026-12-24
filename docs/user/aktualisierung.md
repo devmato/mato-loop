@@ -44,9 +44,11 @@ Bei **Update für MatoLoop Web verfügbar** übernimmst du die bereitstehende We
 
 Die Desktop-App enthält ihre eigene Oberfläche. Nach der Anmeldung und danach alle sechs Stunden prüft sie auf ein passendes Update.
 
-Bei **Update für MatoLoop Desktop verfügbar** lädt **Jetzt aktualisieren** unter Windows und mit dem Linux-AppImage das passende Paket im Hintergrund herunter. Speichere deine Arbeit und wähle **Jetzt neu starten**, um es zu installieren. Normales Beenden installiert nichts.
+Bei **Update für MatoLoop Desktop verfügbar** wählst du **Jetzt aktualisieren**. Die App bereitet das Update im Hintergrund vor. Speichere deine Arbeit und wähle **Jetzt neu starten**, um es zu installieren. Normales Beenden installiert nichts.
 
-Unter macOS, bei DEB-Paketen oder wenn der integrierte Updater nicht verfügbar ist, führt **Download öffnen** zum passenden Paket auf GitHub. Installiere es dann manuell. Die Pakete haben noch keine bestätigte Herausgebersignatur. Installiere kein Paket, wenn seine Prüfsumme abweicht.
+Bei einer [Setup-Installation](computer-und-terminal.md#desktop-und-agent-gemeinsam-einrichten) verwendet die App die gewählte Quelle. Unter Linux und macOS kann sie das Update direkt auf deinem Rechner bauen. Wenn du bei **Automatisch** den lokalen Build erlaubst, gilt das auch für spätere Updates, sobald das Setup zum ersten Mal lokal baut. Das kann einige Minuten dauern. Ein Terminal brauchst du dafür nicht.
+
+Bei separat installiertem macOS-Desktop, DEB-Paketen oder wenn der integrierte Updater nicht verfügbar ist, führt **Download öffnen** zum passenden Paket auf GitHub. Installiere es dann manuell. Die Pakete haben noch keine bestätigte Herausgebersignatur. Installiere kein Paket, wenn seine Prüfsumme abweicht.
 
 In beiden Fällen verschiebt **Später** die Meldung um eine Stunde. Wenn du angemeldet bist und beide Versionen eindeutig bekannt sind, zeigt **Was ist neu?** den Changelog vorab. **Neuerungen nach dem Update anzeigen** öffnet ihn zusätzlich einmal nach dem Versionswechsel für dasselbe Konto. Entferne das Häkchen, wenn du das nicht möchtest. Dafür muss der lokale Speicher verfügbar sein. Auf dem Desktop gilt die Auswahl sieben Tage für genau den angebotenen Stand.
 
@@ -58,7 +60,7 @@ Aktualisiere nach dem Server-Update auch die Computer-Agents, bevor du die Codes
 
 Die Aktualisierung verwendet den exakten Commit des laufenden Backends, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
 
-Verwaltete native Agents wechseln beim nächsten Update mit dem neuen Installer automatisch vom Quellcode auf das passende GitHub-Paket. Bei älteren Installationen kann das erste Update noch den Installer über den Quellcode erneuern. Kopplung, Einstellungen und Workspace bleiben erhalten. Du musst den Agent nicht deinstallieren.
+Verwaltete native Agents wechseln beim nächsten Update mit dem neuen Installer vom Quellcode auf ein natives Paket. Bei älteren Installationen kann das erste Update noch den Installer über den Quellcode erneuern. [Übernimm eine separate Installation](computer-und-terminal.md#bestehende-installation-ubernehmen), statt sie vorher zu deinstallieren. Fehlt ein GitHub-Paket, etwa bei macOS auf `develop`, wähle `matoloop source local --agent`. Erst das nächste Update baut den Agent lokal. Mit `matoloop source auto --agent` kehrst du zur Automatik zurück. Ohne Zustimmung startet ein unbeaufsichtigtes Update keinen lokalen Build.
 
 Für lokale Entwicklung deaktiviere automatische Updates am Gerät und führe das Setup im Checkout mit `--from-source` bzw. `-FromSource` unter Windows aus. Wiederhole das bei alten Entwicklungsinstallationen vor dem nächsten Update, falls sie noch als verwaltete Installation gespeichert sind.
 

@@ -1,6 +1,6 @@
 'use strict'
 
-const { installationTarget } = require('./agent.cjs')
+const { installationTarget, readJson } = require('./agent.cjs')
 const assets = {
   'linux-x64': 'linux-x64.AppImage',
   'linux-deb': 'linux-x64.deb',
@@ -20,9 +20,14 @@ function packageVersion(build) {
   return `1.${Math.floor(build / 10000)}.${build % 10000}`
 }
 
-async function updateOffer(installed, target, platform, request = fetch) {
+function releaseRedirect(response) {
+  const url = new URL(response.headers.get('location'))
+  return url.origin === 'https://release-assets.githubusercontent.com' && !url.username && !url.password ? url : null
+}
+
+async function updateOffer(installed, target, platform, request = fetch, mode) {
   const asset = assets[platform]
-  if (!asset || !validBuild(installed) || installed.revision === target.revision ||
+  if (mode === 'checkout' || !asset || !validBuild(installed) || installed.revision === target.revision ||
       typeof target.revision !== 'string' || !/^[0-9a-f]{40}$/.test(target.revision)) return null
   const base = `https://github.com/devmato/mato-loop/releases/download/native-${target.revision}/matoloop-desktop-${target.revision}`
   // Only the official release can establish ordering. Do not send instance
@@ -31,19 +36,21 @@ async function updateOffer(installed, target, platform, request = fetch) {
   let response = await request(`${base}.json`, options)
   if (response.status === 302) {
     await response.body?.cancel()
-    const url = new URL(response.headers.get('location'))
-    if (url.origin !== 'https://release-assets.githubusercontent.com' || url.username || url.password) return null
+    const url = releaseRedirect(response)
+    if (!url) return null
     response = await request(url, { ...options, redirect: 'error' })
   }
-  if (response.status !== 200) return null
-  let text = ''
-  for await (const chunk of response.body) {
-    if (text.length + chunk.byteLength > 4096) return null
-    text += Buffer.from(chunk).toString('latin1')
-  }
-  const release = JSON.parse(text)
+  const release = await readJson(response, 200, 4096).catch(() => null)
   if (!validBuild(release) || release.revision !== target.revision || release.version !== target.version ||
       release.build <= installed.build) return null
+  if (mode) {
+    // Local builds need the official sequence, not a published macOS package.
+    if (mode === 'github' && platform === 'darwin-arm64') {
+      const zip = await request(`${base}-macos-arm64.zip`, { ...options, method: 'HEAD' })
+      if (zip.status !== 200 && !(zip.status === 302 && releaseRedirect(zip))) return null
+    }
+    return { target: { revision: target.revision, version: target.version, action: 'setup' } }
+  }
   const url = `${base}-${asset}`
   const sha512 = release.sha512?.[url.split('/').pop()]
   const supported = platform === 'win32-x64' || platform === 'linux-x64'
@@ -51,12 +58,14 @@ async function updateOffer(installed, target, platform, request = fetch) {
   return { target: { revision: target.revision, version: target.version, action }, url, sha512, version: packageVersion(release.build) }
 }
 
-async function checkUpdates(profile, origin) {
+async function checkUpdates(profile, origin, setup) {
+  // Setup is bound to the installation's instance, not a server selected later.
+  if (setup && (setup.mode === 'checkout' || setup.origin !== origin)) return null
   const target = await installationTarget(origin, (url, options) => profile.fetch(url, {
     ...options, bypassCustomProtocolHandlers: true
   }))
   const deb = process.platform === 'linux' && process.arch === 'x64' && !process.env.APPIMAGE
-  return updateOffer(require('./package.json').matoloop, target, deb ? 'linux-deb' : `${process.platform}-${process.arch}`)
+  return updateOffer(require('./package.json').matoloop, target, deb ? 'linux-deb' : `${process.platform}-${process.arch}`, fetch, setup?.mode)
 }
 
 async function download(offer, runtime = require('electron-updater')) {

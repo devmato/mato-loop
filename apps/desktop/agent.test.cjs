@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events')
 const { randomUUID } = require('node:crypto')
 const test = require('node:test')
 const { configureAgent, detectAgent, installationTarget, runInstaller } = require('./agent.cjs')
+const { agentRoot } = require('./setup.cjs')
 const { instancePartition } = require('./server.cjs')
 
 const origin = 'https://mato.example:8443'
@@ -54,6 +55,25 @@ async function installation(t, root) {
   await fs.writeFile(path.join(root, 'data/config.json'), '{}')
   return root
 }
+
+test('onboarding follows the native installer roots without abandoning a legacy Agent', async t => {
+  const home = await newRoot(t)
+  const env = { LOCALAPPDATA: home, XDG_DATA_HOME: path.join(home, 'share') }
+  for (const [platform, parent, folder, legacy] of [
+    ['linux', env.XDG_DATA_HOME, 'matoloop', 'matoloop-agent'],
+    ['darwin', path.join(home, 'Library/Application Support'), 'MatoLoop', 'MatoLoop Agent'],
+    ['win32', home, 'MatoLoop', 'matoloop-agent'],
+  ]) {
+    const root = path.join(parent, folder, 'agent')
+    assert.equal(agentRoot(platform, home, env), root)
+    await fs.mkdir(path.join(parent, legacy), { recursive: true })
+    assert.equal(agentRoot(platform, home, env), path.join(parent, legacy))
+    await fs.mkdir(root, { recursive: true })
+    await fs.writeFile(path.join(root, '.managed-by-matoloop-agent'), '')
+    assert.equal(agentRoot(platform, home, env), null)
+  }
+  assert.equal(agentRoot('linux', home, { ...env, MATOLOOP_AGENT_INSTALL_ROOT: home }), home)
+})
 
 test('Windows setup never re-installs or pairs another instance or an existing DPAPI identity', async t => {
   const root = await installation(t)

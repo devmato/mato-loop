@@ -9,7 +9,71 @@ UAC request for task registration using that same Windows account; switching to
 another administrator account is rejected. Internet access and access to the repository are needed for a fresh
 standalone installation. Only source installs require Git for version stamping.
 
-The installer checks the new Agent executable before activating it. Shared
+## Unified setup on a disposable x64 Windows VM
+
+1. As a normal user run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+   .\scripts\install.ps1`. Choose both components, Automatic and the published
+   instance URL. Alternatively use `install --all --from-github --instance-url URL`.
+   `--yes` skips optional prompts, not UAC or task authentication. Check that
+   `%LOCALAPPDATA%\MatoLoop` contains `bin\matoloop.cmd`, `agent` and `desktop`.
+   No PATH changes are required. On existing installations the Agent stays in
+   `%LOCALAPPDATA%\matoloop-agent`; two Agent roots must stop setup.
+2. Set `$cli = "$env:LOCALAPPDATA\MatoLoop\bin\matoloop.cmd"`. Run `& $cli status`
+   offline. Quit Desktop and run `& $cli update --all`. Verify one backend target,
+   a matching Agent SHA and Desktop build, and refusal to downgrade Desktop.
+   Invalid package checksums and network failures must never trigger a build.
+   For an in-app update, disconnect the helper before `restart` and before
+   `activate` in separate runs. Each cancellation must discard the download
+   without changing the app, CLI or metadata. A changed target must block
+   restart. On success check that NSIS waits for Desktop to quit, the app
+   reopens once, and `status` and the saved uninstaller hash match the new build.
+   After an external NSIS update, `status` must flag a changed uninstaller or
+   build instead of reporting the stale version from `desktop-install.json`.
+   Neither `update` nor `uninstall` may run an unknown uninstaller. Verify the
+   installation independently before removing it via Windows Settings, then
+   retry `install --desktop`. Linked trees and foreign tasks must be rejected.
+3. Desktop requires a published NSIS installer. For Agent only, `& $cli update
+   --agent --build-local` requires `uv` on PATH and builds a temporary checkout
+   of the exact official commit. Test refusal of a fork-only SHA. Subsequent
+   updates retain this preference until `--from-github`. For local edits run
+   `& $cli install --agent --from-source --instance-url URL` from the checkout
+   root; repeat `--from-source` explicitly on updates.
+4. Run `& $cli uninstall --desktop` and check Windows removes the per-user app
+   through NSIS, not the Electron profile under `%APPDATA%`. Check that Agent
+   pairing and `& $cli status --agent` still work. `& $cli uninstall --agent`
+   keeps configuration, data and the external workspace. Reinstall and repeat
+   with `--purge` **only on disposable data**: this also removes local Agent
+   data and pairing, never the external workspace or Desktop profile. The last
+   removal cleans up the CLI but preserves unrelated files.
+
+## Adopt or change sources without reinstalling
+
+1. Use a current trusted checkout and `powershell.exe -NoProfile -ExecutionPolicy
+   Bypass -File .\scripts\install.ps1 adopt --agent` to take over a native installation
+   explicitly. Verify that only the controller and metadata change. Existing tasks,
+   runtime, account, pairing, PATH and workspace must stay intact. Test both a package
+   and a clean managed source snapshot. A development checkout, dirty snapshot, missing
+   marker, foreign task or unsafe ACL must be rejected. Use the original checkout and
+   `-FromSource` for a development installation.
+2. Quit Desktop. Run `adopt --desktop --instance-url URL` for the same published
+   version as the installed per-user NSIS build. Only `MatoLoop\desktop`,
+   `Programs\MatoLoop` and `Programs\matoloop-desktop` under `%LOCALAPPDATA%` are
+   eligible. Adoption requires a trusted system installation of 7-Zip in Program Files.
+   Setup downloads and verifies the official NSIS installer, extracts it without running
+   it, and compares the entire tree including the uninstaller. Check that changing a
+   single file blocks adoption. If verification is impossible, keep managing the old
+   installation separately. Do not execute an unverified uninstaller.
+3. Disconnect the network. Run `& $cli source`, `& $cli source local --agent`,
+   `& $cli source github --desktop` and `& $cli status`. Confirm both preferences
+   independently and verify the installed versions have not changed. With Desktop
+   installed, `& $cli source local --all` must reject both changes. Reset preferences
+   with `& $cli source auto`. Automatic uses the official packages on Windows.
+   Only a subsequent update may download, build or activate a new version.
+
+## Standalone Agent and lifecycle
+
+Use the full path to `bin\matoloop-agent.cmd` under the selected Agent root
+wherever `matoloop-agent` is shown below. The installer checks the new Agent executable before activating it. Shared
 filesystem helpers must remain importable on Windows; the Linux `renameat2`
 binding is loaded only on Linux.
 
@@ -23,13 +87,12 @@ binding is loaded only on Linux.
    Confirm that a plain `update` does not replace this local source install with a package.
    Also test the downloaded installer on an x64 machine without Git in `PATH`.
    Confirm the package matches the backend SHA without installing private Git.
-2. Restart the terminal and run `matoloop-agent status`. Verify
+2. Run `matoloop-agent status`. Verify
    `Get-ScheduledTask -TaskName 'MatoLoop Agent'` is running and the home is
    `%USERPROFILE%\mato-loop-agent\workspace` (or the chosen external directory).
-   Only the stable `bin` directory enters the user PATH; existing `%JAVA_HOME%`
-   references and the registry type must remain unchanged.
+   The user PATH, existing `%JAVA_HOME%` references and registry type must remain unchanged.
 3. Run the native tests with the active environment from `install.json`:
-   `$state = Get-Content "$env:LOCALAPPDATA\matoloop-agent\install.json" | ConvertFrom-Json;`
+   `$state = Get-Content "$env:LOCALAPPDATA\MatoLoop\agent\install.json" | ConvertFrom-Json;`
    `& (Join-Path $state.activeVenv 'Scripts\python.exe') -m unittest discover
    -s C:\path\to\checkout\apps\matoloop-agent\tests -p test_windows_runtime.py -v`.
 4. If pairing was skipped during installation, create a computer in
@@ -58,7 +121,7 @@ binding is loaded only on Linux.
 7. Run `uninstall`; confirm the workspace and pairing data remain. Repeat an
    installation and run `uninstall -Purge`; confirm the managed directory is
    removed while the workspace remains. Both modes remove private Git, the CLI
-   launcher, and its own user PATH entry.
+   launcher, and only the old installer's own legacy PATH entry if present.
 8. For an installation made by the previous published installer, update through the
    WebUI and rerun downloaded setup once. After restarting the terminal, verify
    `matoloop-agent status` without losing pairing or the workspace.

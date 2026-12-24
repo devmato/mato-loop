@@ -135,7 +135,7 @@ Missing task setup omits the maintenance capability. Portal maintenance requires
 no Windows password request. Native package updates do not need Git or uv.
 
 Native Apple Silicon macOS uses the same installer lifecycle below
-`~/Library/Application Support/MatoLoop Agent`, with a user LaunchAgent instead of
+`~/Library/Application Support/MatoLoop/agent` for new installs, with a user LaunchAgent instead of
 systemd. The Agent runs only while that user is logged in. An independent launchd
 maintenance job survives stopping the Agent and uses the existing authenticated
 completion endpoint. Activation waits for launchd to unregister the old service
@@ -204,6 +204,47 @@ packages contain a build stamp and require no Git to report their version. The
 WebUI reports the running Agent version, which can differ from its original image
 after a WebUI update. Protocol compatibility remains independent of version equality.
 
+## Native setup
+
+Run `./scripts/install.sh` or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`
+from a trusted checkout. On Linux and macOS, the instance's `/api/execution-agents/install.sh`
+also supports the same selection when saved as `install.sh` or run from a file with `--setup`.
+The pipe form without component options remains Agent-only. Windows' existing instance endpoint
+serves the standalone Agent installer. There is no separate setup service.
+
+The installed `bin/matoloop` (`bin\matoloop.cmd` on Windows) accepts `install`, `adopt`, `update`,
+`status`, `source` and `uninstall`, scoped with `--agent`, `--desktop` or `--all`. Use `--instance-url`
+to select the target instance. New installations share `${XDG_DATA_HOME:-~/.local/share}/matoloop`,
+`~/Library/Application Support/MatoLoop` or `%LOCALAPPDATA%\MatoLoop`. Agent state stays
+under `agent`; existing standalone Agents retain their own root and service. Only setup-owned
+Desktop installs are managed. Quit Desktop before updates or removal. Each component activates
+independently, not as a transaction across both. `--purge` removes managed component data;
+existing Electron profiles and Windows Desktop profiles are outside that boundary. Desktop stores
+its source, instance and build together in `desktop/install.json` on POSIX or `desktop-install.json`
+beside the NSIS-managed directory on Windows. The Agent's independent `agent/install.json` remains
+authoritative for headless maintenance. [Desktop updates](../apps/desktop/README.md) reuse the
+bundled installer; no additional service or background poller is required.
+
+Use `status` before `adopt`. On POSIX, adoption stages the backend target, checks the existing
+Agent registration before replacing its runtime in place, and backs up an external Desktop
+as `<original>.before-matoloop`. AppImages require a matching official digest; for renamed
+older images specify `--desktop-revision SHA`. The macOS bundle identity and version are
+local consistency checks, not publisher authentication. No discovered app is executed.
+System packages and explicit checkouts stay separate. Windows adoption retains the runtime
+and verifies the installed Desktop against the [exact NSIS payload](windows-agent-acceptance.md#adopt-or-change-sources-without-reinstalling).
+
+`source` reads preferences. `source auto|github|local` changes them offline without launching
+an update or restarting either component. Automatic Agent maintenance and Desktop preparation
+read the selected source on the next update. Windows Desktop only supports `auto` and `github`.
+
+Use `--from-github` for packages only. With `--build-local`, build the backend SHA from
+official `develop` or `main` history, never from a branch tip or an instance-provided URL.
+Linux and macOS use temporary build directories, the existing Agent builder and Electron packaging.
+Git is required, plus Xcode Command Line Tools on macOS, `objdump` for Linux Agent builds,
+and Node 22 with Corepack, npm and Node-API headers for Desktop. Windows local builds are
+Agent-only; see [native Windows acceptance](windows-agent-acceptance.md).
+The separate `--from-source` option uses a local development checkout instead of fetching a release.
+
 ## Installation target
 
 `GET /api/execution-agents/installation-target` exposes public build metadata:
@@ -215,8 +256,10 @@ Production images stamp the full revision together with the display version.
 Standalone Linux, macOS and Windows setup asks for the instance URL, retrieves this target
 once, and fetches the matching [native archive](ci-and-releases.md#desktop-test-packages)
 and SHA-256 file from the fixed official GitHub repository. The installer checks
-the digest and embedded revision before activation. A failed download or check
-does not fall back to source. Local CLI
+the digest and embedded Agent revision before activation. In automatic mode an interactive
+POSIX setup can offer a local build only if both package and checksum are absent (404).
+Explicit consent persists for later updates. Transport, checksum and validation failures
+never select a different source. Unattended updates build only after opt-in. Local CLI
 updates query the paired instance (or installation URL before pairing); WebUI jobs
 receive the same target directly from the backend. Each operation retains its SHA
 through preparation, restart and completion, even if the backend changes meanwhile.

@@ -28,6 +28,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
 SOURCE_URL = "https://github.com/devmato/mato-loop.git"
+PACKAGE_SOURCES = ("auto", "github", "local")
 SYSTEM_SERVICE_PATH = Path("/etc/systemd/system/matoloop-agent.service")
 MACOS_SERVICE_LABEL = "com.matoloop.agent"
 MACOS_BINARY = "MatoLoop Agent.app/Contents/MacOS/matoloop-agent"
@@ -54,11 +55,15 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def paths() -> dict[str, Path]:
     home = Path.home()
-    default_root = (
-        home / "Library/Application Support/MatoLoop Agent"
-        if sys.platform == "darwin"
-        else Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "matoloop-agent"
-    )
+    if sys.platform == "darwin":
+        base = home / "Library/Application Support/MatoLoop"
+        legacy = base.with_name("MatoLoop Agent")
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "matoloop"
+        legacy = base.with_name("matoloop-agent")
+    default_root = base / "agent"
+    if legacy.exists() and not (default_root / ".managed-by-matoloop-agent").is_file():
+        default_root = legacy
     requested_root = (
         Path(os.environ.get("MATOLOOP_AGENT_INSTALL_ROOT") or default_root).expanduser().absolute()
     )
@@ -771,8 +776,26 @@ def install(arguments: argparse.Namespace) -> None:
             fail(f"managed installation file is a symlink: {managed_file}")
 
     state = read_state(layout)
-    if layout["service"].exists() and not state:
-        fail("an unmanaged MatoLoop Agent system service already exists")
+    if state:
+        # A service or launcher can be replaced after the original adoption.
+        check_registration(layout)
+    elif layout["service"].exists() or os.path.lexists(layout["wrapper"]):
+        fail("an unmanaged MatoLoop Agent wrapper or service already exists")
+    adopting = os.environ.get("MATOLOOP_ADOPT_AGENT") == "1"
+    unified = os.environ.get("MATOLOOP_UNIFIED_SETUP") == "1"
+    if unified and state and not adopting and not state.get("setupManaged") and package:
+        fail("use adopt --agent to take over an existing Agent")
+    if adopting:
+        if not package or state.get("sourceType") not in {"managed", "package"}:
+            fail("only an existing managed Agent can be adopted")
+        if not layout["wrapper"].is_symlink() or not layout["service"].is_file():
+            fail("the registered Agent launcher or service is missing")
+        if not layout["venv"].is_symlink() or layout["venv"].resolve().parent != layout["venvs"]:
+            fail("the active Agent release is outside the managed directory")
+        if not (layout["data"] / "config.json").is_file() or not state.get("homeDirectory"):
+            fail("the registered Agent configuration is incomplete")
+        if state.get("instanceUrl", "").rstrip("/") != arguments.instance_url:
+            fail("the Agent instance changed during adoption")
     source = Path(package or arguments.source or state.get("source", "")).expanduser().resolve()
     managed = not package and (
         arguments.managed if arguments.source else state.get("sourceType") == "managed"
@@ -800,13 +823,16 @@ def install(arguments: argparse.Namespace) -> None:
     home = Path(
         arguments.home
         or state.get("homeDirectory")
-        or (config.get("homeDirectory") if sys.platform == "darwin" else None)
+        or config.get("homeDirectory")
         or prompt("Agent home directory", os.fspath(Path.home() / "mato-loop-agent/workspace"))
     ).expanduser()
-    home.mkdir(parents=True, exist_ok=True)
     home = home.resolve()
     if home == layout["root"] or layout["root"] in home.parents or home in layout["root"].parents:
         fail("the Agent home directory must be outside the managed installation")
+    if layout["root"].name == "agent" and layout["root"].parent.name.lower() == "matoloop":
+        if layout["root"].parent in home.parents:
+            fail("the workspace must be outside the shared MatoLoop directory")
+    home.mkdir(parents=True, exist_ok=True)
     credential = layout["data"] / "agent-state/credential.json"
     if credential.is_symlink():
         fail(f"invalid Agent credentials: {credential}")
@@ -898,12 +924,23 @@ def install(arguments: argparse.Namespace) -> None:
     new_state = {
         "source": os.fspath(layout["source"] if managed else source),
         "sourceType": "package" if package else "managed" if managed else "checkout",
+        "setupManaged": adopting or unified or state.get("setupManaged") is True,
         "sourceUrl": state.get("sourceUrl")
         or os.environ.get("MATOLOOP_AGENT_SOURCE_URL", SOURCE_URL),
         "homeDirectory": os.fspath(home),
         "instanceUrl": instance.rstrip("/"),
         "wrapperPath": os.fspath(layout["wrapper"]),
     }
+    if package:
+        preference = Path(package).parent / "package-source"
+        mode = (
+            preference.read_text(encoding="ascii").strip()
+            if preference.is_file()
+            else state.get("packageSource", "auto")
+        )
+        if mode not in PACKAGE_SOURCES:
+            fail("invalid Agent package source")
+        new_state["packageSource"] = mode
     # A temporary Git snapshot for an update must not opt a checkout into packages.
     if managed and state.get("sourceType") == "checkout":
         new_state["sourceType"] = "checkout"
@@ -1032,7 +1069,13 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
         source = Path(temporary) / "source"
         package = state.get("sourceType") in {"managed", "package"}
         if package:
-            run(layout["root"] / "bin/matoloop-agent", "--stage-package", revision, temporary)
+            run(
+                layout["root"] / "bin/matoloop-agent",
+                "--stage-package",
+                revision,
+                temporary,
+                state.get("packageSource", "auto"),
+            )
             source = Path(temporary) / "package"
             executable = source / (
                 MACOS_BINARY if sys.platform == "darwin" else "bin/matoloop-agent"
@@ -1679,12 +1722,43 @@ def container_run() -> None:
             (root / "launcher.pid").unlink(missing_ok=True)
 
 
+def check_registration(layout: dict[str, Path]) -> None:
+    if not layout["marker"].is_file() or layout["marker"].is_symlink():
+        fail("the installation ownership marker is missing; no files were removed")
+    if layout["data"].is_symlink():
+        fail("the managed data path is a symlink; no files were removed")
+    launcher = layout["root"] / "bin/matoloop-agent"
+    wrapper = layout["wrapper"]
+    if os.path.lexists(wrapper) and (not wrapper.is_symlink() or wrapper.resolve() != launcher):
+        fail("the MatoLoop Agent command was replaced; no files were removed")
+    service = layout["service"]
+    if service.is_symlink() or (service.exists() and service.read_text() != service_text(layout)):
+        fail("the MatoLoop Agent system service was replaced; no files were removed")
+
+
+def package_source(mode: str | None) -> None:
+    layout = paths()
+    state = read_state(layout)
+    if state.get("sourceType") not in {"managed", "package", "checkout"}:
+        fail("no native Agent installation")
+    checkout = state["sourceType"] == "checkout"
+    if mode:
+        if checkout or mode not in PACKAGE_SOURCES:
+            fail("a development checkout cannot be switched to managed updates")
+        check_registration(layout)
+        state["packageSource"] = mode
+        write_json(layout["state"], state)
+    print("checkout" if checkout else state.get("packageSource", "auto"))
+
+
 def status() -> None:
     layout = paths()
     state = read_state(layout)
     if not state:
         fail("MatoLoop Agent is not installed")
     print(f"Source: {state['source']} ({state['sourceType']})")
+    if state.get("sourceType") in {"managed", "package"}:
+        print(f"Package source: {state.get('packageSource', 'auto')}")
     print(f"Data:   {layout['data']}")
     print(f"Home:   {state['homeDirectory']}")
     if sys.platform == "darwin":
@@ -1701,17 +1775,7 @@ def uninstall(purge: bool, yes: bool, *, defer_tools: bool = False) -> None:
     if not state and not layout["service"].exists() and not layout["marker"].is_file():
         print("MatoLoop Agent is not installed.")
         return
-    if not layout["marker"].is_file() or layout["marker"].is_symlink():
-        fail("the installation ownership marker is missing; no files were removed")
-    if layout["data"].is_symlink():
-        fail("the managed data path is a symlink; no files were removed")
-    launcher = layout["root"] / "bin/matoloop-agent"
-    if layout["wrapper"].exists() or layout["wrapper"].is_symlink():
-        if not layout["wrapper"].is_symlink() or layout["wrapper"].resolve() != launcher:
-            fail("the MatoLoop Agent command was replaced; no files were removed")
-    if layout["service"].exists():
-        if layout["service"].is_symlink() or layout["service"].read_text() != service_text(layout):
-            fail("the MatoLoop Agent system service was replaced; no files were removed")
+    check_registration(layout)
     if not yes and sys.stdin.isatty():
         detail = " and credentials" if purge else " (credentials will be preserved)"
         if input(f"Remove MatoLoop Agent{detail}? [y/N] ").strip().lower() not in {
@@ -1765,9 +1829,7 @@ def uninstall(purge: bool, yes: bool, *, defer_tools: bool = False) -> None:
                 fail(f"invalid managed installation path: {target}")
         if layout["data"].is_dir():
             for child in layout["data"].iterdir():
-                if child.name == "agent-state" or (
-                    sys.platform == "darwin" and child.name == "config.json"
-                ):
+                if child.name in {"agent-state", "config.json"}:
                     continue
                 if child.is_dir() and not child.is_symlink():
                     shutil.rmtree(child)
@@ -1795,6 +1857,7 @@ def main() -> None:
     install_parser.add_argument("--instance-url")
     subparsers.add_parser("update")
     subparsers.add_parser("status")
+    subparsers.add_parser("source").add_argument("mode", nargs="?", choices=PACKAGE_SOURCES)
     image_parser = subparsers.add_parser("container-init")
     image_parser.add_argument("repository")
     subparsers.add_parser("container-run")
@@ -1834,7 +1897,7 @@ def main() -> None:
         mutating = arguments.command in {"install", "update", "uninstall", "maintenance-run"}
         if mutating and sys.platform == "darwin":
             check_linux()
-        lock = mutating or arguments.command == "desktop-pair"
+        lock = mutating or arguments.command in {"desktop-pair", "source"}
         with installation_lock() if lock else nullcontext():
             if arguments.command == "container-init":
                 container_init(arguments.repository)
@@ -1850,6 +1913,8 @@ def main() -> None:
                 update()
             elif arguments.command == "status":
                 status()
+            elif arguments.command == "source":
+                package_source(arguments.mode)
             elif arguments.command == "uninstall":
                 uninstall(arguments.purge, arguments.yes)
             elif arguments.command == "maintenance-start":

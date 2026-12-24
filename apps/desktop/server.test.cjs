@@ -5,6 +5,7 @@ const path = require('node:path')
 const { originOf, sameOrigin, instancePartition } = require('./server.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { updateOffer, verifyInstaller } = require('./updates.cjs')
+const { desktopSetup, useSetupProfile } = require('./setup.cjs')
 const { pageCommand } = require('./browser.cjs')
 
 test('only explicit HTTPS instances can use the native bridge', () => {
@@ -44,15 +45,71 @@ test('only the bundle supplies the document and code; API and socket stay on the
   assert(!instanceSocket('wss://test.invalid/api/terminals/1', origin))
 })
 
+test('only the installed app uses the setup profile, and never abandons existing macOS sessions',
+  { skip: process.platform === 'win32' }, t => {
+    const home = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), "user's home-"))
+    t.after(() => fs.rmSync(home, { recursive: true }))
+    const base = path.join(home, 'Library/Application Support/MatoLoop')
+    const exe = path.join(base, 'desktop/MatoLoop.app/Contents/MacOS/MatoLoop')
+    const profile = path.join(base, 'data/desktop')
+    for (const dir of [path.dirname(exe), profile]) fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(exe, '')
+    fs.writeFileSync(path.join(profile, '.matoloop-profile'), '')
+    const marker = path.join(base, 'desktop/install.json')
+    fs.writeFileSync(marker, JSON.stringify({ component: 'desktop', mode: 'auto', revision: 'a'.repeat(40), build: 1, instanceUrl: 'https://test.invalid' }))
+    const setup = desktopSetup('darwin', home, {}, exe)
+    assert.equal(setup.origin, 'https://test.invalid')
+    assert.equal(setup.base, base)
+    const paths = {}
+    const app = { getPath: () => base, setPath: (key, value) => { paths[key] = value }, commandLine: { hasSwitch: () => false } }
+    useSetupProfile(app, setup)
+    assert.deepEqual(paths, { userData: profile, sessionData: profile })
+    fs.mkdirSync(path.join(base, 'Partitions'))
+    useSetupProfile({ ...app, setPath: assert.fail }, setup)
+    assert.equal(desktopSetup('darwin', home, {}, __filename), null)
+    fs.writeFileSync(marker, 'auto\nlocal\n')
+    assert.equal(desktopSetup('darwin', home, {}, exe), null)
+  })
+
+test('adopted Windows Desktop follows offline source changes only at a known program location', t => {
+  const home = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'matoloop-'))
+  t.after(() => fs.rmSync(home, { recursive: true }))
+  const file = path.join(home, 'MatoLoop/desktop-install.json')
+  const exe = path.join(home, 'Programs/MatoLoop/MatoLoop.exe')
+  for (const dir of [file, exe]) fs.mkdirSync(path.dirname(dir), { recursive: true })
+  fs.writeFileSync(exe, '')
+  const installed = { revision: 'a'.repeat(40), build: 1 }
+  const read = () => desktopSetup('win32', home, { LOCALAPPDATA: home }, exe, installed)
+  for (const mode of ['github', 'auto', 'local']) {
+    fs.writeFileSync(file, JSON.stringify({ ...installed, layout: 'programs', instanceUrl: 'https://test.invalid', mode }))
+    assert.equal(read()?.mode, mode === 'local' ? undefined : mode)
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...installed, layout: '../Programs/MatoLoop', instanceUrl: 'https://test.invalid', mode: 'auto' }))
+  assert.equal(read(), null)
+})
+
 test('only a newer official build matching the exact instance revision can offer a download', async () => {
   const installed = { revision: 'a'.repeat(40), version: '2026-01-01-aaaaaaaa', build: 10 }
   const target = { revision: 'b'.repeat(40), version: '2026-01-01-bbbbbbbb', url: 'https://other.invalid/' }
   const base = `https://github.com/devmato/mato-loop/releases/download/native-${target.revision}/matoloop-desktop-${target.revision}`
-  const check = (release, platform = 'linux-x64') => updateOffer(installed, target, platform, url => {
+  const check = (release, platform = 'linux-x64', mode, zipStatus = 404) => updateOffer(installed, target, platform, (url, options) => {
+    if (options.method === 'HEAD') {
+      assert.equal(url, `${base}-macos-arm64.zip`)
+      return new Response(null, { status: zipStatus })
+    }
     assert.equal(url, `${base}.json`)
     return Response.json(release)
-  })
+  }, mode)
   const release = { ...target, build: 11 }
+  for (const [platform, mode] of [['darwin-arm64', 'auto'], ['darwin-arm64', 'local'],
+    ['linux-x64', 'local'], ['linux-x64', 'github'], ['win32-x64', 'github']]) {
+    assert.deepEqual((await check(release, platform, mode)).target,
+      { revision: target.revision, version: target.version, action: 'setup' })
+  }
+  assert.equal(await check(release, 'darwin-arm64', 'github'), null)
+  assert.equal((await check(release, 'darwin-arm64', 'github', 200)).target.action, 'setup')
+  assert.equal(await check({ ...release, build: 9 }, 'darwin-arm64', 'auto'), null)
+  assert.equal(await check(release, 'linux-x64', 'checkout'), null)
   const legacy = await check(release)
   assert.equal(legacy.url, `${base}-linux-x64.AppImage`)
   assert.equal(legacy.target.action, 'manual')
