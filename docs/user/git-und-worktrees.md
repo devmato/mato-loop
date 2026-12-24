@@ -34,7 +34,7 @@ Die Änderungsliste aktualisiert sich beim Öffnen und nach abgeschlossenen Läu
 
 Unter **Git > Review** prüfst du standardmäßig dieselben nicht committeten Änderungen wie unter **Änderungen**. Wähle im Menü statt **Gegen HEAD** den Zielbranch, um auch bereits committete Änderungen seit dem gemeinsamen Ausgangspunkt zu prüfen. Das funktioniert auch im losgelösten Worktree. Dein Browser merkt sich die Auswahl pro Session. Ältere MatoLoop Agents bieten weiterhin nur den Zielbranch-Vergleich an.
 
-Setze pro Datei **Gesichtet**. Der Fortschritt bleibt in der Session für jeden Vergleich getrennt und auf allen Geräten erhalten. Geänderte Diffs sind wieder offen. Die Häkchen lösen keinen Push aus.
+Beim Scrollen durch einen Diff bleibt die Kopfzeile mit Dateipfad und **Gesichtet** oben sichtbar. Setze das Häkchen, sobald du die Datei geprüft hast. Der Fortschritt bleibt in der Session für jeden Vergleich getrennt und auf allen Geräten erhalten. Geänderte Diffs sind wieder offen. Die Häkchen lösen keinen Push aus.
 
 Markiere Text im Diff und wähle das Kommentarsymbol. Kommentare bleiben in diesem Browser, lassen sich aber in den Chatentwurf übernehmen. Gelöschte Zeilen werden dabei als **Alter Stand** gekennzeichnet.
 

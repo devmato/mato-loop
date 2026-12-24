@@ -24,8 +24,8 @@
             <q-btn v-if="overview.repository && comparison === 'head' && context.targetBranch" flat dense no-caps
               label="Gesamten Branch prüfen" @click="selectComparison('target')" />
           </div>
-          <q-card v-for="file in overview.files" :key="file.path" flat bordered class="app-surface overflow-hidden">
-            <header class="row items-center no-wrap q-gutter-x-sm q-px-sm q-py-xs">
+          <q-card v-for="file in overview.files" :key="file.path" flat bordered class="app-surface review-file">
+            <header class="review-header row items-center no-wrap q-gutter-x-sm q-px-sm q-py-xs">
               <q-btn flat dense round :icon="isOpen(file.path) ? 'expand_more' : 'chevron_right'"
                 :aria-label="`${file.path}: Diff ${isOpen(file.path) ? 'einklappen' : 'aufklappen'}`"
                 :aria-expanded="isOpen(file.path)" @click="toggleOpen(file.path)" />
@@ -168,5 +168,12 @@ onBeforeUnmount(() => { disposed = true; controller?.abort() })
 </script>
 
 <style scoped>
+.review-file { overflow: clip; }
+.review-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: inherit;
+}
 .review-path { min-width: 0; overflow-wrap: anywhere; }
 </style>
