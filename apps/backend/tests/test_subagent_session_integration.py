@@ -114,6 +114,21 @@ async def tree(request, tmp_path, monkeypatch):
     await engine.dispose()
 
 
+async def test_completed_compaction_survives_restart(tree, monkeypatch):
+    from mato_loop_backend.agent.background_compaction import BackgroundCompactions, CompactionDraft
+    from mato_loop_backend.agent.projection import SummaryResult
+
+    factory = async_sessionmaker(tree.db.bind, join_transaction_mode="create_savepoint")
+    monkeypatch.setattr("mato_loop_backend.agent.background_compaction.AsyncSessionFactory", factory)
+    session, run, message = tree.records[0]
+    scope = session.user_id, session.id
+    draft = CompactionDraft(message.id, run.result_message_id, None, "prefix", set())
+    registry = BackgroundCompactions()
+    registry.start(scope, draft, AsyncMock(return_value=SummaryResult("Prepared", None)))
+    await asyncio.wait((draft.task,))
+    assert not registry.drafts and (await BackgroundCompactions().load(tree.db, scope)).result.content == "Prepared"
+
+
 async def test_assistant_review_uses_bounded_visible_references_after_dismissal(tree):
     from mato_loop_backend.agent.session_context import assistant_review
     from mato_loop_backend.models import Notification

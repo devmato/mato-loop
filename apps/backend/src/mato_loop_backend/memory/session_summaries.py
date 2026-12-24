@@ -214,7 +214,7 @@ async def selected_summaries(
 
 async def invalidate_summaries(db: AsyncSession, session_id: UUID) -> None:
     await db.execute(update(ChatSession).where(ChatSession.id == session_id).values(
-        session_summary=None, summary_source_revision=ChatSession.summary_source_revision + 1,
+        session_summary=None, compaction_draft=None, summary_source_revision=ChatSession.summary_source_revision + 1,
         updated_at=ChatSession.updated_at,
     ))
     await replace_summary_search_chunk(db, session_id)

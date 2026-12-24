@@ -74,6 +74,7 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
 
     broker = ChangeEventBroker()
     registry = background_compaction.BackgroundCompactions()
+    monkeypatch.setattr(registry, "save", AsyncMock())
     monkeypatch.setattr(background_compaction, "change_events", broker)
     monkeypatch.setattr(events, "change_events", broker)
     monkeypatch.setattr(events, "background_compactions", registry)
@@ -97,8 +98,6 @@ async def test_compaction_activity_snapshot_and_updates_stay_owner_scoped(monkey
             registry.update(scope, registry.drafts[scope].task, "Partial")
             assert await previews() == {session: {"content": "Partial", "ready": False}}
             pending.set()
-            assert await previews() == {session: {"content": "Merged summary", "ready": True}}
-            registry.discard_sessions({scope[1]})
             assert await previews() == {session: None}
     finally:
         await registry.shutdown()

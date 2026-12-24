@@ -56,6 +56,8 @@ async def update_general_settings(
     payload: GeneralSettingsUpdate, request: Request, db: Annotated[AsyncSession, Depends(get_db_session)]
 ):
     settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
+    if settings.background_compaction_enabled and not payload.background_compaction_enabled:
+        await background_compactions.clear(db)
     auto_update_changed = (
         "agent_auto_update_enabled" in payload.model_fields_set
         and settings.agent_auto_update_enabled != payload.agent_auto_update_enabled

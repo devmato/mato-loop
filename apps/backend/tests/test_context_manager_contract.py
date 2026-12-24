@@ -5163,13 +5163,22 @@ def _record_prompt(reply, model, tokens=1_000):
     }}}
 
 
+@pytest.fixture
+def draft_store(monkeypatch):
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    stored = {}
+    monkeypatch.setattr(background_compactions, "save", AsyncMock(side_effect=lambda scope, draft, rev: stored.update({scope: draft})))
+    monkeypatch.setattr(background_compactions, "load", AsyncMock(side_effect=lambda db, scope: stored.get(scope)))
+
+
 @pytest.mark.parametrize("changed,discard", [
     (None, None), ("provider", None), ("model", None), ("overflow", None),
     ("history", "history-changed"), ("anchor", "anchor-missing"), ("gap", "unsafe-prefix"),
     ("failure", "TimeoutError"), ("cancelled", "cancelled"),
     ("oversized", "oversized"), ("tail", None), ("budget", "no-room"), ("rollback", None),
 ])
-async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed, discard):
+async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed, discard, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     session = _session()
@@ -5240,7 +5249,7 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
 
 
 @pytest.mark.parametrize("case", ["ready", "headroom", "oversized", "edited"])
-async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monkeypatch, case):
+async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monkeypatch, case, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     session = _session()
@@ -5288,8 +5297,8 @@ async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monk
         background_compactions.discard(scope)
 
 
-@pytest.mark.parametrize("change", ["schema", "reload", "revoked", "missing-result"])
-async def test_pending_compaction_requires_complete_authorized_history(monkeypatch, change):
+@pytest.mark.parametrize("change", ["schema", "reload", "revoked", "missing-result", "save-timeout"])
+async def test_pending_compaction_requires_complete_authorized_history(monkeypatch, change, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
     from mato_loop_backend.agent.skill_context import prepare_skill_context
     from mato_loop_backend.files.service import RootFileService
@@ -5341,6 +5350,8 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
         initial = await build(system_prompt="Initial", tool_schemas=[])
         assert initial.preparation["backgroundCompaction"] == "started"
         await asyncio.wait_for(started.wait(), 2)
+        if change == "save-timeout":
+            background_compactions.save.side_effect = TimeoutError
         if change == "missing-result":
             records.remove(result)
         records.append(_message(session.id, "user", "Next"))
@@ -5350,7 +5361,7 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
         tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
         projection = await asyncio.wait_for(build(system_prompt="Changed", tool_schemas=tools, force_checkpoint=True,
                                                   on_compaction=lambda *_: release.set()), 5)
-        if change in {"schema", "reload"}:
+        if change in {"schema", "reload", "save-timeout"}:
             assert projection.preparation["backgroundCompaction"] == "reused"
             assert "Prepared" in projection.context_summary.content
         else:
@@ -5361,10 +5372,12 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
         background_compactions.discard((session.user_id, session.id))
 
 
-@pytest.mark.parametrize("failure", ["none", "always", "refresh"])
-async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures(failure):
+@pytest.mark.parametrize("failure", ["none", "always", "storage", "refresh", "pending"])
+async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures(failure, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
+    if failure == "storage":
+        background_compactions.save.side_effect = TimeoutError
     session = _session()
     session.user_id = uuid4()
     scope = session.user_id, session.id
@@ -5374,6 +5387,10 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
     records = [_message(session.id, "user", "First"), _message(session.id, "assistant", "Answer")]
     _record_prompt(records[-1], model, 2_000)
     summary = SummaryResult("Summary", None)
+
+    async def pending(*args):
+        await asyncio.Event().wait()
+
     summarize = AsyncMock(side_effect={"always": TimeoutError(), "refresh": [summary, TimeoutError()]}.get(failure),
                           return_value=summary)
 
@@ -5387,19 +5404,23 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
 
     try:
         for index in range(3):
-            text = "x" * 6_500 if index == 1 and failure != "always" else "Next"
+            text = "x" * 6_500 if index == 1 and failure not in {"always", "storage"} else "Next"
             records.extend([_message(session.id, "user", text), _message(session.id, "assistant", "Answer")])
             _record_prompt(records[-1], model)
             if not index:
                 records[-1].created_at -= timedelta(minutes=5)
                 assert (await build()).preparation["backgroundSkipReason"] == "cold-cache"
                 _record_prompt(records[-1], model)
+            if failure == "pending" and index == 2:
+                summarize.side_effect = pending
+                await build()
+                break
             projection = await build()
-            if task := background_compactions.drafts[scope].task:
-                await asyncio.wait((task,))
-        if failure == "refresh":
-            assert (await build(force=True)).preparation["backgroundCompaction"] == "reused"
-        elif failure == "always":
+            if (draft := background_compactions.drafts.get(scope)) and draft.task:
+                await asyncio.wait((draft.task,))
+        if failure in {"refresh", "pending"}:
+            assert (await asyncio.wait_for(build(force=True), 2)).preparation["backgroundCompaction"] == "reused"
+        elif failure in {"always", "storage"}:
             assert projection.preparation["backgroundSkipReason"] == "failure-limit"
         else:
             assert projection.preparation["backgroundCompaction"] == "started"
@@ -6143,7 +6164,7 @@ def test_fitted_summary_preserves_followup_when_output_does_not_fit() -> None:
 
 
 @pytest.mark.parametrize("followups,failed", [(0, False), (1, False), (3, False), (1, True)])
-async def test_background_compaction_reuses_completed_batches_across_turns(followups, failed):
+async def test_background_compaction_reuses_completed_batches_across_turns(followups, failed, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     session = _session()

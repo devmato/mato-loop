@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 
+from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.models import (
     AgentRun,
@@ -89,6 +90,7 @@ async def move_to_trash(db, item, *, worktree_impact=None):
         raise SessionServiceError(409, "process.outcomeUnknown")
     await shell_jobs.suppress_wakeups(db, item.user_id, ids)
     now = datetime.now(UTC)
+    await background_compactions.clear(db, ChatSession.id.in_(ids))
     await db.execute(update(QueuedMessage).where(QueuedMessage.session_id.in_(ids)).values(paused=True))
     await db.execute(update(AutomationRun).where(
         AutomationRun.automation_id.in_(select(Automation.id).where(Automation.execution_session_id.in_(ids))),

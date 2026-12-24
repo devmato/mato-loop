@@ -62,13 +62,14 @@ async def test_last_response_can_start_background_compaction_above_trigger(monke
     records[:0] = [Message(id=uuid4(), session_id=session.id, role=role, content="Earlier")
                    for role in ("user", "assistant", "user", "assistant")]
     monkeypatch.setattr(AgentRuntime, "_summarize", AsyncMock(return_value=SummaryResult("Earlier work", None)))
+    save = AsyncMock()
+    monkeypatch.setattr(background_compactions, "save", save)
     scope = session.user_id, session.id
     try:
         await AgentRuntime._execute_loop(db, run)
-        draft = background_compactions.drafts[scope]
-        if draft.task:
+        if draft := background_compactions.drafts.get(scope):
             await asyncio.wait((draft.task,))
-        assert draft.result.content == "Earlier work"
+        assert save.await_args.args[1].result.content == "Earlier work"
     finally:
         background_compactions.discard(scope)
 

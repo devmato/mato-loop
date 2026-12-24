@@ -53,7 +53,7 @@ Klicke unten unter **Control Center > Session** auf den Kontextbalken oder wähl
 
 Bei langen Chats bereitet MatoLoop eine Zusammenfassung im Hintergrund vor. Klicke währenddessen über dem Eingabefeld auf **Kontextverdichtung**, um die Live-Vorschau zu öffnen. Ist die Vorbereitung beendet, verschwindet die Anzeige. Erst wenn MatoLoop eine Zusammenfassung für den Modellkontext übernimmt, kannst du sie im Arbeitsverlauf unter **Kontextverdichtung** aufklappen. Deine bisherigen Nachrichten bleiben erhalten.
 
-Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfassung, bevor sie fertig ist, wartet er auf sie. Eine längere Chatpause allein macht einen fertigen Entwurf nicht ungültig. Nach einem Neustart von MatoLoop muss der Agent ihn bei Bedarf neu erstellen.
+Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfassung, bevor sie fertig ist, wartet er auf sie. MatoLoop speichert den letzten fertigen Entwurf in der Session und prüft vor der Übernahme, ob er noch zum Chat passt. So bleibt er auch nach einer längeren Pause oder einem Neustart nutzbar. Eine laufende Vorbereitung wird bei einem Neustart abgebrochen.
 
 Scheitert die erforderliche Verdichtung, stoppt der Lauf. Die letzte gültige Zusammenfassung bleibt erhalten. Prüfe vor [**Erneut versuchen**](#nachrichten-erneut-versuchen-oder-zurucknehmen), welche Aktionen bereits ausgeführt wurden. Ein neuer Versuch macht sie nicht rückgängig.
 

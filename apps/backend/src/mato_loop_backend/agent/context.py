@@ -1436,6 +1436,7 @@ class ContextManager:
                 elif message.get(agent_projection._HOST_TOOL_RESULT_REFERENCE):
                     message[TOOL_DIAGNOSTIC] = {"representation": "preview-or-reference"}
             if pending_summary is not None:
+                await background_compactions.clear(db, ChatSession.id == chat_session.id)
                 await db.commit()
                 # Fitting, cancellation or a failed commit must not consume the prepared result.
                 current = background_compactions.drafts.get(scope)
@@ -1609,6 +1610,10 @@ class ContextManager:
             return await finish(messages, estimated)
 
         draft = background_compactions.drafts.get(scope) if background_enabled else None
+        check_draft = not background or estimated >= trigger_tokens - min(60_000, trigger_tokens // 2)
+        check_draft = check_draft or (media_evictions and guarded_input_tokens(estimated) >= trigger_tokens)
+        ready = await background_compactions.load(db, scope) if background_enabled and check_draft else None
+        source_revision = chat_session.summary_source_revision or 0
         checkpoint_id = latest.id if latest else None
         base_messages, base_estimate = messages, estimated
         base_skill_results = skill_results or {}
@@ -1760,6 +1765,9 @@ class ContextManager:
             skip = preparation_skip(records, model, latest.created_at if latest else None, size, trigger_tokens)
             if skip:
                 return skip
+            # Measured usage on the final reply can cross the lead before the estimate does.
+            if not check_draft and await background_compactions.load(db, scope):
+                return "same-prefix"
             boundary, _ = new_boundaries()
             if draft and (draft.failures >= MAX_FAILURES or boundary <= anchor(draft)):
                 return "failure-limit" if draft.failures >= MAX_FAILURES else "same-prefix"
@@ -1781,25 +1789,31 @@ class ContextManager:
             if reply is not None and not await authorized(sources, fresh=True):
                 return "access-revoked"
             candidate = CompactionDraft(prefix[0].id, suffix[0].id, checkpoint_id, _history_digest(prefix, latest), sources)
-            return "started" if background_compactions.start(scope, candidate, generate, replacing=draft) else "superseded"
+            started = background_compactions.start(scope, candidate, generate, replacing=draft, source_revision=source_revision)
+            return "started" if started else "superseded"
+
+        async def invalidate(candidate: CompactionDraft) -> None:
+            background_compactions.discard(scope, invalid=candidate)
+            await background_compactions.clear(db, ChatSession.id == chat_session.id,
+                                               ChatSession.compaction_draft["history_digest"].as_string() == candidate.history_digest)
 
         # Only displacing earlier input breaks the prefix. Rejecting part of the
         # newest batch does not. Use estimation slack for scheduling, not pricing.
         rotation = False
-        if background and draft and media_evictions and guarded_input_tokens(estimated) >= trigger_tokens:
+        if background and (ready or draft) and media_evictions and guarded_input_tokens(estimated) >= trigger_tokens:
             last_reply = max((i for i, m in enumerate(base_messages)
                               if m["role"] == "assistant" and m.get("source_message_id")), default=0)
             rotation = any(item["id"] in media_evictions for m in base_messages[:last_reply]
                            for item in m.get("attachments") or ())
         candidates = []
-        for candidate in (draft.reserve, draft) if draft else ():
+        for candidate in (ready, draft):
             if candidate is None:
                 continue
             held = anchor(candidate)
             early = rotation and candidate.result is not None
             if discard := await invalid_reason(candidate, held, installing=not background or early):
                 background_metrics["backgroundDiscardReason"] = discard
-                background_compactions.discard(scope, invalid=candidate)
+                await invalidate(candidate)
             elif not rotation or early:
                 candidates.append((candidate, held))
 
@@ -1836,7 +1850,7 @@ class ContextManager:
                 continue
             if not await authorized(candidate.skill_ids, fresh=True):
                 background_metrics["backgroundDiscardReason"] = "access-revoked"
-                background_compactions.discard(scope, invalid=candidate)
+                await invalidate(candidate)
                 base_messages, base_estimate = await project(latest, active_records)
                 base_skill_results = skill_results or {}
                 continue
