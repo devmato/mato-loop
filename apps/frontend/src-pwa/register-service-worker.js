@@ -2,13 +2,15 @@ import { register } from 'register-service-worker'
 import { announcePwaUpdate, observePwaUpdates } from '../src/app/pwa-update'
 
 const UPDATE_INTERVAL_MS = 60 * 60 * 1000
+const MIN_CHECK_GAP_MS = 5 * 60 * 1000
 let registration = null
-let lastUpdateAt = 0
+let lastUpdateAt = -Infinity
 
 function updateServiceWorker(force = false) {
-  if (!registration || (!force && Date.now() - lastUpdateAt < UPDATE_INTERVAL_MS)) return
+  if (!registration || (!force && Date.now() - lastUpdateAt < MIN_CHECK_GAP_MS)) return
   lastUpdateAt = Date.now()
-  void registration.update().catch(() => { lastUpdateAt = 0 })
+  // Keep the cooldown on failure too; an online event can still retry immediately.
+  void registration.update().catch(() => {})
 }
 
 function useRegistration(value) {
@@ -33,10 +35,12 @@ register(process.env.SERVICE_WORKER_FILE, {
   }
 })
 
-document.addEventListener('visibilitychange', () => {
+function checkWhenVisible() {
   if (document.visibilityState === 'visible') updateServiceWorker()
-})
+}
+
+document.addEventListener('visibilitychange', checkWhenVisible)
+window.addEventListener('focus', checkWhenVisible)
+window.addEventListener('matoloop:backend-reconnected', () => updateServiceWorker())
 window.addEventListener('online', () => updateServiceWorker(true))
-window.setInterval(() => {
-  if (document.visibilityState === 'visible') updateServiceWorker()
-}, UPDATE_INTERVAL_MS)
+window.setInterval(checkWhenVisible, UPDATE_INTERVAL_MS)

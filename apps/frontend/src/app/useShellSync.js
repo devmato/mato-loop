@@ -65,6 +65,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const terminalContextState = computed(() => terminalControlCenterState(chat.current, executionAgents))
   let presenceTimer = null
   let changeSource = null
+  let previouslyConnected = false
   let desktopPush = null
   let changeCursor = ''
   let heartbeatTimer = null
@@ -406,6 +407,8 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     }
     source.onopen = () => {
       if (disposed || changeSource !== source) return
+      if (previouslyConnected) window.dispatchEvent(new Event('matoloop:backend-reconnected'))
+      previouslyConnected = true
       heartbeat()
       void chat.reconcileUnconfirmedOutbox({ refreshQueue: true }).catch(() => {})
       if (shellJobs.sessionId && shellJobs.sessionId === routeSessionId.value && route.name === 'chat') {

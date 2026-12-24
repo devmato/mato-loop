@@ -38,7 +38,9 @@ Beim Backendstart laufen Datenmigrationen automatisch. `develop` und `latest` si
 
 ### Weboberfläche neu laden
 
-Nach einem Server-Update kann die installierte Web-App oben mittig melden: **Eine neue Version der Weboberfläche ist bereit.** Mit **Jetzt neu laden** übernimmst du die bereitstehende Weboberfläche; dadurch wird kein Update auf dem Server installiert. **Später** verschiebt die Meldung um eine Stunde.
+Im Browser, in der installierten Web-App und in der Desktop-App prüft MatoLoop bei der Rückkehr ins Fenster und nach einer erneuten Serververbindung auf Updates der Weboberfläche. Diese Prüfungen erfolgen zusammen höchstens einmal in fünf Minuten. Bleibt das Fenster sichtbar, prüft MatoLoop außerdem stündlich.
+
+Sobald oben mittig **Eine neue Version der Weboberfläche ist bereit.** erscheint, übernimmst du die neue Oberfläche mit **Jetzt neu laden**. Das aktualisiert weder den Server noch die Desktop-App selbst. **Später** verschiebt die Meldung um eine Stunde.
 
 **Neuerungen nach dem Neuladen anzeigen** ist standardmäßig aktiviert. Nach dem bewussten Neuladen öffnet sich der Changelog einmalig für die bisher und jetzt geladene Version, nicht für einen neueren Remote-Stand. Entferne das Häkchen, wenn du nur neu laden möchtest. Dafür müssen beide Web-Builds einen eindeutigen Commit-Stempel haben und der Tab-Speicher verfügbar sein. Normales Neuladen oder ein unveränderter Stand öffnet den Dialog nicht automatisch.
 

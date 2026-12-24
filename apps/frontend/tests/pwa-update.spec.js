@@ -1,6 +1,8 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('register-service-worker', () => ({ register: vi.fn() }))
+
 vi.mock('workbox-precaching', () => ({
   precache: vi.fn(),
   cleanupOutdatedCaches: vi.fn(),
@@ -51,6 +53,28 @@ describe('PWA updates', () => {
     updates.observePwaUpdates()
     return { reload, serviceWorker, worker }
   }
+
+  it('shares a five-minute cooldown across focus and reconnect while keeping the hourly fallback', async () => {
+    vi.useFakeTimers()
+    updateEnvironment({ waiting: false })
+    window.setInterval = setInterval
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
+    const { register } = await import('register-service-worker')
+    await import('../src-pwa/register-service-worker')
+    const checks = []
+    const update = async () => checks.push(Date.now())
+    vi.setSystemTime(0)
+    register.mock.lastCall[1].registered({ update })
+    const emit = name => window.dispatchEvent(new Event(name))
+    vi.advanceTimersByTime(300_000)
+    emit('focus')
+    vi.advanceTimersByTime(299_999)
+    emit('matoloop:backend-reconnected')
+    vi.advanceTimersByTime(1)
+    emit('matoloop:backend-reconnected')
+    vi.advanceTimersByTime(3_000_000)
+    expect(checks).toEqual([0, 300_000, 600_000, 3_600_000])
+  })
 
   it('activates the waiting worker and reloads once after takeover', async () => {
     const { reload, serviceWorker, worker } = updateEnvironment()
