@@ -88,8 +88,9 @@ export function agentActivityDisplayKey(activity) {
 export function mergeAgentActivity(current, details) {
   const next = { ...current, revision: current.revision + 1 }
   if (details.phase) {
+    const keepTool = ['preparing_context', 'waiting_model'].includes(details.phase)
     for (const key of ['tool', 'toolDisplay', 'toolCallId']) {
-      next[key] = details[key] || null
+      next[key] = details[key] || (keepTool ? current[key] : null)
     }
     for (const key of ['modelRequest', 'providerAttempt', 'providerAttemptTotal', 'index', 'total']) {
       next[key] = Number.isInteger(details[key]) ? details[key] : null
@@ -114,11 +115,6 @@ export function mergeAgentActivity(current, details) {
     next.activeDurationUpdatedAt = details.activeDurationRunning ? new Date().toISOString() : null
   }
   return next
-}
-
-export function afterToolCompletion(activity, toolCallId) {
-  if (activity.phase !== 'processing_tool' || (activity.toolCallId && activity.toolCallId !== toolCallId)) return activity
-  return mergeAgentActivity(activity, { phase: 'preparing_context' })
 }
 
 export function withReasoningLabel(activity, label) {
@@ -171,12 +167,18 @@ export function agentRunPresentation({
     && (streamReasoning || suppliedReasoningLabel)
     ? suppliedReasoningLabel || reasoningStatusLabel(streamReasoning) || 'Nachdenken'
     : ''
+  const keepTool = ['preparing_context', 'waiting_model'].includes(activity?.phase)
+    && !reasoningSummary && !streamContextSummary?.content
   const selectedTool = activity?.phase === 'processing_tool'
     ? toolItems.find((item) => activity.toolCallId ? item.tool.id === activity.toolCallId : item.active)
-    : null
-  if (selectedTool?.completed || selectedTool?.result) activity = { phase: 'preparing_context' }
-  const presentationTool = activity?.phase !== 'processing_tool' ? null : selectedTool?.tool || (
-    activity.tool
+    : keepTool
+      ? activity.toolCallId
+        ? toolItems.find((item) => item.tool.id === activity.toolCallId)
+        : toolItems.findLast((item) => item.current !== false && (item.result || item.completed))
+      : null
+  const argumentsRejected = hiddenToolRepair(selectedTool, running)
+  const presentationTool = argumentsRejected ? null : selectedTool?.tool || (
+    (activity?.phase === 'processing_tool' || keepTool) && activity.tool
       ? { id: activity.toolCallId, name: activity.tool, arguments: {}, toolDisplay: activity.toolDisplay }
       : null
   )
@@ -187,8 +189,8 @@ export function agentRunPresentation({
       : question
         ? 'Antwort erforderlich'
         : reasoningSummary ? 'Nachdenken'
-          : presentationTool ? toolActivityLabel(presentationTool)
-            : agentActivityLabel(activity)
+          : presentationTool ? toolActivityLabel(presentationTool, selectedTool?.result?.resultSummary)
+            : argumentsRejected ? LABELS.preparing_context : agentActivityLabel(activity)
   const summary = activity?.phase === 'compacting_context'
     ? ''
     : approval?.title

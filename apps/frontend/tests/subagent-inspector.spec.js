@@ -77,7 +77,7 @@ describe('subagent inspector navigation and presentation', () => {
     root = document.createElement('div')
     document.body.append(root)
     app = createApp({ render: () => h(AgentActivityPanel, {
-      readOnly, running: true, expanded: !argumentsOnly, activity: { phase: 'processing_tool', toolCallId: 'call' },
+      readOnly, running: true, activity: { phase: 'processing_tool', toolCallId: 'call' },
       history: { entries: [entry.value] }
     }) })
     app.use(pinia).use(Quasar, { components })
@@ -280,7 +280,7 @@ describe('subagent inspector navigation and presentation', () => {
       entry.value = { ...entry.value, completed: true }
       activity.value = { phase: 'waiting_model', modelRequest: 2 }
       await nextTick()
-      expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
+      expect(root.querySelector('.activity-shimmer').textContent).toBe('Websuche')
       root.querySelector('.work-history__toggle').click()
       await nextTick()
       expect(root.querySelector('.tool-call__header[aria-expanded="true"]')).not.toBeNull()
@@ -762,13 +762,15 @@ describe('subagent inspector navigation and presentation', () => {
     expect(root.textContent).not.toContain('Verlauf')
     expect(root.textContent).toContain('Vorherige Suche')
     expect(root.querySelector('.work-history__toggle').getAttribute('aria-expanded')).toBe('true')
+    const row = root.querySelector('.activity-shimmer').closest('.tool-call__header')
     activity.value = mergeAgentActivity(activity.value, { phase: 'preparing_context', modelRequest: 2 })
     await nextTick()
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
+    expect(root.querySelector('.activity-shimmer').closest('.tool-call__header')).toBe(row)
+    expect(root.querySelector('.activity-shimmer').textContent).toContain('Datei lesen')
 
     activity.value = mergeAgentActivity(activity.value, { phase: 'waiting_model', modelRequest: 2 })
     await nextTick()
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
+    expect(root.querySelector('.activity-shimmer').closest('.tool-call__header')).toBe(row)
     expect(root.textContent).toContain('Vorherige Suche')
     expect(root.querySelector('.work-history__header')).toBeNull()
   })
@@ -866,8 +868,8 @@ describe('subagent inspector navigation and presentation', () => {
 
     expect(root.querySelector('.work-history__tool-group')).toBeNull()
     expect(root.textContent).not.toContain('Erste Suche')
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
-    expect(root.querySelector('.tool-call__summary')).toBeNull()
+    expect(root.querySelector('.activity-shimmer').textContent).toContain('Websuche')
+    expect(root.querySelector('.tool-call__summary').textContent).toBe('Aktuelle Suche')
     expect(root.querySelector('.work-history__header')).toBeNull()
 
     entries.value = [...entries.value, {
@@ -1050,14 +1052,16 @@ describe('subagent inspector navigation and presentation', () => {
     await nextTick()
     expect(root.textContent).toContain(intro)
     expect(root.querySelector('.tool-call--running .tool-call__title').textContent).toContain('Webseite abrufen')
+    const fetchRow = root.querySelector('.tool-call--running')
 
     messages.value.push({ role: 'tool', toolCallId: 'fetch', content: '{}' })
     await nextTick()
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
+    expect(root.querySelectorAll('.tool-call__header')[1]).toBe(fetchRow)
+    expect(root.querySelector('.activity-shimmer').textContent).toContain('Webseite abrufen')
     activity.value = { phase: 'waiting_model', modelRequest: 2 }
     await nextTick()
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Arbeiten')
-    expect(root.querySelector('.tool-call__header')).toBeNull()
+    expect(root.querySelector('.activity-shimmer').textContent).toContain('Webseite abrufen')
+    expect(root.querySelector('.tool-call__header')).toBe(fetchRow)
     expect(root.querySelector('.work-history__header')).toBeNull()
     expect(root.textContent).toContain(intro)
 
@@ -1167,10 +1171,8 @@ describe('subagent inspector navigation and presentation', () => {
       } } }
     }
     await nextTick()
-    root.querySelector('.work-history__toggle').click()
-    await nextTick()
     expect(root.textContent).not.toContain('Technische Argumente')
-    expect(root.querySelector('.tool-call__title').classList).not.toContain('activity-shimmer')
+    expect(root.querySelector('.tool-call__title').classList).toContain('activity-shimmer')
     expect(root.textContent).not.toContain('Fehlgeschlagen')
     expect(root.querySelector('.tool-call__status .q-icon').textContent).toBe('error')
     expect(root.querySelector('.tool-call__status .q-icon').getAttribute('aria-label')).toBe('Fehlgeschlagen')

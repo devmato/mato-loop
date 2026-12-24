@@ -162,7 +162,7 @@ Mit **Nachricht rückgängig machen** holst du Text und Anhänge in den Entwurf 
 
 Der Stoppknopf beendet den Agentenlauf. Direkt nach dem Absenden über den Sendeknopf ignoriert Stopp weitere Tipps für eine halbe Sekunde, damit ein Doppeltipp den Lauf nicht versehentlich abbricht. Ein Browserdisconnect beendet den Lauf nicht; beim Wiederverbinden lädt MatoLoop den gespeicherten Zustand nach.
 
-**Arbeiten** erscheint, während MatoLoop den Kontext vorbereitet oder auf das Modell wartet. Sobald ein Tool fertig ist, wechselt die Anzeige zurück zu **Arbeiten**. Auch fehlgeschlagene Aufrufe findest du im Verlauf.
+**Arbeiten** erscheint, solange noch keine konkrete Aktivität vorliegt. Während das Modell ein Tool-Ergebnis verarbeitet, bleibt der letzte Tool-Aufruf sichtbar, bis das Modell Reasoning meldet, ein neues Tool aufruft oder die Antwort beginnt. Auch fehlgeschlagene Aufrufe findest du im Verlauf.
 
 **Nachdenken** erscheint, sobald das Modell Reasoning meldet, auch wenn noch kein Text sichtbar ist. Eine verfügbare Reasoning-Zusammenfassung ersetzt die Bezeichnung **Nachdenken**. Die Zeile lässt sich nur aufklappen, wenn zusätzlicher Reasoning-Text vorhanden ist. Zusammenfassungen zeigen Modellangaben, keine garantiert vollständigen internen Gedankengänge.
 
