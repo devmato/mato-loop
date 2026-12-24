@@ -18,19 +18,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Keep both preconditions true until the transactional DDL completes.
-    op.execute('LOCK TABLE voice_items, voice_delegations IN ACCESS EXCLUSIVE MODE')
-    op.execute("""
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT FROM voice_items) THEN
-                RAISE EXCEPTION 'Cannot remove nonempty voice_items. Review legacy voice records before upgrading.';
-            END IF;
-            IF EXISTS (SELECT FROM voice_delegations WHERE work_session_id IS DISTINCT FROM source_session_id) THEN
-                RAISE EXCEPTION 'Cannot merge distinct voice session links. Review legacy delegations before upgrading.';
-            END IF;
-        END $$
-    """)
+    # Transcripts live in messages. Keep source_session_id even if the old work link differs.
     op.drop_table('voice_items')
     op.drop_constraint(op.f('fk_voice_delegations_work_session_id_chat_sessions'), 'voice_delegations', type_='foreignkey')
     op.drop_column('voice_delegations', 'work_session_id')

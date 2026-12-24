@@ -79,7 +79,9 @@ Aktualisiere auch die iPhone-App, wenn du CarPlay nutzt. Ältere Builds, die noc
 
 ### Ältere Sprachdaten
 
-Die Migration `2825525631c0` stoppt vor dem Entfernen alter Sprachdatenstrukturen, wenn `voice_items` noch Einträge enthält oder sich in `voice_delegations` die Werte von `work_session_id` und `source_session_id` unterscheiden. Prüfe in diesem Fall die betroffenen Daten anhand einer isolierten Kopie der Sicherung. Lösche keine Einträge und überschreibe keine Zuordnungen, um das Update zu erzwingen.
+Die Migration `2825525631c0` entfernt die Tabelle `voice_items` mit den technischen Metadaten alter Sprachbeiträge. Deine Sessions, Chatnachrichten und gespeicherten Transkripte bleiben erhalten.
+
+Für Sprachaufgaben bleibt die ursprüngliche Zuordnung (`source_session_id`) erhalten. Die Migration entfernt `work_session_id` auch dann, wenn die Spalte auf eine andere Session verweist. Ein Downgrade stellt weder diese abweichende Zuordnung noch die entfernten Metadaten wieder her.
 
 ### Modellwahl für Subagenten
 
