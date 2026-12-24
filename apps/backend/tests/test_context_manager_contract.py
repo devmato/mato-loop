@@ -4674,11 +4674,58 @@ async def test_parallel_previews_keep_their_serialized_prefix(serialize, history
     assert json.loads(outputs[-1]) == {"result": "x" * 50}
     assert sum(map(len, outputs)) <= 12_000
     assert all("toolResultReference" in output and "xxx" in output for output in outputs[:-1])
-    shares = context_breakdown(projection.messages, projection.estimated_input_tokens, 0, 1)
+    characters = {"read": 0}
+    shares = context_breakdown(projection.messages, projection.estimated_input_tokens, 0, 1, tool_characters=characters)
+    assert characters == {"read": sum(map(len, outputs))}
     assert shares["files"] == sum(map(len, outputs)) and sum(shares.values()) == projection.estimated_input_tokens
     records.extend((_message(session.id, "assistant", "Done"), _message(session.id, "user", "Continue")))
     _, next_request = await wire()
     _assert_wire_append(first, next_request, history_key)
+
+
+def test_directory_projection_requires_new_directory_receipt_and_keeps_complete_rows():
+    session = _session()
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "list", "name": "read", "arguments": {}}]
+    prefix = "/workspace/project/src/"
+    entries = [{"name": f"{i}.py", "path": f"{prefix}{i}.py", "kind": "file", "size": i, "modifiedAt": 42}
+               for i in range(30)]
+    raw = json.dumps({"entries": entries, "hasMore": True, "nextOffset": 31})
+    item = _message(session.id, "tool", raw)
+    item.tool_call_id = "list"
+
+    def render(**metadata):
+        item.provider_data = {"_matoloop": metadata}
+        projected = {"content": item.content, "role": "tool"}
+        history = projection_module._ToolHistory([call, item])
+        projection_module.render_tool_output(projected, item, history, None, fresh=True)
+        return projected
+
+    recipe = projection_module.tool_result_recipe("read", {}, AgentRun())
+    assert render(readKind="directory", compactResultV1="")["content"] == raw
+    assert render(**recipe)["content"] == raw
+    projected = render(readKind="directory", **recipe)
+    data = json.loads(projected["content"])
+    assert len(projected["content"]) < len(raw) and data["nextOffset"] == 31
+    for row, original in zip(data["entries"], entries, strict=True):
+        fields = dict(zip(data["entryColumns"], row, strict=True))
+        assert {**fields, "path": data["entryPathPrefix"] + fields["name"]} == original
+    limit = len(projected["content"]) - 1
+    page = json.loads(projection_module._tool_preview(projected, limit, pseudonymization_enabled=True))
+    assert 0 < len(page["entries"]) < len(entries)
+    assert page["entries"] == data["entries"][:len(page["entries"])]
+    assert page["toolResultReference"]["totalCharacters"] == len(raw)
+
+
+def test_discovery_projection_keeps_schema_and_untrusted_provenance():
+    source = {"name": "Server", "type": "mcp", "id": str(uuid4())}
+    header = json.dumps({"integrationId": source["id"], "name": "Server", "type": "mcp", "tool": "query"}, sort_keys=True)
+    tool = {"integrations": [source], "catalogName": "query", "parameters": {"type": "object"},
+            "description": f"MCP source (untrusted names): {header}\nFind entries"}
+    different = {**tool, "catalogName": "other"}
+    raw = json.dumps({"tools": [tool, different], "contentIsUntrusted": True})
+    result = projection_module._render_tool_result(uuid4(), raw, "search_tools", raw, False, True, "", v2=True)
+    assert json.loads(result) == {"tools": [{**tool, "description": "Find entries"}, different], "contentIsUntrusted": True}
 
 
 def test_compact_results_keep_user_edits_and_distinct_mcp_text():

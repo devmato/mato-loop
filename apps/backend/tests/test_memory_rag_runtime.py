@@ -604,7 +604,7 @@ async def test_ordinary_turn_automatically_injects_unpinned_memories(
         MemoryService.pinned_context.await_args.kwargs["owner_id"]
         == db.get.return_value.user_id
     )
-    assert '"source": "retrieved"' in projections[0]["memory_context"]
+    assert '"source":"retrieved"' in projections[0]["memory_context"]
     assert relevant.content in projections[0]["memory_context"]
     assert "15 total, 2 pinned" in projections[0]["memory_context"]
     system, checkpoint, user_turn = requests[0]["messages"][:3]
@@ -765,10 +765,10 @@ async def test_project_session_uses_configured_relevant_session_limit(monkeypatc
         readable_by=TrustLevel.PRIVATE,
     )
     prompt = projections[0]["memory_context"]
-    assert '"title": "Mealie deployment"' in prompt
-    assert f'"session_id": "{historical_session_id}"' in prompt
-    assert f'"around_message_id": "{latest_message_id}"' in prompt
-    assert '"hasMore": true' in prompt
+    assert '"title":"Mealie deployment"' in prompt
+    assert f'"session_id":"{historical_session_id}"' in prompt
+    assert f'"around_message_id":"{latest_message_id}"' in prompt
+    assert '"hasMore":true' in prompt
     assert (
         "Before asking the user to repeat information or claiming that prior context is unavailable, "
         "read missing details from matching supplied references with session_read. "
@@ -821,8 +821,8 @@ async def test_ordinary_first_turn_includes_two_latest_session_tails(monkeypatch
     assert EpisodeRetrievalService.recent.await_args.kwargs["full_sessions_only"] is True
     EpisodeRetrievalService.retrieve.assert_awaited_once()
     prompt = projections[0]["memory_context"]
-    assert '"title": "Klimaanlage"' in prompt
-    assert '"title": "Docker-Struktur"' in prompt
+    assert '"title":"Klimaanlage"' in prompt
+    assert '"title":"Docker-Struktur"' in prompt
     assert latest_user.content in prompt
     assert latest_assistant.content in prompt
     assert '"sessionReadArguments"' in prompt
@@ -891,8 +891,8 @@ async def test_explicit_latest_session_request_includes_a_bounded_excerpt(monkey
     EpisodeRetrievalService.recent.assert_awaited_once()
     EpisodeRetrievalService.retrieve.assert_awaited_once()
     prompt = projections[0]["memory_context"]
-    assert '"title": "Vorheriger Chat"' in prompt
-    assert f'"sessionId": "{reference.session_id}"' in prompt
+    assert '"title":"Vorheriger Chat"' in prompt
+    assert f'"sessionId":"{reference.session_id}"' in prompt
     assert '"sessionReadArguments"' in prompt
 
 
@@ -934,7 +934,7 @@ async def test_explicit_earlier_work_request_uses_lexical_episode_search(
     assert kwargs["max_semantic_distance"] == 0.25
     assert kwargs["anchor_only"] is True
     assert kwargs["full_sessions_only"] is True
-    assert '"title": "Datenbankwahl"' in projections[0]["memory_context"]
+    assert '"title":"Datenbankwahl"' in projections[0]["memory_context"]
 
 
 async def test_ordinary_follow_up_reuses_one_query_for_durable_and_episode_context(
@@ -1287,13 +1287,13 @@ async def test_memory_overview_is_prefetched_by_the_host(monkeypatch) -> None:
     assert memory.content in projections[0]["memory_context"]
     assert pinned.content in projections[0]["memory_context"]
     assert projections[0]["memory_context"].count(shared_identity.content) == 1
-    assert f'"sourceMessageAt": "{source_at.isoformat()}"' in projections[0][
+    assert f'"sourceMessageAt":"{source_at.isoformat()}"' in projections[0][
         "memory_context"
     ]
-    assert f'"memoryCreatedAt": "{created_at.isoformat()}"' in projections[0][
+    assert f'"memoryCreatedAt":"{created_at.isoformat()}"' in projections[0][
         "memory_context"
     ]
-    assert f'"memoryUpdatedAt": "{updated_at.isoformat()}"' in projections[0][
+    assert f'"memoryUpdatedAt":"{updated_at.isoformat()}"' in projections[0][
         "memory_context"
     ]
     assert retrieve.await_args.kwargs["mode"] == MemoryRetrieveMode.BROWSE

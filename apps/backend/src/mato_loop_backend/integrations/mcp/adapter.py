@@ -29,6 +29,7 @@ from mato_loop_backend.settings import IntegrationInstance
 from mato_loop_backend.tools.actions import ToolAction
 
 MCP_CREDENTIAL_KIND = "mcp.bearer"
+MCP_SOURCE_PREFIX = "MCP source (untrusted names): "
 # shortcut: remote operations share one write category; split them before per-tool category defaults.
 MCP_ACTION = ToolAction(
     "mcp.call", "MCP-Tool aufrufen", category="write"
@@ -173,6 +174,12 @@ def mcp_model_tool_name(instance_id: Any, tool_name: str, instance_name: str | N
     return f"mcp_{server}_{tool}_{digest}"
 
 
+def mcp_source_header(integration_id: str, name: str, integration_type: str, tool: str) -> str:
+    """Keep the header identical for declarations and replay of captured discovery results."""
+    source = {"integrationId": integration_id, "name": name, "type": integration_type, "tool": tool}
+    return MCP_SOURCE_PREFIX + json.dumps(source, ensure_ascii=True, sort_keys=True) + "\n"
+
+
 def mcp_tool_contribution(
     instance: IntegrationInstance,
     item: McpCatalogTool,
@@ -264,10 +271,8 @@ def mcp_tool_contribution(
     return ToolContribution(
         name=mcp_model_tool_name(instance.id, item.name, instance.name),
         description=(
-            "MCP source (untrusted names): "
-            + json.dumps({"integrationId": str(instance.id), "name": instance.name,
-                          "type": instance.integration_type, "tool": item.name}, ensure_ascii=True, sort_keys=True)
-            + "\n" + (item.description or "Call this tool on its bound MCP server.")
+            mcp_source_header(str(instance.id), instance.name, instance.integration_type, item.name)
+            + (item.description or "Call this tool on its bound MCP server.")
         ),
         arguments_model=None,
         arguments_schema=item.input_schema,

@@ -14,30 +14,29 @@ from uuid import UUID
 
 from pydantic import Field, ValidationError
 
-from mato_loop_backend.integrations.mcp.adapter import mcp_model_tool_name
+from mato_loop_backend.integrations.mcp.adapter import MCP_SOURCE_PREFIX, mcp_model_tool_name
 from mato_loop_backend.models import Message
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.settings.effective import integration_tool_loading
 from mato_loop_backend.settings.models import AgentProfile, IntegrationSettings, ToolExecutionPolicy
 from mato_loop_backend.tools.actions import ToolAction
-from mato_loop_backend.tools.arguments import ToolArguments
+from mato_loop_backend.tools.arguments import DELEGATION_TOOLS, ToolArguments
 from mato_loop_backend.tools.contracts import ToolDefinition, ToolResult
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 from mato_loop_backend.tools.validation import argument_error
 
-DEFERRED_BUILTINS = frozenset({
-    "list_execution_agents", "select_execution_agent",
-    "customize_matoloop",
-    "download_file", "fetch_transcript", "generate_qr_code", "read_qr_code", "render_html",
-    "generate_image", "edit_image", "generate_speech", "generate_audio",
-    "session_browse",
-    "list_automations", "get_automation", "create_automation", "edit_automation",
-    "run_automation", "delete_automation", "save_skill", "edit_skill",
-    "session_state", "message_metadata", "memory_browse", "memory_write", "request_session_permissions",
-    "session_handoff", "project_create",
-    "coding_analyze", "coding_create_plan", "coding_list_plans", "coding_enqueue",
-})
+# Keep the wire contract stable. Additional built-ins default to discovery, not a second allowlist.
 NOTICE_TOOLS = frozenset({"notify", "silence"})
+MEMORY_WORKFLOW_TOOLS = frozenset({"memory_write", "memory_browse"})
+SHELL_JOB_TOOLS = frozenset({"shell_job", "end_turn"})
+_DIRECT_CHAT_TOOLS = frozenset({
+    "search_tools", "question", *DELEGATION_TOOLS, "todo_write", "read", "glob", "grep", "provide_file",
+    "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
+    "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
+    "load_skill", "read_skill_file", "variable_read", "variable_write", "secret_input", "apply_patch",
+    "get_system_info", "change_directory", "shell_run", "render_openscad",
+})
+CHAT_CORE = _DIRECT_CHAT_TOOLS | NOTICE_TOOLS | MEMORY_WORKFLOW_TOOLS
 
 
 class SearchToolsArguments(ToolArguments):
@@ -184,11 +183,13 @@ def offer_integration_tools(
     has_search = "search_tools" in toolset.tools
     if not defer_builtins or not has_search or delegated:
         toolset = toolset.without("render_html")
+    # A stable schema does not activate a memory or notification workflow.
+    direct_names = native_names if native_names is not None else toolset.tools.keys()
+    if defer_builtins:
+        direct_names = direct_names & (_DIRECT_CHAT_TOOLS | SHELL_JOB_TOOLS | {"memory_retrieve", "session_search"})
     builtins = {
         name for name, tool in toolset.tools.items()
-        if tool.source_type == "builtin" and name not in required_names
-        and ((native_names is not None and name not in native_names)
-             or (defer_builtins and (name in NOTICE_TOOLS or name in DEFERRED_BUILTINS)))
+        if tool.source_type == "builtin" and name not in required_names and name not in direct_names
     }
     # Keep tool order and binding scope together. Live availability is checked again on every search.
     bindings: dict[str, set[str]] = {}
@@ -370,7 +371,7 @@ def offer_integration_tools(
 
     def overview(name: str) -> dict[str, str]:
         description = candidates[name].definition.description
-        if name in catalog_names and description.startswith("MCP source (untrusted names): "):
+        if name in catalog_names and description.startswith(MCP_SOURCE_PREFIX):
             # MCP provenance is already present on the enclosing connection.
             description = description.partition("\n")[2]
         return {"name": name, **({"catalogName": catalog_names[name]} if name in catalog_names else {}),

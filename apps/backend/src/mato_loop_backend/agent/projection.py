@@ -20,6 +20,7 @@ from mato_loop_backend.agent.skill_context import (
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.execution.browser_contracts import BrowserActionResult, BrowserInspectionData
 from mato_loop_backend.files.roots import model_file_roots
+from mato_loop_backend.integrations.mcp.adapter import mcp_source_header
 from mato_loop_backend.media.attachments import (
     AttachmentError,
     AttachmentService,
@@ -28,7 +29,7 @@ from mato_loop_backend.media.attachments import (
     model_attachments,
 )
 from mato_loop_backend.media.document_text import document_text_lines
-from mato_loop_backend.models import ContextSummary, Message
+from mato_loop_backend.models import AgentRun, ContextSummary, Message
 from mato_loop_backend.privacy.pseudonymization import (
     READBACK_LIMIT,
     PseudonymizationError,
@@ -57,6 +58,9 @@ MAX_ATTACHMENT_EXCERPT_CHARACTERS = 20_000
 MAX_WEBFETCH_CONTENT_CHARACTERS = 15_000
 MAX_TOOL_PREVIEW_CHARACTERS = 16_000
 CODING_PREVIEW_TOOLS = frozenset({"shell_run", "read", "grep", "glob", "web_search"})
+_RELATIVE_PATH_TOOLS = frozenset({"grep", "glob", "apply_patch"})
+_RECEIPT_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path"})
+_COMPACT_TOOLS = CODING_PREVIEW_TOOLS | _RELATIVE_PATH_TOOLS | _RECEIPT_TOOLS | {"search_tools"}
 SHELL_INLINE_CHARACTERS = 30_000
 SHELL_PREVIEW_CHARACTERS = 2_000
 SHELL_FAILURE_CHARACTERS = 10_000
@@ -301,7 +305,55 @@ def _grouped_grep_result(content: str) -> str:
     return grouped if len(grouped) < len(content) else content
 
 
-def _compact_tool_result(content: str, name: str, directory: str) -> str:
+def tool_result_recipe(name: str, metadata: dict, run: AgentRun) -> dict[str, Any]:
+    """Capture the model view once. Replay never consults the current workspace or catalog."""
+    recipe: dict[str, Any] = {"codingPreviewV1": True} if name in CODING_PREVIEW_TOOLS else {}
+    if not metadata.get("errorCode") and (name in _COMPACT_TOOLS or name.startswith("mcp_")):
+        recipe["compactResultV2"] = (run.current_directory_snapshot or "") if name in _RELATIVE_PATH_TOOLS else ""
+    return recipe
+
+
+def _directory_rows(data: dict) -> None:
+    entries = data.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return
+    columns = ("name", "kind", "size", "modifiedAt")
+    keys = {*columns, "path"}
+    prefix = None
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() != keys:
+            return
+        name, path = entry["name"], entry["path"]
+        if not isinstance(name, str) or not name or not isinstance(path, str) or not path.endswith(name):
+            return
+        if prefix is None:
+            prefix = path.removesuffix(name)
+        if path != prefix + name:
+            return
+        rows.append([entry[key] for key in columns])
+    del data["entries"]
+    data.update(entryPathPrefix=prefix, entryColumns=columns, entries=rows)
+
+
+def _compact_discovery(data: dict) -> None:
+    # The host embeds the same MCP provenance in the description and in structured fields.
+    if data.get("contentIsUntrusted") is not True or not isinstance(data.get("tools"), list):
+        return
+    for tool in data["tools"]:
+        match tool:
+            case {"description": str(text), "catalogName": catalog_name,
+                  "integrations": [{"id": key, "name": name, "type": "mcp"}]}:
+                tool["description"] = text.removeprefix(mcp_source_header(key, name, "mcp", catalog_name))
+
+
+def _remove_command_echo(data: dict) -> None:
+    if data.get("userEdited") is False and data.get("requestedArguments") == data.get("executedArguments"):
+        data.pop("requestedArguments", None)
+        data.pop("executedArguments", None)
+
+
+def _compact_tool_result(content: str, name: str, directory: str, *, v2: bool) -> str:
     """Remove redundant transport data only from the authorized model view."""
     try:
         data = json.loads(content)
@@ -309,23 +361,27 @@ def _compact_tool_result(content: str, name: str, directory: str) -> str:
         return content
     if not isinstance(data, dict) or data.get("error") or data.get("isError"):
         return content
-    if name == "shell_run":
-        if data.get("userEdited") is False and data.get("requestedArguments") == data.get("executedArguments"):
-            data.pop("requestedArguments", None)
-            data.pop("executedArguments", None)
+    if name == "read":
+        _directory_rows(data)
+    elif name == "search_tools":
+        _compact_discovery(data)
+    elif name == "shell_run":
+        _remove_command_echo(data)
         if not data.get("stdoutTruncated") and not data.get("stderrTruncated"):
             for key in ("stdoutBytes", "stderrBytes", "stdoutTruncated", "stderrTruncated"):
                 data.pop(key, None)
     elif name.startswith("mcp_"):
         # MCP may send the same JSON both as plain text and as structured content.
         match data.get("content"):
+            case [] if v2 and data.get("structuredContent") is not None:
+                del data["content"]
             case [{"type": "text", "text": str(text)} as block] if len(block) == 2 and "structuredContent" in data:
                 try:
                     if json.dumps(json.loads(text), sort_keys=True) == json.dumps(data["structuredContent"], sort_keys=True):
                         del data["content"]
                 except (ValueError, RecursionError):
                     return content
-    elif name in {"grep", "glob", "apply_patch"}:
+    elif name in _RELATIVE_PATH_TOOLS:
         if name != "apply_patch" and data.get("root") != "computer":
             return content
         prefix = directory.rstrip("/\\") + ("\\" if "\\" in directory else "/") if directory else ""
@@ -361,7 +417,7 @@ def _compact_tool_result(content: str, name: str, directory: str) -> str:
     return rendered if len(rendered) < len(content) else content
 
 
-_ToolRenderKey = (tuple[UUID, str, str | None, str | None, bool, bool, str | None]
+_ToolRenderKey = (tuple[UUID, str, str | None, str | None, bool, bool, str | None, bool]
                   | tuple[str, str, int, bool] | tuple[str, str, str, int | None, bool])
 ToolPreviewCache = dict[_ToolRenderKey, str]
 
@@ -380,11 +436,11 @@ def _cached_preview(cache: ToolPreviewCache | None, key: _ToolRenderKey, render:
 
 def _render_tool_result(
     message_id: UUID, content: str, tool_name: str | None, original: str | None,
-    browser_inspect: bool, preview: bool, compact_directory: str | None = None,
+    browser_inspect: bool, preview: bool, compact_directory: str | None = None, v2: bool = False,
 ) -> str:
     content = model_tool_references(tool_name, _sanitize_tool_result_reference_fields(content, translate_roots=True), message_id)
-    if compact_directory is not None and tool_name and tool_name not in {"read", "web_search"}:
-        content = _compact_tool_result(content, tool_name, compact_directory)
+    if compact_directory is not None and tool_name and (v2 or tool_name not in {"read", "web_search"}):
+        content = _compact_tool_result(content, tool_name, compact_directory, v2=v2)
     if tool_name == "grep" and original is not None:
         content = _grouped_grep_result(content)
     if browser_inspect:
@@ -427,12 +483,13 @@ def _preview_envelope(payload: Any, reference: dict) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
-def _search_preview(data: Any, reference: dict, fallback: str, limit: int) -> str:
+def _row_preview(data: Any, reference: dict, fallback: str, limit: int, *, directory: bool) -> str:
     if isinstance(data, list):
         data = {"preview": data}
     if not isinstance(data, dict):
         return fallback
-    field = next((k for k in ("matchesByFile", "matches", "paths", "counts", "preview") if isinstance(data.get(k), list)), None)
+    fields = ("entries",) if directory else ("matchesByFile", "matches", "paths", "counts", "preview")
+    field = next((k for k in fields if isinstance(data.get(k), list)), None)
     if field is None:
         return fallback
     rows = data[field]
@@ -476,9 +533,7 @@ def _coding_preview(content: str, fallback: str, name: str, limit: int | None, p
     if name == "shell_run":
         if not isinstance(data, dict) or not isinstance(data.get("output"), dict) or "exitCode" not in data:
             return content if len(content) <= (MAX_TOOL_PREVIEW_CHARACTERS if limit is None else limit) else fallback
-        if data.get("userEdited") is False and data.get("requestedArguments") == data.get("executedArguments"):
-            data.pop("requestedArguments", None)
-            data.pop("executedArguments", None)
+        _remove_command_echo(data)
         fields = data["output"]
         keys = [k for k in ("stdout", "stderr") if isinstance(fields.get(k), str)]
         if limit is None:
@@ -496,8 +551,8 @@ def _coding_preview(content: str, fallback: str, name: str, limit: int | None, p
     elif name == "read" and isinstance(data, dict):
         fields = data
         keys = [k for k in ("preview", "result", "content") if isinstance(fields.get(k), str)]
-    elif name in {"grep", "glob", "web_search"}:
-        return _search_preview(data, reference, fallback, limit)
+    elif name in {"grep", "glob", "web_search", "directory"}:
+        return _row_preview(data, reference, fallback, limit, directory=name == "directory")
     else:
         return fallback
     if not keys:
@@ -1156,7 +1211,10 @@ def render_tool_output(
             tool_name, replacement if replacement is not None else content, history=None if omitted else history, record=item,
             available_secret_references=available_secret_references,
         )
-    compact_directory = host.get("compactResultV1") if not omitted else None
+    compact_directory = host.get("compactResultV2", host.get("compactResultV1")) if not omitted else None
+    # Text reads are source material, even if a file happens to contain directory-shaped JSON.
+    directory = "compactResultV2" in host and tool_name == "read" and host.get("readKind") == "directory"
+    v2 = "compactResultV2" in host and (tool_name != "read" or directory)
     grouped_grep = not omitted and tool_name == "grep" and host.get("grepProjection") == "grouped-v1"
     original = item.content if grouped_grep or compact_directory is not None else None
     browser_inspect = not omitted and item.id in history.browser_inspections
@@ -1164,11 +1222,12 @@ def render_tool_output(
         tool_name, recorded=host.get("outputPreview"),
     )
     coding = preview and host.get("codingPreviewV1") and tool_name in CODING_PREVIEW_TOOLS and replacement is None
-    key = (item.id, projected["content"], tool_name, original, browser_inspect, preview and not coding, compact_directory)
+    key = (item.id, projected["content"], tool_name, original, browser_inspect, preview and not coding, compact_directory, v2)
     projected["content"] = _cached_preview(preview_cache, key, lambda: _render_tool_result(*key))
+    preview_kind = "directory" if directory else tool_name
     if coding:
         fallback = _omitted_tool_result(item.id, item.content, reference)
-        recipe = (projected["content"], fallback, tool_name, None, pseudonymization_enabled)
+        recipe = (projected["content"], fallback, preview_kind, None, pseudonymization_enabled)
         projected["content"] = _cached_preview(preview_cache, recipe, lambda: _coding_preview(*recipe))
     if tool_name == "todo_write" or (tool_name == "secret_input" and not omitted):
         return
@@ -1198,7 +1257,7 @@ def render_tool_output(
         projected[_HOST_TOOL_PREVIEW_REFERENCE] = _omitted_tool_result(item.id, item.content, reference)
         if (preview and compact_directory is not None and not host.get("userEditedArguments")
                 and tool_name in CODING_PREVIEW_TOOLS):
-            projected[_HOST_BULK_PREVIEW] = tool_name if coding else True
+            projected[_HOST_BULK_PREVIEW] = preview_kind if coding else True
 
 
 def render_record(item, history, order, run_id, shell_completion):

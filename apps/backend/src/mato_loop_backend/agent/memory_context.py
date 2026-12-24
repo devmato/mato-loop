@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -24,6 +23,7 @@ from mato_loop_backend.agent.runtime_memory import (
     _cross_session_context_text,
     _current_memory_query,
     _durable_memory_payload,
+    _memory_context_json,
     _memory_overview,
     _memory_rag_query,
     _mentioned_memory_names,
@@ -174,7 +174,7 @@ async def prepare_memory_context(
             }
             if bounded_project_index is not None:
                 overview_context["projectSessionIndex"] = bounded_project_index
-            memory_text = json.dumps(overview_context, ensure_ascii=False)
+            memory_text = _memory_context_json(overview_context)
             turn.overview_has_more = bool(
                 last_item is not None and (retrieval_has_more or omitted_items)
             )

@@ -129,7 +129,15 @@ def _automatic_context_character_budget(
     return max(0, int(token_budget * model.characters_per_token))
 
 
+def _memory_context_json(payload: dict[str, Any]) -> str:
+    # An empty overview or project index still conveys retrieval state.
+    supplied = {key: value for key, value in payload.items()
+                if value or key not in {"durableMemories", "priorSessionEpisodes"}}
+    return json.dumps(supplied, ensure_ascii=False, separators=(",", ":"))
+
+
 def _serialized_automatic_size(payload: dict[str, Any]) -> int:
+    # Keep the original spacing for selection so compact output cannot admit extra snippets.
     return len(json.dumps(payload, ensure_ascii=False))
 
 
@@ -312,13 +320,11 @@ def _bounded_automatic_payload(
                 },
             }
             project_index["sessions"].append(item)
-            if (
-                overflow := len(json.dumps(project_index, ensure_ascii=False)) - index_limit
-            ) > 0:
+            if (overflow := _serialized_automatic_size(project_index) - index_limit) > 0:
                 item["title"] = item["title"][: max(0, len(item["title"]) - overflow)]
             if (
                 not item["title"]
-                or len(json.dumps(project_index, ensure_ascii=False)) > index_limit
+                or _serialized_automatic_size(project_index) > index_limit
                 or _serialized_automatic_size(payload) > max_characters
             ):
                 project_index["sessions"].pop()
@@ -412,7 +418,7 @@ def _cross_session_context_text(
     }
     if project_session_index is not None:
         payload["projectSessionIndex"] = project_session_index
-    return json.dumps(payload, ensure_ascii=False)
+    return _memory_context_json(payload)
 
 
 def _durable_memory_payload(

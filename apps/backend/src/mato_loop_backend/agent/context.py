@@ -491,6 +491,7 @@ def _project_context_updates(
 
 def context_breakdown(
     messages: list[dict], total: int, schema_tokens: int, characters_per_token: float,
+    *, tool_characters: dict[str, int] | None = None,
 ) -> dict[str, int]:
     """Estimate visible source shares without serializing the request or changing its prefix."""
     sizes: Counter[str] = Counter()
@@ -506,6 +507,10 @@ def context_breakdown(
             sizes["assistant"] += len(json.dumps(tool_calls, ensure_ascii=False, separators=(",", ":")))
         if role == "tool":
             name = calls.get(message.get("tool_call_id"), "")
+            if tool_characters is not None:
+                # Only expose host-declared names, never arbitrary historical or remote identifiers.
+                key = name if name in tool_characters else "other"
+                tool_characters[key] = tool_characters.get(key, 0) + len(text)
             if name in {"read", "apply_patch", "write_file", "edit_file"}:
                 category = "files"
             elif name in {"grep", "glob", "web_search", "webfetch", "search_tools"}:

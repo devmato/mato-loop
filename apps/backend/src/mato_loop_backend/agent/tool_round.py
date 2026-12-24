@@ -17,9 +17,9 @@ from mato_loop_backend.agent.media_model_helpers import media_model_handlers
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
 from mato_loop_backend.agent.openscad_preview import verify_preview
 from mato_loop_backend.agent.projection import (
-    CODING_PREVIEW_TOOLS,
     ContextProjection,
     _tool_result_reference,
+    tool_result_recipe,
 )
 from mato_loop_backend.agent.repository_instructions import (
     RepositoryAuthorizationBlock,
@@ -130,9 +130,6 @@ async def persist_tool_result(
     attachment_service: type[AttachmentService],
     execution_binding: dict[str, Any] | None = None,
 ) -> tuple[Message, str, dict[str, Any]]:
-    # Freeze the rendering recipe at capture, never against a later workspace.
-    compact = call.name in {"read", "grep", "glob", "apply_patch", "shell_run", "web_search"} or call.name.startswith("mcp_")
-    base = run.current_directory_snapshot if call.name in {"grep", "glob", "apply_patch"} else None
     tool_message = Message(
         session_id=session.id,
         role="tool",
@@ -144,8 +141,7 @@ async def persist_tool_result(
             "_matoloop": {
                 "runId": str(run.id),
                 "toolName": call.name,
-                **({"compactResultV1": base or ""} if compact and not metadata.get("errorCode") else {}),
-                **({"codingPreviewV1": True} if call.name in CODING_PREVIEW_TOOLS else {}),
+                **tool_result_recipe(call.name, metadata, run),
                 **({"outputPreview": False} if metadata.get("outputPreview") is False else {}),
                 **(execution_binding or {}),
                 **({"shellExecution": metadata["shellExecution"]}

@@ -28,26 +28,17 @@ from mato_loop_backend.tools.catalog import (
     tool_registry,
 )
 from mato_loop_backend.tools.discovery import (
+    CHAT_CORE,
     DISPATCH_TOOL,
+    MEMORY_WORKFLOW_TOOLS,
     NOTICE_TOOLS,
+    SHELL_JOB_TOOLS,
     offer_integration_tools,
     restrict_delegated_roots,
 )
 from mato_loop_backend.tools.interaction import END_TURN
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
 from mato_loop_backend.web.providers import provider_key as webfetch_provider_key
-
-# Native contracts are stable across readiness, permissions and required workflows.
-# Optional built-ins and integrations are exposed through the live dispatch catalog.
-_CHAT_CORE = frozenset({
-    "search_tools", "question", *DELEGATION_TOOLS, "todo_write", "read", "glob", "grep", "provide_file",
-    "write_file", "edit_file", "create_directory", "delete_path", "copy_path", "move_path",
-    "web_search", "webfetch", "session_read", "session_tool_result_read", "context_search",
-    "load_skill", "read_skill_file", "variable_read", "variable_write", "secret_input", "apply_patch",
-    "get_system_info", "change_directory", "shell_run", "memory_write", "memory_browse",
-    "render_openscad", *NOTICE_TOOLS,
-})
-_SHELL_JOB_TOOLS = frozenset({"shell_job", END_TURN.name})
 
 
 @dataclass
@@ -193,11 +184,11 @@ def select_turn_tools(
         and session.parent_session_id is None
         and run.parent_run_id is None
     )
-    native_names = _CHAT_CORE
+    native_names = CHAT_CORE
     if main_chat and not delegated:
-        native_names |= _SHELL_JOB_TOOLS
+        native_names |= SHELL_JOB_TOOLS
     if delegated:
-        native_names -= {*DELEGATION_TOOLS, "change_directory", "provide_file", "memory_write", "memory_browse", END_TURN.name}
+        native_names -= {*DELEGATION_TOOLS, "change_directory", "provide_file", *MEMORY_WORKFLOW_TOOLS, END_TURN.name}
     if ceiling is not None:
         native_names = (native_names & set(ceiling["toolNames"])) - DELEGATION_TOOLS
     if toolset is not None:
@@ -207,7 +198,7 @@ def select_turn_tools(
                 or (active_profile is not None and (active_profile.base_profile_id or active_profile.id) == PLAN_PROFILE_ID)):
             toolset = toolset.without("session_handoff", "project_create", "create_automation", "edit_automation", "run_automation")
         if not main_chat or run.automation_origin or delegated:
-            toolset = toolset.without(*_SHELL_JOB_TOOLS)
+            toolset = toolset.without(*SHELL_JOB_TOOLS)
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"])
         if delegated or ceiling is not None or active_profile is None or not active_profile.can_delegate():
@@ -236,11 +227,11 @@ def select_turn_tools(
     known_dispatch: dict[str, BoundTool] = {}
     discoverable_dispatch_names: set[str] = set()
     if toolset is not None and "search_tools" in available_names:
-        required_names = frozenset({"render_openscad"})
+        required_names = frozenset({OPENSCAD_TOOL.name})
         if run.automation_origin:
             required_names |= NOTICE_TOOLS
         if memory_write_pending:
-            required_names |= {"memory_write", "memory_browse"}
+            required_names |= MEMORY_WORKFLOW_TOOLS
         toolset = offer_integration_tools(
             toolset, integration_settings, active_profile, discovery_records or [],
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
@@ -256,7 +247,7 @@ def select_turn_tools(
     dispatch_names = (frozenset(dispatched.keys() | toolset.tools.keys())
                       if toolset is not None and "search_tools" in toolset.tools else None)
     if memory_write_pending and toolset is not None:
-        toolset = toolset.only("context_search", "memory_browse", "memory_write")
+        toolset = toolset.only("context_search", *sorted(MEMORY_WORKFLOW_TOOLS))
     elif source_review_pending is not None and toolset is not None:
         toolset = toolset.only("read")
     effective_count = len(toolset.tools) if toolset else 0

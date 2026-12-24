@@ -940,8 +940,10 @@ async def execute_loop_body(
             "priorSessionEpisodes": injected_episode_count,
             **provider_timing,
         }
+        tool_characters = dict.fromkeys(performance["offeredToolNames"], 0) if diagnostics_active else None
         performance["breakdown"] = context_breakdown(
             projection.messages, performance["estimatedInputTokens"], tool_schema_tokens, model.characters_per_token,
+            tool_characters=tool_characters,
         )
         if diagnostics_active:
             schedule_diagnostic_event(
@@ -968,6 +970,7 @@ async def execute_loop_body(
                     "finishReason": result.finish_reason,
                     "usage": result.usage,
                     "cache": result.cache_diagnostic,
+                    "projectedToolCharacters": {k: v for k, v in tool_characters.items() if v},
                     "toolCalls": [
                         {"id": call.id, "name": call.name, **(
                             {"argumentsStatus": call.arguments_status} if call.arguments_status is not None else {}

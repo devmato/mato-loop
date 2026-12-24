@@ -1692,6 +1692,7 @@ async def test_runtime_persists_typed_file_actions_on_tool_results(monkeypatch) 
         "_matoloop": {
             "runId": str(run.id),
             "toolName": "write_file",
+            "compactResultV2": "",
             "executionAgentId": None,
             "executionAgentAlias": None,
             "fileOutputsPending": True,
