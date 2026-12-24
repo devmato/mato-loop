@@ -101,6 +101,7 @@ async def summarize(
                 attempts += 1
                 started = time.monotonic()
                 outcome = "cancelled"
+                usage = {}
                 try:
                     if use_prefix and token_ratio != 1.0:
                         prepared = await ProviderService.prepare_request(**options)
@@ -133,6 +134,7 @@ async def summarize(
                     else:
                         break
                 else:
+                    usage = result.usage
                     content = result.content.strip()
                     truncated = result.finish_reason in _OUTPUT_LIMIT_REASONS
                     if not truncated and not result.tool_calls and valid_compaction_summary(content):
@@ -156,5 +158,7 @@ async def summarize(
                             "modelId": model.model_id, "background": background, "attempt": attempts,
                             "prefix": excerpt is None, "outcome": outcome, "durationMs": duration,
                             "receivedCharacters": sum(map(len, parts)),
+                            "inputTokens": usage.get("input_tokens"), "cachedInputTokens": usage.get("cached_input_tokens"),
+                            "outputTokens": usage.get("output_tokens"), "reasoningTokens": usage.get("reasoning_tokens"),
                         })
     raise CompactionError(failure)

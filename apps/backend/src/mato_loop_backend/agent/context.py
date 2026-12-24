@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -79,7 +79,10 @@ SummaryCallback = Callable[[Callable[[int], str], int, list[dict[str, Any]], boo
 
 
 EstimateCallback = Callable[[list[dict[str, Any]]], Awaitable[int]]
-SkillResultsLoader = Callable[[set[UUID]], Awaitable[dict[UUID, str]]]
+
+
+class SkillResultsLoader(Protocol):
+    async def __call__(self, ids: set[UUID], /, *, draft_only: bool = False) -> dict[UUID, str]: ...
 
 
 def record_media_evictions(records: list[Message], ids: set[str]) -> bool:
@@ -1432,6 +1435,10 @@ class ContextManager:
                     message[TOOL_DIAGNOSTIC] = {"representation": "preview-or-reference"}
             if pending_summary is not None:
                 await db.commit()
+                # Fitting, cancellation or a failed commit must not consume the prepared result.
+                current = background_compactions.drafts.get(scope)
+                if current and current.checkpoint_id == checkpoint_id:
+                    background_compactions.discard(scope)
             agent_projection._strip_projection_metadata(messages)
             return ContextProjection(
                 messages, estimated, input_budget, compacted=compacted, context_summary=latest,
@@ -1607,6 +1614,13 @@ class ContextManager:
         def active_skills(results: dict[UUID, str]) -> set[UUID]:
             return {key for key, value in results.items() if value not in (UNAVAILABLE_SKILL_LOAD, UNAVAILABLE_SKILL_REFERENCE)}
 
+        async def authorized(sources: set[UUID], *, fresh: bool = False) -> bool:
+            if not sources or (not fresh and sources <= active_skills(base_skill_results)):
+                return True
+            if not load_skill_results:
+                return sources <= active_skills(base_skill_results)
+            return sources <= active_skills(await load_skill_results(sources, draft_only=True))
+
         def tail_too_long(boundary: int) -> bool:
             # Count projected conversation, not fixed instructions, tool schemas or hidden preview metadata.
             ids = {str(item.id) for item in active_records[boundary:]}
@@ -1651,83 +1665,25 @@ class ContextManager:
                 if estimated > input_budget:
                     await fit_new_previews(fit_goal)
 
-        result = None
-        if draft:
-            held = next((i for i, item in enumerate(active_records) if item.id == draft.keep_id), 0)
-            discard = None
-            if draft.checkpoint_id != checkpoint_id:
-                discard = "cycle-changed"
-            elif not held or active_records[0].id != draft.first_id:
-                discard = "anchor-missing"
-            elif not draft.skill_ids <= active_skills(base_skill_results):
-                discard = "access-revoked"
-            elif background:
-                if not draft.failed and not tail_too_long(held):
-                    return await finish(messages, estimated)
-            elif tail_too_long(held):
-                discard = "tail-too-long"
-            elif held not in safe_cuts():
-                discard = "unsafe-prefix"
-            elif _history_digest(active_records[:held], latest) != draft.history_digest:
-                discard = "history-changed"
-            if discard:
-                background_metrics["backgroundDiscardReason"] = discard
-                background_compactions.discard(scope)
-                draft = None
+        def anchor(candidate: CompactionDraft) -> int:
+            return next((i for i, item in enumerate(active_records) if item.id == candidate.keep_id), 0)
 
-        if background:
-            skip = preparation_skip(active_records, model, latest.created_at if latest else None, estimated, trigger_tokens)
-            if skip:
-                if skip != "below-lead":
-                    background_metrics["backgroundSkipReason"] = skip
-                return await finish(messages, estimated)
+        async def invalid_reason(candidate: CompactionDraft, held: int) -> str | None:
+            if candidate.checkpoint_id != checkpoint_id:
+                return "cycle-changed"
+            if not held or active_records[0].id != candidate.first_id:
+                return "anchor-missing"
+            # Hash the complete prefix only when installing it, not on every tool round.
+            if not background:
+                if held not in safe_cuts():
+                    return "unsafe-prefix"
+                if _history_digest(active_records[:held], latest) != candidate.history_digest:
+                    return "history-changed"
+            if not await authorized(candidate.skill_ids):
+                return "access-revoked"
+            return None
 
-            boundary, _ = new_boundaries()
-            failures = draft.failures if draft else 0
-            if draft and (failures >= MAX_FAILURES or boundary <= held):
-                background_metrics["backgroundSkipReason"] = "failure-limit" if failures >= MAX_FAILURES else "same-prefix"
-                return await finish(messages, estimated)
-            if not 0 < boundary < len(active_records) or tail_too_long(boundary):
-                return await finish(messages, estimated)
-            if draft:
-                background_metrics["backgroundDiscardReason"] = draft.failure_reason or "tail-too-long"
-                background_compactions.discard(scope)
-        else:
-            boundary, last_turn = (held, 0) if draft else new_boundaries()
-            if (boundary or latest) and on_compaction is not None:
-                on_compaction(checkpoint_reason, estimated, trigger_tokens)
-            await fit_suffix(boundary)
-            if draft:
-                available = target_tokens - estimated - summary_overhead
-                if available <= 0:
-                    background_metrics["backgroundDiscardReason"] = "no-room"
-                    background_compactions.discard(scope)
-                else:
-                    result = await background_compactions.take(scope, draft, background_metrics)
-                    if (draft.skill_ids and load_skill_results
-                            and not draft.skill_ids <= active_skills(await load_skill_results(draft.skill_ids))):
-                        background_metrics["backgroundDiscardReason"] = "access-revoked"
-                        result = None
-                        base_messages, base_estimate = await project(latest, active_records)
-                        base_skill_results = skill_results or {}
-                tokens = agent_projection.estimate_tokens(result.content, characters_per_token) if result else 0
-                if result and tokens <= available:
-                    background_metrics["backgroundCompaction"] = "reused"
-                    summary_reserve = max(summary_reserve, tokens)
-                else:
-                    if result:
-                        background_metrics["backgroundDiscardReason"] = "oversized"
-                        result = None
-                    boundary, last_turn = new_boundaries()
-                    if boundary != held:
-                        await fit_suffix(boundary)
-            if estimated > input_budget and last_turn > boundary:
-                boundary = last_turn
-                await fit_suffix(boundary)
-
-        prefix, suffix = active_records[:boundary], active_records[boundary:]
-        compacted = bool(prefix or latest)
-        if compacted:
+        def summary_inputs(prefix, suffix):
             # Classify the original envelopes, not shortened previews. Use this same
             # exclusion for the fitted transcript, recent tail and wire prefix.
             tools = agent_projection._summary_tool_context(prefix, tool_history)
@@ -1758,8 +1714,7 @@ class ContextManager:
                     entry.provider_data = {}
                     transcript.append(entry)
 
-        reason = None
-        if compacted and result is None:
+            reason = None
             # Keep the worker independent of the run's ORM objects and transaction.
             previous = SimpleNamespace(content=latest.content) if latest else None
 
@@ -1787,16 +1742,108 @@ class ContextManager:
             async def generate(output_tokens: int = summary_reserve) -> SummaryResult:
                 return await summarize(fit_source, output_tokens, wire_prefix, background)
 
-            if background:
-                if transcript:
-                    sources = active_skills(base_skill_results).difference(item.id for item in suffix)
-                    candidate = CompactionDraft(prefix[0].id, suffix[0].id, checkpoint_id, _history_digest(prefix, latest),
-                                                sources, failures)
-                    if background_compactions.start(scope, candidate, generate):
-                        background_metrics["backgroundCompaction"] = "started"
-                return await finish(messages, estimated)
+            return tools, transcript, generate, reason, wire_prefix
 
+        async def prepare_background(reply: Message | None = None) -> str:
+            # A final response warms the cache even when the previous turn was cold or switched models.
+            records, size = active_records, base_estimate
+            if reply is not None:
+                records = [*records, reply]
+                data = reply.provider_data or {}
+                size = ((data.get("usage") or {}).get("input_tokens") or size) + agent_projection.estimate_tokens(
+                    reply.content, characters_per_token,
+                )
+            skip = preparation_skip(records, model, latest.created_at if latest else None, size, trigger_tokens)
+            if skip:
+                return skip
+            boundary, _ = new_boundaries()
+            if draft and (draft.failures >= MAX_FAILURES or boundary <= anchor(draft)):
+                return "failure-limit" if draft.failures >= MAX_FAILURES else "same-prefix"
+            if not 0 < boundary < len(active_records):
+                return "no-boundary"
+            if tail_too_long(boundary):
+                return "tail-too-long"
+            prefix, suffix = active_records[:boundary], active_records[boundary:]
+            _, transcript, generate, _, wire = summary_inputs(prefix, suffix)
+            if not transcript:
+                return "empty-prefix"
+            # Track the covered exchanges, their readback sources and any included skill checkpoint.
+            sources = {item.id for item in prefix}
+            readers = tool_history.reader_sources
+            sources.update(readers[key][0].id for key in list(sources) if key in readers)
+            for message in wire:
+                sources.update(UUID(key) for key in message.get(agent_projection.SKILL_CHECKPOINT_MARKER, {}))
+            sources &= active_skills(base_skill_results)
+            if reply is not None and not await authorized(sources, fresh=True):
+                return "access-revoked"
+            candidate = CompactionDraft(prefix[0].id, suffix[0].id, checkpoint_id, _history_digest(prefix, latest), sources)
+            return "started" if background_compactions.start(scope, candidate, generate, replacing=draft) else "superseded"
+
+        candidates = []
+        for candidate in (draft.reserve, draft) if draft else ():
+            if candidate is None:
+                continue
+            held = anchor(candidate)
+            if discard := await invalid_reason(candidate, held):
+                background_metrics["backgroundDiscardReason"] = discard
+                background_compactions.discard(scope, invalid=candidate)
+            else:
+                candidates.append((candidate, held))
+
+        if background:
+            draft = candidates[-1][0] if candidates else None
+            if draft and (draft.task or (draft.result and not tail_too_long(anchor(draft)))):
+                return await finish(messages, estimated)
+            status = await prepare_background()
+            if status == "started":
+                background_metrics["backgroundCompaction"] = "started"
+            elif status != "below-lead":
+                background_metrics["backgroundSkipReason"] = status
+            projection = await finish(messages, estimated)
+            if status in {"below-lead", "cold-cache", "model-changed", "no-response"}:
+                projection.prepare_idle = prepare_background
+            return projection
+
+        # A long tail triggers refresh, not rejection. Prefer a ready reserve to waiting on a refresh.
+        result = None
+        boundary, last_turn = (0, 0) if candidates else new_boundaries()
+        if (candidates or boundary or latest) and on_compaction is not None:
+            on_compaction(checkpoint_reason, estimated, trigger_tokens)
+        for candidate, held in candidates:
+            await fit_suffix(held)
+            available = target_tokens - estimated - summary_overhead
+            if available <= 0:
+                background_metrics["backgroundDiscardReason"] = "no-room"
+                continue
+            prepared = await background_compactions.wait(scope, candidate, background_metrics)
+            if not prepared:
+                continue
+            if not await authorized(candidate.skill_ids, fresh=True):
+                background_metrics["backgroundDiscardReason"] = "access-revoked"
+                background_compactions.discard(scope, invalid=candidate)
+                base_messages, base_estimate = await project(latest, active_records)
+                base_skill_results = skill_results or {}
+                continue
+            tokens = agent_projection.estimate_tokens(prepared.content, characters_per_token)
+            if tokens > available:
+                background_metrics["backgroundDiscardReason"] = "oversized"
+                continue
+            result, boundary = prepared, held
+            summary_reserve = max(summary_reserve, tokens)
+            background_metrics["backgroundCompaction"] = "reused"
+            break
+        if result is None:
+            if candidates:
+                boundary, last_turn = new_boundaries()
+            await fit_suffix(boundary)
+            if estimated > input_budget and last_turn > boundary:
+                boundary = last_turn
+                await fit_suffix(boundary)
+
+        prefix, suffix = active_records[:boundary], active_records[boundary:]
+        compacted = bool(prefix or latest)
         if compacted:
+            tools, transcript, generate, reason, _ = summary_inputs(prefix, suffix)
             # Keep the newest completed messages as bounded text beside the summary.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
             recent = agent_projection._checkpoint_tail(
@@ -1807,6 +1854,8 @@ class ContextManager:
                 output_tokens = max(1, input_budget - estimated - summary_overhead
                                     - agent_projection.estimate_tokens(recent, characters_per_token))
                 result = await generate(output_tokens)
+            else:
+                reason = None
             content = result.content.strip()
             if not content or result.is_fallback:
                 raise ContextError("agent.compactionFailed")

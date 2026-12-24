@@ -59,8 +59,9 @@ async def prepare_skill_context(
     can_read_skill_file: bool = True,
     reuse_history: bool,
     computer_id: UUID | None,
+    draft_only: bool = False,
 ) -> dict[UUID, str]:
-    """Return projection-only replacements; never write instruction text to the transcript."""
+    """Only the latest load is active in chat. A draft can depend on an earlier authorized source."""
     replacements: dict[UUID, str] = {}
     origins: dict[tuple[str, str, str], SkillDefinition] = {}
     seen: set[UUID] = set()
@@ -79,7 +80,10 @@ async def prepare_skill_context(
               and (reference_ids is None or row.id in reference_ids)):
             reads.append((row, host))
 
+    read_runs = {host["runId"] for _, host in reads} if draft_only else set()
     for row, host in reversed(candidates):
+        if draft_only and reference_ids is not None and row.id not in reference_ids and host["runId"] not in read_runs:
+            continue
         receipt = host.get("skillLoad")
         try:
             payload = json.loads(row.content)
@@ -89,7 +93,9 @@ async def prepare_skill_context(
         if payload.get("loaded") is not True:
             continue
         replacements[row.id] = UNAVAILABLE_SKILL_LOAD
-        if not isinstance(receipt, dict) or "ownerId" not in receipt or receipt.get("inactive") or skill_id in seen:
+        if not isinstance(receipt, dict) or "ownerId" not in receipt or receipt.get("inactive"):
+            continue
+        if not draft_only and skill_id in seen:
             continue
         seen.add(skill_id)
         live = host["runId"] == str(run_id)
@@ -116,6 +122,10 @@ async def prepare_skill_context(
         if decision != PermissionDecision.ALLOW:
             continue
         origins[(host["runId"], str(skill_id), skill.revision)] = skill
+        if draft_only:
+            # Validate the original receipt, including its trust and read provenance, without reactivating it.
+            replacements[row.id] = ""
+            continue
         payload["authorizedSkill"] = skill_instructions(skill)
         replacements[row.id] = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
@@ -133,5 +143,5 @@ async def prepare_skill_context(
             call = ToolCall(f"skill-reference:{row.id}", "read_skill_file", {"skill_id": skill_id})
             decision = await authorize(call, skill_load_permission(user_id, skill.name))
             if decision in {PermissionDecision.ALLOW, PermissionDecision.ASK}:
-                replacements[row.id] = row.content
+                replacements[row.id] = "" if draft_only else row.content
     return replacements

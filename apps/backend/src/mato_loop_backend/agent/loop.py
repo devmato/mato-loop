@@ -1115,6 +1115,16 @@ async def execute_loop_body(
                 await wait_for_children(cls, run.id)
                 continue
             await agent_run_support._publish_run_phase(run.id, "finalizing")
+            if projection.prepare_idle:
+                # The answer is committed. Never wait for generation or fail this turn on an optional warm-up.
+                try:
+                    status = await projection.prepare_idle(assistant)
+                except Exception as exc:
+                    logger.info("Idle compaction preparation unavailable: %s", type(exc).__name__)
+                    status = "unavailable"
+                if diagnostics_active and status != "below-lead":
+                    schedule_diagnostic_event(chat_session.user_id, "context.compaction.idle", component="agent",
+                                              session_id=chat_session.id, run_id=run.id, payload={"status": status})
             return
 
         # ponytail: finish the issued batch before a redirected stop; explicit stops stay immediate.

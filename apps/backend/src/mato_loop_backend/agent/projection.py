@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from difflib import unified_diff
 from typing import TYPE_CHECKING, Any
@@ -156,6 +156,7 @@ class ContextProjection:
     prepared_request: PreparedRequest | _SealedChat | None = field(default=None, repr=False, compare=False)
     preparation: dict[str, int | str] = field(default_factory=dict)
     checkpoint_reason: str | None = None
+    prepare_idle: Callable[[Message], Awaitable[str]] | None = field(default=None, repr=False, compare=False)
 
 
 def compaction_messages(source: str) -> list[dict[str, str]]:

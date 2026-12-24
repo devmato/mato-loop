@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from runtime_helpers import (
 import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.run_support as mock_agent_run_support
 import mato_loop_backend.agent.runtime as mock_agent_runtime
+from mato_loop_backend.agent.background_compaction import background_compactions
 from mato_loop_backend.agent.context import input_limits
 from mato_loop_backend.agent.projection import SummaryResult
 from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
@@ -33,7 +35,13 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.sessions.serialization import message_payload
-from mato_loop_backend.settings import IntegrationInstance, IntegrationSettings, ToolSettings
+from mato_loop_backend.settings import (
+    AiProviderSettings,
+    IntegrationInstance,
+    IntegrationSettings,
+    SettingsStore,
+    ToolSettings,
+)
 from mato_loop_backend.settings.effective import filter_agent_profile_integrations
 from mato_loop_backend.settings.models import AgentProfile, IntegrationPermissions
 from mato_loop_backend.tools.arguments import ProtectedQuestionResolution
@@ -43,6 +51,26 @@ from mato_loop_backend.tools.registry import ToolRegistry
 from mato_loop_backend.tools.secrets import resolve_sudo_password
 
 pytestmark = pytest.mark.usefixtures("skill_library")
+
+
+async def test_last_response_can_start_background_compaction_above_trigger(monkeypatch):
+    db, run, _, _, _ = await _runtime_setup(monkeypatch, [ProviderResult(content="Done.", usage={"input_tokens": 90_000})])
+    session = db.get.return_value
+    session.session_type = "chat"
+    (await SettingsStore.load(db, AiProviderSettings)).models[0].context_window_tokens = 100_000
+    records = AgentRuntime._records.return_value
+    records[:0] = [Message(id=uuid4(), session_id=session.id, role=role, content="Earlier")
+                   for role in ("user", "assistant", "user", "assistant")]
+    monkeypatch.setattr(AgentRuntime, "_summarize", AsyncMock(return_value=SummaryResult("Earlier work", None)))
+    scope = session.user_id, session.id
+    try:
+        await AgentRuntime._execute_loop(db, run)
+        draft = background_compactions.drafts[scope]
+        if draft.task:
+            await asyncio.wait((draft.task,))
+        assert draft.result.content == "Earlier work"
+    finally:
+        background_compactions.discard(scope)
 
 
 @pytest.mark.parametrize("outcome", ["recovered", "recovered-twice", "overflow-again", "partial-response", "local-limit"])

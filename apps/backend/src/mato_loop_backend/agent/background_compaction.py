@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 import time
@@ -64,15 +66,14 @@ class CompactionDraft:
     result: SummaryResult | None = None
     content: str = ""
     failure_reason: str | None = None
-
-    @property
-    def failed(self) -> bool:
-        return self.task is None and self.result is None
+    reserve: CompactionDraft | None = None
 
     def preview(self) -> CompactionPreview | None:
         if self.task is not None:
             return CompactionPreview(self.content, False)
-        return CompactionPreview(self.result.content, True) if self.result else None
+        if self.result:
+            return CompactionPreview(self.result.content, True)
+        return self.reserve.preview() if self.reserve else None
 
 
 class BackgroundCompactions:
@@ -97,9 +98,16 @@ class BackgroundCompactions:
             draft.content = text
             self._notify(scope)
 
-    def start(self, scope: Scope, draft: CompactionDraft, summarize: Callable[[], Coroutine]) -> bool:
-        if not self.enabled or scope in self.drafts:
+    def start(self, scope: Scope, draft: CompactionDraft, summarize: Callable[[], Coroutine],
+              *, replacing: CompactionDraft | None = None) -> bool:
+        if not self.enabled or self.drafts.get(scope) is not replacing:
             return False
+        if replacing:
+            if replacing.task is not None:
+                return False
+            # Keep at most one completed result while a refresh runs or fails.
+            draft.reserve = replacing if replacing.result else replacing.reserve
+            draft.failures = replacing.failures
         task = asyncio.create_task(summarize())
         self._tasks.add(task)
         draft.task = task
@@ -118,6 +126,7 @@ class BackgroundCompactions:
                 result = done.result() if not done.cancelled() and not error else None
                 if result and not result.is_fallback and result.content.strip():
                     draft.result = result
+                    draft.reserve = None
                 else:
                     draft.failures += 1
                     if done.cancelled():
@@ -132,27 +141,39 @@ class BackgroundCompactions:
         self._notify(scope)
         return True
 
-    def discard(self, scope: Scope) -> None:
-        if draft := self.drafts.pop(scope, None):
-            if draft.task is not None:
-                draft.task.cancel()
-            self._notify(scope)
+    def discard(self, scope: Scope, *, invalid: CompactionDraft | None = None) -> None:
+        """Drop a single invalid candidate, or the whole cycle after a commit or shutdown."""
+        current = self.drafts.get(scope)
+        if not current:
+            return
+        if invalid and invalid is not current:
+            if invalid is not current.reserve:
+                return
+            current.reserve = None
+        else:
+            if current.task is not None:
+                current.task.cancel()
+            if invalid and current.reserve:
+                self.drafts[scope] = current.reserve
+            else:
+                del self.drafts[scope]
+        self._notify(scope)
 
     def discard_sessions(self, session_ids: set[UUID]) -> None:
         for scope in tuple(self.drafts):
             if scope[1] in session_ids:
                 self.discard(scope)
 
-    async def take(self, scope: Scope, draft: CompactionDraft, metrics: dict[str, int | str]) -> SummaryResult | None:
+    async def wait(self, scope: Scope, draft: CompactionDraft, metrics: dict[str, int | str]) -> SummaryResult | None:
         metrics["backgroundWaitMs"] = 0
         if draft.task is not None:
             started = time.monotonic()
             await asyncio.wait((draft.task,))  # Caller cancellation must not cancel the shared task.
             metrics["backgroundWaitMs"] = round((time.monotonic() - started) * 1000)
-        if self.drafts.get(scope) is not draft:
+        current = self.drafts.get(scope)
+        if current is not draft and (not current or current.reserve is not draft):
             metrics["backgroundDiscardReason"] = "invalidated"
             return None
-        self.discard(scope)
         if not draft.result:
             metrics["backgroundDiscardReason"] = draft.failure_reason or "invalid-result"
         return draft.result
