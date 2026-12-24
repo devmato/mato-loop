@@ -11,7 +11,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from .browser import BrowserManager, NativeBrowserRuntime
+from .browser import BrowserManager, NativeBrowserRuntime, chromium_install_command
 from .errors import AgentError
 
 
@@ -172,6 +172,8 @@ class WindowsBrowserRuntime(NativeBrowserRuntime):
             raise AgentError("browser.busy", "Browser runtime is active")
         if self.setup_task is not None:
             await self.setup_task
+        if getattr(sys, "frozen", False):
+            return await self.launch_setup(root, self.setup_environment())
         uv = self.config.data_dir.parent / "tools" / "bin" / "uv.exe"
         if not uv.is_file():
             resolved = shutil.which("uv")
@@ -199,7 +201,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
         root = manager.runtime_root(Path(os.environ["MATOLOOP_BROWSER_ROOT"]))
         environment = manager.setup_environment()
         commands = []
-        if install_packages:
+        if install_packages and not getattr(sys, "frozen", False):
             print("Installing browser Python packages in the Agent environment.", flush=True)
             commands.append(
                 [
@@ -213,16 +215,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
                 ]
             )
         manager.storage_directory(manager.installation)
-        commands.append(
-            [
-                sys.executable,
-                "-m",
-                "playwright",
-                "install",
-                "--no-shell",
-                "chromium",
-            ]
-        )
+        commands.append(chromium_install_command())
         for command in commands:
             process = await asyncio.create_subprocess_exec(
                 *command, env=environment, **manager.worker_options()

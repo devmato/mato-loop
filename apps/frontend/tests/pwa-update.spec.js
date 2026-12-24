@@ -76,6 +76,31 @@ describe('PWA updates', () => {
     expect(checks).toEqual([0, 300_000, 600_000, 3_600_000])
   })
 
+  it('previews the waiting worker revision, not the latest backend revision', async () => {
+    vi.stubEnv('MATOLOOP_WEB_REVISION', 'b'.repeat(40))
+    const addEventListener = vi.fn()
+    vi.stubGlobal('self', { __WB_MANIFEST: [], addEventListener })
+    await import('../src-pwa/custom-service-worker')
+    const [, receive] = addEventListener.mock.calls.find(([type]) => type === 'message')
+    const build = await updates.waitingBuild({ postMessage: (data, ports) => receive({ data, ports }) })
+    expect(updates.updateComparison(build)).toEqual({ base: 'a'.repeat(40), target: 'b'.repeat(40) })
+  })
+
+  it.each([['owner', 'b', true], ['owner', 'c', false], ['other', 'b', false]])(
+    'opens the desktop changelog only once for the expected account and download: %s, %s',
+    async (user, revision, matches) => {
+      vi.stubGlobal('localStorage', sessionStorage)
+      const comparison = { base: 'a'.repeat(40), target: 'b'.repeat(40) }
+      updates.rememberDesktopChangelog('owner', comparison)
+      expect(updates.consumeDesktopChangelog('owner')).toBeNull()
+      vi.stubEnv('MATOLOOP_WEB_REVISION', revision.repeat(40))
+      vi.resetModules()
+      const next = await import('../src/app/pwa-update')
+      expect(next.consumeDesktopChangelog(user)).toEqual(matches ? comparison : null)
+      expect(next.consumeDesktopChangelog(user)).toBeNull()
+    }
+  )
+
   it('activates the waiting worker and reloads once after takeover', async () => {
     const { reload, serviceWorker, worker } = updateEnvironment()
     const update = updates.requestPwaUpdate()

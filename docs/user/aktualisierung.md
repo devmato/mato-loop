@@ -38,11 +38,17 @@ Beim Backendstart laufen Datenmigrationen automatisch. `develop` und `latest` si
 
 ### Weboberfläche neu laden
 
-Im Browser, in der installierten Web-App und in der Desktop-App prüft MatoLoop bei der Rückkehr ins Fenster und nach einer erneuten Serververbindung auf Updates der Weboberfläche. Diese Prüfungen erfolgen zusammen höchstens einmal in fünf Minuten. Bleibt das Fenster sichtbar, prüft MatoLoop außerdem stündlich.
+Im Browser und in der installierten Web-App prüft MatoLoop bei der Rückkehr ins Fenster und nach einer erneuten Serververbindung auf Updates der Weboberfläche. Diese Prüfungen erfolgen zusammen höchstens einmal in fünf Minuten. Bleibt das Fenster sichtbar, prüft MatoLoop außerdem stündlich.
 
-Sobald oben mittig **Eine neue Version der Weboberfläche ist bereit.** erscheint, übernimmst du die neue Oberfläche mit **Jetzt neu laden**. Das aktualisiert weder den Server noch die Desktop-App selbst. **Später** verschiebt die Meldung um eine Stunde.
+Bei **Update für MatoLoop Web verfügbar** übernimmst du die bereitstehende Weboberfläche mit **Jetzt neu laden**. Das aktualisiert nicht den Server.
 
-**Neuerungen nach dem Neuladen anzeigen** ist standardmäßig aktiviert. Nach dem bewussten Neuladen öffnet sich der Changelog einmalig für die bisher und jetzt geladene Version, nicht für einen neueren Remote-Stand. Entferne das Häkchen, wenn du nur neu laden möchtest. Dafür müssen beide Web-Builds einen eindeutigen Commit-Stempel haben und der Tab-Speicher verfügbar sein. Normales Neuladen oder ein unveränderter Stand öffnet den Dialog nicht automatisch.
+Die Desktop-App enthält ihre eigene Oberfläche. Nach der Anmeldung und danach alle sechs Stunden prüft sie auf ein passendes Update.
+
+Bei **Update für MatoLoop Desktop verfügbar** lädt **Jetzt aktualisieren** unter Windows und mit dem Linux-AppImage das passende Paket im Hintergrund herunter. Speichere deine Arbeit und wähle **Jetzt neu starten**, um es zu installieren. Normales Beenden installiert nichts.
+
+Unter macOS, bei DEB-Paketen oder wenn der integrierte Updater nicht verfügbar ist, führt **Download öffnen** zum passenden Paket auf GitHub. Installiere es dann manuell. Die Pakete haben noch keine bestätigte Herausgebersignatur. Installiere kein Paket, wenn seine Prüfsumme abweicht.
+
+In beiden Fällen verschiebt **Später** die Meldung um eine Stunde. Wenn du angemeldet bist und beide Versionen eindeutig bekannt sind, zeigt **Was ist neu?** den Changelog vorab. **Neuerungen nach dem Update anzeigen** öffnet ihn zusätzlich einmal nach dem Versionswechsel für dasselbe Konto. Entferne das Häkchen, wenn du das nicht möchtest. Dafür muss der lokale Speicher verfügbar sein. Auf dem Desktop gilt die Auswahl sieben Tage für genau den angebotenen Stand.
 
 ## Computer-Agents aktualisieren
 
@@ -51,6 +57,10 @@ Aktualisiere nach dem Server-Update auch die Computer-Agents, bevor du die Codes
 Öffne **Einstellungen > Computer > Geräte > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
 
 Die Aktualisierung verwendet den exakten Commit des laufenden Backends, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
+
+Verwaltete native Agents wechseln beim nächsten Update mit dem neuen Installer automatisch vom Quellcode auf das passende GitHub-Paket. Bei älteren Installationen kann das erste Update noch den Installer über den Quellcode erneuern. Kopplung, Einstellungen und Workspace bleiben erhalten. Du musst den Agent nicht deinstallieren.
+
+Für lokale Entwicklung deaktiviere automatische Updates am Gerät und führe das Setup im Checkout mit `--from-source` bzw. `-FromSource` unter Windows aus. Wiederhole das bei alten Entwicklungsinstallationen vor dem nächsten Update, falls sie noch als verwaltete Installation gespeichert sind.
 
 Alternativ verwendest du bei Docker `docker compose exec matoloop-agent matoloop-agent update`, bei nativen Agents `matoloop-agent update`. Ein Containerupdate überlebt Neustarts, aber die Neuerstellung des Containers stellt dessen Imageversion wieder her. Zugangsdaten und Workspaces bleiben in ihren Mounts.
 

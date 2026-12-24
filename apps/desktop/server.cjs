@@ -1,5 +1,13 @@
 'use strict'
 
+const { createHash } = require('node:crypto')
+
+function instancePartition(origin, bundled) {
+  // Never reuse a remote PWA's cache, service workers or origin storage.
+  const key = createHash('sha256').update(origin).digest('hex')
+  return `persist:${bundled ? 'bundled' : 'instance'}-${key}`
+}
+
 function originOf(value) {
   if (typeof value !== 'string' || value.length > 2048) return null
   try {
@@ -32,4 +40,4 @@ function sessionReference(url, server) {
   return { id, link: link.href }
 }
 
-module.exports = { originOf, sameOrigin, sessionReference }
+module.exports = { originOf, sameOrigin, sessionReference, instancePartition }

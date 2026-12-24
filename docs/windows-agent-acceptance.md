@@ -3,12 +3,11 @@
 The backend with Windows path support must run before pairing the Windows Agent.
 Test a published backend containing commit-based Agent setup. The downloaded
 installer selects that backend's exact commit; no branch option is needed. For
-local development, run `scripts\install-matoloop-agent.ps1` from the intended checkout.
+local development, run `scripts\install-matoloop-agent.ps1 -FromSource` from the intended checkout.
 Run the installer as a regular user under the intended task account. Approve the
 UAC request for task registration using that same Windows account; switching to
 another administrator account is rejected. Internet access and access to the repository are needed for a fresh
-standalone installation. If Git is missing, the installer downloads checksum-verified
-MinGit for x64 or ARM64 Windows into its private `tools\git` directory.
+standalone installation. Only source installs require Git for version stamping.
 
 The installer checks the new Agent executable before activating it. Shared
 filesystem helpers must remain importable on Windows; the Linux `renameat2`
@@ -21,10 +20,9 @@ binding is loaded only on Linux.
    masked prompt in the task registration window. Cancelling UAC or an incorrect
    password must report the original error. Interactive pairing supplies the backend
    URL; failure must leave the installation intact for `matoloop-agent pair` to retry.
-   Also test the downloaded installer on a machine without
-   Git in `PATH`. Confirm `tools\git\cmd\git.exe` runs and the checkout matches the backend SHA.
-   The private Git must remain available for local and portal updates without
-   changing the system `PATH`. Installing an existing checkout also needs Git for version stamping.
+   Confirm that a plain `update` does not replace this local source install with a package.
+   Also test the downloaded installer on an x64 machine without Git in `PATH`.
+   Confirm the package matches the backend SHA without installing private Git.
 2. Restart the terminal and run `matoloop-agent status`. Verify
    `Get-ScheduledTask -TaskName 'MatoLoop Agent'` is running and the home is
    `%USERPROFILE%\mato-loop-agent\workspace` (or the chosen external directory).
@@ -50,8 +48,9 @@ binding is loaded only on Linux.
    Verify the maintenance result becomes completed, the Agent reconnects, and the
    pairing and workspace stay intact. `MatoLoop Agent Maintenance` must run independently
    of the boot-time Agent task and return to Ready when the update finishes.
-   On the installation without system Git, also run the local `update` command
-   and confirm both update paths reuse private Git without downloading it again.
+   On a legacy managed snapshot, verify that the first package-aware `update`
+   sets `packageRevision` to the backend SHA. Check both local and portal updates
+   without system Git and verify that neither downloads private Git.
    Verify `matoloop-agent --help` after updates. The current bootstrap must repair
    missing tasks even when targeting an older installer. A blocked launcher write
    must fail before stopping the existing Agent. Local checkout edits must remain

@@ -9,6 +9,12 @@ if (process.isMainFrame && process.platform === 'darwin') {
 }
 
 if (process.isMainFrame && location.protocol === 'https:') {
+  // The initial auth check may finish before Vue has mounted its notice area.
+  let offer, onUpdate
+  ipcRenderer.on('desktop-update', (_, target) => {
+    offer = target
+    onUpdate?.(offer)
+  })
   const mac = process.platform === 'darwin'
   let noticeIntent
   function noticeAction(action) {
@@ -111,6 +117,7 @@ if (process.isMainFrame && location.protocol === 'https:') {
       refreshTabs()
     } } : {}),
     setAuthenticated(active) {
+      if (active !== true) offer = null
       ipcRenderer.send('identity', active === true)
       if (mac) {
         previous = ''
@@ -124,6 +131,13 @@ if (process.isMainFrame && location.protocol === 'https:') {
     ...(['darwin', 'win32'].includes(process.platform) ? { openNotificationSettings: () => noticeAction('settings') } : {}),
     notify: ({ id, title, body, category }) => ipcRenderer.send('notice', { id, title, body, category }),
     closeBanners: () => ipcRenderer.send('close-banners'),
+    onUpdate(callback) {
+      onUpdate = callback
+      if (offer) callback(offer)
+      return () => { if (onUpdate === callback) onUpdate = null }
+    },
+    applyUpdate: (revision, action) => navigator.userActivation.isActive &&
+      ipcRenderer.invoke('desktop-update-action', revision, action),
     onNotificationClick(callback) {
       const receive = (_, id, action, text) => callback(id, action, text)
       ipcRenderer.on('open-notice', receive)

@@ -130,12 +130,9 @@ its own tasks. Only the fixed installer action runs: the Agent writes an action
 and job ID, plus the pinned revision for updates, to its private data directory and starts the maintenance task. That
 PowerShell worker reads its DPAPI-protected Agent credential, invokes the existing
 installer for update or uninstall without purge, and sends the completion through
-the same authenticated backend endpoint. It survives stopping the Agent task;
-Git runs without interactive credential prompts. Missing task setup omits the
-maintenance capability. Portal maintenance requires no Windows password request.
-Local and portal updates resolve Git through the same installer: system Git first,
-then private MinGit under the installation's `tools\git` directory, downloading the
-pinned, checksum-verified archive only when neither is available.
+the same authenticated backend endpoint. It survives stopping the Agent task.
+Missing task setup omits the maintenance capability. Portal maintenance requires
+no Windows password request. Native package updates do not need Git or uv.
 
 Native Apple Silicon macOS uses the same installer lifecycle below
 `~/Library/Application Support/MatoLoop Agent`, with a user LaunchAgent instead of
@@ -216,7 +213,10 @@ build metadata with `maintenance.targetUnavailable`; there is no fallback branch
 Production images stamp the full revision together with the display version.
 
 Standalone Linux, macOS and Windows setup asks for the instance URL, retrieves this target
-once, and fetches and verifies exactly that commit before installing. Local CLI
+once, and fetches the matching [native archive](ci-and-releases.md#desktop-test-packages)
+and SHA-256 file from the fixed official GitHub repository. The installer checks
+the digest and embedded revision before activation. A failed download or check
+does not fall back to source. Local CLI
 updates query the paired instance (or installation URL before pairing); WebUI jobs
 receive the same target directly from the backend. Each operation retains its SHA
 through preparation, restart and completion, even if the backend changes meanwhile.
@@ -224,15 +224,23 @@ An update may move forward or backward between supported source revisions. Chang
 the backend image from a main release to develop or back therefore needs no Agent
 branch change. Database downgrade compatibility remains a backend concern.
 
-Updates prepare a new managed checkout, even when the original installation came
-from a developer checkout; user sources and local edits are not changed. Installing
-directly from a local checkout remains available for development and dirty source.
+Package activation uses the existing version directories, service, CLI and rollback
+boundary, not a separate updater. Managed native source installs switch to the
+verified package on their next update with a package-aware installer. An older
+controller may first install the new installer through one last source update.
+The switch does not require another pairing or a new workspace.
+
+Explicit POSIX checkouts retain their source mode across updates, even when the
+installer prepares a temporary Git snapshot. On Windows, an empty `packageRevision`
+marks `-FromSource`; update these installations from the checkout with `-FromSource`.
+Legacy Windows snapshots lack that field and are treated as managed. Re-run the
+local setup before enabling updates if an old snapshot should stay in source mode.
 Both sides must support this update protocol, but do not require equal versions to
 connect: an older Agent must remain reachable long enough to be synchronized.
 
 ## Compact source snapshots
 
-Managed native Linux and Windows installations and Docker updates retain only the
+Source-based installations and Docker updates retain only the
 Agent package sources, package metadata and lockfile, shared version package,
 required lifecycle scripts, and license. Backend, frontend, tests, and Git metadata
 are not part of the installed snapshot. The full checkout is temporary preparation

@@ -4,9 +4,10 @@ const { app, BrowserWindow, Menu, Tray, Notification, ipcMain, nativeImage, sess
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { createHash } = require('node:crypto')
-const { originOf, sameOrigin, sessionReference } = require('./server.cjs')
+const { originOf, sameOrigin, sessionReference, instancePartition } = require('./server.cjs')
 const notifications = require('./notifications.cjs')
+const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
+const { checkUpdates, download, verifyInstaller } = require('./updates.cjs')
 const { desktopBrowser } = require('./browser.cjs')
 const { setupAgent } = require('./agent.cjs')
 const { loginItem } = require('./login.cjs')
@@ -14,6 +15,8 @@ const { restoreWindow, saveWindow } = require('./window-state.cjs')
 const mac = process.platform === 'darwin' ? require('./macos.cjs') : null
 
 const smoke = !app.isPackaged && process.argv.includes('--smoke-test')
+const bundled = app.isPackaged || smoke
+const isClient = bundled ? shellPage : sameOrigin
 const setup = pathToFileURL(path.join(__dirname, 'connect.html')).href
 const logo = path.join(__dirname, 'logo.png')
 const macTitleBar = mac
@@ -26,6 +29,8 @@ let microphoneUntil = 0
 const notices = new Map()
 const testId = Symbol('test')
 let noticeGeneration = 0
+const bundledProfiles = new WeakSet()
+let updateOffer = null, updateCheck = 0, updating = false
 app.setAppUserModelId(notifications.appId)
 app.enableSandbox()
 
@@ -39,7 +44,7 @@ function show() {
 function trusted(event, local = false) {
   if (!window || window.isDestroyed() || event.sender !== window.webContents ||
       !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false
-  return local ? event.senderFrame.url === setup : sameOrigin(event.senderFrame.url, server)
+  return local ? event.senderFrame.url === setup : isClient(event.senderFrame.url, server)
 }
 
 function closeBanners() {
@@ -49,12 +54,28 @@ function closeBanners() {
 }
 
 function clearNotices() {
+  updateCheck++
+  updateOffer = null
   closeBanners()
   microphoneUntil = 0
   if (mac) {
     app.dock.setBadge('')
     menuTabs = []
   }
+}
+
+function instanceSession(origin) {
+  const profile = session.fromPartition(instancePartition(origin, bundled))
+  if (bundled && !bundledProfiles.has(profile)) {
+    const root = smoke ? path.join(__dirname, '../frontend/dist/spa') : path.join(process.resourcesPath, 'frontend')
+    const api = smoke ? () => Response.json({ authenticated: false }) : profile.fetch.bind(profile)
+    profile.protocol.handle('https', frontend(origin, root, api))
+    profile.webRequest.onBeforeRequest({ urls: ['wss://*/*', 'ws://*/*'] }, ({ url }, done) => {
+      done({ cancel: !instanceSocket(url, origin) })
+    })
+    bundledProfiles.add(profile)
+  }
+  return profile
 }
 
 function open(origin, error = false) {
@@ -65,11 +86,10 @@ function open(origin, error = false) {
   authenticated = false
   clearNotices()
   failed = error
-  const partition = origin ? `persist:instance-${createHash('sha256').update(origin).digest('hex')}` : 'setup'
-  const profile = session.fromPartition(partition)
+  const profile = origin ? instanceSession(origin) : session.fromPartition('setup')
   const activeShell = (sender, details) => Boolean(origin && origin === server && authenticated &&
     sender && !sender.isDestroyed() && sender === window?.webContents && sender.isFocused() &&
-    details.isMainFrame && sameOrigin(details.requestingUrl, origin) && sameOrigin(sender.getURL(), origin))
+    details.isMainFrame && sameOrigin(details.requestingUrl, origin) && isClient(sender.getURL(), origin))
   profile.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
     permission === 'clipboard-sanitized-write' && sameOrigin(requestingOrigin, origin) && activeShell(sender, details))
   profile.setPermissionRequestHandler((sender, permission, done, details) => {
@@ -100,7 +120,7 @@ function open(origin, error = false) {
   if (saved?.maximized) win.maximize()
   const contents = win.webContents
   browser = origin ? desktopBrowser(win, origin) : null
-  const allowed = url => origin ? sameOrigin(url, origin) : url === setup
+  const allowed = url => origin ? isClient(url, origin) : url === setup
   // Only style the shell, never a site in the Agent's WebContentsViews.
   if (macTitleBar) {
     const syncFullScreen = () => {
@@ -220,6 +240,53 @@ ipcMain.handle('connect-instance', (event, value) => {
   setImmediate(() => open(origin))
   return true
 })
+async function checkDesktopUpdate(win = window) {
+  const active = () => !quitting && authenticated && window === win && win && !win.isDestroyed() &&
+    isClient(win.webContents.getURL(), server)
+  if (!app.isPackaged || !active() || (updating && updateOffer)) return
+  const check = ++updateCheck
+  const offer = await checkUpdates(win.webContents.session, server).catch(() => null)
+  if (!active() || check !== updateCheck) return
+  if (offer && offer.url === updateOffer?.url && offer.sha512 === updateOffer.sha512) return
+  updateOffer = offer
+  win.webContents.send('desktop-update', offer?.target ?? null)
+}
+
+// Only the main process selects the verified asset. Never open a renderer-supplied URL.
+ipcMain.handle('desktop-update-action', async (event, revision, action) => {
+  const offer = updateOffer
+  if (!app.isPackaged || !trusted(event) || !authenticated || updating || !offer ||
+      revision !== offer.target.revision || action !== offer.target.action) return false
+  updating = true
+  updateCheck++
+  try {
+    if (action === 'manual') await shell.openExternal(offer.url)
+    else if (action === 'download') {
+      const updater = await download(offer)
+      if (offer !== updateOffer) return false
+      offer.updater = updater
+      offer.target.action = 'restart'
+      event.sender.send('desktop-update', offer.target)
+    } else if (action === 'restart') {
+      await verifyInstaller(offer)
+      if (offer !== updateOffer) return false
+      offer.updater.once('error', () => manualFallback(offer))
+      offer.updater.quitAndInstall(false, true)
+      return offer.target.action === 'restart'
+    } else return false
+    return true
+  } catch {
+    if (action !== 'manual') manualFallback(offer)
+    return false
+  } finally { updating = false }
+})
+
+function manualFallback(offer) {
+  if (offer !== updateOffer) return
+  offer.target.action = 'manual'
+  window.webContents.send('desktop-update', offer.target)
+}
+
 ipcMain.on('identity', (event, active) => {
   if (!trusted(event) || (authenticated && active)) return
   authenticated = active === true
@@ -230,8 +297,9 @@ ipcMain.on('identity', (event, active) => {
   } else if (!prompted) {
     prompted = true
     try { fs.writeFileSync(config, JSON.stringify({ server, prompted }), { mode: 0o600 }) } catch {}
-    void setupAgent(window, server, true)
-  }
+    const win = window
+    void setupAgent(win, server, true).then(() => checkDesktopUpdate(win))
+  } else checkDesktopUpdate()
   updateMenu()
 })
 ipcMain.handle('notice-action', async (event, action) => {
@@ -330,11 +398,14 @@ else {
         document.querySelector('[role=status]').textContent.includes('HTTPS-Adresse')`)
       if (!valid) return app.exit(1)
       server = 'https://test.invalid'
-      const profile = session.fromPartition(`persist:instance-${createHash('sha256').update(server).digest('hex')}`)
-      profile.protocol.handle('https', () => new Response('<title>Test</title>', { headers: { 'Content-Type': 'text/html' } }))
       await open(server)
-      const safe = await window.webContents.executeJavaScript(`typeof window.matoDesktop?.prepareBrowser === 'function'
-        && !window.require && !window.matoDesktop.setupAgent`)
+      const safe = await window.webContents.executeJavaScript(`(async () => {
+        for (let i = 0; i < 100 && !document.querySelector('input[type=password]'); i++) {
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        return location.pathname === '/login' && !!document.querySelector('input[type=password]')
+          && typeof window.matoDesktop?.prepareBrowser === 'function' && !window.require && !window.matoDesktop.setupAgent
+      })()`)
       app.exit(safe ? 0 : 1)
       return
     }
@@ -350,7 +421,7 @@ else {
       tray = new Tray(icon)
       if (!mac) tray.on('click', show)
     } catch { tray = null }
-    require('./updates.cjs').initUpdates()
+    if (app.isPackaged) setInterval(checkDesktopUpdate, 6 * 60 * 60 * 1000).unref()
     await open(server)
   }).catch(() => app.exit(1))
 }

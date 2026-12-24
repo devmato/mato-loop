@@ -1,4 +1,4 @@
-name: Desktop
+name: Native packages
 
 on:
   pull_request:
@@ -7,13 +7,15 @@ on:
       - 'scripts/install-matoloop-agent.*'
       - 'scripts/matoloop-agent-installer.py'
       - '.github/workflows/desktop.yml'
-  push:
-    branches: [develop]
-    paths:
-      - 'apps/desktop/**'
-      - 'scripts/install-matoloop-agent.*'
-      - 'scripts/matoloop-agent-installer.py'
-      - '.github/workflows/desktop.yml'
+      - 'apps/frontend/**'
+      - 'apps/matoloop-agent/**'
+      - 'scripts/build-agent.py'
+      - 'scripts/ci/native-assets.py'
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -29,24 +31,66 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+            desktop: true
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: windows-latest
+            target: windows-x64
+            desktop: true
+          - os: macos-15
+            target: macos-arm64
+            desktop: true
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - name: Pin packages to the checked-out commit
+        working-directory: .
+        run: |
+          echo "BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "MATOLOOP_VERSION=$(python scripts/check-version.py)" >> "$GITHUB_ENV"
+          echo "MATOLOOP_DESKTOP_BUILD=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          python -m pip install uv==0.10.9
+      - name: Build and verify Agent through the native setup script
+        working-directory: .
+        if: runner.os != 'Windows'
+        run: |
+          ./scripts/install-matoloop-agent.sh --build
+          ./scripts/install-matoloop-agent.sh --from-package "dist/matoloop-agent-$BUILD_REVISION-${{ matrix.target }}.tar.gz" --verify-only
+      - name: Build and verify Windows Agent
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          ./scripts/install-matoloop-agent.ps1 -Build
+          ./scripts/install-matoloop-agent.ps1 -FromPackage "dist/matoloop-agent-$env:BUILD_REVISION-${{ matrix.target }}.zip" -VerifyOnly
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: matrix.desktop
         with:
           node-version: '22'
+      - name: Bundle the shared frontend
+        if: matrix.desktop
+        working-directory: apps/frontend
+        run: |
+          corepack yarn install --immutable
+          corepack yarn quasar build -m spa
       - run: npm ci --ignore-scripts
+        if: matrix.desktop
       - run: npm test
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.12'
+        if: matrix.desktop
       - name: Smoke-test sandboxed Electron
-        if: runner.os == 'Linux'
+        if: matrix.desktop && runner.os == 'Linux'
         timeout-minutes: 5
         run: |
           node node_modules/electron/install.js
@@ -59,20 +103,21 @@ jobs:
           EOF
           fi
           xvfb-run -a npm run smoke
-          python -m pip install uv==0.10.9
           uv sync --frozen --project ../matoloop-agent
           HOME="$(mktemp -d)" xvfb-run -a node_modules/electron/dist/electron tests/native.cjs "$PWD/../matoloop-agent/.venv/bin/python"
       - run: npm run dist
+        if: matrix.desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Name desktop downloads and checksum final files
+        if: matrix.desktop
+        working-directory: .
+        run: python scripts/ci/native-assets.py '${{ matrix.target }}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: desktop-test-${{ matrix.os }}-${{ github.sha }}
+          name: native-${{ matrix.target }}
+          overwrite: true
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
-          path: |
-            apps/desktop/dist/*.exe
-            apps/desktop/dist/*.dmg
-            apps/desktop/dist/*.zip
-            apps/desktop/dist/*.deb
-            apps/desktop/dist/*.AppImage
+          path: dist/matoloop-*

@@ -15,6 +15,12 @@ cleanupOutdatedCaches()
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'MATOLOOP_BUILD') {
+    event.ports[0]?.postMessage({
+      revision: process.env.MATOLOOP_WEB_REVISION,
+      version: process.env.MATOLOOP_WEB_VERSION
+    })
+  }
   if (event.data?.type === 'SKIP_WAITING') event.waitUntil(self.skipWaiting())
   // Old cached pages still ask the waiting worker before offering the update.
   if (event.data?.type === 'WINDOW_COUNT' && event.ports[0]) {

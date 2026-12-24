@@ -224,6 +224,9 @@ def main() -> int:
         print(f"Created release notes in {args.write_changelog}.")
         return 0
 
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        downloads = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/native-{args.commit}"
+        body += f"\n\n[Desktop and Agent downloads with SHA-256 checksums]({downloads})"
     payload = release_payload(args.tag, args.commit, body)
     if args.dry_run:
         print(json.dumps(payload, indent=2))

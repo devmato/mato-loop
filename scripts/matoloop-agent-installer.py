@@ -30,6 +30,7 @@ from uuid import UUID
 SOURCE_URL = "https://github.com/devmato/mato-loop.git"
 SYSTEM_SERVICE_PATH = Path("/etc/systemd/system/matoloop-agent.service")
 MACOS_SERVICE_LABEL = "com.matoloop.agent"
+MACOS_BINARY = "MatoLoop Agent.app/Contents/MacOS/matoloop-agent"
 MACOS_RIPGREP_VERSION = "15.2.0"
 MACOS_RIPGREP_ARCHIVE = f"ripgrep-{MACOS_RIPGREP_VERSION}-aarch64-apple-darwin"
 MACOS_RIPGREP_URL = (
@@ -115,6 +116,13 @@ def run(*command: str | Path, **kwargs) -> subprocess.CompletedProcess:
         kwargs["input"] = (_maintenance_password + "\n").encode()
     elif command[0] == "sudo" and os.environ.get("MATOLOOP_AGENT_MAINTENANCE") == "1":
         command = ("sudo", "-n", *command[1:])
+    elif (
+        command[0] == "sudo"
+        and os.environ.get("MATOLOOP_DESKTOP_NONINTERACTIVE") == "1"
+        and not sys.stdin.isatty()
+        and os.environ.get("SUDO_ASKPASS") == "/usr/bin/ssh-askpass"
+    ):
+        command = ("sudo", "-A", *command[1:])
     return subprocess.run([os.fspath(item) for item in command], **kwargs)
 
 
@@ -372,20 +380,6 @@ def install_macos_ripgrep(layout: dict[str, Path]) -> None:
 
 def install_system_dependencies(layout: dict[str, Path]) -> None:
     if sys.platform == "darwin":
-        # Git is supplied by Apple's CLT; never start a GUI installer from maintenance.
-        if (
-            shutil.which("git") is None
-            or run(
-                "xcode-select",
-                "-p",
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode
-            != 0
-        ):
-            fail("Git is required; install Apple's Command Line Tools with xcode-select --install")
-        run("git", "--version", stdout=subprocess.DEVNULL)
         install_macos_ripgrep(layout)
         return
     if layout["packages"].is_symlink():
@@ -514,10 +508,11 @@ def stamp_source(source: Path, destination: Path) -> None:
 
 def service_text(layout: dict[str, Path]) -> str:
     if sys.platform == "darwin":
+        app = layout["root"] / "venv" / MACOS_BINARY
         return plistlib.dumps(
             {
                 "Label": MACOS_SERVICE_LABEL,
-                "ProgramArguments": [str(layout["wrapper"]), "run"],
+                "ProgramArguments": [str(app if app.is_file() else layout["wrapper"]), "run"],
                 "RunAtLoad": True,
                 "KeepAlive": True,
                 "ThrottleInterval": 5,
@@ -700,15 +695,32 @@ def write_manager(layout: dict[str, Path], source: Path) -> None:
     launcher.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / "scripts/install-matoloop-agent.sh", launcher)
     launcher.chmod(0o700)
-    python = Path(sys.executable).resolve()
-    layout["python"].parent.mkdir(parents=True, exist_ok=True)
-    layout["python"].unlink(missing_ok=True)
-    layout["python"].symlink_to(python)
+    if not getattr(sys, "frozen", False):
+        layout["python"].unlink(missing_ok=True)
+        layout["python"].symlink_to(Path(sys.executable).resolve())
     layout["wrapper"].parent.mkdir(parents=True, exist_ok=True)
     if layout["wrapper"].is_dir() and not layout["wrapper"].is_symlink():
         fail(f"the command path is a directory: {layout['wrapper']}")
     layout["wrapper"].unlink(missing_ok=True)
     layout["wrapper"].symlink_to(launcher)
+
+
+def desktop_pair(origin: str) -> None:
+    layout = paths()
+    if read_state(layout).get("instanceUrl") != origin:
+        fail("the installation belongs to a different instance")
+    if os.path.lexists(layout["data"] / "agent-state/credential.json"):
+        fail("pairing already exists")
+    websocket, _ = backend_url(origin)
+    env = os.environ.copy()
+    if env.get("MATOLOOP_DESKTOP_NONINTERACTIVE") == "1":
+        try:
+            data = json.loads(sys.stdin.buffer.readline(4096))
+            env["MATOLOOP_AGENT_ID"] = str(UUID(data["agentId"]))
+            env["MATOLOOP_AGENT_PAIRING_TOKEN"] = data["pairingToken"]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            fail("invalid pairing request")
+    run(layout["root"] / "bin/matoloop-agent", "pair", "--backend-url", websocket, env=env)
 
 
 def install(arguments: argparse.Namespace) -> None:
@@ -727,7 +739,10 @@ def install(arguments: argparse.Namespace) -> None:
         fail(
             "an old installer-managed setup exists; remove it with its installer before continuing"
         )
-    if not layout["uv"].is_file():
+    package = getattr(arguments, "package", None)
+    if getattr(sys, "frozen", False) and not package:
+        package = layout["venv"]
+    if not package and not layout["uv"].is_file():
         fail("private uv runtime is missing; run scripts/install-matoloop-agent.sh")
     if layout["root"].is_dir() and not layout["marker"].is_file():
         if any(layout["root"].iterdir()):
@@ -758,8 +773,10 @@ def install(arguments: argparse.Namespace) -> None:
     state = read_state(layout)
     if layout["service"].exists() and not state:
         fail("an unmanaged MatoLoop Agent system service already exists")
-    source = Path(arguments.source or state.get("source", "")).expanduser().resolve()
-    managed = arguments.managed if arguments.source else state.get("sourceType") == "managed"
+    source = Path(package or arguments.source or state.get("source", "")).expanduser().resolve()
+    managed = not package and (
+        arguments.managed if arguments.source else state.get("sourceType") == "managed"
+    )
     if not source.is_dir():
         fail("the configured source checkout is unavailable")
     layout["root"].mkdir(parents=True, exist_ok=True)
@@ -819,24 +836,33 @@ def install(arguments: argparse.Namespace) -> None:
                 shutil.rmtree(path, ignore_errors=True)
 
     atexit.register(cleanup_staging)
-    copy_source(source, staged_source)
-    stamp_source(source, staged_source)
-    active_source = staged_source
+    if layout["venvs"].is_symlink():
+        fail("invalid release directory")
     layout["venvs"].mkdir(exist_ok=True)
     new_venv = layout["venvs"] / secrets.token_hex(8)
     cleanup_paths.append(new_venv)
     browser_installation = layout["root"] / "tools/browser"
     browser = browser_installation.exists()
-    sync_environment(layout, active_source, new_venv, browser=browser)
-    run(new_venv / "bin/matoloop-agent", "--help", stdout=subprocess.DEVNULL)
+    executable = new_venv / "bin/matoloop-agent"
+    if package:
+        validate_revision((source / "revision.txt").read_text().strip())
+        shutil.copytree(source, new_venv, symlinks=True)
+        source = new_venv
+        if sys.platform == "darwin":
+            executable = new_venv / MACOS_BINARY
+    else:
+        copy_source(source, staged_source)
+        stamp_source(source, staged_source)
+        sync_environment(layout, staged_source, new_venv, browser=browser)
+        if not managed:
+            shutil.rmtree(staged_source)
+    run(executable, "--help", stdout=subprocess.DEVNULL)
     if browser:
         with tempfile.TemporaryDirectory(prefix="matoloop-browser-check-") as temporary:
             probe = Path(temporary).resolve()
             probe.chmod(0o755)
             run(
-                new_venv / "bin/python",
-                "-m",
-                "matoloop_agent",
+                executable,
                 "browser-install",
                 env={
                     **os.environ,
@@ -847,20 +873,10 @@ def install(arguments: argparse.Namespace) -> None:
                     "PLAYWRIGHT_SKIP_BROWSER_GC": "1",
                 },
             )
-    if not managed:
-        shutil.rmtree(active_source)
-
     config.update({"homeDirectory": os.fspath(home), "allowInsecure": insecure})
-    shell = shutil.which("bash")
-    openscad = shutil.which("openscad")
-    if shell:
-        config["shellExecutable"] = shell
-    else:
-        config.pop("shellExecutable", None)
-    if openscad:
-        config["openscadExecutable"] = openscad
-    else:
-        config.pop("openscadExecutable", None)
+    for key, tool in (("shellExecutable", "bash"), ("openscadExecutable", "openscad")):
+        if key not in config and (path := shutil.which(tool)):
+            config[key] = path
 
     active = service_loaded() if sys.platform == "darwin" else service_active()
     loaded = service_loaded() if sys.platform == "darwin" else active
@@ -881,13 +897,17 @@ def install(arguments: argparse.Namespace) -> None:
     service_snapshot = layout["service"].read_bytes() if layout["service"].is_file() else None
     new_state = {
         "source": os.fspath(layout["source"] if managed else source),
-        "sourceType": "managed" if managed else "checkout",
+        "sourceType": "package" if package else "managed" if managed else "checkout",
         "sourceUrl": state.get("sourceUrl")
         or os.environ.get("MATOLOOP_AGENT_SOURCE_URL", SOURCE_URL),
         "homeDirectory": os.fspath(home),
         "instanceUrl": instance.rstrip("/"),
         "wrapperPath": os.fspath(layout["wrapper"]),
     }
+    # A temporary Git snapshot for an update must not opt a checkout into packages.
+    if managed and state.get("sourceType") == "checkout":
+        new_state["sourceType"] = "checkout"
+        new_state["source"] = state["source"]
     if sys.platform != "darwin":
         run("sudo", "-v")
     source_replaced = False
@@ -897,7 +917,7 @@ def install(arguments: argparse.Namespace) -> None:
         if managed and layout["source"].exists():
             layout["source"].replace(old_source)
         if managed:
-            active_source.replace(layout["source"])
+            staged_source.replace(layout["source"])
             source_replaced = True
             source = layout["source"]
         temporary_link = layout["root"] / ".venv-link"
@@ -959,7 +979,11 @@ def install(arguments: argparse.Namespace) -> None:
     cleanup_paths.clear()
     atexit.unregister(cleanup_staging)
 
-    if not credential.exists() and sys.stdin.isatty():
+    if (
+        not credential.exists()
+        and sys.stdin.isatty()
+        and not os.getenv("MATOLOOP_DESKTOP_NONINTERACTIVE")
+    ):
         print("Create a computer under Einstellungen > Computer, then enter its values.")
         run(layout["wrapper"], "pair", "--backend-url", websocket)
     print(f"MatoLoop Agent installed. Status: {layout['wrapper']} status")
@@ -1003,14 +1027,32 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
         paired_instance(layout["data"] / "agent-state/credential.json") or state["instanceUrl"]
     )
     revision = target_revision(instance) if revision is None else validate_revision(revision)
-    # Stage managed sources even for local installs; never change the user's checkout.
+    # Managed source installs use the same verified release as package updates.
     with tempfile.TemporaryDirectory(prefix=".update-", dir=layout["root"]) as temporary:
         source = Path(temporary) / "source"
-        fetch_source(state.get("sourceUrl", SOURCE_URL), revision, source)
+        package = state.get("sourceType") in {"managed", "package"}
+        if package:
+            run(layout["root"] / "bin/matoloop-agent", "--stage-package", revision, temporary)
+            source = Path(temporary) / "package"
+            executable = source / (
+                MACOS_BINARY if sys.platform == "darwin" else "bin/matoloop-agent"
+            )
+            command = [executable, "__installer", "install", "--package", source]
+        else:
+            fetch_source(state.get("sourceUrl", SOURCE_URL), revision, source)
+            command = [
+                sys.executable,
+                source / "scripts/matoloop-agent-installer.py",
+                "install",
+                "--source",
+                source,
+                "--managed",
+            ]
         if in_process:
             install(
                 argparse.Namespace(
                     source=os.fspath(source),
+                    package=source if package else None,
                     managed=True,
                     home=state["homeDirectory"],
                     instance_url=instance,
@@ -1023,12 +1065,7 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
                 else run
             )
             execute(
-                sys.executable,
-                source / "scripts/matoloop-agent-installer.py",
-                "install",
-                "--source",
-                source,
-                "--managed",
+                *command,
                 "--home",
                 state["homeDirectory"],
                 "--instance-url",
@@ -1045,6 +1082,12 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
                     else {}
                 ),
             )
+
+
+def maintenance_command(layout: dict[str, Path]) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "__installer"]
+    return [str(layout["python"]), str(layout["installer"])]
 
 
 def maintenance_start(action: str, job_id: str, root: str, revision: str | None = None) -> None:
@@ -1088,8 +1131,7 @@ def maintenance_start(action: str, job_id: str, root: str, revision: str | None 
                     {
                         "Label": label,
                         "ProgramArguments": [
-                            str(layout["python"]),
-                            str(layout["installer"]),
+                            *maintenance_command(layout),
                             "maintenance-supervise",
                             action,
                             job_id,
@@ -1176,8 +1218,7 @@ def maintenance_supervise(
         ):
             fail("invalid maintenance credentials")
         command = [
-            sys.executable,
-            str(layout["installer"]),
+            *maintenance_command(layout),
             "maintenance-run",
             action,
             job_id,
@@ -1747,6 +1788,8 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command", required=True)
     install_parser = subparsers.add_parser("install")
     install_parser.add_argument("--source")
+    install_parser.add_argument("--package", type=Path)
+    subparsers.add_parser("desktop-pair").add_argument("origin")
     install_parser.add_argument("--managed", action="store_true")
     install_parser.add_argument("--home")
     install_parser.add_argument("--instance-url")
@@ -1791,7 +1834,8 @@ def main() -> None:
         mutating = arguments.command in {"install", "update", "uninstall", "maintenance-run"}
         if mutating and sys.platform == "darwin":
             check_linux()
-        with installation_lock() if mutating else nullcontext():
+        lock = mutating or arguments.command == "desktop-pair"
+        with installation_lock() if lock else nullcontext():
             if arguments.command == "container-init":
                 container_init(arguments.repository)
             elif arguments.command == "container-run":
@@ -1800,6 +1844,8 @@ def main() -> None:
                 container_request(arguments.job_id, arguments.revision)
             elif arguments.command == "install":
                 install(arguments)
+            elif arguments.command == "desktop-pair":
+                desktop_pair(arguments.origin)
             elif arguments.command == "update":
                 update()
             elif arguments.command == "status":

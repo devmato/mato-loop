@@ -3,6 +3,13 @@ set -euo pipefail
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
 umask 077
 
+agent=("$MATOLOOP_BROWSER_EXECUTABLE" -m matoloop_agent)
+playwright=("$MATOLOOP_BROWSER_EXECUTABLE" -m playwright)
+if [ "${MATOLOOP_BROWSER_FROZEN:-0}" = 1 ]; then
+    agent=("$MATOLOOP_BROWSER_EXECUTABLE")
+    playwright=("$MATOLOOP_BROWSER_EXECUTABLE" __playwright)
+fi
+
 check_tool() {
     if path=$(command -v "$1" 2>/dev/null); then
         printf '  [ok] %s: %s\n' "$1" "$path"
@@ -17,18 +24,20 @@ elif [ "$(uname -s)" != Linux ]; then
     printf '%s\n' 'Browser setup is not supported on this system yet.'
     exit 1
 else
-    printf '%s\n' 'Installing browser Python packages in the Agent environment.'
-    "${MATOLOOP_BROWSER_UV_EXECUTABLE}" pip install \
-        --python "${MATOLOOP_BROWSER_EXECUTABLE}" \
-        'pillow>=12.1.1,<13' \
-        'playwright==1.59.0'
+    if [ "${MATOLOOP_BROWSER_FROZEN:-0}" != 1 ]; then
+        printf '%s\n' 'Installing browser Python packages in the Agent environment.'
+        "${MATOLOOP_BROWSER_UV_EXECUTABLE}" pip install \
+            --python "${MATOLOOP_BROWSER_EXECUTABLE}" \
+            'pillow>=12.1.1,<13' \
+            'playwright==1.59.0'
+    fi
     printf '%s\n' 'The matching Chromium version will be installed in the Agent directory.'
     printf '%s\n' 'Checking browser setup tools.'
     for tool in bash apt-get dpkg-query; do
         check_tool "$tool"
     done
     printf '%s\n' 'Checking browser system dependencies.'
-    if "${MATOLOOP_BROWSER_EXECUTABLE}" -m matoloop_agent browser-install; then
+    if "${agent[@]}" browser-install; then
         exit 0
     fi
     if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1 && [ -t 0 ]; then
@@ -42,7 +51,7 @@ else
                 trap 'rm -f "$before" "$after"' EXIT
                 dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' |
                     sed -n 's/^ii  //p' | sort -u > "$before"
-                "${MATOLOOP_BROWSER_EXECUTABLE}" -m playwright install-deps chromium
+                "${playwright[@]}" install-deps chromium
                 dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' |
                     sed -n 's/^ii  //p' | sort -u > "$after"
                 packages="${MATOLOOP_BROWSER_DATA_DIR}/../system-packages.txt"
@@ -58,4 +67,4 @@ else
     fi
 fi
 printf '%s\n' 'Running the browser check.'
-exec "${MATOLOOP_BROWSER_EXECUTABLE}" -m matoloop_agent browser-install
+exec "${agent[@]}" browser-install

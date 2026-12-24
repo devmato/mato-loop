@@ -4,7 +4,7 @@
       <q-card-section class="row items-start no-wrap q-gutter-md">
         <div class="col">
           <div id="changelog-title" class="text-h6">Changelog</div>
-          <div class="text-body2 app-muted">{{ changelog.comparison ? 'Neuerungen der neu geladenen Weboberfläche.' : 'Neuerungen für deine MatoLoop-Instanz.' }}</div>
+          <div class="text-body2 app-muted">{{ changelog.comparison ? 'Änderungen zwischen diesen beiden Versionen.' : 'Neuerungen für deine MatoLoop-Instanz.' }}</div>
         </div>
         <q-btn flat round dense icon="close" aria-label="Changelog schließen" @click="changelog.open = false" />
       </q-card-section>
@@ -27,9 +27,9 @@
         </div>
         <template v-else-if="result">
           <dl class="q-ma-none text-body2">
-            <dt class="app-muted">{{ changelog.comparison ? 'Bisher geladen' : available ? 'Installierte Version' : 'Vorher installierte Version' }}</dt>
+            <dt class="app-muted">{{ changelog.comparison ? 'Ausgangsversion' : available ? 'Installierte Version' : 'Vorher installierte Version' }}</dt>
             <dd class="q-ml-none q-mb-sm">{{ versionLabel(result.base_version, result.base_revision) }}</dd>
-            <dt class="app-muted">{{ changelog.comparison ? 'Jetzt geladen' : available ? 'Neuester verfügbarer Stand' : 'Jetzt installierte Version' }}</dt>
+            <dt class="app-muted">{{ changelog.comparison ? 'Zielversion' : available ? 'Neuester verfügbarer Stand' : 'Jetzt installierte Version' }}</dt>
             <dd class="q-ml-none q-mb-md">{{ versionLabel(result.target_version, result.target_revision) }}</dd>
           </dl>
           <p role="status">{{ statusText }}</p>
@@ -51,7 +51,7 @@
       </q-card-section>
       <q-separator />
       <q-card-actions align="right" class="q-pa-md">
-        <div class="full-width text-caption app-muted q-mb-sm">{{ changelog.comparison ? 'Die Weboberfläche wurde neu geladen. Hier wird kein Server-Update installiert.' : 'Nur zur Information. Hier wird kein Update installiert.' }}</div>
+        <div class="full-width text-caption app-muted q-mb-sm">Nur zur Information. Hier wird kein Update installiert.</div>
         <q-btn v-if="result?.compare_url" flat no-caps color="primary" label="Auf GitHub ansehen" :href="result.compare_url" target="_blank" rel="noopener noreferrer" />
         <q-btn flat no-caps label="Schließen" @click="changelog.open = false" />
       </q-card-actions>

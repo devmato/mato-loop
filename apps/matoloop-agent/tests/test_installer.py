@@ -503,6 +503,59 @@ class InstallerTests(unittest.TestCase):
                 ([False, True], True),
             )
 
+            # A source update must not turn a development checkout into a managed install.
+            with (
+                patch.dict(os.environ, environment),
+                patch.object(installer, "SYSTEM_SERVICE_PATH", system_service),
+                patch.object(installer, "check_linux"),
+                patch.object(installer, "sync_environment", side_effect=fake_sync),
+                patch.object(installer.time, "sleep"),
+                patch.object(installer, "run", side_effect=fake_run) as commands,
+                patch.object(
+                    installer, "fetch_source", lambda _, __, dest: shutil.copytree(source, dest)
+                ),
+            ):
+                installer.update(in_process=True, revision="a" * 40)
+            state = installer.read_state(layout)
+            self.assertEqual((state["sourceType"], state["source"]), ("checkout", str(source)))
+
+            # Simulate the managed snapshot left by the last source-only installer.
+            state.update(sourceType="managed", source=str(layout["source"]))
+            installer.write_json(layout["state"], state)
+            credential = layout["data"] / "agent-state/credential.json"
+            credential.parent.mkdir()
+            identity = {"backendUrl": "wss://mato.test/api/execution-agents/connect"}
+            installer.write_json(credential, identity)
+            (home / "keep").touch()
+            (source / "revision.txt").write_text("b" * 40)
+            (source / "bin").mkdir()
+            (source / "bin/matoloop-agent").touch(mode=0o700)
+            layout["uv"].unlink()
+            config = layout["data"] / "config.json"
+            installer.write_json(config, {"shellExecutable": "/custom/bash"})
+
+            def stage(*command, **kwargs):
+                if command[:2] == (root / "bin/matoloop-agent", "--stage-package"):
+                    self.assertEqual(command[2], "b" * 40)
+                    return shutil.copytree(source, Path(command[3]) / "package")
+                return fake_run(*command, **kwargs)
+
+            with (
+                patch.dict(os.environ, environment),
+                patch.object(installer, "SYSTEM_SERVICE_PATH", system_service),
+                patch.object(installer, "check_linux"),
+                patch.object(installer.time, "sleep"),
+                patch.object(installer, "run", side_effect=stage),
+            ):
+                installer.update(in_process=True, revision="b" * 40)
+                with patch.object(sys, "frozen", True, create=True):
+                    installer.update(in_process=True, revision="b" * 40)
+            self.assertEqual(installer.read_state(layout)["sourceType"], "package")
+            self.assertEqual(json.loads(config.read_text())["shellExecutable"], "/custom/bash")
+            self.assertEqual(json.loads(credential.read_text()), identity)
+            self.assertTrue((home / "keep").is_file())
+            self.assertTrue((layout["venv"] / "bin/matoloop-agent").is_file())
+
     def test_target_revision_requires_clean_backend_metadata(self) -> None:
         for version in ("2026-10-08-aaaaaaaa", "2026-10-08-aaaaaaaa-dirty"):
             with self.subTest(version=version), patch.object(installer, "build_opener") as opener:
@@ -828,7 +881,8 @@ class InstallerTests(unittest.TestCase):
                 root = Path(temporary) / "agent root"
                 root.mkdir()
                 (root / ".managed-by-matoloop-agent").touch()
-                (root / "installer.py").touch()
+                (root / "venv").mkdir()
+                (root / "venv/revision.txt").write_text("b" * 40)
                 config = AgentConfig(homeDirectory=root)
                 config._data_directory = root / "data"
                 calls = []
@@ -862,6 +916,7 @@ class InstallerTests(unittest.TestCase):
 
                 with (
                     patch.dict(os.environ, {"MATOLOOP_AGENT_CONTAINER": "0"}),
+                    patch.object(sys, "frozen", True, create=True),
                     patch(
                         "matoloop_agent.platform_linux.shutil.which",
                         side_effect=lambda name: f"/usr/bin/{name}",
@@ -896,6 +951,8 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(result, {"started": True})
                 self.assertEqual(connections, [b"secret"])
                 self.assertIn("--collect", calls[1])
+                worker = calls[1].index("maintenance-run")
+                self.assertEqual(calls[1][worker - 2 : worker], [sys.executable, "__installer"])
                 self.assertIn(str(root), calls[1])
                 self.assertIn("a" * 40, calls[1])
                 self.assertNotIn("secret", str(calls[0][:-1]) + str(calls[1][:-1]))

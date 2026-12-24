@@ -14,5 +14,6 @@ if ($args.Count -gt 0 -and $args[0] -eq 'pair' -and
 if ($args.Count -gt 0 -and $args[0] -in @('--help', '-h')) {
     Write-Host 'Native installation commands: install | update | status | uninstall [-Purge]'
 }
-& (Join-Path $state.activeVenv 'Scripts\matoloop-agent.exe') @args
+$runtime = if ($state.packageRevision) { 'bin\matoloop-agent.exe' } else { 'Scripts\matoloop-agent.exe' }
+& (Join-Path $state.activeVenv $runtime) @args
 exit $LASTEXITCODE

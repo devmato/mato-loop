@@ -90,15 +90,8 @@ class MacOSPlatform(PosixPlatform):
     def _maintenance_available(config: AgentConfig) -> bool:
         root = config.data_dir.parent
         return (
-            all(
-                (root / name).is_file()
-                for name in (
-                    ".managed-by-matoloop-agent",
-                    "installer.py",
-                    "bin/python",
-                    "install.json",
-                )
-            )
+            PosixPlatform.installer_available(root)
+            and (root / "install.json").is_file()
             and Path.home().joinpath("Library/LaunchAgents/com.matoloop.agent.plist").is_file()
         )
 
@@ -182,8 +175,7 @@ class MacOSPlatform(PosixPlatform):
         child = None
         try:
             child = await asyncio.create_subprocess_exec(
-                str(root / "bin/python"),
-                str(root / "installer.py"),
+                *self.installer_command(root),
                 "maintenance-start",
                 action,
                 job_id,

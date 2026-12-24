@@ -29,10 +29,14 @@ Für nichtinteraktive Kopplung müssen Backend-WebSocket-URL, `MATOLOOP_AGENT_ID
 !!! warning "Rechte des vorbereiteten Containers"
     Der Agent-Container läuft derzeit als root und mit `seccomp:unconfined`. Docker-Seccomp ist deaktiviert; Chromiums eigene Renderer-Sandbox bleibt davon getrennt. Gewähre nur die benötigten Mounts und Netzwerkzugriffe.
 
+### Ohne Desktop-App installieren
+
+Der Installationsbefehl lädt das Paket zum exakten Serverstand von GitHub und prüft dessen SHA-256-Prüfsumme. Unter Linux wählt er automatisch zwischen x64 und ARM64. Unter Windows brauchst du x64, unter macOS Apple Silicon. Die Prüfsumme ist keine Herausgebersignatur. Verwende nur vertrauenswürdige Instanzen und offizielle Downloads. Fehlt das Paket, prüfe, ob die Veröffentlichung abgeschlossen ist. Deinstalliere einen vorhandenen Agent nicht vor dem Wechsel.
+
 ### Unter Linux installieren
 
 1. Kopiere den Linux-Installationsbefehl aus den Computereinstellungen.
-2. Führe ihn als normalen Benutzer aus. Aus einem lokalen Checkout kannst du stattdessen `./scripts/install-matoloop-agent.sh` verwenden.
+2. Führe ihn als normalen Benutzer aus. Für lokale Entwicklung kannst du stattdessen `./scripts/install-matoloop-agent.sh --from-source` im Checkout verwenden.
 3. Bestätige nur die benötigten Systempakete und die Dienstverwaltung per sudo.
 4. Schließe die Kopplung mit den Daten aus MatoLoop ab.
 
@@ -43,9 +47,8 @@ Die Installation verwaltet private Werkzeuge unter `~/.local/share/matoloop-agen
 ### Unter macOS mit Apple Silicon installieren
 
 1. Wähle **macOS (Apple Silicon)** in den Computereinstellungen und kopiere den Installationsbefehl.
-2. Falls Git fehlt, installiere zuerst Apples Command Line Tools mit `xcode-select --install`.
-3. Führe den Befehl im Terminal als normalen Benutzer aus, ohne sudo. Der Installer erkennt macOS automatisch; Intel-Macs und Rosetta werden nicht unterstützt. Homebrew ist nicht erforderlich.
-4. Schließe die Kopplung mit Computer-ID und Token ab.
+2. Führe den Befehl im Terminal als normalen Benutzer aus, ohne sudo. Der Installer erkennt macOS automatisch; Intel-Macs und Rosetta werden nicht unterstützt. Homebrew ist nicht erforderlich.
+3. Schließe die Kopplung mit Computer-ID und Token ab. Der Agent hat ein eigenes App-Paket, aber noch keine bestätigte Entwickleridentität. Nach Updates kann macOS erneut nach Berechtigungen fragen.
 
 Die Installation verwaltet eigene Werkzeuge unter `~/Library/Application Support/MatoLoop Agent`, ohne Shellprofile zu ändern. Verwende `~/.local/bin/matoloop-agent`, falls der Befehl nicht im `PATH` liegt. `status`, `pair`, `update`, `install`, `uninstall` und `uninstall --purge` verwenden dieselbe CLI wie unter Linux. Updates folgen dem exakten Commit des laufenden Backends. Die Deinstallation erhält Workspaces; ohne `--purge` bleiben auch Zugangsdaten erhalten.
 

@@ -139,9 +139,7 @@ class LinuxPlatform(PosixPlatform):
         root = config.data_dir.parent
         if (
             os.environ.get("MATOLOOP_AGENT_CONTAINER") == "1"
-            or not (root / ".managed-by-matoloop-agent").is_file()
-            or not (root / "installer.py").is_file()
-            or not (root / "bin/python").exists()
+            or not self.installer_available(root)
             or not shutil.which("sudo")
             or not shutil.which("systemd-run")
         ):
@@ -188,10 +186,7 @@ class LinuxPlatform(PosixPlatform):
                 raise AgentError("maintenance.failed", "Container update could not be queued")
             return {"started": True}
         root = config.data_dir.parent
-        if (
-            not (root / ".managed-by-matoloop-agent").is_file()
-            or not (root / "installer.py").is_file()
-        ):
+        if not self.installer_available(root):
             raise AgentError("maintenance.unavailable", "Native maintenance is unavailable")
         sudo = shutil.which("sudo")
         systemd_run = shutil.which("systemd-run")
@@ -255,8 +250,7 @@ class LinuxPlatform(PosixPlatform):
                     f"--unit=matoloop-agent-maintenance-{job_id}",
                     f"--property=User={pwd.getpwuid(os.getuid()).pw_name}",
                     "--property=RuntimeMaxSec=3600",
-                    str(root / "bin/python"),
-                    str(root / "installer.py"),
+                    *self.installer_command(root),
                     "maintenance-run",
                     action,
                     job_id,

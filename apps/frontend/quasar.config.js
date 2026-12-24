@@ -16,6 +16,7 @@ export default configure(() => ({
     },
     vueRouterMode: 'history',
     env: {
+      MATOLOOP_WEB_VERSION: process.env.MATOLOOP_VERSION || '',
       MATOLOOP_WEB_REVISION: /^[0-9a-f]{40}$/.test(process.env.BUILD_REVISION || '')
         ? process.env.BUILD_REVISION : ''
     }

@@ -17,7 +17,9 @@ RUN yarn install --immutable
 COPY apps/frontend/ ./
 COPY --from=version-build /build-version.txt /build-version.txt
 COPY --from=version-build /build-revision.txt /build-revision.txt
-RUN if ! grep -q -- '-dirty$' /build-version.txt; then export BUILD_REVISION="$(cat /build-revision.txt)"; fi; \
+RUN if ! grep -q -- '-dirty$' /build-version.txt; then \
+      export BUILD_REVISION="$(cat /build-revision.txt)" MATOLOOP_VERSION="$(cat /build-version.txt)"; \
+    fi; \
     yarn build
 
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58 AS documentation

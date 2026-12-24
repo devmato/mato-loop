@@ -322,13 +322,20 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  native:
+    needs: version
+    if: github.event_name == 'push' && (needs.version.outputs.current == 'true' || startsWith(github.ref, 'refs/tags/'))
+    uses: ./.github/workflows/desktop.yml
+    with:
+      revision: ${{ github.sha }}
+
   publish-images:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/'))
-    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version, images]
+    needs: [backend, frontend, matoloop-agent, relay, windows-agent, migrations, version, images, native]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: read
+      contents: write
       packages: write
     env:
       # Keep the tags of successful matrix jobs usable on a failed-jobs rerun.
@@ -364,6 +371,17 @@ jobs:
           CI_REPOSITORY: ${{ github.repository }}
           CI_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/check-develop-revision.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/native
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Publish native packages before their backend
+        if: github.ref != 'refs/heads/develop' || steps.freshness.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native"
       - name: Publish all images
         if: github.ref != 'refs/heads/develop' || steps.freshness.outputs.current == 'true'
         env:

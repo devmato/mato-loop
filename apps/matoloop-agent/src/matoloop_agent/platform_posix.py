@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import socket
+import sys
 import threading
 from collections.abc import Coroutine
 from pathlib import Path
@@ -27,6 +28,20 @@ from .transfer import TransferClient
 
 class PosixPlatform:
     browser_class = BrowserManager
+
+    @staticmethod
+    def installer_command(root: Path) -> list[str]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "__installer"]
+        return [str(root / "bin/python"), str(root / "installer.py")]
+
+    @staticmethod
+    def installer_available(root: Path) -> bool:
+        if not (root / ".managed-by-matoloop-agent").is_file():
+            return False
+        if getattr(sys, "frozen", False):
+            return (root / "venv/revision.txt").is_file()
+        return (root / "bin/python").is_file() and (root / "installer.py").is_file()
 
     def computer_name(self) -> str:
         return socket.gethostname()

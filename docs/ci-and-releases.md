@@ -14,7 +14,7 @@ ghcr.io/devmato/mato-loop/matoloop-relay
 
 For existing deployments, `mato-loop` and `matoloop-teams-relay` remain publication aliases of `matoloop-server` and `matoloop-relay`, respectively. Each pair uses the same build and tag policy. Historic tags are not copied to the new names.
 
-All images currently target `linux/amd64` only. Every source version uses `YYYY-MM-DD-<SHA8>`, derived from the commit date in UTC and its first eight SHA characters. The same commit has the same version on `develop` and `main`; local changes append `-dirty`. Native MatoLoop Agent installations fetch the running backend's exact commit; CI does not publish native archives.
+All images currently target `linux/amd64` only. Every source version uses `YYYY-MM-DD-<SHA8>`, derived from the commit date in UTC and its first eight SHA characters. The same commit has the same version on `develop` and `main`; local changes append `-dirty`. Native downloads use the full backend revision, not a moving branch.
 
 The tag policy deliberately limits mutable artifact storage:
 
@@ -40,9 +40,11 @@ Run `./scripts/dev.sh test desktop` for the Node tests. This uses the frontend d
 
 For macOS, `native/package.cjs` builds the universal notification module with Xcode's Clang and the build Node installation's Node-API headers before signing. Build on a Mac. Cross-packaging requires the matching Mac-built `native/notifications.node` in the build directory; do not commit generated binaries. Check permission prompts and delivery in the signed application, not an unsigned CI artifact.
 
-The separate **Desktop** workflow runs for pull requests and `develop` pushes affecting the desktop client, bundled Agent installers or workflow, and on manual dispatch. It uses `npm ci`, runs the tests on each native runner and smoke-tests sandboxed Electron under Xvfb on Linux. It retains Windows NSIS, macOS DMG and ZIP, and Linux deb and AppImage test artifacts for seven days. It does not publish releases, create tags, receive signing secrets or gate image publication.
+**Native packages** (`desktop.yml`) builds the Agent through its setup scripts on Linux (x64 and ARM64), Windows x64 and macOS ARM64. Each runner verifies its archive without registering a service. Only Linux x64 (AppImage/deb), Windows x64 (NSIS) and macOS ARM64 (DMG/ZIP) also bundle the Quasar SPA, test and package Electron. Linux x64 smoke-tests sandboxed Electron under Xvfb. Relevant pull requests and manual native workflow runs produce seven-day test artifacts only.
 
-Treat these artifacts as untrusted test builds, not updates. The npm version is a placeholder, not a release sequence. No update feed is configured, and the client neither checks for nor automatically installs updates. Before enabling updates, require a trusted release job, monotonically increasing package versions mapped to the existing release revisions, authenticated metadata and verified platform signatures (including a pinned signing key for Linux). Never take an update URL or signing identity from the connected server.
+CI for accepted `develop` pushes and release tags, and the manual **Release** workflow, call this same workflow on the exact publication commit. The publishing job checks the complete set and uploads it as a GitHub prerelease `native-<full SHA>` before publishing images. A stable release links to that set. Keep these assets available as long as their backend is supported. A retry never overwrites an existing set. Investigate an incomplete draft before retrying publication.
+
+Desktop packages use the commit count from full history as a build sequence. Only a higher build matching the instance revision can trigger an offer. Publication includes SHA-512 digests for the final NSIS and AppImage assets in the existing desktop JSON manifest. `electron-updater` uses this exact release, not a moving feed. The instance cannot specify download URLs. GitHub and HTTPS are the trust boundary: checksums are not independent signatures. There is no signing secret or unattended installation.
 
 ## Runner Requirements
 
@@ -109,7 +111,7 @@ Set `develop` as the default branch. Checks use `contents: read`; image publicat
 
 For `matoloop-server` and `matoloop-relay`, the GHCR publication build produces a single `linux/amd64` manifest with the repository, revision and version labels. It omits BuildKit's separate provenance attestation so that an untagged manifest cannot create the package first. Compatibility names reuse the same build. If GHCR denies publication of an existing package, check **Package settings → Manage Actions access** for write access by `devmato/mato-loop` before retrying. Workflow permissions alone do not grant access to an unrelated package.
 
-The manually dispatched **Release** workflow verifies the migration round trip, then runs `./scripts/release.sh` to check, test, commit, tag, and push. Pushes using `GITHUB_TOKEN` do not trigger push workflows, so a dependent publication job checks out the newly generated commit and builds and publishes all three images before creating the GitHub release. Both GitHub workflows use the same `ci-publication` concurrency group. Local releases still trigger CI through the maintainer's normal Git credentials. No repository secret is required for the Release button.
+The manually dispatched **Release** workflow verifies the migration round trip, then runs `./scripts/release.sh` to check, test, commit, tag, and push. Pushes using `GITHUB_TOKEN` do not trigger push workflows, so dependent jobs check out the newly generated commit and publish the native downloads and all three images before creating the GitHub release. Both GitHub workflows use the same `ci-publication` concurrency group. Local releases still trigger CI through the maintainer's normal Git credentials. No repository secret is required for the Release button.
 
 Protect `develop`, `main`, and date/SHA tags. Branch and tag rules must permit the GitHub Actions token to push the checked release commit, fast-forward `main`, and create the release tag; `contents: write` does not bypass protection rules or required checks. Include `.github/workflows`, `.forgejo/workflows`, CI helpers, Dockerfiles, and lockfiles in workflow reviews.
 

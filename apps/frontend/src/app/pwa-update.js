@@ -1,8 +1,10 @@
 export const PWA_UPDATE_EVENT = 'matoloop:pwa-update'
 export const PWA_UPDATE_SNOOZE_KEY = 'matoloop:pwa-update-snooze-until'
 const PWA_CHANGELOG_KEY = 'matoloop:pwa-changelog'
+const DESKTOP_CHANGELOG_KEY = 'matoloop:desktop-changelog'
 const WEB_REVISION = process.env.MATOLOOP_WEB_REVISION || ''
 const REVISION_PATTERN = /^[0-9a-f]{40}$/
+export const currentBuild = { revision: WEB_REVISION, version: process.env.MATOLOOP_WEB_VERSION || '' }
 
 const PWA_UPDATE_SNOOZE_MS = 60 * 60 * 1000
 const PWA_ACTIVATION_TIMEOUT_MS = 15_000
@@ -10,6 +12,49 @@ let snoozedUntil = 0
 let updating = false
 let reloading = false
 let changelogIntent = null
+
+// The waiting worker can differ from the current backend during a rolling update.
+export async function waitingBuild(worker) {
+  const { port1, port2 } = new MessageChannel()
+  let timeout
+  try {
+    return await new Promise(resolve => {
+      timeout = setTimeout(() => resolve(null), 1500)
+      port1.onmessage = ({ data }) => resolve(REVISION_PATTERN.test(data?.revision) ? data : null)
+      worker.postMessage({ type: 'MATOLOOP_BUILD' }, [port2])
+    })
+  } finally {
+    clearTimeout(timeout)
+    port1.close()
+  }
+}
+
+export function updateComparison(build) {
+  return REVISION_PATTERN.test(WEB_REVISION) && REVISION_PATTERN.test(build?.revision) && build.revision !== WEB_REVISION
+    ? { base: WEB_REVISION, target: build.revision } : null
+}
+
+// Unlike the PWA, installing a desktop download closes the entire browser session.
+export function rememberDesktopChangelog(userId, comparison) {
+  try {
+    if (!comparison) localStorage.removeItem(DESKTOP_CHANGELOG_KEY)
+    else localStorage.setItem(DESKTOP_CHANGELOG_KEY, JSON.stringify({ ...comparison, userId, createdAt: Date.now() }))
+  } catch { /* Optional, never block the download. */ }
+}
+
+export function consumeDesktopChangelog(userId) {
+  try {
+    const intent = JSON.parse(localStorage.getItem(DESKTOP_CHANGELOG_KEY))
+    if (!intent) return null
+    const age = Date.now() - intent.createdAt
+    const valid = intent.userId === userId && age >= 0 && age < 7 * 86400000 &&
+      REVISION_PATTERN.test(intent.base) && REVISION_PATTERN.test(intent.target)
+    if (valid && intent.base === WEB_REVISION) return null
+    localStorage.removeItem(DESKTOP_CHANGELOG_KEY)
+    if (valid && intent.target === WEB_REVISION) return { base: intent.base, target: WEB_REVISION }
+  } catch { /* Storage can be unavailable. */ }
+  return null
+}
 
 export function consumePwaChangelog(userId) {
   try {

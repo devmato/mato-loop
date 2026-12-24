@@ -87,12 +87,10 @@ Or copy the instance-specific command from **Einstellungen > Computer**:
 curl -fsSL https://mato.example/api/execution-agents/install.sh | sh -s -- --instance-url https://mato.example
 ```
 
-The bootstrap installs pinned, private `uv` and Python runtimes below
-`~/.local/share/matoloop-agent`; it offers to install only the Agent's missing Debian/Ubuntu system
-packages and never changes shell profiles. Browser Python, Chromium, and browser host dependencies
-are installed later through the browser integration setup. From a
-checkout it uses the current source. A standalone script requires `git` to obtain the source
-repository because there is no native release package. The setup asks for the Agent home directory
+Standalone setup uses a native archive under `~/.local/share/matoloop-agent`,
+without a separate Git, Python or uv installation. It offers to install only missing
+Debian/Ubuntu system packages and never changes shell profiles. Chromium and browser
+host dependencies are installed later through the browser integration. The setup asks for the Agent home directory
 and normal MatoLoop instance URL, derives the WebSocket endpoint, and reuses the Agent's secure
 pairing prompt. An `http://` instance enables insecure transport; use `https://` outside a trusted
 local network.
@@ -111,8 +109,8 @@ matoloop-agent uninstall --purge
 ```
 
 Standalone setup and `update` retrieve the running backend's full commit SHA from
-`/api/execution-agents/installation-target`. Source and dependencies are prepared in a new
-managed checkout and the fetched SHA is verified before replacing the running version.
+`/api/execution-agents/installation-target`. Packaged installations stage a new release
+after verifying the archive checksum and revision. See [installation target](../../docs/computer-maintenance.md#installation-target).
 Updates can move forward or backward; they do not change a user's original checkout.
 There is no branch prompt. Use `install` from a checkout to deploy local development changes.
 Dirty or unknown backend builds cannot supply a reproducible managed installation target.
@@ -122,14 +120,24 @@ home directories and workspaces are always preserved. The first platform impleme
 Linux system services with systemd. Browser and personal terminal capabilities remain unavailable
 when their host prerequisites are declined or unsupported.
 
+### Build or test a native package
+
+Run the setup script in a Git checkout with uv on the native target. `--build` uses
+the frozen project dependencies and PyInstaller, writing the archive and adjacent
+SHA-256 file to `dist/` or `--output-dir DIR`. `--from-package ARCHIVE --verify-only`
+checks and smoke-tests a trusted local archive without activating a service. Remove
+`--verify-only` to install it. `--from-source` uses local changes directly, without
+a CI build. Windows PowerShell equivalents are `-Build`, `-OutputDir`, `-FromPackage`,
+`-VerifyOnly` and `-FromSource`. Never use an untrusted installer or local archive:
+checksums protect against corruption, not a compromised publisher.
+
 ## Native macOS installation (Apple Silicon)
 
 In **Einstellungen > Computer**, select **macOS (Apple Silicon)** and run the displayed
 command in Terminal as the user who will own the Agent. The existing `install.sh`
 endpoint selects the OS automatically. Intel Macs and Rosetta are not supported.
-Install Apple's Command Line Tools first if Git is missing (`xcode-select --install`).
-No Homebrew, root account, or sudo is required. The installer keeps its pinned private
-`uv` and Python under `~/Library/Application Support/MatoLoop Agent`; it does not
+No Homebrew, root account, or sudo is required. The installer keeps the background
+bundle `MatoLoop Agent.app` under `~/Library/Application Support/MatoLoop Agent`; it does not
 modify shell profiles. Use `~/.local/bin/matoloop-agent` if that directory is not on
 your `PATH`. Pair with the Computer ID and one-time token from the UI.
 
@@ -172,14 +180,11 @@ by the implementation or by passing Linux suites.
 Open **Windows PowerShell as a regular user under the account that should own the Agent**.
 Copy the Windows installation command from **Einstellungen > Computer** and approve
 UAC for task registration with that same account, not another administrator account.
-The script installs its own `uv` and Python under `%LOCALAPPDATA%\matoloop-agent` and creates
+The script installs a standalone release under `%LOCALAPPDATA%\matoloop-agent` and creates
 `%USERPROFILE%\mato-loop-agent\workspace` as the default Agent home. A startup
 Scheduled Task runs under the installing account, using a password supplied only
-to Windows Task Scheduler at installation. For cloning and updates, the installer
-uses Git from `PATH`, reuses its private Git, or downloads pinned MinGit 2.56.0.2
-for x64 or ARM64 Windows into `tools\git` after checking the archive's SHA-256.
-Network access to the MatoLoop source repository is required; an existing checkout
-can be provided with `-Source`; Git is still used to stamp its source version. No system Git installation
+to Windows Task Scheduler at installation. Only the optional source path needs Git
+to stamp the local version. Use `-FromSource` in the repository. No system Git installation
 or machine-wide `PATH` change is made. Only the stable launcher directory is added
 to the user `PATH`, preserving existing variable references and the registry value
 type. Windows PowerShell is the shell for `shell_run`.

@@ -4,11 +4,18 @@
       <AppNotice v-if="backendUnavailable && !outageDismissed" icon="wifi_off" tone="warning" title="Verbindung unterbrochen" @dismiss="outageDismissed = true">
         MatoLoop prüft die Verbindung automatisch.
       </AppNotice>
-      <AppNotice v-if="updateAvailable" icon="system_update" tone="info" title="Eine neue Version der Weboberfläche ist bereit." :dismiss-disabled="restarting" @dismiss="snoozeUpdate">
-        <q-checkbox v-model="showChanges" dense label="Neuerungen nach dem Neuladen anzeigen" />
+      <AppNotice
+        v-if="updateAvailable && !changelog.open" icon="system_update" tone="info"
+        :title="desktop ? 'Update für MatoLoop Desktop verfügbar' : 'Update für MatoLoop Web verfügbar'"
+        :dismiss-disabled="restarting" @dismiss="snoozeUpdate"
+      >
+        <div v-if="comparison" class="app-muted">{{ buildLabel(currentBuild) }} → {{ buildLabel(targetBuild) }}</div>
+        <div v-if="desktop" role="status">{{ desktopStatus }}</div>
+        <q-checkbox v-if="auth.authenticated && (comparison || !desktop)" v-model="showChanges" dense label="Neuerungen nach dem Update anzeigen" />
         <template #actions>
-          <q-btn flat dense no-caps color="primary" label="Später" @click="snoozeUpdate" />
-          <q-btn flat dense no-caps color="primary" label="Jetzt neu laden" :loading="restarting" @click="applyUpdate" />
+          <q-btn v-if="auth.authenticated && comparison" flat dense no-caps color="primary" label="Was ist neu?" :disable="restarting" @click="changelog.show(comparison)" />
+          <q-btn flat dense no-caps color="primary" label="Später" :disable="restarting" @click="snoozeUpdate" />
+          <q-btn flat dense no-caps color="primary" :label="updateLabel" :loading="restarting" @click="applyUpdate" />
         </template>
       </AppNotice>
       <AutomaticAgentUpdateNotice v-if="auth.authenticated" />
@@ -35,7 +42,7 @@
 
 <script setup>
 import { device } from 'src/mobile/client'
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Notify } from 'quasar'
 import AppNotice from 'src/shared/ui/AppNotice.vue'
@@ -49,10 +56,15 @@ import { backendUnavailable, notifyError } from 'src/utils/notifications'
 import { enableToastSwipe } from 'src/app/toast-swipe'
 import {
   PWA_UPDATE_EVENT,
+  consumeDesktopChangelog,
   consumePwaChangelog,
+  currentBuild,
   pwaUpdateSnoozeRemaining,
+  rememberDesktopChangelog,
   requestPwaUpdate,
-  snoozePwaUpdate
+  snoozePwaUpdate,
+  updateComparison,
+  waitingBuild
 } from 'src/app/pwa-update'
 
 defineOptions({ name: 'App' })
@@ -68,8 +80,24 @@ const noticeArea = ref(null)
 const showChanges = ref(true)
 const startupSlow = ref(false)
 const updateAvailable = ref(false)
+const desktop = !device && window.matoDesktop?.onUpdate ? window.matoDesktop : null
+const targetBuild = ref(null)
+const comparison = computed(() => updateComparison(targetBuild.value))
+let stopUpdates
 const outageDismissed = ref(false)
 const restarting = ref(false)
+const updateLabel = computed(() => {
+  if (!desktop) return 'Jetzt neu laden'
+  if (targetBuild.value?.action === 'download') return 'Jetzt aktualisieren'
+  if (targetBuild.value?.action === 'restart') return 'Jetzt neu starten'
+  return 'Download öffnen'
+})
+const desktopStatus = computed(() => {
+  if (targetBuild.value?.action === 'restart') return 'Download abgeschlossen. Beim Neustart wird das Update installiert.'
+  if (targetBuild.value?.action === 'download') return restarting.value
+    ? 'Update wird heruntergeladen und geprüft …' : 'Nicht signiert. Installation erst nach deiner Bestätigung beim Neustart.'
+  return 'Nicht signiert. Prüfe den GitHub-Download vor der manuellen Installation.'
+})
 let startupTimer = null
 let updateTimer = null
 let stopToastSwipe
@@ -93,14 +121,18 @@ function reload() {
   window.location.reload()
 }
 
+function buildLabel(build) {
+  return build.version || build.revision.slice(0, 8)
+}
+
 function showUpdate() {
   window.clearTimeout(updateTimer)
   const snoozeRemaining = pwaUpdateSnoozeRemaining()
   if (snoozeRemaining) {
-    updateTimer = window.setTimeout(() => { void detectWaitingUpdate() }, snoozeRemaining)
+    updateTimer = window.setTimeout(desktop ? showUpdate : detectWaitingUpdate, snoozeRemaining)
     return
   }
-  updateAvailable.value = true
+  updateAvailable.value = !desktop || Boolean(targetBuild.value && auth.authenticated)
 }
 
 function snoozeUpdate() {
@@ -112,8 +144,15 @@ function snoozeUpdate() {
 async function detectWaitingUpdate() {
   try {
     const registration = await navigator.serviceWorker?.getRegistration?.()
-    if (registration?.waiting) showUpdate()
-    else updateAvailable.value = false
+    const worker = registration?.waiting
+    targetBuild.value = null
+    if (!worker) {
+      updateAvailable.value = false
+      return
+    }
+    showUpdate()
+    const build = await waitingBuild(worker)
+    if (registration.waiting === worker) targetBuild.value = build
   } catch {
     // Keep the current prompt; the next check can reconcile it.
   }
@@ -121,8 +160,29 @@ async function detectWaitingUpdate() {
 
 async function applyUpdate() {
   if (restarting.value) return
-  if (Object.keys(oneDrive.drafts).length) {
-    notifyError({}, 'Speichere oder verwirf deine OneDrive-Entwürfe vor dem Neuladen.')
+  const action = targetBuild.value?.action
+  if ((!desktop || action === 'restart') && Object.keys(oneDrive.drafts).length) {
+    notifyError({}, 'Speichere oder verwirf deine OneDrive-Entwürfe vor dem Neustart.')
+    return
+  }
+  if (desktop) {
+    const revision = targetBuild.value.revision
+    const owner = auth.userId
+    restarting.value = true
+    try {
+      // The app may close before the restart IPC response reaches this page.
+      if (action === 'restart') rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)
+      const accepted = await desktop.applyUpdate(revision, action)
+      if (revision !== targetBuild.value?.revision || owner !== auth.userId) return
+      if (!accepted) throw new Error('Desktop update unavailable')
+      if (action === 'manual') {
+        rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)
+        snoozeUpdate()
+      }
+    } catch (error) {
+      if (action === 'restart') rememberDesktopChangelog(owner, null)
+      notifyError(error, 'Das Update konnte nicht abgeschlossen werden. Versuche es erneut.')
+    } finally { restarting.value = false }
     return
   }
   restarting.value = true
@@ -138,10 +198,21 @@ async function applyUpdate() {
 
 // Quasar dismisses open dialogs on navigation, including the initial route.
 watch(() => route.matched.length > 0 && auth.authenticated && auth.userId, (userId) => {
-  if (!userId) return
-  const comparison = consumePwaChangelog(userId)
-  if (comparison) void changelog.show(comparison)
+  if (!userId || device) return
+  const changes = desktop ? consumeDesktopChangelog(userId) : consumePwaChangelog(userId)
+  if (changes) void changelog.show(changes)
 }, { immediate: true })
+
+if (desktop) {
+  stopUpdates = desktop.onUpdate(target => {
+    targetBuild.value = auth.authenticated ? target : null
+    showUpdate()
+  })
+  watch(() => auth.userId, () => {
+    targetBuild.value = null
+    updateAvailable.value = false
+  })
+}
 
 watch(() => route.query.authLinked || route.query.authError, async (value) => {
   if (!value || !auth.authenticated) return
@@ -169,8 +240,10 @@ onMounted(() => {
     stopToastSwipe = enableToastSwipe(notifyHost)
   }
   startupTimer = window.setTimeout(() => { startupSlow.value = true }, 3000)
-  window.addEventListener(PWA_UPDATE_EVENT, showUpdate)
-  void detectWaitingUpdate()
+  if (!device && !desktop) {
+    window.addEventListener(PWA_UPDATE_EVENT, detectWaitingUpdate)
+    void detectWaitingUpdate()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -179,7 +252,8 @@ onBeforeUnmount(() => {
   if (notifyHost) document.body.append(notifyHost)
   window.clearTimeout(startupTimer)
   window.clearTimeout(updateTimer)
-  window.removeEventListener(PWA_UPDATE_EVENT, showUpdate)
+  stopUpdates?.()
+  window.removeEventListener(PWA_UPDATE_EVENT, detectWaitingUpdate)
 })
 </script>
 

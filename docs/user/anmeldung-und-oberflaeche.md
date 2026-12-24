@@ -103,9 +103,11 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 ## Desktop-App verbinden
 
-Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die App lädt dieselbe Oberfläche wie dein Browser. Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
+Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die installierte App enthält die Oberfläche und verbindet sich für deine Daten mit dem Server. Beim Wechsel vom früheren Testpaket musst du dich erneut anmelden. Nutze ein lokales MatoLoop-Konto. Für externe Anmeldeanbieter oder HTML-Vorschauen mit Skripten verwende den Browser.
 
-Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Bestätige die Installation nur für einen vertrauenswürdigen Server: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Erstelle unter **Einstellungen > Computer** den Computer und gib ID und Einmaltoken nur im geöffneten Terminal ein. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend, ob der Computer verbunden ist.
+Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
+
+Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Prüfe Server und Konto vor der Bestätigung: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Die App legt den Computer an und koppelt ihn automatisch. Unter Linux kann sich ein Terminal für die Dienstinstallation öffnen. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend unter **Einstellungen > Computer**, ob der Computer verbunden ist.
 
 Aktiviere unter **Control Center > Benachrichtigungen** die **Desktop-Benachrichtigungen**. Wenn du in einer anderen App arbeitest oder MatoLoop minimiert ist, zeigt dir die laufende, verbundene Desktop-App neue Hinweise lokal an. Sie wartet nicht auf die fünfminütige Push-Pause. Inhalte können auf dem Sperrbildschirm erscheinen. Bei aktivem MatoLoop-Fenster oder nach dem Beenden erscheinen keine neuen Desktop-Mitteilungen. Push auf anderen Geräten bleibt unabhängig davon.
 
@@ -117,7 +119,7 @@ Mit **Testbenachrichtigung senden** prüfst du die Anzeige ohne Wartezeit und oh
 
 Beim Start einer Sprachnachricht oder des Sprachmodus fragt macOS nach dem Mikrofonzugriff, falls du noch nicht entschieden hast. Ändere die Freigabe bei Bedarf unter **Systemeinstellungen > Datenschutz & Sicherheit > Mikrofon**. Für eingebettete Webseiten gilt sie nicht.
 
-Mit dem Symbol im Infobereich kannst du das geschlossene Fenster wieder öffnen. **Bei Anmeldung starten** schaltet den Autostart der installierten App um. **Beenden** beendet die App und ihre [lokalen Browser-Tabs](browser.md#desktop-ansicht), nicht den Agent-Dienst. Die Desktop-Testpakete aktualisieren sich nicht automatisch. Updates der Weboberfläche sind davon unabhängig.
+Mit dem Symbol im Infobereich kannst du das geschlossene Fenster wieder öffnen. **Bei Anmeldung starten** schaltet den Autostart der installierten App um. **Beenden** beendet die App und ihre [lokalen Browser-Tabs](browser.md#desktop-ansicht), nicht den Agent-Dienst. Die App bietet [Updates passend zur Instanz](aktualisierung.md#weboberflache-neu-laden) an. Ein Serverwechsel installiert weder eine ältere Version noch automatisch einen Entwicklungsstand.
 
 Auf dem Mac öffnet **⌘ N** einen neuen Chat, **⌘ ,** die Einstellungen und **⌘ B** die Seitenleiste oder blendet sie aus. Das Menü **Tabs** zeigt die Namen der offenen Sessions und markiert die aktive. **⌘ 1–9** wählt die ersten neun Einträge, **⌘ W** schließt den aktiven Tab. Im integrierten Browser gelten diese Tab-Befehle für Webseiten statt für Sessions. Mit **⌘ ⇧ W** schließt du das Fenster. Die App merkt sich seine Position und Größe. Die Zahl im Dock entspricht den ungelesenen Benachrichtigungen, auch wenn Vorschauen ausgeschaltet sind.
 

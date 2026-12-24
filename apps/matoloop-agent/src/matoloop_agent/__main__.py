@@ -9,6 +9,7 @@ from asyncio import sleep
 from collections.abc import Coroutine
 from pathlib import Path
 
+from . import __version__
 from .config import AgentConfig, ConnectionConfig
 from .connection import MatoLoopAgent
 from .credentials import (
@@ -185,6 +186,7 @@ def main() -> None:
     if len(sys.argv) > 1 and platform.run_auxiliary(sys.argv[1], sys.argv[2:]):
         return
     parser = argparse.ArgumentParser(description="Standalone MatoLoop Agent")
+    parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument(
         "command",
         nargs="?",

@@ -97,6 +97,11 @@ async def run_administrator(
 
 
 async def _run_worker(config, request, sudo, options, payload, timeout, stream) -> dict:
+    worker = (
+        ["__administrator"]
+        if getattr(sys, "frozen", False)
+        else ["-I", "-m", "matoloop_agent.administrator"]
+    )
     # sudo closes extra descriptors and may leave the password unread on stdin.
     # Use stdout as a private duplex socket, with no pathname or public listener.
     parent, child = socket.socketpair()
@@ -107,9 +112,7 @@ async def _run_worker(config, request, sudo, options, payload, timeout, stream) 
                 *options,
                 "--",
                 sys.executable,
-                "-I",
-                "-m",
-                "matoloop_agent.administrator",
+                *worker,
                 cwd="/",
                 env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
                 stdin=asyncio.subprocess.PIPE,

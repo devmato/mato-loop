@@ -11,7 +11,7 @@
   "scripts": {
     "test": "node --test *.test.cjs",
     "smoke": "electron . --smoke-test",
-    "dist": "electron-builder --publish never"
+    "dist": "electron-builder --config builder.cjs --publish never"
   },
   "dependencies": {
     "electron-updater": "6.8.11",
@@ -32,8 +32,10 @@
     "icon": "logo.png",
     "publish": null,
     "afterPack": "./native/package.cjs",
-    "files": ["*.cjs", "*.html", "*.css", "*.js", "logo.png", "!*.test.cjs"],
+    "files": ["*.cjs", "*.html", "*.css", "*.js", "logo.png", "!*.test.cjs", "!builder.cjs"],
     "extraResources": [
+      "app-update.yml",
+      { "from": "../frontend/dist/spa", "to": "frontend" },
       {
         "from": "../../scripts",
         "to": "installers",

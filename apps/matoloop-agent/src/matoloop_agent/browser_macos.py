@@ -13,7 +13,7 @@ import tomllib
 import traceback
 from pathlib import Path
 
-from .browser import BrowserManager, NativeBrowserRuntime
+from .browser import BrowserManager, NativeBrowserRuntime, chromium_install_command
 from .browser_storage import browser_file
 from .errors import AgentError
 
@@ -150,7 +150,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
         environment = manager.setup_environment()
         os.umask(0o077)
         root = manager.runtime_root(Path(os.environ["MATOLOOP_BROWSER_ROOT"]).resolve())
-        if install_packages:
+        if install_packages and not getattr(sys, "frozen", False):
             # Never mutate a system interpreter or use tools from Homebrew/PATH.
             if sys.prefix == sys.base_prefix:
                 raise AgentError("browser.setupFailed", "Browser setup requires a private runtime")
@@ -180,13 +180,7 @@ async def finish_setup(*, install_packages: bool = False) -> int:
         manager.storage_directory(manager.installation.parent)
         manager.storage_directory(manager.installation)
         print("Installing the matching Chromium version.", flush=True)
-        if (
-            await setup_command(
-                [sys.executable, "-m", "playwright", "install", "--no-shell", "chromium"],
-                environment,
-            )
-            != 0
-        ):
+        if await setup_command(chromium_install_command(), environment) != 0:
             raise AgentError("browser.setupFailed", "Browser installation failed")
         print("Starting the sandboxed browser runtime check.", flush=True)
         await manager.spawn(root, setup_probe=True)

@@ -15,11 +15,11 @@ desktop_done() {
 case "${1:-}" in
     --desktop-install|--desktop-pair)
         # A terminal server may have a different environment from the desktop app.
-        [ -t 0 ] && [ "$#" -eq 4 ] || exit 1
+        [ "$#" -eq 4 ] && { [ -t 0 ] || [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" = 1 ]; } || exit 1
         unset MATOLOOP_AGENT_PAIRING_TOKEN MATOLOOP_AGENT_ID MATOLOOP_AGENT_BACKEND_URL \
             MATOLOOP_AGENT_SOURCE_URL MATOLOOP_AGENT_WRAPPER_PATH MATOLOOP_AGENT_INSTALL_LOCK_FD
         MATOLOOP_AGENT_INSTALL_ROOT=$2
-        trap desktop_done EXIT
+        if [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" != 1 ]; then trap desktop_done EXIT; fi
         ;;
 esac
 INSTALL_ROOT=${MATOLOOP_AGENT_INSTALL_ROOT:-$DEFAULT_ROOT}
@@ -91,6 +91,65 @@ fail() {
     exit 1
 }
 
+case "${1:-}" in
+    --build)
+        [ -f "$ROOT/scripts/build-agent.py" ] || fail 'Build requires a source checkout.'
+        shift
+        exec uv run --no-project --python 3.13 "$ROOT/scripts/build-agent.py" "$@"
+        ;;
+    --from-source)
+        [ -f "$ROOT/apps/matoloop-agent/pyproject.toml" ] || fail 'Source install requires a checkout.'
+        shift
+        ;;
+esac
+
+RUNTIME=bin/matoloop-agent
+if [ "$PLATFORM" = Darwin ]; then RUNTIME='MatoLoop Agent.app/Contents/MacOS/matoloop-agent'; fi
+AGENT="$INSTALL_ROOT/venv/$RUNTIME"
+
+# Bootstrap and updates use the same verified archive. No Python or Git required.
+stage_package() {
+    case "$PLATFORM/$(uname -m)" in
+        Linux/x86_64) target=linux-x64 ;;
+        Linux/aarch64|Linux/arm64) target=linux-arm64 ;;
+        Darwin/arm64) target=macos-arm64 ;;
+        *) fail 'No native package for this platform. Use a supported source checkout.' ;;
+    esac
+    if [ -z "$ARCHIVE" ]; then
+        [ "${#REVISION}" = 40 ] || fail 'Invalid installation revision.'
+        case "$REVISION" in *[!0-9a-f]*) fail 'Invalid installation revision.' ;; esac
+        url="https://github.com/devmato/mato-loop/releases/download/native-$REVISION/matoloop-agent-$REVISION-$target.tar.gz"
+        ARCHIVE="$STAGE/package.tar.gz"
+        for suffix in .sha256 ''; do
+            curl -q --proto '=https' --proto-redir '=https' --max-time 300 -fsSL \
+                --output "$ARCHIVE$suffix" -- "$url$suffix" || fail 'Agent package unavailable for this revision.'
+        done
+    fi
+    expected=$(awk 'NR==1 {print $1}' "$ARCHIVE.sha256")
+    if [ "$PLATFORM" = Darwin ]; then actual=$(shasum -a 256 < "$ARCHIVE"); else actual=$(sha256sum < "$ARCHIVE"); fi
+    [ "${actual%% *}" = "$expected" ] || fail 'Agent package checksum mismatch.'
+    mkdir -m 700 "$STAGE/package"
+    tar -xzf "$ARCHIVE" -C "$STAGE/package"
+    revision=$(cat "$STAGE/package/revision.txt")
+    [ "${#revision}" = 40 ] || fail 'Invalid package revision.'
+    case "$revision" in *[!0-9a-f]*) fail 'Invalid package revision.' ;; esac
+    [ "$revision" = "${REVISION:-$revision}" ] || fail 'Package does not match the backend revision.'
+    [ -x "$STAGE/package/$RUNTIME" ] || fail 'Missing Agent executable.'
+}
+
+if [ "${1:-}" = --stage-package ]; then
+    REVISION=$2 STAGE=$3 ARCHIVE=
+    stage_package
+    exit 0
+fi
+
+if [ "$INSTALLED" = true ] && [ -f "$INSTALL_ROOT/venv/revision.txt" ]; then
+    case "${1:-run}" in
+        install|update|status|uninstall) exec "$AGENT" __installer "$@" ;;
+        -h|--help) "$AGENT" --help; exec "$AGENT" __installer --help ;;
+        *) export MATOLOOP_AGENT_CONFIG="$INSTALL_ROOT/data/config.json"; exec "$AGENT" "$@" ;;
+    esac
+fi
 if [ "$INSTALLED" = true ] && [ -x "$PYTHON" ] && [ -f "$MANAGER" ]; then
     case "${1:-run}" in
         install|update|status|uninstall) exec "$PYTHON" "$MANAGER" "$@" ;;
@@ -114,7 +173,11 @@ if [ "$INSTALLED" = true ] && [ -x "$PYTHON" ] && [ -f "$MANAGER" ]; then
     esac
 fi
 
-if [ -x "$PYTHON" ] && [ -f "$MANAGER" ]; then
+if [ -f "$INSTALL_ROOT/venv/revision.txt" ]; then
+    case "${1:-install}" in
+        update|status|uninstall) exec "$AGENT" __installer "$@" ;;
+    esac
+elif [ -x "$PYTHON" ] && [ -f "$MANAGER" ]; then
     case "${1:-install}" in
         update|status|uninstall) exec "$PYTHON" "$MANAGER" "$@" ;;
     esac
@@ -124,13 +187,30 @@ case "${1:-install}" in
     install) [ "$#" -eq 0 ] || shift ;;
     update|status|uninstall) fail "MatoLoop Agent is not installed." ;;
     -h|--help)
-        printf '%s\n' 'Usage: install-matoloop-agent.sh [install] [--home PATH] [--instance-url URL]'
+        printf '%s\n' 'Usage: install-matoloop-agent.sh [--build | --from-source | --from-package ARCHIVE [--verify-only]] [--home PATH] [--instance-url URL]'
         exit 0
         ;;
     --*) ;;
     *) fail "unknown command: $1" ;;
 esac
 
+ARCHIVE=
+if [ "${1:-}" = --from-package ]; then
+    [ -f "${2:-}" ] || fail 'Expected a local Agent archive.'
+    ARCHIVE=$2
+    case "$ARCHIVE" in /*) ;; *) ARCHIVE="$PWD/$ARCHIVE" ;; esac
+    shift 2
+    ROOT=
+    if [ "${1:-}" = --verify-only ]; then
+        STAGE=$(mktemp -d "${TMPDIR:-/tmp}/matoloop-verify.XXXXXX")
+        trap 'rm -rf "$STAGE"' EXIT
+        REVISION=${BUILD_REVISION:-}
+        stage_package
+        "$STAGE/package/$RUNTIME" --help
+        "$STAGE/package/$RUNTIME" __installer install --help
+        exit 0
+    fi
+fi
 case "$PLATFORM" in
     Linux) ;;
     Darwin) [ "$(uname -m)" = arm64 ] || fail "Native macOS installation requires Apple Silicon (arm64), without Rosetta." ;;
@@ -159,6 +239,9 @@ case "${1:-}" in
         ;;
     --desktop-pair)
         [ -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ] || fail "Installation marker missing."
+        if [ -f "$INSTALL_ROOT/venv/revision.txt" ]; then
+            exec "$AGENT" __installer desktop-pair "$3"
+        fi
         # Serialize with native maintenance and other desktop pairing prompts.
         "$PYTHON" -I -c '
 import fcntl, json, os, subprocess, sys
@@ -173,6 +256,9 @@ if json.loads((root / "install.json").read_text())["instanceUrl"] != sys.argv[2]
     raise SystemExit("The installed Agent belongs to a different instance.")
 if os.path.lexists(root / "data/agent-state/credential.json"):
     raise SystemExit("Pairing already exists.")
+if os.environ.get("MATOLOOP_DESKTOP_NONINTERACTIVE") == "1":
+    data = json.loads(sys.stdin.buffer.readline(4096))
+    os.environ.update(MATOLOOP_AGENT_ID=data["agentId"], MATOLOOP_AGENT_PAIRING_TOKEN=data["pairingToken"])
 raise SystemExit(subprocess.call([root / "bin/matoloop-agent", "pair", "--backend-url", sys.argv[3]]))
 ' "$INSTALL_ROOT" "$3" "ws${3#http}/api/execution-agents/connect"
         exit
@@ -187,9 +273,49 @@ if [ -d "$INSTALL_ROOT" ] && [ ! -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ]
     [ -n "$(ls -A "$INSTALL_ROOT")" ]; then
     fail "The installation root is not empty and is not managed by MatoLoop."
 fi
-if [ -n "$DESKTOP_REVISION" ]; then
-    mkdir -p "$(dirname "$INSTALL_ROOT")"
-    mkdir -m 700 "$INSTALL_ROOT"
+if [ ! -f "$ROOT/apps/matoloop-agent/pyproject.toml" ] || [ -z "$ROOT" ]; then
+    INSTANCE_URL=
+    HOME_DIRECTORY=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --instance-url) INSTANCE_URL=$2; shift 2 ;;
+            --home) HOME_DIRECTORY=$2; shift 2 ;;
+            *) fail "Unknown installation option: $1" ;;
+        esac
+    done
+    if [ -z "$INSTANCE_URL" ] && [ -n "$INPUT" ]; then
+        printf '%s' 'MatoLoop instance URL (https://host): '
+        read -r INSTANCE_URL < "$INPUT"
+    fi
+    INSTANCE_URL=${INSTANCE_URL%/}
+    case "$INSTANCE_URL" in http://*|https://*) ;; *) fail 'A MatoLoop instance URL is required.' ;; esac
+    STAGE=$(mktemp -d "${TMPDIR:-/tmp}/matoloop-package.XXXXXX")
+    trap 'rm -rf "$STAGE"; if [ -n "$DESKTOP_REVISION" ] && [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" != 1 ]; then desktop_done; fi' EXIT
+    REVISION=$DESKTOP_REVISION
+    if [ -z "$REVISION" ] && [ -z "$ARCHIVE" ]; then
+        # The public installation target contains only revision and version strings.
+        target=$(curl -q -fsS --max-time 30 --max-filesize 4096 --proto '=https,http' -- "$INSTANCE_URL/api/execution-agents/installation-target")
+        target=$(printf '%s' "$target" | tr -d '[:space:]')
+        REVISION=$(printf '%s\n' "$target" | sed -nE 's/^\{"revision":"([0-9a-f]{40})","version":"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}"\}$/\1/p')
+        case "$target" in *-"$(printf '%.8s' "$REVISION")"'"}') ;; *) fail 'Invalid backend version.' ;; esac
+    fi
+    stage_package
+    if [ -n "$DESKTOP_REVISION" ]; then
+        mkdir -p "$(dirname "$INSTALL_ROOT")"
+        mkdir -m 700 "$INSTALL_ROOT"
+    fi
+    set -- __installer install --package "$STAGE/package" --instance-url "$INSTANCE_URL"
+    [ -z "$HOME_DIRECTORY" ] || set -- "$@" --home "$HOME_DIRECTORY"
+    if [ -n "$DESKTOP_REVISION" ] && [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" = 1 ] && [ -t 0 ]; then
+        "$STAGE/package/$RUNTIME" "$@" --home "$HOME/mato-loop-agent/workspace"
+    elif [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" = 1 ]; then
+        "$STAGE/package/$RUNTIME" "$@" </dev/null
+    elif [ -n "$INPUT" ]; then
+        "$STAGE/package/$RUNTIME" "$@" < "$INPUT"
+    else
+        "$STAGE/package/$RUNTIME" "$@"
+    fi
+    exit 0
 fi
 mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/python" "$INSTALL_ROOT/cache/uv"
 chmod 700 "$INSTALL_ROOT" "$TOOLS_DIR"
@@ -246,68 +372,7 @@ export UV_MANAGED_PYTHON=1
 "$UV" python install 3.13
 BOOTSTRAP_PYTHON=$("$UV" python find 3.13)
 
-if [ -n "$ROOT" ] && [ -f "$ROOT/apps/matoloop-agent/pyproject.toml" ]; then
-    if [ -n "$INPUT" ]; then
-        exec "$BOOTSTRAP_PYTHON" "$ROOT/scripts/matoloop-agent-installer.py" install --source "$ROOT" "$@" < "$INPUT"
-    fi
-    exec "$BOOTSTRAP_PYTHON" "$ROOT/scripts/matoloop-agent-installer.py" install --source "$ROOT" "$@"
-fi
-
-INSTANCE_URL=
-HOME_DIRECTORY=
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --instance-url) [ "$#" -ge 2 ] || fail "--instance-url requires a URL."; INSTANCE_URL=$2; shift 2 ;;
-        --home) [ "$#" -ge 2 ] || fail "--home requires a path."; HOME_DIRECTORY=$2; shift 2 ;;
-        *) fail "Unknown installation option: $1" ;;
-    esac
-done
-if [ -z "$INSTANCE_URL" ] && [ -n "$INPUT" ]; then
-    printf '%s' 'MatoLoop instance URL (https://host): '
-    read -r INSTANCE_URL < "$INPUT"
-fi
-INSTANCE_URL=${INSTANCE_URL%/}
-case "$INSTANCE_URL" in
-    http://*|https://*) ;;
-    *) fail "A MatoLoop instance URL is required." ;;
-esac
-REVISION=$DESKTOP_REVISION
-if [ -z "$REVISION" ]; then
-    REVISION=$(curl --fail --silent --show-error --max-time 30 --proto '=https,http' \
-        -- "$INSTANCE_URL/api/execution-agents/installation-target" | "$BOOTSTRAP_PYTHON" -c '
-import json, re, sys
-try:
-    target = json.loads(sys.stdin.read(4097))
-    revision = target["revision"]
-    version = target["version"]
-    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("Invalid revision")
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-" + revision[:8], version):
-        raise ValueError("Invalid version")
-except (ValueError, KeyError, TypeError):
-    raise SystemExit("The backend has no reproducible Agent installation target.")
-print(revision)
-')
-fi
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/matoloop-agent-source.XXXXXX")
-cleanup() {
-    rm -rf "$STAGE"
-    if [ -n "$DESKTOP_REVISION" ]; then
-        desktop_done
-    fi
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-git init --quiet "$STAGE/source"
-git -C "$STAGE/source" remote add -- origin "${MATOLOOP_AGENT_SOURCE_URL:-https://github.com/devmato/mato-loop.git}"
-GIT_TERMINAL_PROMPT=0 git -C "$STAGE/source" fetch --depth=1 --no-tags origin "$REVISION"
-[ "$(git -C "$STAGE/source" rev-parse 'FETCH_HEAD^{commit}')" = "$REVISION" ] || fail "Source does not match the backend commit."
-git -C "$STAGE/source" checkout --detach "$REVISION"
-[ -f "$STAGE/source/libs/python/version/src/matoloop_version/__init__.py" ] || fail "The target commit does not support versioned Agent installations."
-set -- --source "$STAGE/source" --managed --instance-url "$INSTANCE_URL"
-[ -z "$HOME_DIRECTORY" ] || set -- "$@" --home "$HOME_DIRECTORY"
 if [ -n "$INPUT" ]; then
-    "$BOOTSTRAP_PYTHON" "$STAGE/source/scripts/matoloop-agent-installer.py" install "$@" < "$INPUT"
-else
-    "$BOOTSTRAP_PYTHON" "$STAGE/source/scripts/matoloop-agent-installer.py" install "$@"
+    exec "$BOOTSTRAP_PYTHON" "$ROOT/scripts/matoloop-agent-installer.py" install --source "$ROOT" "$@" < "$INPUT"
 fi
+exec "$BOOTSTRAP_PYTHON" "$ROOT/scripts/matoloop-agent-installer.py" install --source "$ROOT" "$@"

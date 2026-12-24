@@ -45,8 +45,14 @@ jobs:
           printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$(python3 scripts/check-version.py)" >> "$GITHUB_OUTPUT"
 
-  publish:
+  native:
     needs: [release]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      revision: ${{ needs.release.outputs.revision }}
+
+  publish:
+    needs: [release, native]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -69,6 +75,16 @@ jobs:
           ref: ${{ needs.release.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/native
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Publish native packages for the release commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/native-assets.py publish "$RUNNER_TEMP/native"
       - name: Build and publish release
         run: |
           export GITHUB_SHA="$RELEASE_REVISION"
