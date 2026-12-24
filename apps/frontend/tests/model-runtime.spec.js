@@ -84,6 +84,7 @@ describe('model runtime configuration', () => {
       pseudonymizationEnabled: false,
       memoryPolicy: 'deny',
       reasoningSummary: false,
+      reasoningFallback: null,
       reasoningEffort: 'low'
     })
   })
@@ -120,6 +121,7 @@ describe('model runtime configuration', () => {
       pseudonymization_enabled: null,
       memory_policy: 'allow',
       reasoning_summary: false,
+      reasoning_fallback: null,
       reasoning_effort: 'high'
     })
   })

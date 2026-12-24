@@ -53,9 +53,21 @@ class _LemonadeModel(BaseModel):
     max_output_tokens: StrictInt | None = None
     max_completion_tokens: StrictInt | None = None
     recipe_options: dict[str, Any] = Field(default_factory=dict)
+    reasoning_efforts: list[Any] | None = None
+    default_reasoning_effort: str | None = None
     image_defaults: dict[str, _SafeScalar] | None = None
     supports_tools: StrictBool | None = None
     supports_parallel_tool_calls: StrictBool | None = None
+
+    @field_validator("reasoning_efforts", mode="before")
+    @classmethod
+    def valid_effort_list(cls, value: Any) -> list[Any] | None:
+        return value if isinstance(value, list) else None
+
+    @field_validator("default_reasoning_effort", mode="before")
+    @classmethod
+    def valid_effort_default(cls, value: Any) -> str | None:
+        return value if isinstance(value, str) else None
 
     @field_validator("max_output_tokens", "max_completion_tokens", mode="before")
     @classmethod
@@ -134,6 +146,9 @@ def _metadata(model: _LemonadeModel) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "labels": labels,
         "recipe": _normalized(model.recipe),
+        "reasoning_efforts": model.reasoning_efforts,
+        "default_reasoning_effort": model.default_reasoning_effort,
+        "supports_reasoning": True if "reasoning" in normalized_labels else None,
         "context_length": context_length,
         "max_context_window": model.max_context_window,
         "image_defaults": _safe_image_defaults(model.image_defaults),

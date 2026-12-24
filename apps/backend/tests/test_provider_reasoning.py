@@ -403,10 +403,12 @@ async def test_chat_stream_stops_at_done_without_waiting_for_eof(monkeypatch) ->
     assert result.usage == {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}
 
 
-async def test_responses_stream_routes_summary_separately(monkeypatch) -> None:
+@pytest.mark.parametrize("kind", ["summary", "content"])
+async def test_responses_stream_routes_summary_separately(monkeypatch, kind) -> None:
+    event_type = "response.reasoning_text.delta" if kind == "content" else "response.reasoning_summary_text.delta"
     events = [
-        {"type": "response.reasoning_summary_text.delta", "delta": "Kurz "},
-        {"type": "response.reasoning_summary_text.delta", "delta": "begründet."},
+        {"type": event_type, "delta": "Kurz "},
+        {"type": event_type, "delta": "begründet."},
         {"type": "response.output_text.delta", "delta": "Antwort"},
         {
             "type": "response.completed",
@@ -447,9 +449,10 @@ async def test_responses_stream_routes_summary_separately(monkeypatch) -> None:
         on_response_headers=response_headers.update,
     )
 
-    assert reasoning == [("Kurz ", "summary"), ("begründet.", "summary")]
+    assert reasoning == [("Kurz ", kind), ("begründet.", kind)]
     assert result.content == "Antwort"
     assert result.reasoning is not None
+    assert result.reasoning.kind == kind
     assert result.reasoning.text == "Kurz begründet."
     assert response_headers["x-codex-turn-state"] == "opaque-turn-token"
 

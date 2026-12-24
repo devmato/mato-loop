@@ -21,7 +21,7 @@ from mato_loop_backend.providers.output_budget import (
     output_token_limit,
     raw_input_budget,
 )
-from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings
@@ -90,7 +90,7 @@ async def summarize(
                 else:
                     if excerpt is None:
                         excerpt = source(target) if callable(source) else source
-                    profile = reasoning_profile(model.model_id, model.discovery_metadata)
+                    profile = configured_reasoning_profile(model)
                     options = dict(
                         provider=provider, model=model, tools=[], pseudonymization_enabled=pseudonymization_enabled,
                         timeout=runtime_settings.request_timeout_seconds,

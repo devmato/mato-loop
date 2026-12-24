@@ -1710,26 +1710,27 @@ async def test_transport_freezes_context_before_interrupted_stream(monkeypatch):
     on_delta.assert_awaited_once_with("Partial response")
 
 
-@pytest.mark.parametrize(("model_fields", "capabilities"), [
-    ({}, {ModelCapability.CHAT}),
+@pytest.mark.parametrize(("model_fields", "capabilities", "features"), [
+    ({}, {ModelCapability.CHAT}, {}),
     ({"capabilities": {
         "chat_completion": True, "completion": False, "embeddings": False,
         "fine_tune": False, "inference": True,
-    }}, {ModelCapability.CHAT}),
-    ({"capabilities": {"function_calling": True, "vision": True}}, {ModelCapability.CHAT}),
+    }}, {ModelCapability.CHAT}, {}),
+    ({"capabilities": {"function_calling": True, "vision": True}}, {ModelCapability.CHAT},
+     {"supports_tools": True, "supports_image_input": True}),
     ({"capabilities": {
         "chat": True, "tools": True, "reasoning": True,
         "image_generation": False, "reasoning_efforts": None,
-    }}, {ModelCapability.CHAT}),
+    }}, {ModelCapability.CHAT}, {"supports_tools": True, "supports_reasoning": True}),
     ({"capabilities": {
         "image_generation": True, "image_to_image": True, "vision": True,
-    }}, {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}),
+    }}, {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}, {"supports_image_input": True}),
     ({"capabilities": ["image_generation", "image_to_image", "vision", "unknown"]},
-     {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}),
-    ({"capabilities": {"vision": True, "image_to_image": False}}, set()),
+     {ModelCapability.IMAGE_GENERATION, ModelCapability.IMAGE_EDITING}, {}),
+    ({"capabilities": {"vision": True, "image_to_image": False}}, set(), {"supports_image_input": True}),
 ])
 async def test_discovery_gets_models_with_auth_and_preserves_opaque_ids(
-    monkeypatch, model_fields, capabilities,
+    monkeypatch, model_fields, capabilities, features,
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
@@ -1765,7 +1766,7 @@ async def test_discovery_gets_models_with_auth_and_preserves_opaque_ids(
 
     assert result[0].id == "vendor/model:version@2026-07"
     assert result[0].capabilities == capabilities
-    assert result[0].metadata == {"object": "model", "owned_by": "vendor"}
+    assert result[0].metadata == {"object": "model", "owned_by": "vendor", **features}
 
 
 @pytest.mark.parametrize(
@@ -1900,6 +1901,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                 "data": [
                     {
                         "id": "chat-vision",
+                        "reasoning_efforts": "unknown",
                         "labels": ["Vision", "tool_calling"],
                         "recipe": " LlamaCpp ",
                         "max_output_tokens": 8192,
@@ -1917,6 +1919,8 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
                     },
                     {
                         "id": "chat-parallel",
+                        "reasoning_efforts": ["low", "high"],
+                        "default_reasoning_effort": False,
                         "labels": [],
                         "recipe": "llamacpp",
                         "max_completion_tokens": 4096,
@@ -1992,6 +1996,7 @@ async def test_lemonade_discovery_maps_capabilities_and_filters_missing(monkeypa
     assert models[2].metadata["supports_tools"] is True
     assert models[2].metadata["supports_parallel_tool_calls"] is True
     assert models[2].metadata["context_length"] == 6000
+    assert models[2].metadata["reasoning_efforts"] == ["low", "high"]
     assert models[3].capabilities == {ModelCapability.AUDIO_GENERATION}
     assert ModelCapability.CHAT not in models[4].capabilities
     assert models[5].capabilities == {ModelCapability.DECISION}

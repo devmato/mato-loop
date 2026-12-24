@@ -100,7 +100,7 @@ from mato_loop_backend.permissions.resolution import resolve_tool_execution_poli
 from mato_loop_backend.privacy import ProtectionCache, shared_protection_cache
 from mato_loop_backend.providers.adapters import native_modalities
 from mato_loop_backend.providers.base import ProviderTurnState, ToolCall
-from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 from mato_loop_backend.providers.service import ProviderService, UnresolvedToolPlaceholder
 from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.sessions.state import is_session_deleted
@@ -211,9 +211,7 @@ async def execute_loop_body(
     provider = agent_run_support._provider_for_model(ai_settings, model)
     if provider is None or provider.adapter_type == "adaptive":
         raise AgentRunError("provider.notFound")
-    model_reasoning_profile = reasoning_profile(
-        model.model_id, model.discovery_metadata
-    )
+    model_reasoning_profile = configured_reasoning_profile(model)
     can_disable_reasoning = (
         model_reasoning_profile is not None
         and ReasoningEffort.NONE in model_reasoning_profile.options
@@ -344,7 +342,7 @@ async def execute_loop_body(
                     raise AgentRunError("session.modelUnavailable")
                 model_trust_level = TrustLevel(run.trust_level)
                 run_pseudonymization_enabled = run.pseudonymization_enabled
-                model_reasoning_profile = reasoning_profile(model.model_id, model.discovery_metadata)
+                model_reasoning_profile = configured_reasoning_profile(model)
                 can_disable_reasoning = model_reasoning_profile is not None and ReasoningEffort.NONE in model_reasoning_profile.options
                 agent_identity = await load_effective_agent_identity(db, chat_session.user_id, prompt_agent_profile)
                 pseudonymization_key = CredentialCipher().derive_key(

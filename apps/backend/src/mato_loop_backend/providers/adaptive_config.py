@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from mato_loop_backend.providers.reasoning import ReasoningProfile, reasoning_profile
+from mato_loop_backend.providers.reasoning import ReasoningProfile, configured_reasoning_profile
 from mato_loop_backend.settings.models import (
     AiSettingsBase,
     LlmProviderConfig,
@@ -41,7 +41,7 @@ def model_reasoning_profile(
     )
     if provider.adapter_type == "github-copilot":
         api_type = model.discovery_metadata.get("copilot_api_type")
-    profile = reasoning_profile(model.model_id, model.discovery_metadata)
+    profile = configured_reasoning_profile(model)
     return (
         profile
         if provider.adapter_type == "openai-codex" or api_type == "chat_completions"

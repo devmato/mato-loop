@@ -47,6 +47,7 @@ export const DEFAULT_MODEL_RUNTIME = Object.freeze({
   pseudonymizationEnabled: null,
   memoryPolicy: 'inherit',
   reasoningSummary: false,
+  reasoningFallback: null,
   reasoningEffort: null
 })
 
@@ -98,7 +99,11 @@ export function modelRuntimeForm(model) {
     pseudonymizationEnabled: modelValue(model, 'pseudonymizationEnabled', 'pseudonymization_enabled'),
     memoryPolicy: modelValue(model, 'memoryPolicy', 'memory_policy'),
     reasoningSummary: modelValue(model, 'reasoningSummary', 'reasoning_summary'),
-    reasoningEffort: modelValue(model, 'reasoningEffort', 'reasoning_effort')
+    reasoningFallback: model?.reasoningFallback
+      ? { efforts: [...model.reasoningFallback.efforts], default: model.reasoningFallback.default ?? null }
+      : null,
+    reasoningEffort: model && Object.hasOwn(model, 'configuredReasoningEffort')
+      ? model.configuredReasoningEffort : modelValue(model, 'reasoningEffort', 'reasoning_effort')
   }
 }
 
@@ -147,6 +152,7 @@ export function modelRuntimePayload(form) {
     ...privacy,
     memory_policy: form.memoryPolicy || 'inherit',
     reasoning_summary: Boolean(form.reasoningSummary),
+    reasoning_fallback: form.capabilities?.includes('chat') ? form.reasoningFallback ?? null : null,
     reasoning_effort: form.reasoningEffort || null
   }
 }

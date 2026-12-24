@@ -880,6 +880,29 @@ def test_sync_refreshes_explicit_capabilities_without_overwriting_manual_values(
     )
 
 
+async def test_provider_efforts_override_fallback_only_while_advertised(monkeypatch):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", config={"api_type": "responses"})
+    settings = AiSettings(providers=[provider])
+    _mock_settings(monkeypatch, settings)
+    flags = {"vision": True, "reasoning_efforts": ["low", "future", "max"]}
+    defaults = {"enable_thinking": True}
+    discover = AsyncMock(return_value=[DiscoveredModel(id="local", capabilities={"vision": True})])
+    monkeypatch.setattr(ProviderService, "discover_models", discover)
+    await sync_provider_models(provider.id, _db())
+    discover.return_value = [DiscoveredModel(id="local", capabilities=flags, sampling_defaults=defaults)]
+    await sync_provider_models(provider.id, _db())
+    model, = settings.models
+    assert model.capabilities == {ModelCapability.CHAT} and model.supports_image_input and model.supports_streaming
+    model.reasoning_fallback = provider_routes.ReasoningFallback(efforts=["high"], default="high")
+    synced = await sync_provider_models(provider.id, _db())
+    assert synced["models"][0]["reasoningEfforts"] == ["low", "max"]
+    assert synced["models"][0]["reasoningEffort"] is None
+    discover.return_value = [DiscoveredModel(id="local", capabilities={"vision": True}, sampling_defaults=defaults)]
+    synced = await sync_provider_models(provider.id, _db())
+    assert synced["models"][0]["reasoningEfforts"] == ["high"]
+    assert synced["models"][0]["reasoningEffort"] == "high"
+
+
 @pytest.mark.parametrize("metadata,expected", [
     ({"architecture": {"input_modalities": ["text"], "output_modalities": ["decisions"]}}, "decision"),
     ({"output_modalities": ["decisions"]}, "decision"),

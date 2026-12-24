@@ -131,6 +131,8 @@
               v-else-if="supportsChat"
               :model-value="form"
               :generation-options-omitted="provider?.adapterType === 'openai-codex'"
+              :reasoning-fallback-available="['openai-compatible', 'lemonade'].includes(provider?.adapterType)"
+              :provider-efforts="model?.discoveryMetadata?.reasoning_efforts || []"
               :reasoning-summary-available="reasoningSummaryAvailable"
               :reasoning-summary-forced="provider?.adapterType === 'openai-codex'"
               v-bind="privacyProps"

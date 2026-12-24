@@ -96,7 +96,7 @@ from mato_loop_backend.providers.output_budget import (
     guarded_input_tokens,
     output_token_limit,
 )
-from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 from mato_loop_backend.providers.responses_socket import RetryOverHttp, RetrySocketOnce
 from mato_loop_backend.providers.token_counting import (
     ChatUsageSample,
@@ -881,7 +881,7 @@ class ProviderService:
             else effective_model_pseudonymization(provider, model)
         )
         binding = ProviderService.context_destination(provider, model_trust_level, use_pseudonymization)
-        profile = reasoning_profile(model.model_id, model.discovery_metadata)
+        profile = configured_reasoning_profile(model)
         if api_type == "responses" and not (
             adapter.reasoning_profile_for_responses or profile and profile.supports_responses
         ):

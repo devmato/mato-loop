@@ -59,7 +59,7 @@ from mato_loop_backend.providers.output_budget import (
     output_token_limit,
     raw_input_budget,
 )
-from mato_loop_backend.providers.reasoning import reasoning_profile
+from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.sessions.state import deleted_session_clause, is_session_deleted
@@ -646,7 +646,7 @@ def _merged_candidate_calls(calls: list[ToolCall]) -> DreamCandidates | None:
 def _dreaming_reasoning_effort(
     model: ModelConfig, configured: ReasoningEffort | None = None,
 ) -> ReasoningEffort | None:
-    profile = reasoning_profile(model.model_id, model.discovery_metadata)
+    profile = configured_reasoning_profile(model)
     return configured if profile is not None and configured in profile.options else None
 
 

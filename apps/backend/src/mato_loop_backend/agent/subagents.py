@@ -551,6 +551,7 @@ async def run_task(
                 virtual_target,
             )
             from mato_loop_backend.agent.run_support import _model_for_id, _provider_for_model
+            from mato_loop_backend.providers.adaptive_config import model_reasoning_profile
             from mato_loop_backend.providers.settings_service import model_reference_available
             from mato_loop_backend.settings import apply_session_ai, load_effective_ai
 
@@ -595,7 +596,8 @@ async def run_task(
                 elif inherit_adaptive:
                     return ToolResult.error("session.queueContextChanged", field="session_id")
                 model_id, model_name = model.id, model.name or model.model_id
-                effort = model.reasoning_effort
+                reasoning = model_reasoning_profile(provider, model)
+                effort = reasoning.default_effort if reasoning else model.reasoning_effort
                 trust = effective_model_trust(provider, model).value
                 protected = effective_model_pseudonymization(provider, model)
                 selection["subagentModelId"] = str(model.id)

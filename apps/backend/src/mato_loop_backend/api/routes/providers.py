@@ -87,6 +87,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
     ModelInputModality,
     ReasoningEffort,
+    ReasoningFallback,
     TrustLevel,
     UserAiSettings,
 )
@@ -185,6 +186,7 @@ class ModelRuntimeRequest(ApiRequest):
     supports_image_input: bool = False
     reasoning_summary: bool = False
     reasoning_effort: ReasoningEffort | None = None
+    reasoning_fallback: ReasoningFallback | None = None
     trust_level: TrustLevel | None = None
     pseudonymization_enabled: bool | None = None
     memory_policy: MemoryPolicy = MemoryPolicy.INHERIT
@@ -515,6 +517,8 @@ def _settings_payload(
                 ),
                 "supportsImageInput": model.supports_image_input,
                 "reasoningSummary": model.reasoning_summary,
+                "reasoningFallback": model.reasoning_fallback.model_dump(mode="json") if model.reasoning_fallback else None,
+                "configuredReasoningEffort": model.reasoning_effort,
                 "reasoningEffort": _model_reasoning_default(
                     providers_by_id[model.provider_id], model
                 ),

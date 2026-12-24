@@ -517,6 +517,26 @@ it('saves manually selected capabilities for a discovered OpenAI-compatible Azur
   ))
 })
 
+it('saves fallback levels without copying the discovered default into model settings', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: { id: 'local', name: 'Local', adapterType: 'openai-compatible' },
+    model: {
+      id: 'chat', modelId: 'local', origin: 'discovered', enabled: true, capabilities: ['chat'],
+      reasoningEffort: 'max', configuredReasoningEffort: null, discoveryMetadata: { reasoning_efforts: ['max'] }
+    }
+  })
+  document.querySelector('.model-runtime-expansion .q-item').click()
+  await nextTick()
+  await selectOption('Reasoning-Stufen (Ersatzwerte)', 'Hoch')
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }))
+  await nextTick()
+  await selectOption('Standard bei fehlenden Provider-Stufen', 'Hoch', { excluded: ['Maximum'] })
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('chat', expect.objectContaining({
+    reasoning_fallback: { efforts: ['high'], default: 'high' }, reasoning_effort: null
+  })))
+})
+
 it('keeps the discovered Azure model transcription-only when editing its display name', async () => {
   const { updateModel } = await mountDialog(ModelConfigDialog, {
     provider: { id: 'azure', name: 'Azure Speech', adapterType: 'azure-speech' },

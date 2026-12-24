@@ -118,6 +118,27 @@
           hint="Eingabearten, die das Modell nativ verarbeiten kann."
           @update:model-value="form.supportsImageInput = $event.includes('image')"
         />
+        <div v-if="reasoningFallbackAvailable" class="model-runtime-wide q-gutter-y-sm">
+          <div class="text-caption app-muted">
+            {{ providerEfforts.length
+              ? `Provider-Vorgabe: ${providerEfforts.map(reasoningEffortLabel).join(', ')}. Deine Ersatzwerte bleiben gespeichert.`
+              : 'Der Provider meldet keine Stufen. Trage nur Stufen ein, die das Modell unterstützt.' }}
+          </div>
+          <AppSelect
+            :model-value="form.reasoningFallback?.efforts || []"
+            outlined multiple use-chips emit-value map-options
+            label="Reasoning-Stufen (Ersatzwerte)"
+            :options="effortOptions"
+            @update:model-value="setFallbackEfforts"
+          />
+          <AppSelect
+            v-if="form.reasoningFallback"
+            v-model="form.reasoningFallback.default"
+            outlined emit-value map-options
+            label="Standard bei fehlenden Provider-Stufen"
+            :options="fallbackDefaults"
+          />
+        </div>
         <div v-if="reasoningSummaryAvailable" class="model-runtime-wide">
           <q-toggle dense
             :model-value="reasoningSummaryForced || form.reasoningSummary"
@@ -141,7 +162,7 @@
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed } from 'vue'
 import ModelPrivacyFields from './ModelPrivacyFields.vue'
-import { effectiveContextWindow } from './model-runtime'
+import { effectiveContextWindow, reasoningEffortLabel, REASONING_EFFORT_OPTIONS } from './model-runtime'
 
 defineOptions({ name: 'ModelRuntimeFields' })
 
@@ -161,12 +182,24 @@ const inputModalityOptions = [
 ]
 defineProps({
   generationOptionsOmitted: { type: Boolean, default: false },
+  reasoningFallbackAvailable: Boolean,
+  providerEfforts: { type: Array, default: () => [] },
   reasoningSummaryAvailable: Boolean,
   reasoningSummaryForced: Boolean,
   providerTrustLevel: { type: String, default: 'public' },
   providerPseudonymizationEnabled: { type: Boolean, default: true },
   modelTrustEnabled: { type: Boolean, default: true }
 })
+
+const effortOptions = REASONING_EFFORT_OPTIONS.filter(({ value }) => value !== null)
+const fallbackDefaults = computed(() => REASONING_EFFORT_OPTIONS.filter(
+  ({ value }) => value === null || form.value.reasoningFallback?.efforts.includes(value)
+))
+function setFallbackEfforts(efforts) {
+  const previous = form.value.reasoningFallback?.default
+  form.value.reasoningFallback = efforts.length
+    ? { efforts, default: efforts.includes(previous) ? previous : null } : null
+}
 
 const contextWindowOptions = computed(() => {
   const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value

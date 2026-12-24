@@ -788,6 +788,12 @@ class ProviderSettingsService:
                         if key in discovery_metadata:
                             value.discovery_metadata[key] = discovery_metadata[key]
                 if value.origin == ModelOrigin.MANUAL:
+                    if adapter_type in {"openai-compatible", "lemonade"}:
+                        for key in ("reasoning_efforts", "default_reasoning_effort", "supports_reasoning"):
+                            if key in discovery_metadata:
+                                value.discovery_metadata[key] = discovery_metadata[key]
+                            else:
+                                value.discovery_metadata.pop(key, None)
                     value.discovered_context_window_tokens = discovered_context
                     value.resolve_context_window(adapter_type)
             if value is None:
@@ -873,6 +879,8 @@ class ProviderSettingsService:
                     and not capabilities_overridden
                     and current_capabilities is not None
                 ):
+                    if ModelCapability.CHAT not in value.capabilities and ModelCapability.CHAT in discovered_model.capabilities:
+                        value.supports_streaming = True
                     value.capabilities = discovered_model.capabilities
                 value.discovery_metadata = discovery_metadata
                 value.discovered_context_window_tokens = discovered_context
@@ -922,6 +930,9 @@ class ProviderSettingsService:
             ):
                 value.discovered_max_prompt_tokens = None
                 value.discovered_max_output_tokens = None
+                if provider_config.adapter_type in {"openai-compatible", "lemonade"}:
+                    for key in ("reasoning_efforts", "default_reasoning_effort", "supports_reasoning"):
+                        value.discovery_metadata.pop(key, None)
         provider_config.models_last_synced_at = synced_at
 
     @classmethod
@@ -1023,7 +1034,8 @@ class ProviderSettingsService:
             validated.discovery_metadata = {
                 key: value for key, value in validated.discovery_metadata.items()
                 if key not in {"api_model_id", "service_tier", "supports_reasoning_effort_updates",
-                               "max_model_len", "max_context_window"}
+                               "max_model_len", "max_context_window", "reasoning_efforts",
+                               "default_reasoning_effort", "supports_reasoning"}
             }
         validated.resolve_context_window(model_provider.adapter_type)
         private_candidates = private_models(settings, {current.id})

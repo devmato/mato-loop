@@ -778,6 +778,17 @@ class ReasoningEffort(StrEnum):
     ULTRA = "ultra"
 
 
+class ReasoningFallback(BaseModel):
+    efforts: list[ReasoningEffort] = Field(min_length=1, max_length=len(ReasoningEffort))
+    default: ReasoningEffort | None = None
+
+    @model_validator(mode="after")
+    def validate_options(self) -> Self:
+        if len(set(self.efforts)) != len(self.efforts) or self.default is not None and self.default not in self.efforts:
+            raise ValueError("Invalid reasoning fallback options")
+        return self
+
+
 class LlmProviderConfig(BaseModel):
     id: UUID = Field(default_factory=uuid4)
     name: str
@@ -893,6 +904,9 @@ class ModelConfig(BaseModel):
         default=None,
         validation_alias=AliasChoices("reasoning_effort", "reasoningEffort"),
     )
+    reasoning_fallback: ReasoningFallback | None = Field(
+        default=None, validation_alias=AliasChoices("reasoning_fallback", "reasoningFallback"),
+    )
     @model_validator(mode="before")
     @classmethod
     def load_legacy_runtime_config(cls, value: Any) -> Any:
@@ -925,6 +939,8 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_runtime_limits(self) -> Self:
+        if ModelCapability.CHAT not in self.capabilities:
+            self.reasoning_fallback = None
         if self.capabilities == {ModelCapability.DECISION}:
             self.supports_tools = self.supports_streaming = self.reasoning_summary = False
             self.reasoning_effort = None

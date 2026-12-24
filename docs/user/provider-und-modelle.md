@@ -182,9 +182,13 @@ Bei direkten Modellen konfigurierst du Kontextfenster, Auto-/manuelles Ausgabeli
 
 Bei virtuellen Providern gelten die Datenschutzvorgaben für alle zugehörigen Modelle. Eine Memory-Sperre des Providers oder des ausführenden Chatmodells bleibt wirksam. Ist die Pseudonymisierung am virtuellen Provider oder am jeweiligen Ziel aktiv, schützt MatoLoop den Text für dieses Ziel. Das Mikrofon-Audio wird nicht pseudonymisiert.
 
-Unter **Kontextlimit** siehst du das verwendete Fenster und, falls bekannt, das Maximum des Providers. **Standard** übernimmt den vom Provider gemeldeten Standardwert, **Maximal** das gemeldete Maximum. MatoLoop zeigt nur verfügbare Optionen. Sind Standardwert und Maximum gleich, erscheint nur **Standard** neben **Eigener Wert**. Mit **Eigener Wert** kannst du das Fenster selbst einstellen; ein bekanntes Maximum kannst du nicht überschreiten. Meldet der Provider keinen Wert, ist bei neu erkannten Modellen **128.000 Tokens** der Startwert. Ein separates Eingabelimit des Providers gilt weiterhin.
+Bei OpenAI-kompatiblen Chatmodellen und Lemonade haben gültige **Reasoning-Stufen** aus der Modellsynchronisierung Vorrang. Meldet der Provider nur, dass das Modell nachdenken kann, kennt MatoLoop damit noch keine Stufen.
 
-Reasoning-Stufen erscheinen nur für unterstützte Modelle. Verfügbare Stufen und Standards hängen vom Provider und dessen erkanntem Modellprofil ab; synchronisiere nach Provideränderungen.
+Öffne **Erweiterte Laufzeit → Reasoning-Stufen (Ersatzwerte)** und wähle die vom Modell unterstützten Stufen aus. Für NemoChonk Nano kannst du beispielsweise **Niedrig**, **Hoch** und **Maximum** hinterlegen und **Hoch** als Standard auswählen. **Providerstandard** lässt die Stufe bei einer Anfrage ohne eigene Auswahl offen.
+
+Sobald der Provider Stufen meldet, bleiben die Ersatzwerte gespeichert, aber inaktiv. Entfallen die gemeldeten Stufen wieder, greifen zuerst deine Ersatzwerte, dann das integrierte Modellprofil. Entferne alle Ersatzwerte, um wieder nur die automatische Erkennung und das Modellprofil zu nutzen.
+
+Unter **Kontextlimit** siehst du das verwendete Fenster und, falls bekannt, das Maximum des Providers. **Standard** übernimmt den vom Provider gemeldeten Standardwert, **Maximal** das gemeldete Maximum. MatoLoop zeigt nur verfügbare Optionen. Sind Standardwert und Maximum gleich, erscheint nur **Standard** neben **Eigener Wert**. Mit **Eigener Wert** kannst du das Fenster selbst einstellen; ein bekanntes Maximum kannst du nicht überschreiten. Meldet der Provider keinen Wert, ist bei neu erkannten Modellen **128.000 Tokens** der Startwert. Ein separates Eingabelimit des Providers gilt weiterhin.
 
 **Vor einem Modell- oder Profilwechsel:** Das gewählte Chatmodell kann auch private Inhalte aus dem bisherigen Verlauf dieser Session erhalten. Prüfe deshalb, [was du mit der Modellwahl freigibst](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Bleibt die Auswahl bei einem privaten Verlauf leer, wähle das Chatmodell selbst. Bei aktiver Sperre für öffentliche Chatmodelle muss es ein privates Modell sein.
 

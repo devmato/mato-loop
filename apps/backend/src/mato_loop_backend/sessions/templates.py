@@ -33,9 +33,9 @@ def validate_chat_model(ai, choice: ChatModelOverride, inherited_model_id=None, 
     if not defer_unavailable and choice.model_id and (model is None or not model.supports_tools):
         raise SessionServiceError(422, "session.modelUnavailable", field="modelId")
     if choice.reasoning_effort is not None and model is not None:
-        from mato_loop_backend.providers.reasoning import reasoning_profile
+        from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 
-        reasoning = reasoning_profile(model.model_id, model.discovery_metadata)
+        reasoning = configured_reasoning_profile(model)
         if reasoning is None or choice.reasoning_effort not in reasoning.options:
             raise SessionServiceError(422, "validation.invalidChoice", field="reasoningEffort")
 

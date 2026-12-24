@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from mato_loop_backend.settings.models import ReasoningEffort
+from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort, ReasoningFallback
 
 _TAG_OPEN = re.compile(r"^\s*<(?:think(?:ing)?|thought|mm:think)(?:\s+[^>]*)?>", re.I)
 _TAG_CLOSE = re.compile(r"</(?:think(?:ing)?|thought|mm:think)>", re.I)
@@ -62,8 +62,12 @@ _MODEL_PROFILES = {
 }
 
 
+def configured_reasoning_profile(model: ModelConfig) -> ReasoningProfile | None:
+    return reasoning_profile(model.model_id, model.discovery_metadata, model.reasoning_fallback)
+
+
 def reasoning_profile(
-    model_id: str, metadata: dict[str, object] | None = None
+    model_id: str, metadata: dict[str, object] | None = None, fallback: ReasoningFallback | None = None,
 ) -> ReasoningProfile | None:
     name = model_id.rsplit("/", 1)[-1].casefold().replace("_", "-")
     is_kimi = name in {"k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k", "kimi-for-coding"}
@@ -94,13 +98,15 @@ def reasoning_profile(
             default = ReasoningEffort(raw_default)
         except (TypeError, ValueError):
             default = None
-        if default in efforts:
+        if efforts:
             return ReasoningProfile(
-                tuple(efforts), default,
+                tuple(efforts), default if default in efforts else None,
                 supports_disable=built_in is not None and built_in.supports_disable,
-                supports_responses=is_kimi,
+                supports_responses=True,
             )
 
+    if fallback:
+        return ReasoningProfile(tuple(fallback.efforts), fallback.default, supports_responses=True)
     if built_in is not None:
         return built_in
     if is_kimi:

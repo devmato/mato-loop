@@ -78,7 +78,7 @@ def apply_session_ai(
     settings: AiSettings, session: ChatSession, profile_id: UUID | None = None, *, previous: TrustLevel | None = None,
 ) -> AiSettings:
     """Resolve chat settings. Only an explicit switch supplies the previous model class."""
-    from mato_loop_backend.providers.reasoning import reasoning_profile
+    from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 
     effective = settings.model_copy(deep=True)
     configuration = SessionProfileSnapshot.model_validate(session.session_profile or {})
@@ -104,7 +104,7 @@ def apply_session_ai(
     effective.reasoning_effort = choices[effort_index].reasoning_effort if effort_index is not None else None
     inherited_reasoning = effort_index is not None and effort_index >= 2
     if effective.reasoning_effort is not None and inherited_reasoning:
-        profile = reasoning_profile(model.model_id, model.discovery_metadata) if model else None
+        profile = configured_reasoning_profile(model) if model else None
         if not (provider and (
             provider.adapter_type in {"openai-codex", "lemonade"}
             or provider.config.get("api_type", "chat_completions") == "chat_completions"

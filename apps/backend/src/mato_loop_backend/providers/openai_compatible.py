@@ -65,6 +65,23 @@ _SENSITIVE_PROVIDER_TEXT = re.compile(
 _URL_QUERY = re.compile(r"(https?://[^\s?#]+)\?[^\s#]+", re.IGNORECASE)
 _MAX_MULTILINE_SSE_EVENT_CHARS = 8 * 1024 * 1024
 
+def _reasoning_metadata(value: dict[str, Any], flags: dict, defaults: dict) -> dict[str, Any]:
+    # A thinking switch alone does not advertise any particular effort levels.
+    for source in (value, flags):
+        for key in ("reasoning_efforts", "supported_reasoning_efforts", "supported_reasoning_levels",
+                    "reasoning_levels", "reasoning_effort"):
+            raw = source.get(key)
+            if not isinstance(raw, list):
+                continue
+            levels = [item.get("effort") if isinstance(item, dict) else item for item in raw]
+            efforts = list(dict.fromkeys(level for level in levels if isinstance(level, str) and level in ReasoningEffort))
+            if efforts:
+                default = value.get("default_reasoning_effort") or value.get("default_reasoning_level")
+                default = default or flags.get("default_reasoning_effort") or defaults.get("reasoning_effort")
+                return {"reasoning_efforts": efforts, "default_reasoning_effort": default if default in efforts else None}
+    return {"reasoning_efforts": None, "default_reasoning_effort": None}
+
+
 class DiscoveredModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -81,12 +98,41 @@ class DiscoveredModel(BaseModel):
     def normalize_modalities(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
+        flags = value.get("capabilities")
+        flags = flags if isinstance(flags, dict) else {}
+        defaults = value.get("sampling_defaults")
+        defaults = defaults if isinstance(defaults, dict) else {}
+        parameters = value.get("supported_parameters")
+        parameters = parameters if isinstance(parameters, list) else []
+        value = {**value, **_reasoning_metadata(value, flags, defaults)}
+        for field, names in (
+            ("supports_image_input", ("vision",)),
+            ("supports_tools", ("tools", "function_calling", "tool_calling")),
+            ("supports_parallel_tool_calls", ("parallel_tool_calls",)),
+            ("supports_reasoning", ("reasoning", "reasoning_effort")),
+        ):
+            if isinstance(value.get(field), bool):
+                continue
+            flag = next((flags[k] for k in (field, *names) if isinstance(flags.get(k), bool)), None)
+            if flag is not None:
+                value[field] = flag
+            elif any(key in parameters for key in names):
+                value[field] = True
+        if defaults.get("enable_thinking") is True:
+            value.setdefault("supports_reasoning", True)
         architecture = value.get("architecture")
         if not isinstance(architecture, dict):
             architecture = {}
         if value.get("input_modalities") is None and isinstance(architecture.get("input_modalities"), list):
             value = {**value, "input_modalities": architecture["input_modalities"]}
         outputs = value.get("output_modalities", architecture.get("output_modalities"))
+        # Some servers only report feature flags, not the model's task type.
+        chat_features = value["reasoning_efforts"] or value.get("supports_reasoning") is True or value.get("supports_tools") is True
+        if (flags and not cls.normalize_capabilities(flags)
+                and not any(k in flags for k in ("chat", "chat_completion"))
+                and value.get("capabilities_authoritative") is not True
+                and (outputs == ["text"] or outputs is None and chat_features)):
+            value["capabilities"] = {ModelCapability.CHAT}
         if value.get("capabilities") is None:
             if outputs == ["decisions"]:
                 return {**value, "capabilities": {ModelCapability.DECISION}}
@@ -148,6 +194,7 @@ class DiscoveredModel(BaseModel):
             "max_context_window",
             "recipe",
             "supports_image_input",
+            "supports_reasoning",
             "input_modalities",
             "supports_tools",
             "supports_parallel_tool_calls",
@@ -1186,7 +1233,7 @@ def _responses_text(items: list[dict]) -> str:
 def _responses_result(
     data: dict[str, Any], *, redact_errors: bool = False, done_items: list[dict] | None = None,
     fragments: dict[str, dict] | None = None, streamed_text: str = "", streamed_summary: str = "",
-    observed_duration_ms: int | None = None,
+    observed_duration_ms: int | None = None, streamed_reasoning: str = "",
 ) -> ProviderResult:
     status = data.get("status")
     if status == "failed" or data.get("error"):
@@ -1217,6 +1264,12 @@ def _responses_result(
             if summary := _reasoning_summary(item):
                 summaries.append(summary)
     summary = "\n\n".join(summaries) or streamed_summary
+    # Keep one public channel throughout the stream, never opaque replay state.
+    explicit = streamed_reasoning or ("" if summary else "".join(
+        part["text"] for item in output if item.get("type") == "reasoning"
+        for part in item.get("content") or []
+        if isinstance(part, dict) and part.get("type") == "reasoning_text" and isinstance(part.get("text"), str)
+    ))
     usage = _normalize_usage(data.get("usage"))
     return ProviderResult(
         content=content,
@@ -1225,8 +1278,8 @@ def _responses_result(
         usage=usage,
         finish_reason=finish_reason,
         reasoning=_public_reasoning(
-            "\n\n".join(value for value in (summary, tagged) if value.strip()),
-            kind="content" if tagged else "summary",
+            "\n\n".join(value for value in (explicit or summary, tagged) if value.strip()),
+            kind="content" if explicit or tagged else "summary",
             usage=usage, observed_duration_ms=observed_duration_ms,
         ),
     ).validate_tool_calls()
@@ -1389,6 +1442,7 @@ async def responses_api(
             return result
 
         reasoning_parts: list[str] = []
+        reasoning_kind = "summary"
         splitter = TaggedReasoningStream()
         fragments: dict[str, dict] = {}
         done: dict[int, dict] = {}
@@ -1455,18 +1509,22 @@ async def responses_api(
                         if on_delta:
                             await on_delta(answer_delta)
                 elif event_type == "response.reasoning_summary_part.added":
-                    if reasoning_parts:
+                    if reasoning_parts and reasoning_kind == "summary":
                         reasoning_parts.append("\n\n")
                         if on_reasoning:
                             await on_reasoning("\n\n", "summary")
-                elif event_type == "response.reasoning_summary_text.delta":
+                elif event_type in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    kind = "content" if event_type == "response.reasoning_text.delta" else "summary"
+                    if reasoning_parts and kind != reasoning_kind:
+                        continue
                     text = event.get("delta") or ""
                     if isinstance(text, str) and text:
                         if reasoning_started_at is None:
                             reasoning_started_at = time.monotonic()
+                        reasoning_kind = kind
                         reasoning_parts.append(text)
                         if on_reasoning:
-                            await on_reasoning(text, "summary")
+                            await on_reasoning(text, kind)
                 elif event_type in ("response.output_item.added", "response.output_item.done"):
                     item = event.get("item")
                     if not isinstance(item, dict):
@@ -1530,7 +1588,9 @@ async def responses_api(
     result = _responses_result(
         response_data, redact_errors=redact_errors,
         done_items=completed_output(done, terminal_output=response_data.get("output", [])),
-        fragments=fragments, streamed_text=splitter.raw, streamed_summary="".join(reasoning_parts),
+        fragments=fragments, streamed_text=splitter.raw,
+        streamed_summary="".join(reasoning_parts) if reasoning_kind == "summary" else "",
+        streamed_reasoning="".join(reasoning_parts) if reasoning_kind == "content" else "",
         observed_duration_ms=duration_ms,
     )
     result.reported_usage = reported_usage
