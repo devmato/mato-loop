@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.media.attachments import (
     AttachmentError,
     AttachmentService,
@@ -555,6 +556,7 @@ class PreparedRequest:
     counted_tokens: int | None = None
     count_source: str = "estimate"
     evicted: frozenset[str] = frozenset()
+    _media_sources: tuple[tuple, ...] = field(default=(), repr=False)
 
     @property
     def input_tokens(self) -> int:
@@ -614,7 +616,10 @@ class PreparedRequest:
 
     @property
     def usage_history(self) -> UsageHistory | None:
-        if self.has_media or self.api_type not in {"responses", "chat_completions"}:
+        if self.api_type not in {"responses", "chat_completions"}:
+            return None
+        if len(self._media_sources) != len(self._request.media):
+            # Missing files and transient helper inputs have no verified measurement binding.
             return None
         sources = []
         for item in self._inputs.messages:
@@ -622,11 +627,14 @@ class PreparedRequest:
                 sources.append((f"checkpoint:{boundary}", hashlib.sha256(item["content"].encode()).hexdigest()))
             elif source := item.get("source_message_id"):
                 sources.append((item["role"], source))
-        # A usage sample is a budget estimate, not permission to replay opaque state.
-        # Keep it on the same provider route and privacy binding, even across model switches.
+        # Bind the entire ordered selection, not just media in the old prefix:
+        # appending one image must invalidate the sample too. Only text can cross models.
         scope = self._request.continuation_scope
-        excluded = {"modelConfigId", "apiModelId", "serviceTier"}
-        route = {key: value for key, value in scope.items() if key not in excluded}
+        if self.has_media:
+            route = (scope, self._media_sources)
+        else:
+            excluded = {"modelConfigId", "apiModelId", "serviceTier"}
+            route = {key: value for key, value in scope.items() if key not in excluded}
         return (self.api_type, self._inputs.model.characters_per_token, route,
                 self._inputs.binding or self.replay_binding), sources
 
@@ -656,6 +664,7 @@ class _SealedChat:
     checkpoint_id: UUID | None
     safety_reserve_tokens: int
     max_output_tokens: int | None
+    checkpoint_reason: str | None
     _claimed: bool = field(default=False, init=False)
     committed: bool = field(default=False, init=False)
 
@@ -664,8 +673,6 @@ class _SealedChat:
         return self.__candidate.request
 
     def diagnostics(self):
-        from mato_loop_backend.providers import cache_diagnostics
-
         inputs = self.__candidate._inputs
         return {
             "providerId": str(inputs.provider.id), "providerName": inputs.provider.name,
@@ -675,7 +682,7 @@ class _SealedChat:
             "reasoningEffort": inputs.effort, "toolChoice": inputs.tool_choice, "timeoutSeconds": inputs.timeout,
             "estimatedInputTokens": self.input_tokens, "reservedOutputTokens": self.reserved_output_tokens,
             "imageCount": self.__candidate.image_count, "messageCount": len(inputs.messages), "toolCount": len(inputs.tools),
-        }, cache_diagnostics.tool_sources(inputs.messages)
+        }
 
     @property
     def reasoning_configuration(self):
@@ -1053,9 +1060,17 @@ class ProviderService:
                 document_tokens=tuple(document_tokens.values()),
             )
 
+        # Reuse the revision and digest verified by read_source. No second read,
+        # hash of base64 data, or copy of attachment metadata in the transport.
+        media_sources = tuple(
+            (part.message_index, part.modality, part.mime_type, ref.attachment["id"],
+             ref.attachment.get("file_id"), ref.attachment.get("file_revision"), ref.attachment.get("sha256"))
+            for ref, part in zip(selected_media, request.media, strict=True) if part.status == "ready"
+        ) if chat and selected_media else ()
         return PreparedRequest(
             request, adapter, api_type, pseudonymizer, await asyncio.to_thread(estimate),
             binding, inputs, document_tokens, len(messages) in updates, evicted=frozenset(evicted),
+            _media_sources=media_sources,
         )
 
     @staticmethod
@@ -1063,7 +1078,7 @@ class ProviderService:
         db: AsyncSession | None, *, prepared_request: _SealedChat, usage_context: UsageContext | None,
         before_transport: Callable[[], Awaitable[None]], on_delta=None, on_reasoning=None, on_warning=None,
         on_retry=None, can_retry_stream=None, on_transport_event=None, on_tool_signal=None, turn_state=None,
-        cache_model_request=None, cache_tool_results=None, eval_api_key: str | None = None,
+        cache_model_request=None, eval_api_key: str | None = None,
     ) -> ProviderResult:
         """Only a sealed chat can enter this path. All input and budget decisions are final."""
         if not isinstance(prepared_request, _SealedChat):
@@ -1075,7 +1090,6 @@ class ProviderService:
             before_transport=before_transport, on_delta=on_delta, on_reasoning=on_reasoning, on_warning=on_warning,
             on_retry=on_retry, can_retry_stream=can_retry_stream, on_transport_event=on_transport_event,
             on_tool_signal=on_tool_signal, turn_state=turn_state, cache_model_request=cache_model_request,
-            cache_checkpoint=prepared_request.checkpoint_id, cache_tool_results=cache_tool_results,
             reserved_output_tokens=prepared_request.reserved_output_tokens,
             safety_reserve_tokens=prepared_request.safety_reserve_tokens, max_output_tokens=prepared_request.max_output_tokens,
         )
@@ -1111,8 +1125,6 @@ class ProviderService:
         before_transport: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
         cache_model_request: int | None = None,
-        cache_checkpoint: UUID | None = None,
-        cache_tool_results: dict[tuple[str, int], dict[str, Any]] | None = None,
         eval_api_key: str | None = None,
         **inputs,
     ) -> ProviderResult:
@@ -1137,15 +1149,19 @@ class ProviderService:
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None
+        completed_transport = None
         replayed_thinking_blocks = None
-        if usage_context and usage_context.purpose in {"chat", "compaction"} and usage_context.session_id:
+        details = on_transport_event is not None or (chat is not None and bool(get_runtime_config().cache_eval_ledger))
+        if usage_context and usage_context.purpose == "chat" and usage_context.session_id:
             from mato_loop_backend.providers import cache_diagnostics
+
+            sources = cache_diagnostics.tool_sources(prepared._inputs.messages) if details else None
 
             async def observe_body(body):
                 nonlocal snapshot, replayed_thinking_blocks
                 snapshot = await asyncio.to_thread(
-                    cache_diagnostics.fingerprint, body, cache_tool_results, moving_tail=prepared.api_type == "messages",
-                    projected_messages=request.messages,
+                    cache_diagnostics.fingerprint, body, sources, moving_tail=prepared.api_type == "messages",
+                    projected_messages=request.messages if details else (), details=details,
                 )
                 if prepared.api_type == "messages":
                     replayed_thinking_blocks = sum(
@@ -1267,17 +1283,19 @@ class ProviderService:
 
         async def finalize(result: ProviderResult) -> ProviderResult:
             if snapshot is not None:
-                scope = (usage_context.user_id, usage_context.session_id, provider.id, provider.credential_id, model.id)
+                scope = (usage_context.user_id, usage_context.session_id)
                 diagnostic = cache_diagnostics.observe(
                     scope, snapshot, result.usage,
-                    compaction=usage_context.purpose == "compaction",
-                    checkpoint=cache_checkpoint,
+                    checkpoint=chat.checkpoint_id if chat else None,
+                    checkpoint_reason=chat.checkpoint_reason if chat else None,
+                    destination=request.continuation_scope, messages=prepared._inputs.messages,
+                    evicted=len(prepared.evicted), transport=completed_transport,
                     request_ref={"runId": str(usage_context.run_id), "modelRequest": cache_model_request}
                     if usage_context.run_id and cache_model_request is not None else None,
                 )
                 if replayed_thinking_blocks is not None:
                     diagnostic["replayedThinkingBlocks"] = replayed_thinking_blocks
-                result.cache_diagnostic = diagnostic
+                result.cache_diagnostic.update(diagnostic)
             result.provider_data["output_budget"] = output_budget
             if turn_state is not None:
                 turn_state.chat_usage = ChatUsageSample.record(
@@ -1399,7 +1417,9 @@ class ProviderService:
 
         async def accounted_operation() -> ProviderResult:
             nonlocal stream_started, tool_signaled, delta_restorer, attempt, failed_attempt, abort_reason
+            nonlocal completed_transport, snapshot
             attempt += 1
+            snapshot = None
             abort_reason = "nonRetryableError"
             stream_started = False
             request.responses_websocket_attempt = False
@@ -1411,7 +1431,7 @@ class ProviderService:
                     on_unknown_marker=note_unknown_marker,
                 )
             attempt_id = await _start_usage(usage_context, provider, model)
-            diagnostic = {"attempt": attempt} if on_transport_event else None
+            diagnostic = {"attempt": attempt} if details else None
             request.transport_diagnostic = diagnostic
             request.on_tool_signal = signal_tool
             started_at = time.monotonic()
@@ -1447,6 +1467,7 @@ class ProviderService:
             finally:
                 request.transport_diagnostic = None
                 request.on_tool_signal = None
+            completed_transport = diagnostic
             if result.tool_calls and on_tool_signal is not None:
                 on_tool_signal()
             if attempt > 1 and diagnostic is not None and on_transport_event:

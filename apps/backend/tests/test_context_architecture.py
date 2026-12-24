@@ -36,6 +36,9 @@ CALLERS = {
     "ContextManager.project_fixture": {EVAL},
     "ContextManager.rebind_fork": {"sessions/fork.py"},
     "ContextManager.fork_history": {"sessions/fork.py"},
+    "_safe_tool_arguments": {"agent/run_support.py"},
+    "tool_call_fields": {"agent/loop.py", "agent/run_support.py", "permissions/requests.py"},
+    "cache_diagnostics.observe": {SERVICE},
     "latest_checkpoint": {CONTEXT, "agent/runtime.py"},
     **dict.fromkeys((
         "ContextManager._assemble", "ContextManager.stage_snapshot", "ContextManager.select_history", "ContextHistory",
@@ -49,9 +52,11 @@ REQUIRED = {
     CONTEXT: {"_SealedChat", "freeze_turn_context", "render_record", "render_profile", "retained_tool_result"},
     TURN: {"ContextManager.seal_chat", "ProviderService.prepare_request"},
     MODEL: {"ProviderService.complete_chat", "commit_context"},
-    SERVICE: {"validate_tool_calls", "ContextManager.render_provider_messages"},
+    SERVICE: {"validate_tool_calls", "ContextManager.render_provider_messages", "cache_diagnostics.observe"},
     EVAL: {"ProviderService.prepare_request", "ContextManager.seal_chat", "ProviderService.complete_chat"},
-    "agent/loop.py": {"resolve_tool_call"},
+    "agent/loop.py": {"resolve_tool_call", "tool_call_fields"},
+    "agent/run_support.py": {"tool_call_fields", "_safe_tool_arguments"},
+    "permissions/requests.py": {"tool_call_fields"},
 }
 
 
@@ -84,7 +89,7 @@ def _violations(module, source, *, required=()):
             owner = symbol(expr.value)
             if expr.attr == "operation" and owner in {"adapter", "anthropic", "PROVIDER_ADAPTERS"}:
                 return "adapter.operation"
-            if owner in {"ContextManager", "ProviderService"}:
+            if owner in {"ContextManager", "ProviderService", "cache_diagnostics"}:
                 return f"{owner}.{expr.attr}"
             return expr.attr
         return None
@@ -131,6 +136,8 @@ def test_chat_entry_points():
     ("tools/feature.py", "from providers import ProviderService as P; P.prepare_request()"),
     ("agent/feature.py", "asyncio.to_thread(ContextManager._assemble, records)"),
     ("agent/loop.py", "ContextManager.stage_snapshot(metadata, row, key, text)"),
+    ("agent/loop.py", "support._safe_tool_arguments(name, args)"),
+    (MODEL, "cache_diagnostics.observe(scope, body, usage)"),
     (PROJECTION, "retained_tool_result(message, record, target, 'skill result')"),
     ("agent/feature.py", "ProviderRequest(messages=messages)"),
     (MODEL, "ProviderService.complete(db, prepared_request=prepared, before_transport=dispatch)"),

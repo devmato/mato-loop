@@ -147,6 +147,7 @@ async def build_turn_context(
     counting_available: bool | None = None
     prepared_request = None
     native_documents: dict[str, int] = {}
+    media_evictions: set[str] = set()
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -160,6 +161,8 @@ async def build_turn_context(
         )
         native_documents.clear()
         native_documents.update(prepared_request.document_tokens)
+        media_evictions.clear()
+        media_evictions.update(prepared_request.evicted)
         preparation["requestPreparationMs"] += round((time.monotonic() - started) * 1000)
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
         return prepared_request
@@ -192,10 +195,10 @@ async def build_turn_context(
             usage_calibration = "unsupported-api"
         elif previous_chat_usage is None:
             usage_calibration = "no-sample"
-        elif prepared.has_media:
-            usage_calibration = "media"
+        elif (history := prepared.usage_history) is None:
+            usage_calibration = "media-unavailable"
         else:
-            calibrated = previous_chat_usage.calibrated_tokens(prepared.usage_history, estimate)
+            calibrated = previous_chat_usage.calibrated_tokens(history, estimate)
             usage_calibration = "history-or-destination-changed" if calibrated is None else "applied"
             return estimate if calibrated is None else calibrated
         return estimate
@@ -288,6 +291,7 @@ async def build_turn_context(
                     attachment_service=attachment_service(settings=instance_limits, run_id=run.id),
                     pdf_context=pdf_context,
                     native_documents=native_documents,
+                    media_evictions=media_evictions,
                     pseudonymization_enabled=pseudonymization_enabled,
                     summarize=summarize,
                     estimate_request=estimate_base,

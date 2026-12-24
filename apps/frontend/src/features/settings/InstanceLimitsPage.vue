@@ -28,6 +28,10 @@
       <q-card flat class="app-surface q-mb-md">
         <q-card-section>
           <div class="text-subtitle1 text-weight-bold">Uploads und Speicher</div>
+          <div class="text-caption app-muted">
+            Die Uploadlimits legen fest, wie viele Dateien du pro Nachricht anhängen kannst und wie groß sie sein dürfen.
+            MatoLoop wählt automatisch aus, welche Anhänge das KI-Modell für die jeweilige Antwort erhält.
+          </div>
           <div class="text-caption app-muted">Das optionale Benutzerlimit gilt pro Benutzer für Dateien und Versionen aller eigenen Sessions, einschließlich Projekt-Sessions.</div>
         </q-card-section>
         <q-separator />

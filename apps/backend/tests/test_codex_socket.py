@@ -36,6 +36,8 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     timeline = Mock()
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.diagnostic_access_active", AsyncMock(return_value=True))
     monkeypatch.setattr("mato_loop_backend.agent.model_turn.schedule_diagnostic_event", timeline)
+    monkeypatch.setattr("mato_loop_backend.agent.loop.schedule_diagnostic_event", timeline)
+    monkeypatch.setattr("mato_loop_backend.agent.tool_round.schedule_diagnostic_event", timeline)
     codex = adapter_type == "openai-codex"
     model_id = "openai-codex/gpt-6.1-terra" if codex else "gpt-example"
     db, run, _, _, events = await _runtime_setup(monkeypatch, [], model_id=model_id)
@@ -69,7 +71,7 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     if outcome == "disconnect":
         output.insert(2, after_commentary)
     elif outcome == "terminal_call":
-        output = [completed_call, reasoning]
+        output = [{**completed_call, "name": "webfetch", "arguments": '{"url":"https://example.com"}'}, reasoning]
     elif outcome == "interleaved_calls":
         output = [completed_call, reasoning, {**completed_call, "id": "second", "call_id": "second",
                                              "arguments": '{"query":"other"}'}]
@@ -140,6 +142,10 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     expected_ids = ["completed", "second"] if outcome == "interleaved_calls" else ["completed"]
     assert [msg.tool_call_id for msg in _tool_messages(db)] == expected_ids
     assert tool_registry._execute_definition.await_count == len(expected_ids)
+    completed = [c.kwargs["payload"] for c in timeline.call_args_list if c.args[1] == "tool.completed"]
+    assert sorted((c["functionCallIndex"], c["argumentDisposition"]) for c in completed) == [
+        (i, "unchanged") for i in range(1, len(expected_ids) + 1)
+    ]
     if abort:
         assert len(requests) == abort
         return
@@ -165,6 +171,9 @@ async def test_interrupted_tool_round_resumes_without_replaying_tools(
     failure = recorded[1].kwargs["payload"].copy()
     assert failure.pop("replayEncodingChanged") is True
     assert recorded[2].kwargs["payload"]["continuationBlockedBy"] == "retryWithoutConnection"
+    recovered = next(c.kwargs["payload"]["cache"] for c in timeline.call_args_list
+                     if c.args[1] == "model.completed" and c.kwargs["correlation_id"] == "model:2")
+    assert (recovered["comparison"], recovered["transport"]["attempt"], recovered["transport"]["inputMode"]) == ("append", 2, "full")
     assert failure.pop("elapsedMs") >= 0
     if outcome == "unclassified":
         assert (failure["providerEvent"], failure["providerErrorCode"], failure["retryReason"]) == (
@@ -325,6 +334,22 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
         await runner.cleanup()
 
 
+def test_output_difference_identifies_only_changed_call_fields():
+    call = {"type": "function_call", "name": "fixture", "call_id": "first", "arguments": '{"private":1,"key":2}'}
+    output = [call, {"type": "reasoning", "encrypted_content": "opaque"}, {**call, "call_id": "second"}]
+    replay = [{**call, "arguments": '{"key": 2, "private": 1}'}, output[1], {**output[2], "arguments": '{"private":3}'}]
+    channel = codex_socket.Channel(
+        client=Mock(), ws=Mock(), invariant=b"", prefix=[codex_socket._digest(item) for item in output],
+        output=[codex_socket._checkpoint_item(item) for item in output], response_id="r", opened_at=0,
+    )
+    diagnostic = {}
+    blocker = channel.continuation_blocker(b"", [codex_socket._digest(item) for item in replay], replay, diagnostic)
+    assert (blocker, diagnostic) == ("outputChanged", {"outputDifference": {
+        "position": 3, "previousItemKind": "function_call", "currentItemKind": "function_call",
+        "functionCallIndex": 2, "changedFields": ["arguments"],
+    }})
+
+
 async def test_active_stream_can_outlast_receive_timeout(monkeypatch):
     async def receive():
         await asyncio.sleep(0.1)
@@ -339,8 +364,8 @@ async def test_active_stream_can_outlast_receive_timeout(monkeypatch):
     assert [event["type"] async for event in stream][-1] == "response.completed"
 
 
-@pytest.mark.parametrize("reason", ["idleClosed", "idleTimeout", "idleUnexpectedFrame"])
-async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_port, monkeypatch, reason):
+@pytest.mark.parametrize("reason", ["idleClosed", "idleTimeout", "idleUnexpectedFrame", "streamCancelled"])
+async def test_socket_loss_does_not_consume_a_model_attempt(unused_tcp_port, monkeypatch, reason):
     close_first = asyncio.Event()
     first_closed = asyncio.Event()
     sent = []
@@ -349,7 +374,10 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         sent.append(await socket.receive_json())
-        await socket.send_json({"type": "response.completed", "response": {"id": "r"}})
+        if len(sent) == 1 and reason == "streamCancelled":
+            await socket.send_json({"type": "response.created"})
+        else:
+            await socket.send_json({"type": "response.completed", "response": {"id": "r"}})
         if len(sent) == 1:
             await close_first.wait()
             if reason == "idleClosed":
@@ -375,8 +403,14 @@ async def test_idle_socket_close_does_not_consume_a_model_attempt(unused_tcp_por
         with monkeypatch.context() as patch:
             if reason == "idleTimeout":
                 patch.setattr(codex_socket, "IDLE_TIMEOUT_SECONDS", 0)
-            async for _ in codex_socket.events(**options):
-                pass
+            stream = codex_socket.events(**options)
+            if reason == "streamCancelled":
+                await anext(stream)
+                with pytest.raises(asyncio.CancelledError):
+                    await stream.athrow(asyncio.CancelledError())
+            else:
+                async for _ in stream:
+                    pass
         close_first.set()
         await asyncio.wait_for(first_closed.wait(), timeout=2)
         diagnostic = {}

@@ -56,7 +56,7 @@ def _digest(value: Any) -> bytes:
     ).digest()
 
 
-def _output_fingerprint(item: dict) -> bytes:
+def _normalized_output(item: dict) -> dict:
     if item.get("role") == "assistant" and item.get("type") in (None, "message") and isinstance(item.get("content"), list):
         # Output annotations and log probabilities are not part of the assistant text replay.
         item = {**item, "content": [
@@ -70,12 +70,30 @@ def _output_fingerprint(item: dict) -> bytes:
         arguments, status = parse_tool_arguments(item["arguments"])
         if status == "parsed":
             item = {**item, "arguments": arguments}
-    return _digest(item)
+    return item
+
+
+def _output_fingerprint(item: dict) -> bytes:
+    return _digest(_normalized_output(item))
 
 
 def _item_kind(item: dict) -> str:
     kind = item.get("role") or item.get("type")
     return kind if kind in ("assistant", "user", "developer", "reasoning", "function_call", "function_call_output") else "other"
+
+
+def _call_fields(item: dict) -> dict[str, bytes]:
+    fields = {key: _digest(item[key]) for key in ("name", "call_id", "arguments") if key in item}
+    rest = {key: value for key, value in item.items() if key not in fields and key != "type"}
+    if rest:
+        fields["other"] = _digest(rest)
+    return fields
+
+
+def _checkpoint_item(item: dict, *, details: bool = True) -> tuple[bytes, str, dict[str, bytes] | None]:
+    normalized = _normalized_output(item)
+    kind = _item_kind(item)
+    return _digest(normalized), kind, _call_fields(normalized) if details and kind == "function_call" else None
 
 
 @dataclass
@@ -84,7 +102,7 @@ class Channel:
     ws: aiohttp.ClientWebSocketResponse
     invariant: bytes
     prefix: list[bytes]
-    output: list[tuple[bytes, str]]
+    output: list[tuple[bytes, str, dict[str, bytes] | None]]
     response_id: str | None
     opened_at: float
     checkpoint_blocker: str | None = None
@@ -102,14 +120,26 @@ class Channel:
             return "prefixChanged"
         # Only the last generated output can need projection. Earlier input must match as sent.
         if history[start:end] != self.prefix[start:]:
-            for index, (fingerprint, kind) in enumerate(self.output):
+            call_index = 0
+            for index, (fingerprint, kind, fields) in enumerate(self.output):
+                if kind == "function_call":
+                    call_index += 1
                 item = items[start + index]
-                if _output_fingerprint(item) == fingerprint:
+                normalized = _normalized_output(item)
+                if _digest(normalized) == fingerprint:
                     continue
                 if diagnostic is not None:
-                    diagnostic["outputDifference"] = {
-                        "position": index + 1, "previousItemKind": kind, "currentItemKind": _item_kind(item),
+                    current_kind = _item_kind(item)
+                    difference = {
+                        "position": index + 1, "previousItemKind": kind, "currentItemKind": current_kind,
                     }
+                    if fields is not None and current_kind == "function_call":
+                        current = _call_fields(normalized)
+                        difference["functionCallIndex"] = call_index
+                        difference["changedFields"] = sorted(
+                            key for key in fields.keys() | current.keys() if fields.get(key) != current.get(key)
+                        )
+                    diagnostic["outputDifference"] = difference
                 return "outputChanged"
             if diagnostic is not None:
                 diagnostic["replayEncodingChanged"] = True
@@ -256,7 +286,7 @@ async def events(
     if not copilot and (token := headers.get(_TURN_STATE)):
         message["client_metadata"] = {**(body.get("client_metadata") or {}), _TURN_STATE: token}
     blocker, previous_code = _losses.pop(key, ("noMatchingConnection", None))
-    if not channel and blocker == "noMatchingConnection":
+    if not channel and blocker in ("noMatchingConnection", "connectionDiscarded"):
         if key in _active:
             blocker = "connectionInUse"
         elif diagnostic and diagnostic.get("attempt", 1) > 1:
@@ -288,6 +318,7 @@ async def events(
         trace_configs.append(trace)
     client = channel.client if channel else aiohttp.ClientSession(trust_env=True, trace_configs=trace_configs)
     retained = started = False
+    discard_reason = "connectionDiscarded"
     stage = "connect"
     begin = time.monotonic()
     ws = None
@@ -459,7 +490,7 @@ async def events(
                             ws,
                             invariant,
                             history + [_digest(x) for x in items] if replayable else [],
-                            [(_output_fingerprint(x), _item_kind(x)) for x in items] if replayable else [],
+                            [_checkpoint_item(x, details=diagnostic is not None) for x in items] if replayable else [],
                             response["id"] if replayable else None,
                             opened_at,
                             checkpoint_blocker=rejection,
@@ -482,6 +513,9 @@ async def events(
             if diagnostic is not None and (cause := ws.exception()) is not None:
                 diagnostic["exceptionClass"] = type(cause).__name__
             raise ConnectionError("Socket closed before a terminal event")
+    except asyncio.CancelledError:
+        discard_reason = "streamCancelled"
+        raise
     except (aiohttp.ClientError, aiohttp.WebSocketError, OSError, ValueError) as exc:
         close_code = exc.code if isinstance(exc, aiohttp.WebSocketError) else ws.close_code if ws is not None else None
         logging.getLogger(__name__).warning(
@@ -520,6 +554,8 @@ async def events(
                               inputMode="delta" if "previous_response_id" in message else "full",
                               closeCode=close_code or (ws.close_code if ws is not None else None))
         if not retained:
+            if ws is not None and key not in _idle and key not in _active:
+                _record_loss(key, discard_reason)
             if channel:
                 await _close_channel(channel)
             else:

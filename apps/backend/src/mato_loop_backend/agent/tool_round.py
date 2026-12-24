@@ -838,6 +838,12 @@ async def execute_tool_batch(
         ))
         if persistence_started_at is not None:
             state.last_result_persisted_at = time.monotonic()
+            # The ordinal survives dispatch and disambiguates repeated call IDs across rounds.
+            disposition = (
+                "rejected" if rejected_dispatch or metadata.get("argumentsRejected") else
+                "user-edited" if metadata.get("userEdited") is True else
+                "sanitized" if serialized_calls[index]["arguments"] != call.arguments else "unchanged"
+            )
             schedule_diagnostic_event(
                 session.user_id, "tool.completed", component="tool",
                 session_id=session.id, run_id=run.id, correlation_id=call.id,
@@ -845,6 +851,7 @@ async def execute_tool_batch(
                     "name": call.name, "errorCode": metadata.get("errorCode"),
                     "messageId": str(tool_message.id), "resultCharacters": len(content),
                     "attachmentCount": len(attachments), "durationMs": duration_ms, "userDenied": user_denied,
+                    "functionCallIndex": index + 1, "argumentDisposition": disposition,
                     "modelRequest": model_request,
                     "dispatchMs": execution_ms,
                     "persistenceMs": round((state.last_result_persisted_at - persistence_started_at) * 1_000),

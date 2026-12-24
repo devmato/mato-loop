@@ -567,6 +567,20 @@ def test_payloads_forward_required_tool_choice_for_each_protocol() -> None:
     assert "parallel_tool_calls" not in _responses_body(request)
 
 
+def test_response_cache_evidence_keeps_only_known_categories():
+    result = _responses_result({
+        "output": [],
+        "prompt_cache_diagnostics": {"type": "cache_miss", "reason": "private", "id": "opaque"},
+        "input_transformations": [
+            {"type": "reasoning", "action": "removed", "reason": reason, "id": "opaque"}
+            for reason in ("prefix_mismatch", "prefix_mismatch", ["private"])
+        ],
+    })
+    assert result.cache_diagnostic == {
+        "providerComparison": "cache_miss", "reasoningRemoved": {"prefix_mismatch": 2, "other": 1},
+    }
+
+
 def test_responses_finish_reason_normalizes_output_limit() -> None:
     assert (
         _responses_finish_reason(

@@ -41,6 +41,8 @@ from mato_loop_backend.settings.models import AgentRuntimeSettings, ReasoningEff
 
 TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 TERMINAL_TITLE_STATUSES = {"completed", "failed", "skipped"}
+_INVENTORY_REFERENCE = 'CEDARFINCH'
+_IMAGE_HALVES = ('red', 'blue')
 _TRANSPORT_PROVIDERS = {"openai-codex": "codex", "github-copilot": "copilot", "openai-compatible": "compatible"}
 DEFAULT_MODELS = {
     "anthropic": "claude-haiku-5-5",
@@ -83,6 +85,19 @@ def _accepted_summaries_hit_cache(rows):
     accepted = [item for row in rows for item in row['acceptedSummaries']]
     return bool(accepted) and all(item.get('acceptedPrefix') and (item.get('cachedInputTokens') or 0) > 0
                                   for item in accepted)
+
+
+def _uncached_attempt_tokens(attempts: list[TokenUsage]) -> int | None:
+    # The final reply and accepted checkpoint describe attempts already in TokenUsage.
+    if not any(item.purpose == 'chat' and item.status == 'completed' for item in attempts):
+        return None
+    total = 0
+    for item in attempts:
+        inputs, cached = item.input_tokens, item.cached_input_tokens
+        if item.status == 'pending' or inputs is None or cached is None or not 0 <= cached <= inputs:
+            return None
+        total += inputs - cached
+    return total
 
 
 class SessionCacheEvaluator:
@@ -130,6 +145,8 @@ class SessionCacheEvaluator:
                     f"{requested_model!r}, found {len(candidates)}."
                 )
             model, provider = candidates[0]
+            if self.args.media_rotation and not model.supports_image_input:
+                raise RuntimeError('--media-rotation requires an image-input model.')
             if self.args.follow_up_transport:
                 _, self.trigger = input_limits(model, await SettingsStore.load(db, AgentRuntimeSettings))
                 if self.trigger < 50_000:
@@ -236,12 +253,27 @@ class SessionCacheEvaluator:
         self.session_ids.append(session_id)
         return session_id, UUID(response["runId"])
 
-    async def _send(self, session_id: UUID, content: str) -> UUID:
-        response = await self._json(
-            "POST",
-            f"/sessions/{session_id}/messages",
-            payload={"content": content, "run_id": str(uuid4())},
-        )
+    async def _send(self, session_id: UUID, content: str, *, images: range = range(0)) -> UUID:
+        payload = {"content": content, "run_id": str(uuid4())}
+        if images:
+            from PIL import Image
+
+            assert self.client is not None
+            files = []
+            for index in images:
+                image = io.BytesIO()
+                if index == 9:
+                    probe = Image.new('RGB', (128, 96), _IMAGE_HALVES[0])
+                    probe.paste(_IMAGE_HALVES[1], (64, 0, 128, 96))
+                else:
+                    probe = Image.new('RGB', (128, 96), (index * 25, 64, 128))
+                probe.save(image, format='PNG')
+                files.append(('attachments', (f'probe-{index}.png', image.getvalue(), 'image/png')))
+            upload = await self.client.post(f'sessions/{session_id}/messages/with-attachments',
+                                            data={'payload': json.dumps(payload)}, files=files)
+            upload.raise_for_status()
+            return UUID(upload.json()['runId'])
+        response = await self._json("POST", f"/sessions/{session_id}/messages", payload=payload)
         return UUID(response["runId"])
 
     async def _record(
@@ -275,12 +307,21 @@ class SessionCacheEvaluator:
         cache_write_tokens = int(cache_write_value) if isinstance(cache_write_value, int) else None
         cache = _cache_metrics(input_tokens, cached_tokens, previous)
         normalized_answer = message.content.strip().strip("`").strip()
+        preparation = performance.get("contextPreparation") or {}
+        quality = {}
+        if phase == 'media_follow_up':
+            parts = normalized_answer.split()
+            quality = {
+                'referenceRetained': parts[:1] == [_INVENTORY_REFERENCE],
+                'latestImageMatched': tuple(parts[-2:]) == _IMAGE_HALVES,
+            }
         return {
             "turn": turn,
             "phase": phase,
             "sessionId": str(session_id),
             "runId": str(run_id),
             "passed": normalized_answer == expected,
+            **quality,
             "runTrustLevel": run.trust_level,
             "runPseudonymization": run.pseudonymization_enabled,
             "inputTokens": input_tokens,
@@ -293,8 +334,11 @@ class SessionCacheEvaluator:
             "effectiveToolCount": performance.get("effectiveToolCount"),
             "offeredToolCount": performance.get("offeredToolCount"),
             "estimatedInputTokens": performance.get("estimatedInputTokens"),
+            "inputTokenSource": performance.get("inputTokenSource"),
             "contextPreparationMs": performance.get("contextPreparationMs"),
-            "backgroundCompaction": (performance.get("contextPreparation") or {}).get("backgroundCompaction"),
+            "historyLoadThreadCpuMs": preparation.get("historyLoadThreadCpuMs"),
+            "projectionThreadCpuMs": preparation.get("projectionThreadCpuMs"),
+            "backgroundCompaction": preparation.get("backgroundCompaction"),
             "timeToFirstSignalMs": performance.get("timeToFirstSignalMs"),
             "providerDurationMs": performance.get("providerDurationMs"),
             "elapsedSeconds": round(time.monotonic() - started, 3),
@@ -315,7 +359,10 @@ class SessionCacheEvaluator:
         for i in range(self.args.history_batches or 34):
             name = 'shell_run'
             evidence = '\n'.join(f'Row {i}.{n}: rack {n % 9}, units {i+n}, checked.' for n in range(135))
-            messages.extend([('user', {'content': 'Inspect this synthetic inventory batch.'}),
+            instruction = 'Inspect this synthetic inventory batch.'
+            if i == 0 and self.args.media_rotation:
+                instruction += f' Keep inventory reference {_INVENTORY_REFERENCE} for the final report, including across handoffs.'
+            messages.extend([('user', {'content': instruction}),
                 ('assistant', {'tool_calls': [{'id': f'call_{i}', 'name': name, 'arguments': {
                     'command': 'printf "synthetic inventory\\n"'}}]}),
                 ('tool', {'content': json.dumps({'exitCode': 0, 'output': {'stdout': evidence}}),
@@ -363,11 +410,17 @@ class SessionCacheEvaluator:
             row['verifiedReads'] = len(read_ids)
             if mode:
                 row['triggerTokens'] = self.trigger
-                row['roundUsage'] = [
-                    {key: record.provider_data.get('usage', {}).get(key) for key in (
+                row['roundUsage'] = []
+                for record in records:
+                    if record.role != 'assistant':
+                        continue
+                    comparison = record.provider_data['_matoloop']['performance'].get('cacheComparison') or {}
+                    if row['roundUsage']:
+                        row['passed'] &= comparison.get('comparison') == 'append'
+                    usage = {key: record.provider_data.get('usage', {}).get(key) for key in (
                         'input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens',
-                    )} for record in records if record.role == 'assistant'
-                ]
+                    )}
+                    row['roundUsage'].append({**usage, 'cacheComparison': comparison})
                 row['passed'] &= not row['checkpoints'] and all(
                     record.provider_data['_matoloop'].get('performance', {}).get('contextPreparation', {}).get('backgroundCompaction') is None
                     for record in records if record.role == 'assistant'
@@ -407,13 +460,23 @@ class SessionCacheEvaluator:
                                  and (follow['cacheComparison'] or {}).get('comparison') == 'append')
             return [row, follow]
         rows = []
-        extras = [''] * self.args.history_turns
-        extras[min(2, len(extras) - 1)] = 'inventory checks passed.\n' * 1600
-        for i, extra in enumerate(extras):
+        turns = [('long_history', range(0))] * self.args.history_turns
+        growth = min(2, len(turns) - 1)
+        if self.args.media_rotation:
+            turns[-3:] = [('media_fill', range(1, 9)), ('media_rotation', range(9, 10)), ('media_follow_up', range(0))]
+            growth = min(1, len(turns) - 3)  # Apply pressure before rotation, not on the ninth image.
+        for i, (phase, images) in enumerate(turns):
+            extra = 'inventory checks passed.\n' * 1600 if i == growth else ''
+            prompt, expected = 'Reply with only OK. Do not call tools.', 'OK'
+            if phase == 'media_follow_up':
+                prompt = ('Reply with the exact inventory reference from the first batch, then the colors of the '
+                          'left and right halves of the most recent image in lowercase English. '
+                          'Use one line, single spaces, no punctuation or commentary. Do not call tools.')
+                expected = ' '.join((_INVENTORY_REFERENCE, *_IMAGE_HALVES))
             started = time.monotonic()
-            rid = await self._send(sid, extra + 'Reply with only OK. Do not call tools.')
-            row = await self._record(turn=i+1, phase='long_history', expected='OK', session_id=sid, run_id=rid,
-                                     started=started, previous=rows[-1] if rows else None)
+            rid = await self._send(sid, extra + prompt, images=images)
+            row = await self._record(turn=i+1, phase=phase, expected=expected, session_id=sid, run_id=rid,
+                                     started=started, previous=rows[-1] if rows and phase != 'media_rotation' else None)
             async with AsyncSessionFactory() as db:
                 active_run = await db.get(AgentRun, rid)
                 row['executionAgentId'] = str(active_run.execution_agent_id) if active_run.execution_agent_id else None
@@ -422,20 +485,39 @@ class SessionCacheEvaluator:
                                                  .order_by(ContextSummary.created_at, ContextSummary.id)))
                 row['checkpoints'] = len(summaries)
                 previous_checkpoints = rows[-1]['checkpoints'] if rows else 0
-                row['phase'] = ('first_post_checkpoint' if len(summaries) > previous_checkpoints else
-                                'warm_post_checkpoint' if len(summaries) else 'long_history')
+                if phase == 'long_history' and summaries:
+                    row['phase'] = 'first_post_checkpoint' if len(summaries) > previous_checkpoints else 'warm_post_checkpoint'
+                if phase == 'media_rotation':
+                    comparison = row['cacheComparison'] or {}
+                    row['passed'] &= (comparison.get('mediaEvictedCount') == 4 or
+                                      (comparison.get('reason') == 'media-rotation' and len(summaries) > previous_checkpoints))
+                if phase == 'media_follow_up':
+                    row['recallScope'] = 'post-checkpoint' if summaries else 'rotation-only'
                 row['acceptedSummaries'] = [{key: header.get(key) for key in ('acceptedPrefix', 'cachedInputTokens')}
-                    for content in summaries[rows[-1]['checkpoints'] if rows else 0:]
+                    for content in summaries[previous_checkpoints:]
                     for header in [checkpoint_header(content)]]
-                attempts = (await db.scalars(select(TokenUsage).where(
-                    TokenUsage.run_id == rid, TokenUsage.purpose == 'compaction',
-                ).order_by(TokenUsage.created_at, TokenUsage.id))).all()
-                row['compactionUsage'] = [{
-                    'status': attempt.status, 'inputTokens': attempt.input_tokens,
-                    'cachedInputTokens': attempt.cached_input_tokens, 'outputTokens': attempt.output_tokens,
-                } for attempt in attempts]
             rows.append(row)
             print(json.dumps({k: row[k] for k in ('turn', 'inputTokens', 'cachedInputTokens', 'checkpoints', 'reusablePrefixCoverage')}), flush=True)
+        # A background summary can finish on a later turn. Attribute it to the run that started it.
+        deadline = time.monotonic() + self.args.run_timeout
+        while True:
+            async with AsyncSessionFactory() as db:
+                usage = (await db.scalars(select(TokenUsage).where(
+                    TokenUsage.session_id == sid, TokenUsage.purpose.in_(('chat', 'compaction')),
+                ).order_by(TokenUsage.created_at, TokenUsage.id))).all()
+            if not self.args.media_rotation or not any(item.status == 'pending' for item in usage) or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(1)
+        for row in rows:
+            attempts = [item for item in usage if str(item.run_id) == row['runId']]
+            row['compactionUsage'] = [{
+                'status': attempt.status, 'inputTokens': attempt.input_tokens,
+                'cachedInputTokens': attempt.cached_input_tokens, 'outputTokens': attempt.output_tokens,
+            } for attempt in attempts if attempt.purpose == 'compaction']
+            if self.args.media_rotation:
+                row['chatAttempts'] = sum(item.purpose == 'chat' for item in attempts)
+                row['chatAndCompactionUncachedInputTokens'] = _uncached_attempt_tokens(attempts)
+                row['passed'] &= row['chatAndCompactionUncachedInputTokens'] is not None
         return rows
 
     async def scenario(self, ledger: str):
@@ -559,24 +641,25 @@ async def run(args: argparse.Namespace) -> int:
         raise RuntimeError('Run against the local dev backend with its cache-eval ledger enabled.')
     try:
         await evaluator.prepare()
+        baseline = _send_count(ledger)
         rows = await evaluator.long_history() if args.long_history else await evaluator.scenario(ledger)
-        passed = all(row['passed'] for row in rows) and all(
-            (row['reusablePrefixCoverage'] or 0) >= 0.95 for previous, row in zip(rows, rows[1:], strict=False)
-            if previous.get('checkpoints') == row.get('checkpoints'))
+        warm = [row for previous, row in zip(rows, rows[1:], strict=False)
+                if previous.get('checkpoints') == row.get('checkpoints') and row['phase'] != 'media_rotation']
+        passed = all(row['passed'] for row in rows) and all((row['reusablePrefixCoverage'] or 0) >= 0.95 for row in warm)
         if args.long_history and not args.tool_rounds:
             passed &= max(row['inputTokens'] or 0 for row in rows) > 100_000
-            passed &= _accepted_summaries_hit_cache(rows)
-            passed &= any(row['phase'] == 'warm_post_checkpoint' for row in rows)
-            passed &= all((row['cacheComparison'] or {}).get('comparison') == 'append'
-                          for previous, row in zip(rows, rows[1:], strict=False)
-                          if previous['checkpoints'] == row['checkpoints'])
+            if not args.media_rotation:
+                passed &= _accepted_summaries_hit_cache(rows)
+                passed &= any(row['phase'] == 'warm_post_checkpoint' for row in rows)
+            passed &= all((row['cacheComparison'] or {}).get('comparison') == 'append' for row in warm)
     finally:
         failures = await evaluator.cleanup()
         await engine.dispose()
     with closing(sqlite3.connect(ledger)) as db:
         sends = list(db.execute('SELECT provider,kind,count(*) FROM sends GROUP BY provider,kind'))
+        scenario_sends = dict(db.execute('SELECT kind,count(*) FROM sends WHERE rowid > ? GROUP BY kind', (baseline,)))
     Path(args.output).write_text(json.dumps({'passed': passed, 'model': evaluator.model_metadata, 'records': rows, 'campaignSends': sends,
-                                            'cleanupFailures': failures}, indent=2) + '\n')
+                                            'scenarioSends': scenario_sends, 'cleanupFailures': failures}, indent=2) + '\n')
     return int(not passed or bool(failures))
 
 
@@ -658,12 +741,14 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument('--output', default='/workspace/data/session-cache.json')
     value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
     value.add_argument('--long-history', action='store_true', help='Measure repeated turns near the compaction boundary')
+    value.add_argument('--media-rotation', action='store_true',
+                       help='End --long-history with eight images, a ninth image and a text follow-up')
     value.add_argument('--tool-rounds', type=int, default=0, choices=range(16), help='Use a single long-history run with sequential synthetic result reads instead of checkpoint turns')
     value.add_argument('--follow-up-transport', choices=('delta', 'reconnect', 'http'),
                        help='Verify one follow-up after tool rounds; use http for Chat Completions')
     value.add_argument('--history-batches', type=int, help='Synthetic exchanges (default: model-relative for transport checks, otherwise 34)')
     value.add_argument('--history-turns', type=int, default=5, choices=range(2, 6),
-                       help='Measured --long-history turns; the third, or last, adds growth that triggers compaction')
+                       help='Measured --long-history turns (at least three for --media-rotation)')
     return value
 
 
@@ -672,6 +757,8 @@ def main() -> None:
     args = argument_parser.parse_args()
     if args.history_batches is not None and args.history_batches < 1:
         argument_parser.error('--history-batches must be positive')
+    if args.media_rotation and (not args.long_history or args.tool_rounds or args.history_turns < 3):
+        argument_parser.error('--media-rotation requires --long-history with at least three turns and no --tool-rounds')
     if args.tool_rounds and (not args.long_history or (args.history_batches is not None and args.history_batches < args.tool_rounds)):
         argument_parser.error('--tool-rounds requires --long-history with at least as many history batches')
     if args.follow_up_transport and (not args.tool_rounds or args.adapter not in _TRANSPORT_PROVIDERS

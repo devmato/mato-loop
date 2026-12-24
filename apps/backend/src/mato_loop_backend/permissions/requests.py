@@ -33,8 +33,11 @@ from mato_loop_backend.permissions.policy import (
     session_grants_payload,
 )
 from mato_loop_backend.providers.base import ToolCall
-from mato_loop_backend.tools.contracts import PERMISSION_REASON_ARGUMENT, ToolCallSuperseded
-from mato_loop_backend.tools.display import tool_display
+from mato_loop_backend.tools.contracts import (
+    PERMISSION_REASON_ARGUMENT,
+    ToolCallSuperseded,
+    ToolDefinition,
+)
 
 
 async def prepare_file_grants(permission: PermissionRequest, root_files: RootFileService) -> PermissionRequest:
@@ -77,7 +80,7 @@ async def request_approval(
     call: ToolCall,
     permission: PermissionRequest,
     *,
-    display: dict[str, str] | None = None,
+    definition: ToolDefinition | None = None,
     argument_edit: dict[str, Any] | None = None,
 ) -> str | ApprovalResolution:
     if run.id in cls._pending_continuations:
@@ -128,9 +131,7 @@ async def request_approval(
         payload={
             "toolCallId": call.id,
             "tool": call.name,
-            "arguments": agent_run_support._safe_tool_arguments(call.name, call.arguments),
-            "toolDisplay": display
-            or tool_display(call.name, agent_run_support._safe_tool_arguments(call.name, call.arguments)),
+            **agent_run_support.tool_call_fields(call.name, call.arguments, definition),
             "resourceDisplay": resource_display,
             "policyIntegrationId": (
                 str(permission.policy_integration_id)

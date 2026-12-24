@@ -56,6 +56,14 @@ def test_changed_output_limit_still_counts_as_append():
     assert (result["inputTokenDelta"], result["uncachedBeyondGrowthTokens"]) == (500, 22976)
 
 
+def test_enabling_diagnostics_does_not_infer_field_changes_from_a_minimal_sample():
+    scope = object()
+    for details in (False, True):
+        body = {"messages": [{"role": "assistant", "content": str(details)}]}
+        result = cache_diagnostics.observe(scope, cache_diagnostics.fingerprint(body, details=details), {})
+    assert result["firstDifference"] == {"section": "history", "position": 1}
+
+
 def test_committed_checkpoint_after_cancel_is_not_a_replay_warning():
     scope = object()
     before = cache_diagnostics.fingerprint({'input': [{'role': 'developer', 'content': 'before'}]})
@@ -65,3 +73,21 @@ def test_committed_checkpoint_after_cancel_is_not_a_replay_warning():
     result = cache_diagnostics.observe(scope, after, {'input_tokens': 96474, 'cached_input_tokens': 18084}, checkpoint='new')
     warm = cache_diagnostics.observe(scope, after, {'input_tokens': 96474}, checkpoint='new')
     assert (result['comparison'], result.get('warning'), warm['comparison']) == ('compaction', None, 'append')
+
+
+def test_media_rotation_and_turn_removal_use_host_evidence_not_role_changes():
+    scope = object()
+    image = {"role": "user", "content": [{"type": "input_image", "image_url": "private"}]}
+    reasoning = {"type": "reasoning", "encrypted_content": "opaque"}
+
+    def observe(item, turn, **kwargs):
+        return cache_diagnostics.observe(scope, cache_diagnostics.fingerprint({"input": [item]}), {},
+                                         messages=[{"role": "user", "source_message_id": turn}], **kwargs)
+
+    observe(image, "one")
+    rotation = observe(reasoning, "one", evicted=4)
+    branch = observe(image, "two")
+    switched = observe(image, "two", destination={"modelConfigId": "other"})
+    assert (rotation["reason"], rotation["mediaEvictedCount"], branch["reason"], switched) == (
+        "media-eviction", 4, "turn-not-retained", {"comparison": "destination-changed", "cacheReadStatus": "missing"},
+    )

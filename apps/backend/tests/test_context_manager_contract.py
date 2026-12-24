@@ -1737,16 +1737,21 @@ async def test_legacy_checkpoint_ignores_resources_and_freezes_empty_skill_conte
     assert legacy_resources not in str(before.messages)
 
 
-async def test_copilot_usage_calibrates_context_after_a_tool_result():
+@pytest.mark.parametrize("change", ["text", "stable", "added", "removed", "revision", "digest", "missing", "model"])
+async def test_copilot_usage_calibrates_context_after_a_tool_result(monkeypatch, change):
     session = _session()
     run = AgentRun(id=uuid4(), session_id=session.id)
-    model = _model(context_window_tokens=32_000)
+    model = _model(context_window_tokens=32_000, supports_image_input=change != "text")
     model.discovery_metadata["copilot_api_type"] = "responses"
     provider = LlmProviderConfig(id=model.provider_id, name="Copilot", adapter_type="github-copilot",
                                  pseudonymization_enabled=False)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     records = [_message(session.id, "user", "Read a file.")]
+    if change != "text":
+        image = _attach_image(records[0])
+        image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+        monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
 
     async def build(previous_chat_usage=None):
         projection, _, _ = await build_turn_context(
@@ -1765,12 +1770,31 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result():
     prepared = sealed._claim(sealed.usage, sealed.commit_context)
     estimate = sealed.input_tokens
     sample = ChatUsageSample.record(prepared.usage_history, estimate, 2 * estimate)
+    assert prepared.image_count == int(change != "text")
+    sample = ChatUsageSample.restore(sample.snapshot())
     answer = _message(session.id, "assistant", "")
     answer.tool_calls = [{"id": "read", "name": "read", "arguments": {}}]
     result = _message(session.id, "tool", "File contents")
     result.tool_call_id = "read"
     records.extend([answer, result])
-    assert (await build(sample)).input_token_source == "usage-calibrated"
+    if change == "added":
+        added = _attach_image(result, "second.png")
+        added.file_root_id, added.file_id, added.file_revision = session.id, uuid4(), 1
+    elif change == "removed":
+        records[0].attachments = []
+    elif change == "revision":
+        image.file_revision += 1
+    elif change == "digest":
+        image.sha256 = "b" * 64
+    elif change == "missing":
+        monkeypatch.setattr(service_module, "_read_media_source", Mock(side_effect=OSError()))
+    elif change == "model":
+        model = model.model_copy(update={"model_id": "other-model"})
+    follow = await build(sample)
+    if change in {"text", "stable"}:
+        assert follow.input_token_source == "usage-calibrated" and follow.estimated_input_tokens > 2 * estimate
+    else:
+        assert follow.input_token_source == "estimate"
 
 
 @pytest.mark.parametrize("switch_model", [False, True])
@@ -5079,7 +5103,8 @@ async def test_unreferenced_historical_image_does_not_reserve_image_budget() -> 
     assert 0 < text_projection.estimated_input_tokens - vision_projection.estimated_input_tokens < IMAGE_INPUT_RESERVE_TOKENS
 
 
-async def test_compaction_preserves_history_and_records_stable_summary_boundary() -> None:
+@pytest.mark.parametrize("retired", [False, True])
+async def test_compaction_preserves_history_and_records_stable_summary_boundary(retired) -> None:
     session = _session()
     records = [
         _message(session.id, "user", "x" * 1_000),
@@ -5094,6 +5119,7 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
         "attachments/00000000-0000-4000-8000-000000000002/image.png",
     )
     records[1].attachments[0].filename = "diagram.png"
+    records[1].attachments[0].metadata_json = {"mediaEvicted": retired}
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Verdichteter Verlauf", None))
@@ -5111,6 +5137,7 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
 
     assert projection.compacted is True
     assert [message.id for message in records] == original_ids
+    assert bool(summarize.await_args.args[2]) is retired
     assert projection.reserved_output_tokens == 100
     assert [message.content for message in records] == original_contents
     summary = db.add.call_args.args[0]
@@ -5208,6 +5235,55 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"]
         assert [m["source_message_id"] for m in projection.messages if m.get("source_message_id")] == [
             str(item.id) for item in records[covered + 1:]]
+    finally:
+        background_compactions.discard(scope)
+
+
+@pytest.mark.parametrize("case", ["ready", "headroom", "oversized", "edited"])
+async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monkeypatch, case):
+    from mato_loop_backend.agent.background_compaction import background_compactions
+
+    session = _session()
+    session.user_id, session.session_type = uuid4(), "chat"
+    scope = session.user_id, session.id
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=64_000, supports_image_input=True)
+    provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
+                                 config={"api_type": "responses"})
+    ai = AiSettings()
+    ai._background_compaction_enabled = True
+    records = [_message(session.id, "user", "x" * 26_000), _message(session.id, "assistant", "Earlier"),
+               _message(session.id, "user", "More"), _message(session.id, "assistant", "Done")]
+    _record_prompt(records[-1], model)
+    summarize = AsyncMock(return_value=SummaryResult("Summary" if case != "oversized" else "z" * 30_000, None))
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    try:
+        await _build_context(db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
+                             model=model, settings=_settings(), summarize=summarize, background_enabled=True)
+        await asyncio.wait((background_compactions.drafts[scope].task,))
+        if case == "edited":
+            records[0].content += " changed"
+        records.extend([_message(session.id, "user", "Images"), _message(session.id, "assistant", "Seen"),
+                        _message(session.id, "user", "Compare" if case == "headroom" else "y" * 6_500)])
+        for i, record in enumerate([records[-3]] * 8 + [records[-1]]):
+            prior = list(record.attachments)
+            image = _attach_image(record, f"attachments/{i}.png")
+            image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+            record.attachments = [*prior, image]
+        projected, _, _ = await build_turn_context(
+            SimpleNamespace(_summarize=summarize), db, AgentRun(id=uuid4(), session_id=session.id), session,
+            ai_settings=ai, model=model, trust_level=TrustLevel.PUBLIC, settings=_settings(), instance_limits=InstanceLimits(),
+            history=await ContextManager.history(db, session.id, records), system_prompt="System", runtime_instructions="",
+            offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
+            request_options={"provider": provider, "model": model, "tools": [], "pseudonymization_enabled": False},
+            attachment_service=AttachmentService,
+        )
+        body = service_module._responses_body(projected.prepared_request.request)
+        assert json.dumps(body["input"]).count('"input_image"') == 5
+        assert projected.checkpoint_reason == ("media-rotation" if case == "ready" else None)
+        assert db.add.call_count == int(case == "ready")
+        assert summarize.await_count == 1
     finally:
         background_compactions.discard(scope)
 

@@ -134,8 +134,8 @@ from mato_loop_backend.tools.catalog import (
 from mato_loop_backend.tools.contracts import (
     ToolArgumentsEdited,
     ToolCallSuperseded,
+    ToolDefinition,
 )
-from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.registry import _tool_available
 
 if TYPE_CHECKING:
@@ -2295,11 +2295,7 @@ class AgentRuntime:
             chat_session,
             call,
             request,
-            display=tool_display(
-                call.name,
-                agent_run_support._safe_tool_arguments(call.name, call.arguments),
-                definition,
-            ),
+            definition=definition,
             argument_edit=agent_run_support._argument_edit_payload(
                 definition, {**call.arguments, **(request.approval_edit_defaults or {})},
             ),
@@ -2427,12 +2423,12 @@ class AgentRuntime:
         call: ToolCall,
         permission: PermissionRequest,
         *,
-        display: dict[str, str] | None = None,
+        definition: ToolDefinition | None = None,
         argument_edit: dict[str, Any] | None = None,
     ) -> str | ApprovalResolution:
         from mato_loop_backend.permissions.requests import request_approval
 
-        return await request_approval(cls, db, run, chat_session, call, permission, display=display, argument_edit=argument_edit)
+        return await request_approval(cls, db, run, chat_session, call, permission, definition=definition, argument_edit=argument_edit)
 
     @staticmethod
     def claim_approval_resolution(approval_id: UUID) -> bool:

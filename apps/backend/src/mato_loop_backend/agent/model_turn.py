@@ -175,16 +175,14 @@ async def complete_model_turn(
     if prepared is None:
         raise RuntimeError("Chat context must be prepared before dispatch")
     correlation_id = f"model:{model_request}"
-    cache_tool_results = {}
 
     def on_transport_event(event_type: str, payload: dict) -> None:
         schedule_diagnostic_event(session.user_id, event_type, component="provider", session_id=session.id,
                                   run_id=run.id, correlation_id=correlation_id, payload=payload)
     if diagnostics_active:
-        metadata, cache_tool_results = prepared.diagnostics()
         schedule_diagnostic_event(
             session.user_id, "model.started", component="provider",
-            session_id=session.id, run_id=run.id, correlation_id=correlation_id, payload=metadata,
+            session_id=session.id, run_id=run.id, correlation_id=correlation_id, payload=prepared.diagnostics(),
         )
     if await runtime._await_continuations(run.id):
         await runtime._resume_continuation(db, run, visible_response)
@@ -212,7 +210,6 @@ async def complete_model_turn(
             usage_context=(UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
                            UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id)),
             cache_model_request=model_request,
-            cache_tool_results=cache_tool_results,
         )
     except asyncio.CancelledError:
         if run.id in runtime._user_cancelled_runs or run.id not in runtime._pending_continuations:
@@ -241,18 +238,15 @@ async def complete_model_turn(
     finally:
         runtime._provider_active_runs.discard(run.id)
     diagnostic = result.cache_diagnostic
-    if projection.compacted:
-        diagnostic.pop("warning", None)
-        diagnostic["comparison"] = "compaction"
-        diagnostic["reason"] = projection.checkpoint_reason
     if diagnostic and diagnostic.get("comparison") not in {None, "append", "first-observation"}:
         # Content-free: kinds and counts only, so intended and unexpected breaks are distinguishable.
         logger.info("Provider prefix changed: comparison=%s reason=%s matchingItems=%s previousKind=%s currentKind=%s",
                     diagnostic["comparison"], diagnostic.get("reason"), diagnostic.get("matchingHistoryItems"),
                     diagnostic.get("previousItemKind"), diagnostic.get("currentItemKind"))
     if diagnostic and diagnostic.get("warning") == "low-cache-reuse":
-        logger.warning("Low provider cache reuse: comparison=%s matchingItems=%d",
-                       diagnostic["comparison"], diagnostic["matchingHistoryItems"])
+        logger.warning("Low provider cache reuse: comparison=%s matchingItems=%d reason=%s continuationBlockedBy=%s",
+                       diagnostic["comparison"], diagnostic["matchingHistoryItems"], diagnostic.get("reason"),
+                       diagnostic.get("transport", {}).get("continuationBlockedBy"))
     if await runtime._await_continuations(run.id):
         await runtime._resume_continuation(db, run, visible_response)
         return None

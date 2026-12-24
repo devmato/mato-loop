@@ -70,6 +70,7 @@ from mato_loop_backend.providers.output_budget import (
     document_input_tokens,
     fitting_documents,
     generation_reserve,
+    guarded_input_tokens,
     model_input_capacity,
     raw_input_budget,
 )
@@ -754,7 +755,7 @@ class ContextManager:
             await db.commit()
 
         projection.prepared_request = _SealedChat(private, usage, commit, checkpoint.id if checkpoint else None,
-                                                  safety_reserve_tokens, max_output_tokens)
+                                                  safety_reserve_tokens, max_output_tokens, receipt.checkpoint_reason)
         return projection.prepared_request
 
     @staticmethod
@@ -1328,6 +1329,7 @@ class ContextManager:
         attachment_service: AttachmentService | None = None,
         pdf_context: dict[str, dict] | None = None,
         native_documents: dict[str, int] | None = None,
+        media_evictions: set[str] | None = None,
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
         observations: ContextObservations | None = None,
@@ -1668,13 +1670,13 @@ class ContextManager:
         def anchor(candidate: CompactionDraft) -> int:
             return next((i for i, item in enumerate(active_records) if item.id == candidate.keep_id), 0)
 
-        async def invalid_reason(candidate: CompactionDraft, held: int) -> str | None:
+        async def invalid_reason(candidate: CompactionDraft, held: int, *, installing: bool) -> str | None:
             if candidate.checkpoint_id != checkpoint_id:
                 return "cycle-changed"
             if not held or active_records[0].id != candidate.first_id:
                 return "anchor-missing"
             # Hash the complete prefix only when installing it, not on every tool round.
-            if not background:
+            if installing:
                 if held not in safe_cuts():
                     return "unsafe-prefix"
                 if _history_digest(active_records[:held], latest) != candidate.history_digest:
@@ -1726,7 +1728,9 @@ class ContextManager:
             wire_prefix = []
             if not cut:
                 reason = "no-prefix"
-            elif any(m.get("attachments") for m in base_messages[:cut]):
+            # Previously retired references render as metadata only. Never infer retirement
+            # from a tentative selection: a shorter request could read those files again.
+            elif any(not item.get("media_evicted") for m in base_messages[:cut] for item in m.get("attachments") or ()):
                 reason = "attachments"
             elif any(m.get("_host_inactive_skill_result") or m.get("_host_inactive_checkpoint_skills") for m in base_messages[:cut]):
                 reason = "inactive-skill"
@@ -1779,18 +1783,30 @@ class ContextManager:
             candidate = CompactionDraft(prefix[0].id, suffix[0].id, checkpoint_id, _history_digest(prefix, latest), sources)
             return "started" if background_compactions.start(scope, candidate, generate, replacing=draft) else "superseded"
 
+        # Only displacing earlier input breaks the prefix. Rejecting part of the
+        # newest batch does not. Use estimation slack for scheduling, not pricing.
+        rotation = False
+        if background and draft and media_evictions and guarded_input_tokens(estimated) >= trigger_tokens:
+            last_reply = max((i for i, m in enumerate(base_messages)
+                              if m["role"] == "assistant" and m.get("source_message_id")), default=0)
+            rotation = any(item["id"] in media_evictions for m in base_messages[:last_reply]
+                           for item in m.get("attachments") or ())
         candidates = []
         for candidate in (draft.reserve, draft) if draft else ():
             if candidate is None:
                 continue
             held = anchor(candidate)
-            if discard := await invalid_reason(candidate, held):
+            early = rotation and candidate.result is not None
+            if discard := await invalid_reason(candidate, held, installing=not background or early):
                 background_metrics["backgroundDiscardReason"] = discard
                 background_compactions.discard(scope, invalid=candidate)
-            else:
+            elif not rotation or early:
                 candidates.append((candidate, held))
 
-        if background:
+        if rotation and not candidates:
+            # A stale draft must not turn a media change into a new summary request.
+            return await finish(messages, estimated)
+        if background and not rotation:
             draft = candidates[-1][0] if candidates else None
             if draft and (draft.task or (draft.result and not tail_too_long(anchor(draft)))):
                 return await finish(messages, estimated)
@@ -1807,7 +1823,7 @@ class ContextManager:
         # A long tail triggers refresh, not rejection. Prefer a ready reserve to waiting on a refresh.
         result = None
         boundary, last_turn = (0, 0) if candidates else new_boundaries()
-        if (candidates or boundary or latest) and on_compaction is not None:
+        if not background and (candidates or boundary or latest) and on_compaction is not None:
             on_compaction(checkpoint_reason, estimated, trigger_tokens)
         for candidate, held in candidates:
             await fit_suffix(held)
@@ -1832,7 +1848,12 @@ class ContextManager:
             summary_reserve = max(summary_reserve, tokens)
             background_metrics["backgroundCompaction"] = "reused"
             break
-        if result is None:
+        if rotation:
+            # Never wait for a refresh or generate a foreground summary for media.
+            if result is None:
+                return await finish(*await project(latest, active_records))
+            checkpoint_reason = "media-rotation"
+        elif result is None:
             if candidates:
                 boundary, last_turn = new_boundaries()
             await fit_suffix(boundary)
@@ -1883,9 +1904,17 @@ class ContextManager:
                 model_config_id=result.model_config_id,
                 is_fallback=result.is_fallback,
             )
-            latest = pending_summary
-            messages, estimated = await project(latest, suffix)
+            messages, estimated = await project(pending_summary, suffix)
             await fit_new_previews(target_tokens)
+            if rotation:
+                if estimated > target_tokens:
+                    pending_summary = None
+                    background_metrics.pop("backgroundCompaction", None)
+                    background_metrics["backgroundDiscardReason"] = "no-room"
+                    return await finish(*await project(latest, active_records))
+                if on_compaction is not None:
+                    on_compaction(checkpoint_reason, base_estimate, trigger_tokens)
+            latest = pending_summary
 
         if estimated > input_budget and latest is not None and "skillCheckpoint" not in agent_projection.checkpoint_header(latest.content):
             fitted = [message for message in messages if agent_projection.SKILL_CHECKPOINT_MARKER not in message]

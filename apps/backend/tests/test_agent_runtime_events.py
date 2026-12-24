@@ -1896,15 +1896,25 @@ def test_public_reasoning_payload_preserves_long_content() -> None:
     assert "truncated" not in payload
 
 
-def test_webfetch_url_query_is_preserved_before_persistence() -> None:
-    arguments = _safe_tool_arguments(
-        "webfetch", {"url": "https://example.com/page?token=secret", "format": "text"}
-    )
+@pytest.mark.parametrize("url", [
+    "https://example.com",
+    "HTTPS://Example.com:443?query=one#section",
+    "https://example.com/page?token=secret",
+])
+def test_safe_webfetch_url_spelling_survives_replay(url) -> None:
+    arguments = _safe_tool_arguments("webfetch", {"url": url, "format": "text"})
+    projected = _model_tool_calls([{"id": "fetch-1", "name": "webfetch", "arguments": arguments}])
 
-    assert arguments == {
-        "url": "https://example.com/page?token=secret",
-        "format": "text",
-    }
+    assert projected[0]["arguments"] == {"url": url, "format": "text"}
+
+
+@pytest.mark.parametrize(("tool", "url", "expected"), [
+    ("webfetch", "https://user@localhost/page", "[Invalid URL]"),
+    ("webfetch", "https://example.com/page#bad fragment", "https://example.com/page#bad%20fragment"),
+    ("fetch_transcript", "https://example.com/page#private", "https://example.com/page"),
+])
+def test_persisted_tool_url_does_not_restore_unsafe_components(tool, url, expected) -> None:
+    assert _safe_tool_arguments(tool, {"url": url}) == {"url": expected}
 
 
 def test_redacted_webfetch_query_is_marked_unusable_in_model_history() -> None:
@@ -2034,7 +2044,7 @@ def test_provider_cannot_persist_internal_runtime_state_or_duplicate_arguments()
     assert ContextManager.response_data(data, hide_draft=False, content="") == {}
 
 
-async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(
+async def test_persisted_edited_tool_call_keeps_only_final_arguments(
     monkeypatch,
 ) -> None:
     session_id = uuid4()
@@ -2073,9 +2083,7 @@ async def test_persisted_edited_tool_call_keeps_final_arguments_and_provenance(
     )
 
     assert assistant.tool_calls[0]["arguments"]["summary"] == "Meeting mit Hans"
-    assert assistant.provider_data["_matoloop"]["userEditedToolCalls"] == {
-        "call-1": {"summary": "Meeting mit Hans"}
-    }
+    assert assistant.provider_data == {"finish_reason": "tool_calls"}
     db.execute.assert_awaited_once()
     db.commit.assert_awaited_once()
     publish.assert_awaited_once_with(

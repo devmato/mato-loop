@@ -1,12 +1,15 @@
+import io
+import json
 from argparse import Namespace
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 
 from mato_loop_backend import session_cache_eval
-from mato_loop_backend.models import Message, UserAccount
+from mato_loop_backend.models import Message, TokenUsage, UserAccount
 from mato_loop_backend.session_cache_eval import (
     SessionCacheEvaluator,
     parser,
@@ -97,6 +100,67 @@ def test_first_checkpoint_requires_cache_reads_on_the_result_that_was_kept():
     assert session_cache_eval._accepted_summaries_hit_cache(rows)
 
 
+@pytest.mark.parametrize('cached,answer,reference,image,compacted', [
+    (80, 'CEDARFINCH red blue', True, True, False), (80, 'CEDARFINCH red blue', True, True, True),
+    (None, 'CEDARFINCH red blue', True, True, False), (80, 'LOST red blue', False, True, True),
+    (80, 'CEDARFINCH blue red', True, False, False),
+])
+async def test_media_rotation_checks_recall_and_background_cost(monkeypatch, tmp_path, cached, answer, reference, image, compacted):
+    ledger = str(tmp_path / 'ledger')
+    session_cache_eval.initialize(ledger, 0, 0)
+    monkeypatch.setenv('MATO_LOOP_CACHE_EVAL_LEDGER', ledger)
+    output = tmp_path / 'report.json'
+    args = parser().parse_args(['--user-id', str(uuid4()), '--long-history', '--media-rotation',
+                                '--history-turns', '3', '--history-batches', '1', '--output', str(output)])
+    evaluator = SessionCacheEvaluator(args)
+    monkeypatch.setattr(session_cache_eval, 'SessionCacheEvaluator', lambda _: evaluator)
+    monkeypatch.setattr(session_cache_eval, 'engine', AsyncMock())
+    evaluator.prepare = AsyncMock()
+    evaluator.cleanup = AsyncMock(return_value=[])
+    runs = [uuid4() for _ in range(3)]
+    evaluator._json = AsyncMock(side_effect=[{'preferredExecutionAgentId': None}, {'session': {'id': str(uuid4())}},
+                                             {}, {'runId': str(runs[2])}])
+    evaluator.client = AsyncMock()
+    evaluator.client.post.side_effect = [Mock(json=Mock(return_value={'runId': str(rid)})) for rid in runs[:2]]
+    rotation = ({'comparison': 'compaction', 'reason': 'media-rotation'} if compacted else
+                {'comparison': 'history', 'mediaEvictedCount': 4})
+    comparisons = [{'comparison': 'first-observation'}, rotation, {'comparison': 'append'}]
+    evaluator._wait_run = AsyncMock(side_effect=[
+        (Mock(trust_level='public', pseudonymization_enabled=False), Message(content=reply, provider_data={
+            'usage': {'input_tokens': 110_000, 'cached_input_tokens': 109_900, 'output_tokens': 1},
+            '_matoloop': {'performance': {'cacheComparison': comparison, 'inputTokenSource': 'usage-calibrated',
+                                         'contextPreparation': {'projectionThreadCpuMs': 12, 'historyLoadThreadCpuMs': 9}}},
+        })) for comparison, reply in zip(comparisons, ['OK', 'OK', answer], strict=True)
+    ])
+    usage = [TokenUsage(run_id=rid, purpose='chat', status='completed', input_tokens=110_000, cached_input_tokens=109_900)
+             for rid in runs]
+    usage.append(TokenUsage(run_id=runs[0], purpose='compaction', status='completed', input_tokens=100, cached_input_tokens=cached))
+    db = AsyncMock(add_all=Mock())
+    db.get.return_value = Mock(execution_agent_id=None)
+    pending = TokenUsage(run_id=runs[0], purpose='compaction', status='pending')
+    summaries = ['Synthetic handoff'] if compacted else []
+    db.scalars.side_effect = [[], summaries, summaries, Mock(all=Mock(return_value=[*usage[:-1], pending])),
+                              Mock(all=Mock(return_value=usage))]
+    monkeypatch.setattr(session_cache_eval.asyncio, 'sleep', AsyncMock())
+
+    @asynccontextmanager
+    async def session_factory():
+        yield db
+
+    monkeypatch.setattr(session_cache_eval, 'AsyncSessionFactory', session_factory)
+    assert await session_cache_eval.run(args) == int(cached is None or not reference or not image)
+    assert [len(call.kwargs['files']) for call in evaluator.client.post.await_args_list] == [8, 1]
+    with Image.open(io.BytesIO(evaluator.client.post.await_args.kwargs['files'][0][1][1])) as probe:
+        assert (probe.getpixel((32, 48)), probe.getpixel((96, 48))) == ((255, 0, 0), (0, 0, 255))
+    assert 'CEDARFINCH' in db.add_all.call_args.args[0][0].content
+    assert 'CEDARFINCH' not in evaluator._json.await_args.kwargs['payload']['content']
+    rows = json.loads(output.read_text())['records']
+    assert [row['chatAndCompactionUncachedInputTokens'] for row in rows] == [120 if cached is not None else None, 100, 100]
+    assert (rows[-1]['referenceRetained'], rows[-1]['latestImageMatched']) == (reference, image)
+    assert rows[-1]['recallScope'] == ('post-checkpoint' if compacted else 'rotation-only')
+    assert (rows[-1]['projectionThreadCpuMs'], rows[-1]['historyLoadThreadCpuMs'], rows[-1]['chatAttempts']) == (12, 9, 1)
+
+
 @pytest.mark.parametrize("input_tokens,final_round,batch_reads,follow_send,passed", [
     (270_000, 3, False, None, True), (None, 3, False, None, False),
     (270_000, None, False, None, False), (270_000, 3, True, None, False),
@@ -107,7 +171,7 @@ async def test_sequential_reads_require_one_call_per_round_and_measured_size(
     monkeypatch, tmp_path, input_tokens, final_round, batch_reads, follow_send, passed,
 ):
     http = follow_send == 'model'
-    evaluator = SessionCacheEvaluator(Namespace(history_batches=2, tool_rounds=2,
+    evaluator = SessionCacheEvaluator(Namespace(history_batches=2, tool_rounds=2, media_rotation=False,
                                                 adapter='openai-compatible' if http else 'openai-codex',
                                                 follow_up_transport='http' if http else 'reconnect' if follow_send else None))
     evaluator.trigger = 231_200
@@ -142,7 +206,9 @@ async def test_sequential_reads_require_one_call_per_round_and_measured_size(
         ids = [str(record.id) for record in db.add_all.call_args.args[0] if record.role == "tool"]
         reads = [{"name": "session_tool_result_read", "arguments": {"message_id": id_}} for id_ in ids]
         calls = [reads, [{"name": "shell_run", "arguments": {}}]] if batch_reads else [[read] for read in reads]
-        return [Message(role="assistant", tool_calls=batch, provider_data={"_matoloop": {"performance": {"modelRequest": i}}})
+        return [Message(role="assistant", tool_calls=batch, provider_data={"_matoloop": {"performance": {
+                    "modelRequest": i, "cacheComparison": {"comparison": "append" if i > 1 else "first-observation"},
+                }}})
                 for i, batch in enumerate(calls, 1)] + [
             Message(role="tool", content=f'{{"messageId":"{id_}"}}', provider_data={"_matoloop": {"toolName": "session_tool_result_read"}})
             for id_ in ids

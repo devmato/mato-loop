@@ -6,6 +6,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -52,7 +53,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
 )
 from mato_loop_backend.tools.catalog import tool_registry
-from mato_loop_backend.tools.contracts import PERMISSION_REASON_ARGUMENT
+from mato_loop_backend.tools.contracts import PERMISSION_REASON_ARGUMENT, ToolDefinition
 from mato_loop_backend.tools.display import tool_display
 from mato_loop_backend.tools.references import is_tool_reference
 from mato_loop_backend.web.fetch import WebFetchError, canonicalize_url
@@ -372,6 +373,25 @@ def _model_for_id(ai_settings: AiSettings, model_id: UUID | None) -> ModelConfig
     )
 
 
+def _safe_tool_url(value: object, *, preserve_fragment: bool) -> str:
+    if not isinstance(value, str):
+        return "[Invalid URL]"
+    try:
+        canonical = canonicalize_url(value, preserve_fragment=preserve_fragment)
+        if not preserve_fragment:
+            value = value.partition("#")[0]
+        if value == canonical or not re.fullmatch(r"[!-~]+", value):
+            return canonical
+        parts = urlsplit(value)
+    except (ValueError, WebFetchError):
+        return "[Invalid URL]"
+    # Keep the original spelling only for cosmetic origin differences. Never undo
+    # sanitization of the path, query or fragment for the sake of replay.
+    authority = parts.netloc.lower().removesuffix(":443" if parts.scheme == "https" else ":80")
+    comparable = parts._replace(netloc=authority, path=parts.path or "/").geturl()
+    return value if comparable == canonical and not canonical.endswith("?REDACTED") else canonical
+
+
 def _safe_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     safe = dict(arguments)
     if tool_name == "arcane_project_save":
@@ -409,13 +429,8 @@ def _safe_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str,
             del safe[field]
     if tool_name == "generate_qr_code" and isinstance(safe.get("wifi"), dict):
         safe["wifi"] = {"redacted": True}
-    if tool_name in {"webfetch", "fetch_transcript"} and isinstance(
-        safe.get("url"), str
-    ):
-        try:
-            safe["url"] = canonicalize_url(safe["url"], preserve_fragment=tool_name == "webfetch")
-        except WebFetchError:
-            safe["url"] = "[Invalid URL]"
+    if tool_name in {"webfetch", "fetch_transcript"} and "url" in safe:
+        safe["url"] = _safe_tool_url(safe["url"], preserve_fragment=tool_name == "webfetch")
     instructions = safe.get("instructions")
     if isinstance(instructions, str):
         safe["instructions"] = {
@@ -425,6 +440,12 @@ def _safe_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str,
     return safe
 
 
+def tool_call_fields(name: str, arguments: dict[str, Any], definition: ToolDefinition | None) -> dict[str, Any]:
+    """Use one safe representation for persisted calls, approvals and confirmed edits."""
+    safe = _safe_tool_arguments(name, arguments)
+    return {"arguments": safe, "toolDisplay": tool_display(name, safe, definition)}
+
+
 async def _persist_edited_tool_arguments(
     db: AsyncSession,
     run_id: UUID,
@@ -432,36 +453,22 @@ async def _persist_edited_tool_arguments(
     serialized_calls: list[dict[str, Any]],
     index: int,
     call: ToolCall,
-    definition: Any,
+    definition: ToolDefinition | None,
     arguments: dict[str, Any],
 ) -> None:
-    safe_arguments = _safe_tool_arguments(call.name, arguments)
-    serialized_calls[index] = {
-        **serialized_calls[index],
-        "arguments": safe_arguments,
-        "toolDisplay": tool_display(call.name, safe_arguments, definition),
-    }
+    serialized_calls[index] = {**serialized_calls[index], **tool_call_fields(call.name, arguments, definition)}
     assistant.tool_calls = list(serialized_calls)
-    provider_data = dict(assistant.provider_data or {})
-    runtime_data = provider_data.get("_matoloop")
-    if not isinstance(runtime_data, dict):
-        runtime_data = {}
-    edited_calls = runtime_data.get("userEditedToolCalls")
-    if not isinstance(edited_calls, dict):
-        edited_calls = {}
-    provider_data["_matoloop"] = {
-        **runtime_data,
-        "userEditedToolCalls": {
-            **edited_calls,
-            call.id: safe_arguments,
-        },
-    }
-    assistant.provider_data = provider_data
-    await db.execute(
-        update(Message)
-        .where(Message.id == assistant.id)
-        .values(tool_calls=list(serialized_calls), provider_data=provider_data)
-    )
+    # A legacy override must not shadow a newly approved edit. New calls have
+    # one source of arguments; the result already records edit provenance.
+    provider_data = assistant.provider_data or {}
+    runtime_data = provider_data.get("_matoloop") or {}
+    legacy = runtime_data.get("userEditedToolCalls")
+    statement = update(Message).where(Message.id == assistant.id).values(tool_calls=assistant.tool_calls)
+    if isinstance(legacy, dict) and call.id in legacy:
+        runtime_data = {**runtime_data, "userEditedToolCalls": {k: v for k, v in legacy.items() if k != call.id}}
+        assistant.provider_data = {**provider_data, "_matoloop": runtime_data}
+        statement = statement.values(provider_data=assistant.provider_data)
+    await db.execute(statement)
     await db.commit()
     await run_events.publish(
         run_id, {"type": "message.updated", "messageId": str(assistant.id)}

@@ -1237,6 +1237,33 @@ def _responses_text(items: list[dict]) -> str:
     )
 
 
+def _response_cache_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    """Optional provider observations only. Never copy IDs, input items or free-form values."""
+    evidence = {}
+    comparison = data.get("prompt_cache_diagnostics")
+    if isinstance(comparison, dict) and comparison.get("type") in (
+        "cache_hit", "cache_miss", "comparison_response_not_found", "unavailable",
+    ):
+        evidence["providerComparison"] = comparison["type"]
+        if comparison["type"] == "cache_miss" and comparison.get("reason") in (
+            "model_changed", "prompt_cache_key_changed", "tools_changed", "text_format_changed",
+            "reasoning_effort_changed", "verbosity_changed", "context_compacted", "input_changed", "service_tier_changed",
+        ):
+            evidence["providerMissReason"] = comparison["reason"]
+    transformations = data.get("input_transformations")
+    if isinstance(transformations, list):
+        removed = {}
+        for item in transformations:
+            if not isinstance(item, dict) or item.get("type") != "reasoning" or item.get("action") != "removed":
+                continue
+            reason = item.get("reason")
+            if reason not in ("prefix_mismatch", "turn_boundary", "model_mismatch", "organization_mismatch", "end_user_mismatch"):
+                reason = "other"
+            removed[reason] = removed.get(reason, 0) + 1
+        evidence["reasoningRemoved"] = removed
+    return evidence
+
+
 def _responses_result(
     data: dict[str, Any], *, redact_errors: bool = False, done_items: list[dict] | None = None,
     fragments: dict[str, dict] | None = None, streamed_text: str = "", streamed_summary: str = "",
@@ -1282,6 +1309,7 @@ def _responses_result(
         content=content,
         tool_calls=tool_calls,
         provider_data=provider_data,
+        cache_diagnostic=_response_cache_evidence(data),
         usage=usage,
         finish_reason=finish_reason,
         reasoning=_public_reasoning(
