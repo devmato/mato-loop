@@ -184,6 +184,15 @@ async def test_dispatch_keeps_native_offer_stable_across_connection_changes():
     assert "tasks_create" not in reloaded_targets
 
 
+def test_overview_budget_prefers_complete_names_and_includes_overflow_hint():
+    sources = [calendar(f'Calendar "{i}"') for i in range(31)]
+    overview = discovery_module._source_guidance(sources, 700)
+    assert len(overview) <= 700 and all(json.dumps(item.name) in overview for item in sources)
+    short = discovery_module._source_guidance(sources, 160)
+    assert len(short) <= 160 and "search_tools" in short and json.dumps(sources[0].name) in short
+    assert not discovery_module._source_guidance(sources, 1)
+
+
 async def test_delegated_dispatch_requires_current_ceiling_not_retained_discovery():
     instance = calendar()
     settings = IntegrationSettings(instances=[instance])
@@ -198,10 +207,12 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
             active_profile=profile, ceiling={"toolNames": list(tool_names)}, delegated=True,
             memory_read_enabled=False, memory_write_enabled=False, web_fetch_enabled=False, memory_write_pending=False,
             source_review_pending=None, render_pending=False, tool_budget_exhausted=False, covered_records=list(records),
+            max_integration_overview_characters=0,
         )
 
     initial = select()
     assert "change_directory" not in initial.available_names
+    assert not initial.toolset.tools["search_tools"].definition.prompt_fragments
     search = initial.toolset.tools["search_tools"].definition.handler
     found = await search(SearchToolsArguments(query="tasks_list_accounts"),
                          SimpleNamespace(current_integrations=AsyncMock(return_value=settings)))
@@ -294,6 +305,11 @@ async def test_arcane_catalog_lists_project_creation_without_loading_schemas():
     assert (len(catalog), page["totalMatches"], page["hasMore"], "toolDiscovery" in result.metadata) == (11, 11, False, False)
     assert "Deploy" in catalog["arcane_project_deploy"] and "health" in catalog["arcane_project_status"]
     assert "Create" in catalog["arcane_project_save"] and "parameters" not in result.content
+    ranked = await search(SearchToolsArguments(
+        integration_name="Arcane", query="arcane_project_update arcane_project_pull update_services",
+    ), context)
+    matches = json.loads(ranked.content)
+    assert matches["tools"][0]["name"] == "arcane_action" and matches["totalMatches"] < len(catalog)
     lookup = await search(SearchToolsArguments(integration_id=instance.id, query="arcane_project_save"), context)
     tool, = json.loads(lookup.content)["tools"]
     assert "compose_content" in tool["parameters"]["properties"]
@@ -316,6 +332,8 @@ async def test_named_connection_disambiguates_without_loading_tools():
     ambiguous = await search(SearchToolsArguments(query="tasks_create", integration_name="calendar"), context)
     assert {item["id"] for item in json.loads(ambiguous.content)["ambiguousIntegrations"]} == {str(first.id), str(second.id)}
     assert "toolDiscovery" not in ambiguous.metadata
+    by_topic = await search(SearchToolsArguments(query="calendar", integration_id=first.id), context)
+    assert any(item["name"].startswith("calendar_") for item in json.loads(by_topic.content)["tools"])
     scoped = await search(SearchToolsArguments(query="tasks_create", integration_id=first.id), context)
     assert scoped.metadata["toolDiscovery"]["tools"]["tasks_create"] == [str(first.id)]
 
@@ -516,6 +534,8 @@ async def test_runtime_persists_search_results_before_offering_discovered_tools(
         bodies = [serialize(request["prepared_request"].request) for request in requests]
         for before, after in pairwise(bodies):
             assert json.dumps({**after, key: after[key][:len(before[key])]}) == json.dumps(before)
+    initial = json.dumps(requests[0]["messages"])
+    assert "Desk" in initial and "get_ticket" not in initial and "Read ticket details" not in initial
     assert "Read ticket details" in json.dumps(requests[1]["messages"]) and "ticket_id" not in json.dumps(requests[1]["messages"])
     assert all(request["tools"] == requests[0]["tools"] for request in requests)
     assert name not in {tool["name"] for tool in requests[0]["tools"]}

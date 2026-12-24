@@ -1351,6 +1351,9 @@ class WebPushSettings(SettingsDocument):
         return value
 
 
+DEFAULT_INTEGRATION_OVERVIEW_CHARACTERS = 4_096
+
+
 class InstanceLimits(SettingsDocument):
     settings_key = "instance-limits"
     model_config = ConfigDict(
@@ -1365,6 +1368,9 @@ class InstanceLimits(SettingsDocument):
     user_quota_mib: int | None = Field(default=None, ge=1, le=102_400)
     max_image_preview_mib: int = Field(default=5, ge=1, le=64)
     max_editable_text_mib: int = Field(default=10, ge=1, le=16)
+    max_integration_overview_characters: int = Field(
+        default=DEFAULT_INTEGRATION_OVERVIEW_CHARACTERS, ge=0, le=65_536,
+    )
     max_audio_duration_seconds: int = Field(default=3_600, ge=1, le=3_600)
     max_video_duration_seconds: int = Field(default=900, ge=1, le=900)
     max_extracted_characters: int = Field(default=5_000_000, ge=1_000, le=10_000_000)

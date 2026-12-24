@@ -56,6 +56,10 @@ Alle mitgelieferten Profile verwenden standardmäßig **Bei Bedarf**. **Tool-Lad
 
 Nenne bei ähnlichen Werkzeugen den gewünschten Dienst, etwa „Nutze MatoLoop Debug, nicht SonoBin“. Der Agent kann die Werkzeugsuche auf diese Verbindung begrenzen; die Treffer enthalten die Herkunft. MCP-Werkzeugnamen enthalten außerdem einen lesbaren Server- und Werkzeuganteil. Prüfe die Zielverbindung weiterhin vor einer Freigabe.
 
+### Integrationsübersicht begrenzen
+
+Unter **Administration > Instanzlimits > Integrationsübersicht** legst du fest, wie viele Zeichen die Übersicht der verfügbaren Verbindungen im Modellkontext belegen darf. Der Standardwert ist 4.096 Zeichen, der Höchstwert 65.536. Um Tokens zu sparen, wähle einen kleineren Wert und klicke auf **Speichern**. Bei Platzmangel entfallen zuerst Beschreibungen, dann einzelne Verbindungen. Mit `0` schaltest du nur die Übersicht aus. Der Agent kann weiterhin nach allen für ihn verfügbaren Werkzeugen suchen.
+
 ## Kalender und Aufgaben mit CalDAV
 
 Nach dem Verbindungstest wähle unter **Standardressourcen dieses Kontos** einen Standardkalender und eine Standard-Aufgabenliste. Unspezifische Anfragen nutzen diese Auswahl; eine ausdrücklich benannte Ressource hat Vorrang.

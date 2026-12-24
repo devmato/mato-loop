@@ -48,11 +48,15 @@ Shipped profiles default to `on_demand`. Existing profile (`integrationToolLoadi
 
 Main chat keeps the same search contract even when there are no eligible results. Its built-in discovery hints do not depend on the current catalog. Computer selection still uses the existing approval policy and does not reassign the checkout. Plan may switch computers for read-only investigation.
 
+Tool Guidance lists searchable connections by name and purpose, not individual tool schemas. Connection names are untrusted data. The instance limit `maxIntegrationOverviewCharacters` (default 4,096; range 0–65,536) covers the entire overview, including its heading and any overflow hint. Complete names take priority over descriptions. Zero disables the overview only. Use `search_tools` without filters for the full, paginated list. Neither the limit nor the overview changes the native tool list or access rights.
+
 `search_tools` separates browsing from loading definitions:
 
 - Omit `query` to list eligible connections. With an exact `integration_name` or `integration_id`, the same request returns a compact `catalog` of tool names and short descriptions for that connection. A duplicate name returns `ambiguousIntegrations` instead; select an ID. Browsing does not load schemas or mark tools as discovered.
 - Set `query` to an exact tool name to load its definition, or describe a task for ranked matches. A search result is not a complete inventory. For example, browse `Arcane` and then query `arcane_project_save` for its parameters.
 - Pages contain up to 30 overview entries or five definitions. Check `totalMatches`, `returned` and `hasMore`. Pass `nextCursor` unchanged as `cursor` with the original filters. Each page rechecks availability; restart without a cursor if the result list changed.
+
+Exact tool and MCP catalog names bypass ranking. Task queries use SQLite FTS5 BM25 over eligible tool names, labels, descriptions, parameter names and string choices. A connection filter excludes source metadata from ranking. Redundant connection words are ignored unless they are the entire query. The bounded in-memory index cache keys on searchable text, not authorization decisions. Each result binds to the current tool set.
 
 Catalogs and definitions arrive as tool results, not dynamic changes to the native chat schemas. Search executes no external action and grants no rights. A `call_tool` target is resolved against the current profile, available connections and delegation ceiling, independently of earlier searches or compaction. Execution still validates arguments, checks permissions, and revalidates the target after approval. Chat `notify` and `silence` are exceptions: they require discovery in the current run. Delegation freezes the eligible catalog, not just the tools the parent looked up.
 

@@ -8,7 +8,7 @@ import { quasarOptions } from './quasar-options'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 vi.mock('#q-app/wrappers', () => ({ defineRouter: (factory) => factory }))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 vi.mock('../src/router/routes', async (importOriginal) => {
   const original = await importOriginal()
   const stub = (records) => records.map((record) => ({
@@ -21,6 +21,8 @@ vi.mock('../src/router/routes', async (importOriginal) => {
 
 import createAppRouter from '../src/router/index'
 import Page from '../src/features/settings/SettingsPage.vue'
+import InstanceLimitsPage from '../src/features/settings/InstanceLimitsPage.vue'
+import { INSTANCE_LIMIT_DEFAULTS } from 'stores/instance-limits'
 import MemoryPage from '../src/features/memory/MemorySettingsPage.vue'
 import SkillSettingsPage from '../src/features/skills/SkillSettingsPage.vue'
 import { settingsRoutes } from '../src/features/settings/routes'
@@ -57,6 +59,24 @@ it.each([true, false])('marks only the initial chat navigation as restoration (a
   await router.push('/archive')
   await router.push('/?session=opened')
   expect([initial, router.currentRoute.value.meta.restoreSessionTabs]).toEqual([true, undefined])
+})
+
+it('saves zero as a disabled integration overview, not an empty limit', async () => {
+  api.get.mockResolvedValueOnce({ data: { ...INSTANCE_LIMIT_DEFAULTS, maxIntegrationOverviewCharacters: 123 } })
+  api.put.mockImplementationOnce(async (_, data) => ({ data }))
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp(InstanceLimitsPage)
+  app.use(pinia).use(Quasar, { ...quasarOptions, plugins: { Notify } })
+  app.mount(root)
+  const input = root.querySelector('input[name="maxIntegrationOverviewCharacters"]')
+  await vi.waitFor(() => expect(input.value).toBe('123'))
+  input.value = '0'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  root.querySelector('button').click()
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/instance-limits',
+    expect.objectContaining({ maxIntegrationOverviewCharacters: 0 })))
 })
 
 it('allows admins personal provider settings regardless of the personal gate', async () => {

@@ -16,6 +16,7 @@ from mato_loop_backend.models import AgentRun, ChatSession, Message, Project, We
 from mato_loop_backend.providers.media import available_media_capabilities
 from mato_loop_backend.settings import AiSettings, IntegrationSettings, ToolSettings
 from mato_loop_backend.settings.models import (
+    DEFAULT_INTEGRATION_OVERVIEW_CHARACTERS,
     PLAN_PROFILE_ID,
     AgentProfile,
     ModelConfig,
@@ -116,6 +117,7 @@ def select_turn_tools(
     source_review_pending: tuple[str, str] | None,
     render_pending: bool,
     tool_budget_exhausted: bool,
+    max_integration_overview_characters: int = DEFAULT_INTEGRATION_OVERVIEW_CHARACTERS,
     end_turn_available: bool = False,
     remaining_tool_calls: int | None = None,
     configured_webfetch_provider: str | None = None,
@@ -236,6 +238,7 @@ def select_turn_tools(
             toolset, integration_settings, active_profile, discovery_records or [],
             required_names=required_names, defer_builtins=main_chat, run_id=run.id,
             dispatch_targets=dispatched,
+            max_integration_overview_characters=max_integration_overview_characters,
             discoverable_dispatch_names=discoverable_dispatch_names,
             known_dispatch_tools=known_dispatch,
             covered_records=covered_records or (),

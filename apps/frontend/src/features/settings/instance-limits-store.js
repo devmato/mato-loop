@@ -8,6 +8,7 @@ export const INSTANCE_LIMIT_DEFAULTS = {
   userQuotaMib: null,
   maxImagePreviewMib: 5,
   maxEditableTextMib: 1,
+  maxIntegrationOverviewCharacters: 4096,
   maxAudioDurationSeconds: 3600,
   maxVideoDurationSeconds: 900,
   maxExtractedCharacters: 5_000_000,

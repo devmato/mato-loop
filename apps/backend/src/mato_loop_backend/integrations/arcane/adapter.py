@@ -755,7 +755,7 @@ ARCANE_ADAPTER = IntegrationAdapterDefinition(
                          arguments_model=ArcaneLogs, handler=arcane_logs, label="Containerprotokoll lesen", icon="article",
                          actions=(_READ,), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_logs_permission, releases_private_data=True),
-        ToolContribution(name="arcane_action", description="Manage Docker resources; start, restart and redeploy apply to containers only. Use arcane_project_deploy for Compose projects. Project update_services checks runtime; use arcane_project_status if verification fails. Never repeat a confirmed change just to check status.",
+        ToolContribution(name="arcane_action", description="For Docker Compose projects, use down to stop or update_services to update services, with resource_id set to the project ID. Use arcane_project_deploy to deploy. Only containers support start, stop, restart and redeploy. Project update_services checks runtime; use arcane_project_status if verification fails. Never repeat a confirmed change just to check status.",
                          arguments_model=ArcaneAction, handler=arcane_action, label="Docker-Ressource verwalten", icon="settings",
                          actions=(_MANAGE, _READ), alternative_action_groups=(frozenset({_MANAGE.capability, _READ.capability}),), instance_argument="integration_id", resource_argument="environment_id",
                          authorization_factory=_manage_permission, releases_private_data=True),

@@ -4,7 +4,7 @@
       <div>
         <h2 class="text-h6 text-weight-bold q-my-none">Instanzlimits</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Globale Upload-, Speicher-, Vorschau- und Verarbeitungsgrenzen verwalten.
+          Globale Grenzen für Dateien, Medien und Modellkontext verwalten.
         </p>
       </div>
       <q-btn
@@ -66,7 +66,7 @@
         </q-card-section>
       </q-card>
 
-      <q-card flat class="app-surface">
+      <q-card flat class="app-surface q-mb-md">
         <q-card-section><div class="text-subtitle1 text-weight-bold">Archive</div></q-card-section>
         <q-separator />
         <q-card-section class="row q-col-gutter-md">
@@ -74,6 +74,24 @@
           <q-input dense v-model.number="form.maxArchiveUncompressedMib" class="col-12 col-sm-6" outlined type="number" label="Entpackte Gesamtgröße (MiB)" :rules="[range(1, 1024)]" />
           <q-input dense v-model.number="form.maxArchiveEntryMib" class="col-12 col-sm-6" outlined type="number" label="Einzeldatei im Archiv (MiB)" :rules="[range(1, 256)]" />
           <q-input dense v-model.number="form.maxArchiveCompressionRatio" class="col-12 col-sm-6" outlined type="number" label="Kompressionsverhältnis" :rules="[range(1, 500)]" />
+        </q-card-section>
+      </q-card>
+
+      <q-card flat class="app-surface">
+        <q-card-section>
+          <div class="text-subtitle1 text-weight-bold">Integrationsübersicht</div>
+          <div class="text-caption app-muted">
+            Kleinere Werte sparen Tokens im Modellkontext. Mit 0 schaltest du nur die Übersicht aus.
+            Die Toolsuche bleibt verfügbar.
+          </div>
+        </q-card-section>
+        <q-separator />
+        <q-card-section class="row q-col-gutter-md">
+          <q-input
+            dense v-model.number="form.maxIntegrationOverviewCharacters" class="col-12 col-sm-6" outlined
+            type="number" name="maxIntegrationOverviewCharacters" label="Maximale Länge (Zeichen)"
+            min="0" max="65536" :rules="[range(0, 65536)]"
+          />
         </q-card-section>
       </q-card>
     </q-form>
@@ -92,7 +110,7 @@ const settings = useInstanceLimitsStore()
 const formRef = ref(null)
 const form = reactive(Object.fromEntries(Object.keys(INSTANCE_LIMIT_DEFAULTS).map(key => [key, settings[key]])))
 const range = (minimum, maximum) => (value) => (
-  Number.isInteger(Number(value)) && Number(value) >= minimum && Number(value) <= maximum
+  value !== '' && value !== null && Number.isInteger(Number(value)) && Number(value) >= minimum && Number(value) <= maximum
 ) || `Wert zwischen ${minimum.toLocaleString('de')} und ${maximum.toLocaleString('de')} erforderlich.`
 const optionalQuota = (value) => value === null || value === '' || range(1, 102400)(value)
 
