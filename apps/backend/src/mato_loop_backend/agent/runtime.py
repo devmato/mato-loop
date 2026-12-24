@@ -40,6 +40,7 @@ from mato_loop_backend.agent.subagents import (
     temporary_files_ceiling,
 )
 from mato_loop_backend.agent.summarization import summarize
+from mato_loop_backend.agent.title_generation import VOICE_TITLE
 from mato_loop_backend.agent.title_generation import initial_session_title as _initial_session_title
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.diagnostics.service import (
@@ -73,6 +74,7 @@ from mato_loop_backend.models import (
     ContextSummary,
     ExecutionAgent,
     Message,
+    MessageAttachment,
     PermissionGrant,
     QuestionRequest,
     TitleGenerationStatus,
@@ -157,6 +159,7 @@ class AgentRuntime:
     _tasks: dict[UUID, asyncio.Task[None]] = {}
     _session_settings: dict[UUID, RunSessionSettings] = {}
     _title_tasks: dict[asyncio.Task[None], UUID] = {}
+    _title_sources: dict[UUID, UUID] = {}
     _cancellable_runs: set[UUID] = set()
     _user_cancelled_runs: set[UUID] = set()
     _redirected_runs: set[UUID] = set()
@@ -260,20 +263,22 @@ class AgentRuntime:
         def forget_run(_task: asyncio.Task[None]) -> None:
             cls._tasks.pop(run_id, None)
             cls._session_settings.pop(run_id, None)
+            cls._title_sources.pop(run_id, None)
 
         task.add_done_callback(forget_run)
         return task
 
     @classmethod
     def _dispatch_accepted_run(
-        cls, run: AgentRun, message: Message, chat_session: ChatSession, generate_title: bool,
+        cls, run: AgentRun, chat_session: ChatSession, title_message_id: UUID | None,
         accepted: asyncio.Event | None,
     ) -> None:
         run_task = cls._schedule_run(run, accepted=accepted) if accepted is not None else cls._schedule_run(run)
-        if generate_title:
+        if title_message_id is not None:
+            cls._title_sources[run.id] = title_message_id
             title_task = asyncio.create_task(
                 cls._generate_title(
-                    run.id, chat_session.id, message.id, chat_session.title, after=run_task,
+                    run.id, chat_session.id, title_message_id, chat_session.title, after=run_task,
                 )
             )
             cls._title_tasks[title_task] = chat_session.user_id
@@ -552,12 +557,24 @@ class AgentRuntime:
                         category="user_upload",
                     )
                 )
-            if shell_continuation is None and chat_session.title == "Neue Session":
-                initial_content = content.strip() or ", ".join(
-                    attachment.filename or "attachment"
-                    for attachment in created_attachments
-                )
-                chat_session.title = _initial_session_title(initial_content)
+            title_message_id = None
+            if generate_title:
+                # Only reuse a surviving input with text or a non-recording attachment.
+                title_message_id = await db.scalar(
+                    select(Message.id).join(AgentRun, AgentRun.input_message_id == Message.id).where(
+                        AgentRun.session_id == chat_session.id, AgentRun.status == "cancelled",
+                        Message.session_id == chat_session.id, Message.role == "user",
+                        (Message.content != "") | Message.attachments.any(
+                            MessageAttachment.metadata_json["voiceMessage"].as_boolean().is_not(True)
+                        ),
+                    ).order_by(Message.created_at, Message.id).limit(1)
+                ) or message.id
+                if title_message_id == message.id and not chat_session.title.startswith("Kopie: "):
+                    initial_content = content.strip() or ", ".join(
+                        item.filename or "attachment" for item in created_attachments
+                        if (item.metadata_json or {}).get("voiceMessage") is not True
+                    )
+                    chat_session.title = VOICE_TITLE if not initial_content and created_attachments else _initial_session_title(initial_content)
         except BaseException:
             await rollback_and_discard()
             raise
@@ -583,7 +600,7 @@ class AgentRuntime:
                 accepted.set()
 
             after_acceptance(acknowledge)
-        cls._dispatch_accepted_run(run, message, chat_session, generate_title, accepted)
+        cls._dispatch_accepted_run(run, chat_session, title_message_id, accepted)
         if cancelled:
             raise asyncio.CancelledError
         return run
@@ -1076,8 +1093,17 @@ class AgentRuntime:
                         attachment.id, type(exc).__name__,
                     )
             await cls._ensure_user_active(db, user_id, for_update=True)
+            provisional_title = None
             if text:
                 message.content = "\n\n".join(part for part in (message.content, text) if part)
+                if cls._title_sources.get(run.id) == message.id and chat_session.title == VOICE_TITLE:
+                    provisional_title = await db.scalar(
+                        update(ChatSession).where(
+                            ChatSession.id == run.session_id,
+                            ChatSession.title == VOICE_TITLE,
+                            ChatSession.title_generation_status == TitleGenerationStatus.RUNNING.value,
+                        ).values(title=_initial_session_title(message.content)).returning(ChatSession.title)
+                    )
                 await EpisodeIndexService.enqueue(db, message)
             # Commit the text and terminal status together; run retries never append twice.
             attachment.metadata_json = {
@@ -1087,6 +1113,11 @@ class AgentRuntime:
             await run_events.publish(
                 run.id, {"type": "message.updated", "messageId": str(message.id)}
             )
+            if provisional_title is not None:
+                await run_events.publish(run.id, {
+                    "type": "session.title.updated", "sessionId": str(run.session_id),
+                    "title": provisional_title, "titleGenerationStatus": TitleGenerationStatus.RUNNING.value,
+                })
 
     @classmethod
     async def _transcribe_continuation_messages(cls, db: AsyncSession, run: AgentRun) -> None:
@@ -1393,6 +1424,14 @@ class AgentRuntime:
                         cancelled_run.completed_at = datetime.now(UTC)
                         if user_cancelled:
                             transition_run_status(cancelled_run, "cancelled")
+                            # Reopen title generation before another run can claim this session.
+                            if run_id in cls._title_sources:
+                                await db.execute(
+                                    update(ChatSession).where(
+                                        ChatSession.id == session_id,
+                                        ChatSession.title_generation_status == TitleGenerationStatus.RUNNING.value,
+                                    ).values(title_generation_status=TitleGenerationStatus.PENDING.value)
+                                )
                             interrupted_message = cls._interrupted_message(cancelled_run, visible_response)
                             db.add(interrupted_message)
                             await db.flush()

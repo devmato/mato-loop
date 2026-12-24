@@ -2043,6 +2043,10 @@ describe('chat drafts', () => {
     expect(chat.streamContent).toBe('Hallo')
 
     source.emit('session.title.updated', {
+      sessionId: 'session-1', title: 'Gesprochener Text', titleGenerationStatus: 'running'
+    })
+    expect(chat.current).toMatchObject({ title: 'Gesprochener Text', titleGenerationStatus: 'running' })
+    source.emit('session.title.updated', {
       sessionId: 'session-1',
       title: 'Generierter Titel'
     })

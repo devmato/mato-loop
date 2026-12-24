@@ -1305,10 +1305,11 @@ async def test_start_switches_profile_with_run_and_discards_session_grants(monke
 
 
 @pytest.mark.usefixtures("mock_db_settings")
-@pytest.mark.parametrize(("title", "expected_title"), [
-    ("Neue Session", "urlaub.png"), ("Kopie: Urlaub", "Kopie: Urlaub"),
+@pytest.mark.parametrize(("title", "expected_title", "previous"), [
+    ("Neue Session", "urlaub.png", None), ("Kopie: Urlaub", "Kopie: Urlaub", None),
+    ("Gesprochener Text", "Gesprochener Text", uuid4()),
 ])
-async def test_start_schedules_title_generation_after_agent_run(monkeypatch, title, expected_title) -> None:
+async def test_start_schedules_title_generation_after_agent_run(monkeypatch, title, expected_title, previous) -> None:
     provider = LlmProviderConfig(name="Provider", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="model")
     settings = AiSettings(
@@ -1348,7 +1349,7 @@ async def test_start_schedules_title_generation_after_agent_run(monkeypatch, tit
     )
     run_id = uuid4()
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [session, False, None, True, True]
+    db.scalar.side_effect = [session, False, None, True, True, previous]
 
     def assign_ids(items):
         next(item for item in items if isinstance(item, AgentRun)).id = run_id
@@ -1371,11 +1372,12 @@ async def test_start_schedules_title_generation_after_agent_run(monkeypatch, tit
     title_worker.assert_called_once_with(
         run_id,
         session.id,
-        message.id,
+        previous or message.id,
         expected_title,
         after=tasks[0],
     )
     assert list(AgentRuntime._title_tasks.values()) == [session.user_id]
+    AgentRuntime._title_sources.pop(run_id)
     AgentRuntime._tasks.pop(run_id, None)
     AgentRuntime._title_tasks.clear()
 
@@ -1740,6 +1742,7 @@ async def test_user_cancel_persists_visible_response_before_terminal_event(monke
 async def test_immediate_user_cancel_persists_empty_interruption_marker(monkeypatch, redirected) -> None:
     monkeypatch.setattr(AgentRuntime, "_finalize_run_files", AsyncMock())
     run = AgentRun(id=uuid4(), session_id=uuid4(), status="queued")
+    monkeypatch.setitem(AgentRuntime._title_sources, run.id, uuid4())
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = run
     events = []
@@ -1764,6 +1767,7 @@ async def test_immediate_user_cancel_persists_empty_interruption_marker(monkeypa
 
     interrupted = db.add.call_args.args[0]
     assert interrupted.content == ""
+    assert any("pending" in call.args[0].compile().params.values() for call in db.execute.await_args_list)
     assert interrupted.generation_status == "interrupted"
     assert message_payload(interrupted)["redirected"] is redirected
     assert [event["type"] for event in events] == [

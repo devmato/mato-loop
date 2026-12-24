@@ -11,6 +11,7 @@ from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.agent.run_support import logger
 from mato_loop_backend.agent.title_generation import (
     TITLE_SYSTEM_PROMPT,
+    VOICE_TITLE,
     initial_title_output_budget,
     repair_title_output_budget,
     title_input,
@@ -47,11 +48,12 @@ async def generate_title(
     after: asyncio.Task[None] | None = None,
 ) -> None:
     from mato_loop_backend.agent.runtime import AgentRuntime
-    run_cancelled = False
     if after is not None:
         try:
             await asyncio.shield(asyncio.gather(after, return_exceptions=True))
-            run_cancelled = after.cancelled()
+            if after.cancelled():
+                # The cancelling run already released its claim; a retry may be active.
+                return
         except asyncio.CancelledError:
             async with AsyncSessionFactory() as db:
                 await AgentRuntime._fail_title_generation(db, session_id)
@@ -65,10 +67,9 @@ async def generate_title(
                 != TitleGenerationStatus.RUNNING.value
             ):
                 return
-            if run_cancelled:
-                chat_session.title_generation_status = TitleGenerationStatus.SKIPPED.value
-                await db.commit()
-                return
+            if expected_title == VOICE_TITLE:
+                # Transcription replaces the placeholder. Manual renames set SKIPPED.
+                expected_title = chat_session.title
             if chat_session.title != expected_title:
                 chat_session.title_generation_status = (
                     TitleGenerationStatus.SKIPPED.value
@@ -93,6 +94,8 @@ async def generate_title(
             attachment_service = AttachmentService()
             attachment_content: list[tuple[str, str | None]] = []
             for attachment in input_message.attachments:
+                if attachment.kind == "audio" and (attachment.metadata_json or {}).get("voiceMessage") is True:
+                    continue
                 filename = attachment.filename or "attachment"
                 extracted_text = None
                 if attachment.kind in {"text", "document"}:
@@ -109,6 +112,10 @@ async def generate_title(
             if expected_title.startswith("Kopie: "):
                 content = f"Previous conversation title: {expected_title.removeprefix('Kopie: ')}\n\n" + content
             request_content = title_input(content, attachment_content)
+            if not request_content:
+                chat_session.title_generation_status = TitleGenerationStatus.FAILED.value
+                await db.commit()
+                return
             explicit_model = ai_settings.title_generation_model_id is not None
             route = (input_message.provider_data or {}).get("_matoloop", {}).get("adaptive")
             model_ids = (

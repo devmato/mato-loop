@@ -26,6 +26,8 @@ Für ein eigenes Thema öffne eine **neue Session**, wähle die Startvorgaben un
 
 Deine Nachricht erscheint direkt nach dem Absenden im Chat. **Wird gesendet …** bleibt sichtbar, während der Browser sie lokal sichert, Anhänge hochlädt und auf die Serverbestätigung wartet. Der Platz für den Antwortstatus wird dabei bereits freigehalten; **Verarbeite Anfrage** erscheint erst nach der Serverbestätigung. Schlägt die lokale Sicherung fehl, bleiben Text und Anhänge im Entwurf erhalten.
 
+Der vorläufige Titel zeigt den Anfang deiner ersten Nachricht oder ihres Transkripts (bis zu 40 Zeichen). Nach der Antwort erstellt MatoLoop einen Titel mit bis zu 50 Zeichen. Brichst du die erste Antwort ab, versucht es MatoLoop bei der nächsten Nachricht erneut. Einen selbst vergebenen Titel behältst du.
+
 Über das Sessionmenü kannst du anpinnen, umbenennen, einem Projekt zuordnen, archivieren oder löschen. Projektvorgaben für Vorlage, Computer und Arbeitsordner gelten für neue Sessions, nicht rückwirkend. Ein Projektwechsel übernimmt einen Entwurf nur in ein leeres Ziel, niemals über dortige Eingaben oder Warteschlangen.
 
 Ziehe Projekte in der Seitenleiste mit gedrückter Maustaste an die gewünschte Position. Auf Touch hältst du den Projektnamen kurz gedrückt und verschiebst ihn dann. Eine Linie zeigt die Einfügeposition. Die Reihenfolge bleibt für dein Konto auch nach dem Neuladen und auf anderen Geräten gespeichert; normales Wischen scrollt weiterhin die Liste.

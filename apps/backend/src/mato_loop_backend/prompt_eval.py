@@ -7720,7 +7720,7 @@ def evaluate(
         if "\n" in result.content.strip():
             failures.append("title contains multiple lines")
         if title is not None and len(title) > TITLE_MAX_CHARACTERS:
-            failures.append("title exceeds 80 characters")
+            failures.append(f"title exceeds {TITLE_MAX_CHARACTERS} characters")
     if case.kind == "provider" and result.content.strip() != "OK":
         failures.append("provider connection response is not exactly OK")
     if case.json_pages:

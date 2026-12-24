@@ -22,6 +22,7 @@ from mato_loop_backend.agent.title_generation import (
     generated_session_title as _generated_session_title,
 )
 from mato_loop_backend.agent.title_generation import (
+    initial_session_title,
     initial_title_output_budget,
     repair_title_output_budget,
     title_input,
@@ -514,6 +515,8 @@ async def test_title_generation_falls_back_to_session_model(monkeypatch, context
     )
     db = AsyncMock(spec=AsyncSession)
     message = Message(id=uuid4(), session_id=session.id, role="user", content="Mach weiter" if forked else session.title)
+    if not forked:
+        message.attachments = [MessageAttachment(kind="audio", filename="voice.wav", metadata_json={"voiceMessage": True})]
     db.get.side_effect = [session, message]
 
     async def load(_db, settings_type):
@@ -539,7 +542,7 @@ async def test_title_generation_falls_back_to_session_model(monkeypatch, context
         run_id,
         session.id,
         message.id,
-        session.title,
+        session.title if forked else "Sprachnachricht",
     )
 
     assert complete.await_args.kwargs["model"].id == session_model.id
@@ -598,12 +601,7 @@ async def test_title_generation_waits_for_agent_run(monkeypatch) -> None:
 
 
 async def test_title_generation_skips_cancelled_agent_run(monkeypatch) -> None:
-    session = ChatSession(
-        title="Erste Nachricht",
-        title_generation_status=TitleGenerationStatus.RUNNING.value,
-    )
     db = AsyncMock(spec=AsyncSession)
-    db.get.return_value = session
     def _mock_value():
         return nullcontext(db)
     for _mock_target in (mock_agent_runtime, mock_agent_summarization, mock_agent_titles,):
@@ -615,12 +613,11 @@ async def test_title_generation_skips_cancelled_agent_run(monkeypatch) -> None:
     await asyncio.gather(run_task, return_exceptions=True)
 
     await AgentRuntime._generate_title(
-        uuid4(), session.id, uuid4(), "Erste Nachricht", after=run_task
+        uuid4(), uuid4(), uuid4(), "Erste Nachricht", after=run_task
     )
 
     complete.assert_not_awaited()
-    assert session.title_generation_status == TitleGenerationStatus.SKIPPED.value
-    db.commit.assert_awaited_once()
+    db.commit.assert_not_awaited()
 
 
 async def test_title_generation_does_not_overwrite_manual_title(monkeypatch) -> None:
@@ -651,8 +648,9 @@ async def test_title_generation_does_not_overwrite_manual_title(monkeypatch) -> 
 
 
 def test_generated_title_is_normalized_and_bounded() -> None:
+    assert initial_session_title("Automatische Titel für lange Sprachnachrichten") == "Automatische Titel für lange"
     assert _generated_session_title('  "Kurzer   Titel"  ') == "Kurzer Titel"
-    assert _generated_session_title("x" * 100) == "x" * 80
+    assert _generated_session_title("x" * 100) == "x" * 50
     assert _generated_session_title("<think>Nur Reasoning</think>") is None
 
 

@@ -178,16 +178,12 @@ export const streamActions = {
       })
       source.addEventListener('session.title.updated', (event) => {
         if (this.eventSource !== source) return
-        const payload = JSON.parse(event.data)
-        if (this.current?.id === payload.sessionId) {
-          this.current.title = payload.title
-          this.current.titleGenerationStatus = 'completed'
-        }
-        this.updateCachedSession(payload.sessionId, (session) => ({
-          ...session,
-          title: payload.title,
-          titleGenerationStatus: 'completed'
-        }))
+        const { sessionId, title, titleGenerationStatus = 'completed' } = JSON.parse(event.data)
+        const current = this.current?.id === sessionId ? this.current : this.findCachedSession(sessionId)
+        if (current?.titleGenerationStatus === 'skipped') return
+        if (titleGenerationStatus === 'running' && current?.titleGenerationStatus === 'completed') return
+        if (this.current?.id === sessionId) Object.assign(this.current, { title, titleGenerationStatus })
+        this.updateCachedSession(sessionId, (session) => ({ ...session, title, titleGenerationStatus }))
       })
       source.addEventListener('agent.identity.updated', (event) => {
         if (this.eventSource !== source) return
