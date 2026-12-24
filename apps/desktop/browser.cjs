@@ -5,6 +5,7 @@ const { homedir } = require('node:os')
 const { join, isAbsolute, basename } = require('node:path')
 const fs = require('node:fs')
 const { once } = require('node:events')
+const { setTimeout: delay } = require('node:timers/promises')
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const loopback = '127.0.0.1'
@@ -18,6 +19,16 @@ function pageCommand(method, params) {
   if (method.startsWith('Network.')) return !/Cookie|Cache|Browser/.test(method) || method === 'Network.setCacheDisabled'
   return /^(Accessibility|DOM|CSS|Runtime|Input|Log|Emulation|Performance|Fetch|IO)\./.test(method) ||
     /^Page\.(enable|disable|addScriptToEvaluateOnNewDocument|removeScriptToEvaluateOnNewDocument|getFrameTree|getLayoutMetrics|getNavigationHistory|navigateToHistoryEntry|bringToFront|captureScreenshot|setInterceptFileChooserDialog|handleJavaScriptDialog|setLifecycleEventsEnabled|stopLoading|reload|startScreencast|stopScreencast|screencastFrameAck|createIsolatedWorld|printToPDF|setBypassCSP)$/.test(method)
+}
+
+async function captureHiddenPage(contents) {
+  // A hidden tab can finish loading before its first frame is available.
+  for (const wait of [0, 50, 150]) {
+    if (wait) await delay(wait)
+    const image = await contents.capturePage(undefined, { stayHidden: true })
+    if (!image.isEmpty()) return image
+  }
+  throw Error('Empty browser screenshot')
 }
 
 // Playwright expects a browser-level CDP connection. Provide one virtual browser per
@@ -177,8 +188,7 @@ function attachWorker(socket, parent, proof, onClose) {
       if (!pageCommand(method, params)) throw Error()
       const child = page.children.has(sessionId) ? sessionId : undefined
       if (!child && method === 'Page.captureScreenshot' && current?.view !== page.view) {
-        const image = await page.view.webContents.capturePage(undefined, { stayHidden: true })
-        if (image.isEmpty()) throw Error()
+        const image = await captureHiddenPage(page.view.webContents)
         return { data: (params.format === 'jpeg' ? image.toJPEG(85) : image.toPNG()).toString('base64') }
       }
       return page.view.webContents.debugger.sendCommand(method, params, child)
@@ -342,4 +352,4 @@ function desktopBrowser(parent, origin) {
     }
   }
 }
-module.exports = { desktopBrowser, pageCommand }
+module.exports = { desktopBrowser, pageCommand, captureHiddenPage }

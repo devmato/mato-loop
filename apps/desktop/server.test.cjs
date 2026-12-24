@@ -6,7 +6,7 @@ const { originOf, sameOrigin, instancePartition } = require('./server.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { updateOffer, verifyInstaller } = require('./updates.cjs')
 const { desktopSetup, useSetupProfile } = require('./setup.cjs')
-const { pageCommand } = require('./browser.cjs')
+const { pageCommand, captureHiddenPage } = require('./browser.cjs')
 
 test('only explicit HTTPS instances can use the native bridge', () => {
   const origin = originOf('https://Example.org:8443/')
@@ -130,6 +130,13 @@ test('only a newer official build matching the exact instance revision can offer
 test('rejects an installer changed between download and restart', async () => {
   const updater = { installerPath: __filename }
   await assert.rejects(verifyInstaller({ updater, sha512: Buffer.alloc(64).toString('base64') }), /checksum/)
+})
+
+test('a hidden tab retries an empty first frame without showing the tab', async () => {
+  const frame = { isEmpty: () => false }
+  const frames = [{ isEmpty: () => true }, frame]
+  const contents = { capturePage: async (_, options) => options.stayHidden && frames.shift() }
+  assert.equal(await captureHiddenPage(contents), frame)
 })
 
 test('page debugger cannot discover or control the desktop or other browser contexts', () => {
