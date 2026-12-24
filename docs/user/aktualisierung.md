@@ -181,6 +181,8 @@ Git bleibt als gewöhnlicher Shellbefehl auf dem verbundenen Computer verfügbar
 
 ## Rollback
 
+Für ein längerfristiges Rollback nutze eine stabile Version oder sichere die benötigten Images und nativen Pakete selbst. Von `develop` bleiben mindestens die letzten 20 Versionen und alle Veröffentlichungen der letzten sieben Tage verfügbar. Ein fester Tag allein garantiert bei älteren Entwicklungsständen keinen erneuten Download.
+
 Verwende in jedem betroffenen Projekt die gesicherte Konfiguration mit den vorherigen vollständigen Image-Namen und festen Tags. Prüfe **vor dem Start**, ob der Datenstand mit den alten Images kompatibel ist. Lade die passenden Images und erstelle die Container erst mit einem kompatiblen Datenstand neu.
 
 !!! danger "Ein Imagewechsel ist kein Schema-Rollback"

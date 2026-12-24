@@ -241,6 +241,7 @@ jobs:
           bash scripts/ci/publish-docker-image.sh --self-test
           python3 scripts/ci/check-develop-revision.py --self-test
           python3 scripts/ci/create-release.py --self-test
+          python3 scripts/ci/test_retention.py
           python3 scripts/ci/create-release.py --check-notes HEAD
       - name: Check versions and release tag
         id: source
@@ -400,6 +401,13 @@ jobs:
           bash scripts/ci/publish-docker-image.sh "$mode" matoloop-agent . apps/matoloop-agent/Dockerfile "$tag"
           PUBLISH_LOCAL_ALIAS=matoloop-teams-relay bash scripts/ci/publish-docker-image.sh "$mode" matoloop-relay . apps/matoloop-relay/Dockerfile "$tag"
           bash scripts/ci/publish-docker-image.sh "$mode" matoloop-teams-relay . apps/matoloop-relay/Dockerfile "$tag"
+      - name: Retire old develop images and native packages
+        if: success() && github.repository == 'devmato/mato-loop' && github.ref == 'refs/heads/develop' && steps.freshness.outputs.current == 'true'
+        timeout-minutes: 8
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/native-assets.py prune --apply
       - name: Remove local publication images
         if: always()
         run: |

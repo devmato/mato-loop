@@ -46,15 +46,18 @@ def asset_names(packages: list[str]) -> set[str]:
     return set(packages) | {name + ".sha256" for name in packages}
 
 
+def develop_assets(revision: str) -> set[str]:
+    common = [name for target in DEVELOP_TARGETS for name in packages(revision, target)]
+    return asset_names(common) | {f"matoloop-desktop-{revision}.json"}
+
+
 def publish(root: Path, revision: str, mode: str) -> None:
     if mode not in ("develop", "release"):
         raise SystemExit("Expected develop or release publication")
     tag = f"native-{revision}"
     metadata = root / f"matoloop-desktop-{revision}.json"
-    common = [name for target in DEVELOP_TARGETS for name in packages(revision, target)]
-    macos = packages(revision, "macos-arm64")
-    develop = asset_names(common) | {metadata.name}
-    complete = develop | asset_names(macos)
+    develop = develop_assets(revision)
+    complete = develop | asset_names(packages(revision, "macos-arm64"))
     expected = develop if mode == "develop" else complete
     if {path.name for path in root.iterdir()} != expected:
         raise SystemExit(f"Native artifacts do not match the {mode} package set")
@@ -69,7 +72,9 @@ def publish(root: Path, revision: str, mode: str) -> None:
         raise SystemExit("Desktop metadata does not match the publication checkout")
     # Pin the updater to the final, renamed assets in this release, not to latest.
     manifest["sha512"] = {}
-    for name in common + (macos if mode == "release" else []):
+    for name in sorted(expected):
+        if name == metadata.name or name.endswith(".sha256"):
+            continue
         path, checksum = root / name, root / (name + ".sha256")
         if checksum.read_text().split() != [digest(path), name]:
             raise SystemExit(f"Incorrect native package checksum: {name}")
@@ -126,7 +131,11 @@ def publish(root: Path, revision: str, mode: str) -> None:
 
 if __name__ == "__main__":
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    if sys.argv[1] == "publish":
+    if sys.argv[1] == "prune":
+        from retention import prune
+
+        prune(head, develop_assets, sys.argv[2:])
+    elif sys.argv[1] == "publish":
         _, _, directory, mode = sys.argv
         publish(Path(directory), head, mode)
     else:

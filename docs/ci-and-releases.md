@@ -28,7 +28,7 @@ The tag policy deliberately limits mutable artifact storage:
 | Manual GitHub Release | Full checks, tests, and migration round trip | All three images | Immutable date/SHA tag and `latest` |
 | Manual GitHub CI | Full checks, tests, migrations, and version validation | All three images | Never |
 
-Feature branches therefore consume runner cache only, each accepted `develop` revision retains an immutable image tag plus the moving `develop` tag, and releases retain fixed version tags. Registry retention remains an operator responsibility. The retained Forgejo workflows publish `matoloop-server` (also as `mato-loop`) and `matoloop-agent` to their configured `${CONTAINER_REGISTRY}/${CONTAINER_IMAGE_NAMESPACE}`.
+Fixed tags never move, but [develop retention](#develop-retention) limits their availability. The retained Forgejo workflows publish `matoloop-server` (also as `mato-loop`) and `matoloop-agent` to their configured `${CONTAINER_REGISTRY}/${CONTAINER_IMAGE_NAMESPACE}`. Forgejo registry retention remains an operator responsibility.
 
 The verification path also includes migration and source-version jobs; "checks and tests" does not mean only unit tests. Manual CI dispatch builds without publication. Use tags only from successful publication runs.
 
@@ -51,6 +51,14 @@ Before publishing images, the publishing job verifies the exact native file set,
 If both workflows publish the same revision, the stable run adds only the macOS files and checksums to an existing `develop` set. Neither run replaces artifacts or the updater manifest. A complete set also satisfies a later `develop` retry. Investigate drafts and unexpected or partial asset sets before retrying publication.
 
 Desktop packages use the commit count from full history as a build sequence. Only a higher build matching the instance revision can trigger an offer. Publication includes SHA-512 digests for the final NSIS and AppImage assets in the existing desktop JSON manifest. `electron-updater` uses this exact release, not a moving feed. The instance cannot specify download URLs. GitHub and HTTPS are the trust boundary: checksums are not independent signatures. There is no signing secret or unattended installation.
+
+## Develop retention
+
+After a successful `develop` publication, the existing GitHub CI job keeps stable releases permanently, plus **at least the newest 20 develop versions and every version published in the last seven days**. A revision kept for any of the five GHCR names or native downloads is kept for all of them. `latest`, `develop`, extra image tags and non-native Git tags protect their revisions. To pin an older deployment, maintain a separate Git tag such as `keep-office` on its exact commit **before** it expires. CI cannot discover external deployments.
+
+From a full, current `develop` checkout, preview candidates with `python3 scripts/ci/native-assets.py prune` using authenticated GitHub CLI access and Docker Buildx. Only the GitHub develop push job passes `--apply`. It rechecks Git refs, package versions and the native release, then removes up to three expired revisions per run, oldest first. It removes GHCR versions before the native prerelease and its `native-<SHA>` tag. Historical images without a native release must still match the full revision, source and version in their OCI labels. Ambiguous sets and untagged digests (potential child manifests) are not deleted.
+
+The publishing repository needs **Admin** access to each GHCR package for deletion via `GITHUB_TOKEN`. A cleanup failure stops further deletes without invalidating the publication. Deletion across registries is not atomic. Inspect the failed step and rerun the preview before intervening; the next successful develop publication reevaluates remaining versions. No deployment, runner cache or local Docker storage is pruned by this step.
 
 ## Runner Requirements
 

@@ -131,6 +131,8 @@ Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 - Vollständigem `data/` eines separat betriebenen Relays, einschließlich seiner vertraulichen Zugangsdaten.
 - `.env`, gewählter Compose-Konfiguration, Proxykonfiguration und tatsächlich eingesetzten Image-Tags.
 
+Wenn du `develop` nutzt, sichere auch die Images und nativen Installationspakete, die du zur Wiederherstellung benötigst. Ältere Entwicklungsstände werden [automatisch bereinigt](aktualisierung.md#rollback).
+
 | Neuer Stack | Pfade im Projektverzeichnis |
 | --- | --- |
 | `matoloop` | `data/db` (PostgreSQL), `data/server` (Backend mit Schlüsseln), optional `data/agent/state` und `data/agent/workspace` sowie der wiederherstellbare Cache `data/embedding-cache` |
