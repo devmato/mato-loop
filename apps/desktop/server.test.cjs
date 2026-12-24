@@ -132,10 +132,15 @@ test('rejects an installer changed between download and restart', async () => {
   await assert.rejects(verifyInstaller({ updater, sha512: Buffer.alloc(64).toString('base64') }), /checksum/)
 })
 
-test('a hidden tab retries an empty first frame without showing the tab', async () => {
+test('a hidden tab retries a missing surface and an empty frame without showing the tab', async () => {
   const frame = { isEmpty: () => false }
   const frames = [{ isEmpty: () => true }, frame]
-  const contents = { capturePage: async (_, options) => options.stayHidden && frames.shift() }
+  const contents = {
+    async capturePage(_, options) {
+      if (this.backgroundThrottling !== false) throw new Error('Current display surface not available for capture')
+      return options.stayHidden && frames.shift()
+    }
+  }
   assert.equal(await captureHiddenPage(contents), frame)
 })
 

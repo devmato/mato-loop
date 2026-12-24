@@ -22,13 +22,25 @@ function pageCommand(method, params) {
 }
 
 async function captureHiddenPage(contents) {
-  // A hidden tab can finish loading before its first frame is available.
+  // Before the first frame Electron can reject for a missing surface or return an empty image.
+  let failure
   for (const wait of [0, 50, 150]) {
-    if (wait) await delay(wait)
-    const image = await contents.capturePage(undefined, { stayHidden: true })
-    if (!image.isEmpty()) return image
+    if (wait) {
+      // Reapply the preference to the loaded widget so Electron paints it while hidden.
+      contents.backgroundThrottling = false
+      await delay(wait)
+    }
+    try {
+      const image = await contents.capturePage(undefined, { stayHidden: true })
+      if (!image.isEmpty()) return image
+      failure = new Error('Empty browser screenshot')
+    } catch (error) {
+      if (error.message !== 'Current display surface not available for capture') throw error
+      failure = error
+    }
   }
-  throw Error('Empty browser screenshot')
+  console.warn('Hidden tab capture failed:', failure.message)
+  throw failure
 }
 
 // Playwright expects a browser-level CDP connection. Provide one virtual browser per
