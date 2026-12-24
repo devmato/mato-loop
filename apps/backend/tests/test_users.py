@@ -44,7 +44,8 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
     result = await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(preferredLanguage="de-DE"), user, db)
     assert (result, settings.dark_mode, load.await_args.kwargs, save.await_args.kwargs) == (
         {"preferredLanguage": "de-DE", "messageSize": "standard", "composerStatusEnabled": False, "chatEventsEnabled": True, "sessionsPosition": "belowProjects",
-         "sessionsPageSize": 8, "sessionTabsEnabled": True, "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
+         "inAppNotificationsEnabled": False, "sessionsPageSize": 8, "sessionTabsEnabled": True,
+         "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
          "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30, "shellAutoBackground": True,
          "shellBackgroundAfterSeconds": 120}, True,
         {"user_id": user.id, "for_update": True}, {"user_id": user.id},
@@ -64,6 +65,7 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         "preferredLanguage": "de-DE", "messageSize": "standard", "sessionsPosition": position,
         "composerStatusEnabled": False,
         "chatEventsEnabled": True,
+        "inAppNotificationsEnabled": False,
         "sessionsPageSize": 8,
         "sessionTabsEnabled": False,
         "sessionTabsPosition": "bottom",
@@ -82,7 +84,8 @@ async def test_session_tabs_preference_round_trip(monkeypatch, enabled, position
     user, db = _user(), AsyncMock(spec=AsyncSession)
     updated = await user_routes.update_user_preferences(
         user_routes.UserPreferencesRequest(sessionTabsEnabled=enabled, sessionTabsPosition=position, sessionTabsLimit=limit,
-                                          sessionTabsOrder=order, composerStatusEnabled=enabled, chatEventsEnabled=enabled), user, db,
+                                          sessionTabsOrder=order, composerStatusEnabled=enabled, chatEventsEnabled=enabled,
+                                          inAppNotificationsEnabled=enabled), user, db,
     )
     loaded = await user_routes.get_user_preferences(user, db)
     assert (updated["sessionTabsEnabled"], loaded["sessionTabsEnabled"], loaded["sessionTabsPosition"]) == (enabled, enabled, position)
@@ -90,6 +93,7 @@ async def test_session_tabs_preference_round_trip(monkeypatch, enabled, position
     assert updated["sessionTabsOrder"] == loaded["sessionTabsOrder"] == order
     assert updated["composerStatusEnabled"] == loaded["composerStatusEnabled"] == enabled
     assert updated["chatEventsEnabled"] == loaded["chatEventsEnabled"] == enabled
+    assert updated["inAppNotificationsEnabled"] == loaded["inAppNotificationsEnabled"] == enabled
 
 
 @pytest.mark.parametrize("saved,expected", [(None, 10), (100, 20)])

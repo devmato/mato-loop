@@ -5,7 +5,10 @@ export function notificationTargetRoute(target) {
     return { name: 'settings-memory', query: { tab: 'dreaming', approval: target.approvalId } }
   }
   if (target?.type === 'session' && target.sessionId) {
-    return { name: 'chat', query: { session: target.sessionId, ...(target.approvalId ? { approval: target.approvalId } : {}) } }
+    const query = { session: target.sessionId }
+    if (target.approvalId) query.approval = target.approvalId
+    else if (target.questionId) query.question = target.questionId
+    return { name: 'chat', query }
   }
   if (target?.type === 'automationRun' && target.automationId && target.runId) {
     return {

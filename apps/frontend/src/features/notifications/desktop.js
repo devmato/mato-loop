@@ -11,6 +11,12 @@ export function desktopBridge() {
     && typeof bridge.setAuthenticated === 'function' ? bridge : null
 }
 
+export function submitPreviewAction({ ref, ticket }, action, text) {
+  return api.post('/notifications/desktop/action', {
+    refs: [ref], ticket, action, ...(text !== undefined ? { text } : {})
+  }, { suppressErrorToast: true, timeout: 30000 })
+}
+
 export function listenForDesktopPush(router, notifications) {
   const bridge = desktopBridge()
   if (!bridge) return
@@ -23,9 +29,7 @@ export function listenForDesktopPush(router, notifications) {
     if (action !== 'open') {
       if (!entry.ticket || !entry.ref) return
       try {
-        await api.post('/notifications/desktop/action', {
-          refs: [entry.ref], ticket: entry.ticket, action, ...(text !== undefined ? { text } : {})
-        }, { suppressErrorToast: true, timeout: 30000 })
+        await submitPreviewAction(entry, action, text)
       } catch {
         // A timeout may follow acceptance. Never replay a message or approval.
         if (entry.owner !== notifications.desktopPushOwner || disposed) return

@@ -326,6 +326,40 @@ it('delivers local alerts immediately after focus loss, not while the desktop is
   }
 })
 
+it('shows live previews only for other chats in the focused account and clears them on opt-out', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const dismiss = vi.fn()
+  quasar.notify.mockReturnValue(dismiss)
+  try {
+    expect(EventSource.instances.at(-1).listeners['desktop-push']).toBeUndefined()
+    Object.assign(useChatStore(), { draftOwnerUserId: 'owner', current: { id: 'standalone' }, liveTranscriptSessionId: 'standalone' })
+    useRoute().query = { session: 'standalone' }
+    useUserPreferencesStore().inAppNotificationsEnabled = true
+    await nextTick()
+    const source = EventSource.instances.at(-1)
+    expect(source.url).toContain('desktopOwner=owner')
+    const send = sessionId => source.listeners['desktop-push']({ data: JSON.stringify({ version: 1, notification: {
+      title: sessionId, ref: crypto.randomUUID(), ticket: 'fixture', category: 'ML_MESSAGE', target: { type: 'session', sessionId }
+    } }) })
+    send('standalone')
+    send('project-session')
+    focus.mockReturnValue(false)
+    send('background')
+    focus.mockReturnValue(true)
+    useUserPreferencesStore().inAppNotificationsEnabled = false
+    await nextTick()
+    send('old-stream')
+    expect(quasar.notify.mock.calls.map(([toast]) => toast.message)).toEqual(['project-session'])
+    expect(dismiss).toHaveBeenCalledOnce()
+  } finally {
+    Object.assign(useChatStore(), { draftOwnerUserId: null, liveTranscriptSessionId: null })
+    quasar.notify.mockReset()
+    focus.mockRestore()
+    visibility.mockRestore()
+  }
+})
+
 it('badges unread notifications received in the background until read', async () => {
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   const store = useInAppNotificationStore()

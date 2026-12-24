@@ -51,6 +51,8 @@ The service worker caches the application shell, not authenticated APIs, files o
 
 Web Push uses encrypted owner/device subscriptions and allowlisted browser push services. After commit, the notification service batches ordinary notices per owner and dispatches requests immediately when away. Recent activity in any MatoLoop client pauses Web Push and APNs for up to five minutes after the last interaction; leaving the page releases that client's pause when reported. This pause does not count as chat visibility for read tracking. When the last client's pause ends, unread deferred notices are grouped into one push and still-pending requests into one reminder. Presence and batches are process-local. Delivery is best effort, never a transaction prerequisite. See [Push behavior](user/anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
+Account-level in-app previews and local desktop notifications share the login-bound live event stream. Only the focused window shows in-app toasts, excluding the visible source chat. Replies use the same single-notice action ticket as desktop replies. Questions and approvals use the regular request forms and endpoints. Reconnecting does not replay previews from the persistent inbox.
+
 ## Configuration Boundaries
 
 Environment variables supply bootstrap/infrastructure configuration. Typed Pydantic documents in PostgreSQL own runtime settings with explicit instance or user scope. Partial writes preserve omitted values; additive fields have defaults. Application services own commits.

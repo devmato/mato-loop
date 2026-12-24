@@ -52,9 +52,12 @@ async def test_pending_questions_restore_child_provenance_after_reload():
         tool_call_id="question", questions=[], status="pending",
     )
     db = AsyncMock()
-    db.scalars.return_value = Mock(all=lambda: [child_question, parent_question])
-    db.execute.return_value = Mock(all=lambda: [(child_run, child_id, "Tests pruefen", parent_id)])
+    db.execute.side_effect = [
+        Mock(all=lambda: [(child_question, "Chat"), (parent_question, "Chat")]),
+        Mock(all=lambda: [(child_run, child_id, "Tests pruefen", parent_id)]),
+    ]
     result = await pending_questions(user, db)
+    assert result[0]["sourceSession"] == {"id": str(parent_id), "title": "Chat"}
     assert result[0]["sessionId"] == str(parent_id)
     assert result[0]["runId"] == str(child_run)
     assert result[0]["payload"] == {

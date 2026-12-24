@@ -2285,6 +2285,7 @@ class UserPreferences(SettingsDocument):
     message_size: Literal["standard", "small"] = "standard"
     composer_status_enabled: bool = False
     chat_events_enabled: bool = True
+    in_app_notifications_enabled: bool = False
     session_tabs_enabled: bool = False
     session_tabs_position: Literal["top", "bottom"] = "bottom"
     session_tabs_order: Literal["project", "added"] = "project"

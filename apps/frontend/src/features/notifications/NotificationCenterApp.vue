@@ -44,6 +44,21 @@
             <q-tooltip>Benachrichtigungen aktualisieren</q-tooltip>
           </q-btn>
         </div>
+        <q-item class="app-surface-tonal rounded-borders q-mb-sm">
+          <q-item-section avatar><q-icon name="chat_bubble_outline" color="primary" /></q-item-section>
+          <q-item-section>
+            <q-item-label>In-App-Benachrichtigungen</q-item-label>
+            <q-item-label caption>Antworten, Rückfragen und Freigaben aus anderen Chats einblenden. Gilt für dein Konto.</q-item-label>
+          </q-item-section>
+          <q-item-section side>
+            <q-toggle
+              :model-value="preferences.inAppNotificationsEnabled"
+              :disable="!preferences.loaded || preferences.saving"
+              aria-label="In-App-Benachrichtigungen aktivieren"
+              @update:model-value="setInAppNotifications"
+            />
+          </q-item-section>
+        </q-item>
         <q-item class="app-surface-tonal rounded-borders q-mb-md">
           <q-item-section avatar><q-icon name="notifications_active" color="primary" /></q-item-section>
           <q-item-section>
@@ -156,9 +171,10 @@
 </template>
 
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
-import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
+import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
+import { useOpenNotification } from './useOpenNotification'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useApprovalStore } from 'stores/approvals'
 import { useAuthStore } from 'stores/auth'
@@ -173,11 +189,11 @@ import { useDeviceSettings } from 'src/mobile/useDeviceSettings'
 
 defineOptions({ name: 'NotificationCenterApp' })
 
-const router = useRouter()
+const preferences = useUserPreferencesStore()
+const openTarget = useOpenNotification()
 const $q = useQuasar()
 const auth = useAuthStore()
 const controlCenter = useControlCenterStore()
-const { restoreSplit } = inject('controlCenterLayout', {})
 const notifications = useInAppNotificationStore()
 const desktop = desktopBridge()
 const desktopBusy = ref(false)
@@ -194,7 +210,7 @@ const pendingRequests = computed(() => [
   })),
   ...questions.pending.map(item => ({
     id: item.id, kind: 'Rückfrage', title: item.questions[0]?.question || 'Im Chat antworten',
-    target: { type: 'session', sessionId: item.sessionId }
+    target: { type: 'session', sessionId: item.sessionId, questionId: item.id }
   }))
 ])
 const refreshing = ref(false)
@@ -314,26 +330,17 @@ async function refresh() {
   await Promise.allSettled([
     notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }),
     approvals.fetchPending({ suppressErrorToast: true }),
-    questions.fetchPending({ suppressErrorToast: true })
+    questions.fetchPending({ suppressErrorToast: true }),
+    !preferences.loaded && preferences.fetchSettings()
   ])
   refreshing.value = false
 }
 
-async function openTarget(destination, notification = null) {
-  if (notifications.markingId || notifications.markingAll || notifications.deletingId) return
-  const target = notificationTargetRoute(destination)
-  if (target) {
-    const failure = await router.push(target)
-    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
-  }
+async function setInAppNotifications(enabled) {
   try {
-    if (target && controlCenter.open) {
-      if ($q.screen.lt.md || target.name !== 'chat') await controlCenter.setOpen(false)
-      else restoreSplit?.()
-    }
-    if (notification && !notification.readAt) await notifications.markRead(notification.id)
+    await preferences.saveSettings({ inAppNotificationsEnabled: enabled })
   } catch {
-    // Navigation already succeeded; the unread notification remains available for retry.
+    // The API interceptor reports the failure; keep showing the saved preference.
   }
 }
 

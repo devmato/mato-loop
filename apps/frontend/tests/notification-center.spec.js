@@ -12,9 +12,11 @@ vi.mock('src/composables/confirm', () => ({ useConfirm: () => ({ confirm }) }))
 vi.mock('src/mobile/client', () => ({ get device() { return device } }))
 
 import NotificationCenterApp from '../src/features/notifications/NotificationCenterApp.vue'
+import NotificationToasts from '../src/features/notifications/NotificationToasts.vue'
 import { listenForDesktopPush } from '../src/features/notifications/desktop'
 import { useAuthStore } from '../src/stores/auth'
 import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
+import { useQuestionStore } from '../src/stores/questions'
 import { api } from 'src/boot/axios'
 
 const { confirm } = vi.hoisted(() => ({ confirm: vi.fn() }))
@@ -42,7 +44,7 @@ afterEach(() => {
   root?.remove()
 })
 
-async function mountCenter(dark = false) {
+async function mountCenter(dark = false, component = NotificationCenterApp) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -53,10 +55,11 @@ async function mountCenter(dark = false) {
   await router.push('/')
   root = document.createElement('div')
   document.body.append(root)
-  app = createApp(NotificationCenterApp)
+  app = createApp(component)
   app.use(pinia).use(router).use(Quasar, { ...quasarOptions, config: { dark } })
   app.config.globalProperties.$q.dark.set(dark)
-  app.mount(root)
+  const instance = app.mount(root)
+  if (component === NotificationToasts) return { instance, router }
   await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('/notifications', expect.anything()))
   await nextTick()
   await vi.waitFor(() => expect(root.querySelector('[aria-label="Benachrichtigungen aktualisieren"] .q-spinner')).toBeNull())
@@ -64,6 +67,61 @@ async function mountCenter(dark = false) {
 }
 
 describe('notification center', () => {
+  it('saves the optional account switch independently of device push', async () => {
+    api.put.mockImplementation(async (_, data) => ({ data }))
+    await mountCenter()
+    const toggle = root.querySelector('[aria-label="In-App-Benachrichtigungen aktivieren"]')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    toggle.click()
+    await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+    expect(api.put).toHaveBeenCalledExactlyOnceWith('/users/me/preferences', { inAppNotificationsEnabled: true })
+  })
+
+  it('replies through the issued action without switching chats', async () => {
+    const { instance, router } = await mountCenter(false, NotificationToasts)
+    const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
+    await instance.show({ title: 'Antwort', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
+      target: { type: 'session', sessionId: 'other' } })
+    notify.mock.calls[0][0].actions[0].handler()
+    await nextTick()
+    const input = document.querySelector('[role="dialog"] textarea')
+    input.value = 'Danke'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    await instance.show({ title: 'Weitere Antwort', category: 'ML_MESSAGE', ref: 'second', ticket: 'fixture',
+      target: { type: 'session', sessionId: 'second-chat' } })
+    const second = notify.mock.calls[1][0].actions[0]
+    second.handler()
+    expect(second.noDismiss).toBe(true)
+    expect(notify.mock.results[1].value).not.toHaveBeenCalled()
+    Array.from(document.querySelectorAll('[role="dialog"] button')).find(btn => btn.textContent.includes('Senden')).click()
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
+      refs: ['notice'], ticket: 'fixture', action: 'reply', text: 'Danke'
+    }, expect.anything()))
+    expect(router.currentRoute.value.query).toEqual({})
+  })
+
+  it('keeps the exact question when a newer pending refresh supersedes the first', async () => {
+    const { instance } = await mountCenter(false, NotificationToasts)
+    const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const request = { id: 'q', sessionId: 'other', questions: [{ question: 'Wann?' }] }
+      api.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [request] })
+      const showing = instance.show({ title: 'Rückfrage', ref: 'q', target: { type: 'session', sessionId: 'other', questionId: 'q' } })
+      const questions = useQuestionStore()
+      await Promise.all([showing, questions.fetchPending()])
+      expect(notify.mock.calls[0][0].caption).toBe('Wann?')
+      questions.pending = [{ ...request, id: 'replacement' }]
+      notify.mock.calls[0][0].actions[0].handler()
+      expect(notify).toHaveBeenLastCalledWith({ message: 'Diese Anfrage ist nicht mehr offen.' })
+    } finally {
+      focus.mockRestore()
+      visibility.mockRestore()
+    }
+  })
+
   it('opts into desktop previews without Web Push and only follows issued click IDs', async () => {
     const bridge = window.matoDesktop = {
       setAuthenticated: vi.fn(), notify: vi.fn(), onNotificationClick: vi.fn(() => vi.fn())

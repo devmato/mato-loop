@@ -10,6 +10,7 @@ export const MAX_SHELL_BACKGROUND_AFTER_SECONDS = 3600
 export const useUserPreferencesStore = defineStore('user-preferences', {
   state: () => ({
     preferredLanguage: null, messageSize: 'standard', composerStatusEnabled: false, chatEventsEnabled: true,
+    inAppNotificationsEnabled: false,
     sessionsPosition: 'belowProjects', sessionsPageSize: 8, sessionTabsEnabled: false, sessionTabsPosition: 'bottom',
     sessionTabsOrder: 'project', sessionTabsLimit: DEFAULT_SESSION_TABS_LIMIT, trashEnabled: false, trashRetentionDays: 30,
     shellAutoBackground: true, shellBackgroundAfterSeconds: DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS,
@@ -21,6 +22,7 @@ export const useUserPreferencesStore = defineStore('user-preferences', {
       this.messageSize = data.messageSize ?? 'standard'
       this.composerStatusEnabled = data.composerStatusEnabled ?? false
       this.chatEventsEnabled = data.chatEventsEnabled ?? true
+      this.inAppNotificationsEnabled = data.inAppNotificationsEnabled ?? false
       this.sessionsPosition = data.sessionsPosition ?? 'belowProjects'
       this.sessionsPageSize = data.sessionsPageSize ?? 8
       this.sessionTabsEnabled = data.sessionTabsEnabled ?? false

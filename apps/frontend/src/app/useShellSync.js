@@ -34,7 +34,7 @@ const PRESENCE_REFRESH_MS = 5000
 const IDLE_AFTER_MS = 300_000
 const ACTIVITY_EVENTS = ['keydown', 'pointerdown', 'wheel']
 
-export function useShellSync({ drawerOpen, controlCenterVisible }) {
+export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, showPreview }) {
   const $q = useQuasar()
   const route = useRoute()
   const router = useRouter()
@@ -78,14 +78,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
   const pendingChanges = new Map()
   const presenceClientId = randomUuid(window.crypto)
   const activeView = ref(appIsFocused())
-  const visibleSessionId = computed(() => (
-    activeView.value && !chat.loading && route.name === 'chat' && !route.query.subagent
+  const displayedSessionId = computed(() => (
+    !chat.loading && route.name === 'chat' && !route.query.subagent
     && routeSessionId.value === chat.current?.id
     && routeSessionId.value === chat.liveTranscriptSessionId
     && !(controlCenterVisible.value && $q.screen.lt.md)
     && !(drawerOpen.value && $q.screen.lt.md)
       ? chat.current.id : null
   ))
+  const visibleSessionId = computed(() => activeView.value ? displayedSessionId.value : null)
   let presenceRequest = Promise.resolve()
   let lastPresence = null
   let lastInteraction = activeView.value ? Date.now() : -Infinity
@@ -377,10 +378,15 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     retryDelay = retry ? Math.min(retryDelay * 2, 30_000) : 1000
   }
 
+  // Both surfaces consume the same login-bound live events, never the inbox backlog.
+  const previewOwner = computed(() => notifications.desktopPushOwner || inAppOwner.value)
   watch(() => notifications.desktopPushOwner, () => {
     desktopPush?.dispose()
     desktopPush = null
-    if (changeSource && notifications.desktopOwner) connectChanges()
+    if (notifications.desktopPushOwner) desktopPush = listenForDesktopPush(router, notifications)
+  })
+  watch(previewOwner, () => {
+    if (changeSource) connectChanges()
   })
 
   function connectChanges() {
@@ -389,16 +395,21 @@ export function useShellSync({ drawerOpen, controlCenterVisible }) {
     changeSource?.close()
     const params = new URLSearchParams()
     if (changeCursor) params.set('cursor', changeCursor)
-    if (notifications.desktopPushOwner) {
-      desktopPush ??= listenForDesktopPush(router, notifications)
-      params.set('desktopOwner', notifications.desktopPushOwner)
-    }
+    const owner = previewOwner.value
+    if (owner) params.set('desktopOwner', owner)
+    if (notifications.desktopPushOwner) desktopPush ??= listenForDesktopPush(router, notifications)
     const query = params.toString()
     const source = new EventSource(query ? `/api/events?${query}` : '/api/events')
     changeSource = source
-    if (desktopPush) source.addEventListener('desktop-push', event => {
-      if (disposed || source !== changeSource || suspended || appIsFocused()) return
-      desktopPush?.show(JSON.parse(event.data))
+    if (owner) source.addEventListener('desktop-push', event => {
+      if (disposed || source !== changeSource || suspended || owner !== previewOwner.value) return
+      const payload = JSON.parse(event.data)
+      if (!appIsFocused()) {
+        desktopPush?.show(payload)
+      } else if (owner === inAppOwner.value && payload?.version === 1
+        && payload.notification?.target?.sessionId && payload.notification.target.sessionId !== displayedSessionId.value) {
+        showPreview(payload.notification)
+      }
     })
     const heartbeat = () => {
       if (disposed || changeSource !== source) return

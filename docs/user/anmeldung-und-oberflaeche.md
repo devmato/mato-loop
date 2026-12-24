@@ -91,6 +91,10 @@ Bei längeren Aktionen zeigt eine App-Meldung den Fortschritt an, zum Beispiel w
 
 Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt ungelesene Hinweise an. Die genaue Anzahl steht in der chronologischen Liste unter **Benachrichtigungen**. Die schwebende Schaltfläche öffnet bei ungelesenen Hinweisen direkt diese Liste, sonst die zuletzt verwendete App.
 
+Schalte unter **Control Center > Benachrichtigungen** die **In-App-Benachrichtigungen** ein, um im aktiven Fenster kurze Vorschauen aus anderen Chats zu sehen. Die Einstellung gilt für dein Konto und ist zunächst aus. Sie ist unabhängig von Push und Ton.
+
+Mit **Antworten** sendest du eine neue Nachricht in den angezeigten Chat. Mit **Beantworten** füllst du eine Rückfrage aus, mit **Prüfen** siehst du die Freigabedetails und entscheidest selbst. Dein aktueller Chat bleibt geöffnet. **Öffnen** wechselt zum Quellchat. Wegwischen blendet nur die Vorschau aus.
+
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 
 Hinweise auf Freigaben und Rückfragen öffnen den zugehörigen Chat. Neue [Memory-Vorschläge](memory-und-dreaming.md#anderungsrichtlinien) prüfst du unter **Assistent**; ältere bleiben in ihrer bisherigen Quell-Session erreichbar. Normale Antworten und Laufzeitfehler erzeugen ebenfalls Hinweise, wenn du den Chat nicht gerade aktiv vor dir hast. Antwort- und Sessionanfrage-Hinweise verschwinden nach dem Lesen; andere Hinweise können einen gelesenen Verlauf behalten. Lesen oder Löschen entscheidet niemals die zugrunde liegende Anfrage.

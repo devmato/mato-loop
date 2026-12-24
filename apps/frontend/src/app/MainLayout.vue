@@ -55,6 +55,7 @@
       </q-card>
     </q-dialog>
 
+    <NotificationToasts v-if="inAppOwner" :key="inAppOwner" ref="toasts" />
     <q-page-container>
       <router-view />
     </q-page-container>
@@ -68,6 +69,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import AppNavigation from 'src/app/AppNavigation.vue'
 import ControlCenterPanel from 'src/app/control-center/ControlCenterPanel.vue'
 import { useShellSync } from 'src/app/useShellSync'
+import NotificationToasts from 'src/features/notifications/NotificationToasts.vue'
 import { useAutomationStore } from 'stores/automations'
 import { useChatStore } from 'src/features/chat/store'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
@@ -163,7 +165,12 @@ const showFloatingControls = computed(() => (
 const controlCenterLabel = computed(() => notifications.unreadCount
   ? `Benachrichtigungen im Control Center öffnen, ${notifications.unreadCount} ungelesen`
   : 'Control Center öffnen')
-useShellSync({ drawerOpen, controlCenterVisible })
+const toasts = ref(null)
+const inAppOwner = computed(() => preferences.inAppNotificationsEnabled ? chat.draftOwnerUserId : null)
+useShellSync({
+  drawerOpen, controlCenterVisible, inAppOwner,
+  showPreview: notice => toasts.value?.show(notice)
+})
 provide('confirmDiscardedEdit', confirmDiscardedEdit)
 
 function openNavigation() {

@@ -48,8 +48,8 @@ async def pending_questions(
 ) -> list[dict]:
     items = list(
         (
-            await db.scalars(
-                select(QuestionRequest)
+            await db.execute(
+                select(QuestionRequest, ChatSession.title)
                 .join(ChatSession, ChatSession.id == QuestionRequest.session_id)
                 .where(QuestionRequest.status == "pending")
                 .where(ChatSession.user_id == user.id)
@@ -63,7 +63,7 @@ async def pending_questions(
         select(AgentRun.id, ChatSession.id, ChatSession.title, ChatSession.parent_session_id)
         .join(ChatSession, ChatSession.id == AgentRun.session_id)
         .where(
-            AgentRun.id.in_([item.run_id for item in items]),
+            AgentRun.id.in_([item.run_id for item, _ in items]),
             ChatSession.user_id == user.id,
             ChatSession.parent_session_id.is_not(None),
         )
@@ -73,8 +73,9 @@ async def pending_questions(
         for run_id, session_id, title, parent_id in children
     }
     result = []
-    for item in items:
+    for item, title in items:
         payload = question_payload(item)
+        payload["sourceSession"] = {"id": str(item.session_id), "title": title}
         origin = origins.get(item.run_id)
         if origin is not None and origin[0] == item.session_id:
             payload["payload"] = origin[1]
