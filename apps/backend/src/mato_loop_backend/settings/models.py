@@ -448,7 +448,7 @@ CODING_PROFILE_TOOL_AVAILABILITY = dict.fromkeys(
         "notify", "silence",
         "download_file", "fetch_transcript",
         "generate_qr_code", "read_qr_code",
-        "generate_image", "edit_image", "generate_speech", "generate_audio",
+        "generate_image", "edit_image", "generate_video", "generate_speech", "generate_audio",
         "memory_write", "memory_browse",
     ),
     False,
@@ -753,6 +753,7 @@ class ModelCapability(StrEnum):
     REALTIME_AUDIO = "realtime_audio"
     IMAGE_GENERATION = "image_generation"
     IMAGE_EDITING = "image_editing"
+    VIDEO_GENERATION = "video_generation"
     SPEECH_GENERATION = "speech_generation"
     AUDIO_GENERATION = "audio_generation"
     AUDIO_TRANSCRIPTION = "audio_transcription"
@@ -1192,6 +1193,10 @@ class ToolSettings(IntegrationToolSettings):
         default_factory=MediaToolSettings,
         validation_alias=AliasChoices("generate_image", "generateImage"),
     )
+    generate_video: MediaToolSettings = Field(
+        default_factory=lambda: MediaToolSettings(timeout_seconds=900),
+        validation_alias=AliasChoices("generate_video", "generateVideo"),
+    )
     edit_image: MediaToolSettings = Field(
         default_factory=MediaToolSettings,
         validation_alias=AliasChoices("edit_image", "editImage"),
@@ -1456,6 +1461,7 @@ class ModelDefaults(BaseModel):
     video_model_id: UUID | None = None
     audio_analysis_model_id: UUID | None = None
     image_generation_model_id: UUID | None = None
+    video_generation_model_id: UUID | None = None
     image_editing_model_id: UUID | None = None
     speech_generation_model_id: UUID | None = None
     speech_generation_voices: dict[UUID, Annotated[str, Field(strict=True, min_length=1, max_length=500)]] = Field(default_factory=dict, max_length=1000)

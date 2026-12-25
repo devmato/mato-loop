@@ -44,7 +44,7 @@ def model_reasoning_profile(
     profile = configured_reasoning_profile(model)
     return (
         profile
-        if provider.adapter_type == "openai-codex" or api_type == "chat_completions"
+        if provider.adapter_type == "openai-codex" or api_type in {"chat_completions", "messages"}
         or profile and profile.supports_responses
         else None
     )
@@ -67,6 +67,7 @@ def adaptive_target(provider: LlmProviderConfig, model: ModelConfig) -> bool:
         and model_enabled(provider, model)
         and (ModelCapability.CHAT in model.capabilities or (
             provider.adapter_type in {"lemonade", "openai-compatible"}
+            and provider.config.get("api_type") != "messages"
             and model.capabilities == {ModelCapability.DECISION}
         ))
         and "classifier" not in provider.config

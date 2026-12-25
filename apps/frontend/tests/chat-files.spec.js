@@ -3,7 +3,7 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, expect, it, vi } from 'vitest'
 import ChatFiles from '../src/features/chat/components/ChatFiles.vue'
-import { supportedAttachments } from '../src/features/files/attachments'
+import { supportedAttachments, toolOutputAttachments } from '../src/features/files/attachments'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 
@@ -56,6 +56,16 @@ it.each(['audio/ogg', 'audio/mpeg', 'audio/webm', 'audio/mp4'])(
     }
   }
 )
+
+it('plays and downloads generated MP4 results from the internal attachment URL', () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockImplementation(type => type === 'video/mp4' ? 'maybe' : '')
+  const attachments = toolOutputAttachments({ name: 'generate_video' }, [{
+    id: 'clip', kind: 'video', filename: 'clip.mp4', mimeType: 'video/mp4', presentation: 'result', url
+  }])
+  const root = mount({ attachments })
+  expect(root.querySelector('video[controls] source').getAttribute('src')).toBe(url)
+  expect(root.querySelector('[download="clip.mp4"]').getAttribute('href')).toBe(url)
+})
 
 it('previews a queued SVG without document navigation and releases its URL on unmount', async () => {
   const createObjectURL = vi.fn(() => 'blob:local-image')

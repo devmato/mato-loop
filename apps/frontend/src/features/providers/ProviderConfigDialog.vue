@@ -98,10 +98,11 @@
           <q-input dense
             v-if="!isVirtual && !isGitHubCopilot && !isAnthropic"
             v-model="form.base_url"
+            :readonly="fixedApiEndpoint"
             outlined
             :label="isAzureSpeech ? 'Azure-Speech-Endpunkt' : 'Base URL'"
             :placeholder="endpointPlaceholder"
-            :hint="isAzureSpeech ? 'HTTPS-Ressourcenadresse oder regionaler Endpunkt, ohne API-Pfad oder Abfrageparameter.' : ''"
+            :hint="endpointHint"
             lazy-rules
             :rules="[requiredRule, urlRule]"
           />
@@ -113,9 +114,10 @@
             map-options
             label="API-Protokoll"
             :options="apiTypes"
+            @update:model-value="selectProtocol"
           />
           <q-checkbox dense
-            v-if="providerType === 'openai-compatible'"
+            v-if="showImageResponseFormat"
             v-model="form.send_image_response_format"
             class="provider-form-section"
             label="Bei der Bildgenerierung response_format mitsenden"
@@ -129,7 +131,7 @@
             :hint="apiKeyHint"
             :disable="form.remove_api_key"
             lazy-rules
-            :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic) && !provider?.hasCredential ? [requiredRule] : []"
+            :rules="(isAzureSpeech || isGitHubCopilot || isAnthropic || fixedApiEndpoint) && !provider?.hasCredential ? [requiredRule] : []"
           />
           <q-checkbox dense
             v-if="!isVirtual && provider?.hasCredential"
@@ -291,14 +293,32 @@ const formRef = ref(null)
 const saving = ref(false)
 const codexLoading = ref(false)
 const codexLogin = ref(null)
+const anthropicUrl = 'https://api.anthropic.com/v1'
+const compatiblePresets = {
+  'openai-api': {
+    name: 'OpenAI API', url: 'https://api.openai.com/v1', protocol: 'responses', fixed: true, imageFormat: true
+  },
+  'kimi-code': {
+    name: 'Kimi Code', url: 'https://api.kimi.ai/coding/v1', protocol: 'responses', legacyUrl: 'https://api.kimi.com/coding/v1'
+  },
+  minimax: {
+    name: 'MiniMax', url: 'https://api.minimax.io/v1', protocol: 'messages', fixed: true,
+    messagesUrl: 'https://api.minimax.io/anthropic/v1'
+  },
+  'openai-compatible': { url: '', messagesUrl: '', protocol: 'chat_completions', imageFormat: true }
+}
+const preset = computed(() => Object.hasOwn(compatiblePresets, providerType.value) ? compatiblePresets[providerType.value] : null)
 const form = reactive(defaultForm())
 let pollTimer = null
 let pollInFlight = false
 
-const apiTypes = [
+const openAIProtocols = [
   { label: 'Chat Completions', value: 'chat_completions' },
   { label: 'Responses API', value: 'responses' }
 ]
+const apiTypes = computed(() => preset.value?.messagesUrl !== undefined
+  ? [...openAIProtocols, { label: 'Anthropic Messages', value: 'messages' }]
+  : openAIProtocols)
 const realtimeServices = [
   { label: 'Azure', value: 'azure-openai-realtime' },
   { label: 'OpenAI-kompatibel', value: 'openai-realtime' }
@@ -322,18 +342,25 @@ const isAnthropic = computed(() => providerType.value === 'anthropic')
 const isRealtime = computed(() => providerType.value === 'realtime')
 const isInternalRealtime = computed(() => providerType.value === 'internal-realtime')
 const isVirtual = computed(() => isAdaptive.value || isInternalRealtime.value)
-const isOpenAICompatible = computed(() => ['openai-compatible', 'kimi-code'].includes(providerType.value))
+const isOpenAICompatible = computed(() => Boolean(preset.value))
+const showImageResponseFormat = computed(() => Boolean(preset.value?.imageFormat))
+const fixedApiEndpoint = computed(() => Boolean(preset.value?.fixed))
 const isConfiguredProvider = computed(() => isVirtual.value || isOpenAICompatible.value || isRealtime.value || isAzureSpeech.value || isGitHubCopilot.value || isAnthropic.value || providerType.value === 'lemonade')
 const endpointPlaceholder = computed(() => {
   if (isAzureSpeech.value) return 'https://my-speech.cognitiveservices.azure.com'
   if (isRealtime.value) return realtimeService.value === 'azure-openai-realtime'
     ? 'https://my-resource.openai.azure.com'
-    : 'https://api.openai.com/v1'
+    : compatiblePresets['openai-api'].url
   return providerType.value === 'lemonade' ? 'http://lemonade-host:13305/v1' : 'https://api.example.com/v1'
+})
+const endpointHint = computed(() => {
+  if (isAzureSpeech.value) return 'HTTPS-Ressourcenadresse oder regionaler Endpunkt, ohne API-Pfad oder Abfrageparameter.'
+  return form.api_type === 'messages' ? 'Mit /v1 am Ende, ohne /messages.' : ''
 })
 const apiKeyLabel = computed(() => {
   if (isGitHubCopilot.value) return props.provider?.hasCredential ? 'Neuer GitHub-Token (optional)' : 'GitHub-Token (PAT)'
   if (props.provider?.hasCredential) return 'Neuer API-Key (optional)'
+  if (fixedApiEndpoint.value) return 'API-Key'
   return isAzureSpeech.value ? 'Azure-Speech-API-Key' : isAnthropic.value ? 'Anthropic-API-Key' : 'API-Key (optional)'
 })
 const apiKeyHint = computed(() => {
@@ -383,10 +410,22 @@ const providerOptions = computed(() => [
     description: 'Claude über die Anthropic-API mit Prompt-Caching'
   },
   {
-    label: 'OpenAI-kompatibel',
+    label: compatiblePresets['openai-api'].name,
+    value: 'openai-api',
+    icon: 'hub',
+    description: 'Responses API oder Chat Completions mit OpenAI-API-Key'
+  },
+  {
+    label: compatiblePresets.minimax.name,
+    value: 'minimax',
+    icon: 'hub',
+    description: 'Anthropic Messages, Chat Completions oder Responses API'
+  },
+  {
+    label: 'Benutzerdefiniert',
     value: 'openai-compatible',
     icon: 'hub',
-    description: 'Chat Completions oder Responses API'
+    description: 'OpenAI- oder Anthropic-kompatibler Dienst mit eigener URL'
   },
   {
     label: 'Lemonade',
@@ -418,19 +457,23 @@ const dialogIcon = computed(() => ({
   'azure-speech': 'graphic_eq'
 })[providerType.value] || 'hub')
 
+function protocolUrl(config, protocol = config.protocol) {
+  return protocol === 'messages' ? config.messagesUrl : config.url
+}
+
 function defaultForm(type = null) {
   const isLemonade = type === 'lemonade'
-  const isKimi = type === 'kimi-code'
+  const defaults = compatiblePresets[type]
   const defaultName = {
     adaptive: 'MatoLoop Adaptive',
     'internal-realtime': 'Interner Sprachstack',
-    'kimi-code': 'Kimi Code', 'github-copilot': 'GitHub Copilot', 'openai-codex': 'ChatGPT Codex', anthropic: 'Anthropic'
+    'github-copilot': 'GitHub Copilot', 'openai-codex': 'ChatGPT Codex', anthropic: 'Anthropic'
   }
   return {
-    name: defaultName[type] || '',
+    name: defaults?.name || defaultName[type] || '',
     enabled: true,
-    base_url: isKimi ? 'https://api.kimi.ai/coding/v1' : type === 'anthropic' ? 'https://api.anthropic.com/v1' : '',
-    api_type: isKimi ? 'responses' : 'chat_completions',
+    base_url: defaults ? protocolUrl(defaults) : type === 'anthropic' ? anthropicUrl : '',
+    api_type: defaults?.protocol || 'chat_completions',
     send_image_response_format: true,
     api_key: '',
     remove_api_key: false,
@@ -443,6 +486,20 @@ function defaultForm(type = null) {
 
 function selectTrust(value) {
   if (value === 'public') form.pseudonymization_enabled = true
+}
+
+function compatibleProviderType(baseUrl) {
+  const url = baseUrl.replace(/\/+$/, '')
+  for (const [type, config] of Object.entries(compatiblePresets)) {
+    if ([config.url, config.messagesUrl, config.legacyUrl].includes(url)) return type
+  }
+  return 'openai-compatible'
+}
+
+function selectProtocol(protocol) {
+  if (preset.value?.messagesUrl && compatibleProviderType(form.base_url.trim()) === providerType.value) {
+    form.base_url = protocolUrl(preset.value, protocol)
+  }
 }
 
 function requiredRule(value) {
@@ -465,6 +522,9 @@ function urlRule(value) {
       return (url.protocol === 'https:' && !url.username && !url.password
         && url.pathname === '/' && !url.search && !url.hash) || message
     }
+    if (form.api_type === 'messages' && !/\/v1\/?$/.test(url.pathname)) {
+      return 'Gib die Base URL mit /v1 am Ende ein.'
+    }
     return ['http:', 'https:'].includes(url.protocol) || message
   } catch {
     return message
@@ -479,13 +539,11 @@ function initialize() {
   realtimeService.value = realtime ? adapterType : 'openai-realtime'
   providerType.value = realtime ? 'realtime' : adapterType
   const baseUrl = props.provider?.config?.baseUrl || props.provider?.config?.base_url || ''
-  if (providerType.value === 'openai-compatible' && [
-    'https://api.kimi.ai/coding/v1', 'https://api.kimi.com/coding/v1'
-  ].includes(baseUrl.replace(/\/+$/, ''))) providerType.value = 'kimi-code'
+  if (adapterType === 'openai-compatible') providerType.value = compatibleProviderType(baseUrl)
   Object.assign(form, defaultForm(providerType.value), props.provider ? {
     name: props.provider.name,
     enabled: props.provider.enabled ?? true,
-    base_url: baseUrl,
+    base_url: isAnthropic.value ? anthropicUrl : baseUrl,
     api_type: props.provider.config?.apiType || props.provider.config?.api_type || 'chat_completions',
     send_image_response_format: props.provider.config?.sendImageResponseFormat !== false,
     trust_level: props.provider.trustLevel || 'public',
@@ -514,7 +572,7 @@ async function saveConfiguredProvider() {
       else payload.websocket_enabled = form.websocket_enabled
     }
     if (isOpenAICompatible.value) payload.api_type = form.api_type
-    if (providerType.value === 'openai-compatible') payload.send_image_response_format = form.send_image_response_format
+    if (showImageResponseFormat.value) payload.send_image_response_format = form.send_image_response_format
     if (isGitHubCopilot.value && payload.remove_api_key && !await confirm(
       'Gespeicherten Token entfernen? GitHub Copilot ist in MatoLoop erst wieder verfügbar, wenn du einen neuen Token hinterlegst.',
       'GitHub-Token entfernen',

@@ -70,9 +70,10 @@ QWEN_IMAGE_TURBO_EDIT_INSTRUCTIONS = (
 )
 
 _TOOL_CAPABILITIES = {
-    # Profiles describe downstream image models, not the active chat model.
+    # Bind downstream media models, not the active chat model.
     "generate_image": ModelCapability.IMAGE_GENERATION,
     "edit_image": ModelCapability.IMAGE_EDITING,
+    "generate_video": ModelCapability.VIDEO_GENERATION,
 }
 _PROFILES = {
     ("openai-codex", CODEX_IMAGE_MODEL_ID, "generate_image"): (

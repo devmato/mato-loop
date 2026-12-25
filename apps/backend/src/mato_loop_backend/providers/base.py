@@ -183,6 +183,18 @@ class ProviderMediaInput:
     modality: Literal["image", "audio", "video"] = "image"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VideoGenerationRequest:
+    prompt: str = field(repr=False)
+    duration: int
+    resolution: str
+    aspect_ratio: str
+    generate_audio: bool
+    timeout: float
+    first_frame: tuple[bytes, str] | None = field(default=None, repr=False)
+    last_frame: tuple[bytes, str] | None = field(default=None, repr=False)
+
+
 @dataclass(slots=True)
 class ProviderMediaSelection:
     message_index: int
@@ -425,3 +437,11 @@ class ProviderError(RuntimeError):
     @property
     def public_code(self) -> str:
         return safe_provider_error_code(self.code, self.status_code)
+
+
+class VideoPending(ProviderError):
+    """The caller can resume this task without creating another one."""
+
+    def __init__(self, task_id: str, *, code: str = "provider.timeout") -> None:
+        super().__init__("Video task can be resumed", code=code)
+        self.task_id = task_id

@@ -478,7 +478,7 @@ def general_system_prompt(
         tool_context_parts.append(
             "Read omitted results via toolResultReference as given, not by rerunning the original call."
         )
-    if offered_tool_names & {"edit_image", "read_qr_code"}:
+    if offered_tool_names & {"edit_image", "generate_video", "read_qr_code"}:
         tool_context_parts.append(
             "Media inputs use root and path, not attachment IDs. Use root=files for session files "
             "and root=computer for computer files; computer bytes are transferred on demand. "

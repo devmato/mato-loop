@@ -43,6 +43,7 @@ from mato_loop_backend.web.providers import (
 router = APIRouter(prefix="/tools", dependencies=[Depends(require_user)])
 MEDIA_FIELDS = {
     "generate_image": "generateImage", "edit_image": "editImage", "generate_speech": "generateSpeech",
+    "generate_video": "generateVideo",
     "generate_audio": "generateAudio", "transcribe_audio": "transcribeAudio",
     "analyze_video": "analyzeVideo", "analyze_audio": "analyzeAudio",
 }
@@ -81,6 +82,10 @@ class ToolConfigurationRequest(BaseModel):
     )
     edit_image: MediaTimeoutRequest = Field(
         validation_alias=AliasChoices("editImage", "edit_image")
+    )
+    generate_video: MediaTimeoutRequest = Field(
+        default_factory=lambda: MediaTimeoutRequest(timeout_seconds=900),
+        validation_alias=AliasChoices("generateVideo", "generate_video"),
     )
     generate_speech: MediaTimeoutRequest = Field(
         validation_alias=AliasChoices("generateSpeech", "generate_speech")
@@ -219,7 +224,8 @@ async def update_tool_configuration(
     if "web_access" in payload.model_fields_set:
         settings.web_access = payload.web_access
     for field in MEDIA_FIELDS:
-        getattr(settings, field).timeout_seconds = getattr(payload, field).timeout_seconds
+        if field in payload.model_fields_set:
+            getattr(settings, field).timeout_seconds = getattr(payload, field).timeout_seconds
     for trust, preset in payload.tool_permission_presets.items():
         setattr(settings, f"{trust.value}_permission_preset", preset)
     await SettingsStore.save(db, settings)

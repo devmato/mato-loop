@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 
 const defaultMediaSettings = () => ({ timeoutSeconds: 300 })
+const defaultVideoGenerationSettings = () => ({ timeoutSeconds: 900 })
 const defaultAnalysisSettings = () => ({ timeoutSeconds: 1800 })
 const defaultConfigurationWebAccess = () => ({
   userAgent: '',
@@ -14,6 +15,7 @@ export const useToolSettingsStore = defineStore('tool-settings', {
     groups: [],
     generateImage: defaultMediaSettings(),
     editImage: defaultMediaSettings(),
+    generateVideo: defaultVideoGenerationSettings(),
     generateSpeech: defaultMediaSettings(),
     generateAudio: defaultMediaSettings(),
     transcribeAudio: defaultMediaSettings(),
@@ -136,6 +138,7 @@ export const useToolSettingsStore = defineStore('tool-settings', {
         this[field] = { ...defaultMediaSettings(), ...data?.[field] }
       }
       this.editImage = { ...defaultMediaSettings(), ...data?.editImage }
+      this.generateVideo = { ...defaultVideoGenerationSettings(), ...data?.generateVideo }
       this.analyzeVideo = { ...defaultAnalysisSettings(), ...data?.analyzeVideo }
       this.analyzeAudio = { ...defaultAnalysisSettings(), ...data?.analyzeAudio }
     }

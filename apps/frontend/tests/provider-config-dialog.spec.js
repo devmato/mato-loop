@@ -356,6 +356,51 @@ it('recognizes a saved Kimi connection without replacing its protocol, name, or 
   }))
 })
 
+it.each([
+  ['OpenAI API', 'https://api.openai.com/v1', 'responses'],
+  ['MiniMax', 'https://api.minimax.io/anthropic/v1', 'messages'],
+  ['MiniMax', 'https://api.minimax.io/v1', 'chat_completions', 'Chat Completions'],
+  ['MiniMax', 'https://api.minimax.io/v1', 'responses', 'Responses API']
+])('creates %s at %s using %s on the compatible adapter', async (name, baseUrl, apiType, protocol) => {
+  const { createProvider } = await mountDialog()
+  await selectProvider(name)
+  if (protocol) await selectOption('API-Protokoll', protocol)
+  expect(field('Base URL').querySelector('input').readOnly).toBe(true)
+  await fill('API-Key', 'test-key')
+  save()
+  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('openai-compatible', expect.objectContaining({
+    name, base_url: baseUrl, api_type: apiType
+  })))
+})
+
+it.each([
+  ['OpenAI API', 'https://api.openai.com/v1', 'chat_completions'],
+  ['MiniMax', 'https://api.minimax.io/v1/', 'responses'],
+  ['MiniMax', 'https://api.minimax.io/anthropic/v1', 'messages'],
+  ['Benutzerdefiniert', 'https://api.minimax.io/custom/v1', 'messages']
+])('keeps the protocol when editing %s at %s', async (label, baseUrl, apiType) => {
+  const { updateProvider } = await mountDialog(ProviderConfigDialog, { provider: {
+    ...direct, hasCredential: true, config: { baseUrl, apiType }
+  } })
+  expect(field('Provider').textContent).toContain(label)
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateProvider).toHaveBeenCalledWith(direct.id, expect.objectContaining({
+    name: direct.name, base_url: baseUrl, api_type: apiType
+  })))
+})
+
+it('accepts a custom Messages endpoint including /v1 without switching to official Anthropic', async () => {
+  const { createProvider } = await mountDialog()
+  await selectProvider('Benutzerdefiniert')
+  await fill('Name', 'Proxy')
+  await fill('Base URL', 'https://proxy.example/anthropic/v1')
+  await selectOption('API-Protokoll', 'Anthropic Messages')
+  save()
+  await vi.waitFor(() => expect(createProvider).toHaveBeenCalledWith('openai-compatible', expect.objectContaining({
+    base_url: 'https://proxy.example/anthropic/v1', api_type: 'messages'
+  })))
+})
+
 it('saves the image response format opt-out for an OpenAI-compatible provider', async () => {
   const { updateProvider } = await mountDialog(ProviderConfigDialog, { provider: {
     id: 'images', name: 'Bilder', adapterType: 'openai-compatible',

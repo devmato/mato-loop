@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from mato_loop_backend.providers.minimax.models import EFFORT_MODELS
 from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort, ReasoningFallback
 
 _TAG_OPEN = re.compile(r"^\s*<(?:think(?:ing)?|thought|mm:think)(?:\s+[^>]*)?>", re.I)
@@ -52,7 +53,15 @@ _GUFO_FLASH_NEXT = ReasoningProfile(
     supports_disable=True,
 )
 
+_MINIMAX_M4 = ReasoningProfile(
+    efforts=(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH,
+             ReasoningEffort.XHIGH, ReasoningEffort.MAX),
+    default_effort=ReasoningEffort.MAX,
+    supports_responses=True,
+)
+
 _MODEL_PROFILES = {
+    **{name.casefold(): _MINIMAX_M4 for name in EFFORT_MODELS},
     "halogen-qwen3.8-flash-next": _HALOGEN_FLASH_NEXT,
     "gufo-flash-next": _GUFO_FLASH_NEXT,
     "nemochonk-nano-95b-a7b-preview-loom": ReasoningProfile(

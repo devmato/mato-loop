@@ -623,6 +623,7 @@ const messages = {
   'provider.personalDisabled': () => 'Persönliche Provider sind für diese Instanz deaktiviert.',
   'provider.rateLimited': () => 'Das Nutzungslimit des Providers wurde erreicht. Bitte versuche es später erneut.',
   'provider.requestFailed': () => 'Die Provider-Anfrage ist fehlgeschlagen.',
+  'provider.paymentRequired': () => 'Prüfe, ob dein Tarif das Modell enthält und noch Kontingent oder Guthaben verfügbar ist.',
   'provider.responseTooLarge': () => 'Die Medienantwort des Providers ist zu groß.',
   'provider.timeout': ({ params }) => params?.timeoutSeconds
     ? `Der Provider hat nicht innerhalb von ${params.timeoutSeconds} Sekunden geantwortet.`

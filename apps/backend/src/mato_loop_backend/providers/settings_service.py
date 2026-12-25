@@ -21,6 +21,11 @@ from mato_loop_backend.providers.adaptive_config import (
 )
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import media_model_available
+from mato_loop_backend.providers.minimax.models import (
+    MEDIA_MODELS,
+    is_minimax,
+    same_account_endpoint,
+)
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
@@ -74,6 +79,7 @@ DEFAULT_MODEL_FIELDS: dict[str, tuple[str, ModelCapability]] = {
     "dreaming_model_id": ("dreamingModelId", ModelCapability.CHAT),
     "vision_model_id": ("visionModelId", ModelCapability.CHAT),
     "video_model_id": ("videoModelId", ModelCapability.CHAT),
+    "video_generation_model_id": ("videoGenerationModelId", ModelCapability.VIDEO_GENERATION),
     "audio_analysis_model_id": ("audioAnalysisModelId", ModelCapability.CHAT),
     "image_generation_model_id": (
         "imageGenerationModelId",
@@ -396,6 +402,7 @@ async def _validate_adaptive(
         capabilities = values.get("capabilities", set())
         if ModelCapability.DECISION in capabilities and (
             owner.adapter_type not in {"lemonade", "openai-compatible"}
+            or owner.config.get("api_type") == "messages"
             or capabilities != {ModelCapability.DECISION}
         ):
             raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
@@ -540,6 +547,11 @@ class ProviderSettingsService:
             next_connection = dict(config)
             previous_connection.pop("send_image_response_format", None)
             next_connection.pop("send_image_response_format", None)
+            if same_account_endpoint(provider_config, next_connection.get("base_url")):
+                # The same account and catalog back all three MiniMax protocols.
+                for key in ("api_type", "base_url"):
+                    previous_connection.pop(key, None)
+                    next_connection.pop(key, None)
             connection_changed = previous_connection != next_connection or bool(stripped_key) or remove_api_key
         invalidated_model_ids = (
             {item.id for item in settings.models if item.provider_id == provider_config.id}
@@ -751,6 +763,13 @@ class ProviderSettingsService:
     ) -> None:
         synced_at = datetime.now(UTC)
         discovered_by_id = {item.id: item for item in discovered}
+        if is_minimax(provider_config):
+            # /models only lists language models. These entries are not proof of plan access.
+            for model_id, capabilities in MEDIA_MODELS.items():
+                discovered_by_id[model_id] = DiscoveredModel(
+                    id=model_id, capabilities=set(capabilities),
+                    capabilities_authoritative=True, supports_tools=False, supports_parallel_tool_calls=False,
+                )
         existing_by_id = {
             item.model_id: item
             for item in settings.models
@@ -765,7 +784,7 @@ class ProviderSettingsService:
             if provider_config.adapter_type == "github-copilot":
                 prompt_cap = discovery_metadata.get("copilot_max_prompt_tokens")
                 output_cap = discovery_metadata.get("copilot_max_output_tokens")
-            elif provider_config.adapter_type == "anthropic":
+            elif provider_config.adapter_type == "anthropic" or provider_config.config.get("api_type") == "messages":
                 prompt_cap = discovery_metadata.get("context_length")
                 output_cap = discovery_metadata.get("anthropic_max_output_tokens")
             if (

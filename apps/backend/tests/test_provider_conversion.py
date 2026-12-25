@@ -743,6 +743,24 @@ async def test_chat_stream_requires_complete_unambiguous_tool_batch(monkeypatch,
         assert error.value.public_code == ("provider.connectionInterrupted" if case == "eof" else "provider.invalidResponse")
 
 
+async def test_minimax_usage_trailer_does_not_repeat_tool_calls(monkeypatch) -> None:
+    body = (
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}\n\n'
+        'data: {"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls"}]}\n\n'
+        'data: {"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls"}],'
+        '"usage":{"prompt_tokens":458,"completion_tokens":100,"total_tokens":558}}\n\n'
+        'data: [DONE]\n\n'
+    )
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=transport))
+    result = await chat_completions(
+        base_url="https://api.minimax.io/v1", api_key=None,
+        request=ProviderRequest("MiniMax-M4", [], include_usage=True), on_delta=None,
+    )
+    assert ([call.id for call in result.tool_calls], result.usage["total_tokens"]) == (["a"], 558)
+
+
 async def test_chat_stream_preserves_multiline_tool_arguments(monkeypatch) -> None:
     body = (
         'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1",'

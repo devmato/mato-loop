@@ -948,6 +948,20 @@ class EditImageArguments(ToolArguments):
         return value
 
 
+class GenerateVideoArguments(ToolArguments):
+    prompt: str = Field(min_length=1, max_length=50_000, pattern=r"\S")
+    duration: int = Field(default=5, ge=4, le=15, strict=True, description="Duration in seconds.")
+    resolution: Literal["480P", "768P", "1080P", "2K"] = "768P"
+    aspect_ratio: Literal["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
+    generate_audio: bool = Field(default=False, strict=True)
+    first_frame: FileReference | None = None
+    last_frame: FileReference | None = None
+    resume_ref: str | None = Field(
+        default=None, min_length=1, max_length=512, pattern=r"^[A-Za-z0-9_-]+={0,2}$",
+        description="Copy from a pending result in this session. Keep all other arguments unchanged.",
+    )
+
+
 class GenerateSpeechArguments(ToolArguments):
     text: str = Field(min_length=1, max_length=100_000)
     voice: str | None = Field(default=None, min_length=1, max_length=500)

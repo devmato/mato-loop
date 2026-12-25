@@ -69,9 +69,9 @@ function effectiveVideoModelOptions(state) {
     const provider = providers.find((item) => item.id === model.providerId)
     const inputModalities = Array.isArray(model.inputModalities) ? model.inputModalities : []
     const supportsFrames = inputModalities.includes('image') || model.supportsImageInput === true
-    const supportsNativeVideo = inputModalities.includes('video')
+    const supportsNativeVideo = model.supportsNativeVideoAnalysis ?? (inputModalities.includes('video')
       && provider?.adapterType === 'openai-compatible'
-      && (provider.config?.apiType || provider.config?.api_type || 'chat_completions') === 'chat_completions'
+      && (provider.config?.apiType || provider.config?.api_type || 'chat_completions') === 'chat_completions')
     return isModelEffective(model, provider, state.codex)
       && modelSupportsCapability(model, 'chat')
       && (supportsNativeVideo || supportsFrames)

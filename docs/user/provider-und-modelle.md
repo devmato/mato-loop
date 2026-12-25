@@ -85,9 +85,25 @@ Die Composer-Statuszeile zeigt die geschätzten API-Kosten dieser Session in US-
 
 Die Schätzung verwendet [Anthropics Listenpreise](https://platform.claude.com/docs/en/about-claude/pricing) und die von MatoLoop erfassten Modellanfragen. Sie enthält keine Nutzung außerhalb von MatoLoop und berücksichtigt keine individuellen Rabatte. Aufrufe ohne berechenbare Werte fehlen in der Summe. Das Info-Symbol am Betrag erklärt den Hinweis; der Dialog weist die Anzahl fehlender Aufrufe separat aus.
 
-### OpenAI-kompatibel
+### OpenAI API
 
-Verwende Basis-URL, optionalen API-Schlüssel und entweder Chat Completions oder Responses. Modelle werden möglichst über `/models` erkannt; bei fehlender Erkennung ist eine manuelle Modell-ID möglich.
+Wähle **OpenAI API** für einen direkten API-Zugang mit Schlüssel, nicht **ChatGPT Codex** für die Anmeldung mit einem ChatGPT-Konto. Die Vorlage setzt die Basis-URL auf `https://api.openai.com/v1` und wählt **Responses API** vor. Du kannst stattdessen **Chat Completions** wählen.
+
+### MiniMax
+
+1. Wähle **Provider hinzufügen > MiniMax** und trage deinen API-Key ein. Für neue Verbindungen ist **Anthropic Messages** voreingestellt. **Chat Completions** und **Responses API** verwenden einen anderen Pfad beim selben Anbieter. Die Vorlage passt die URL beim Wechsel an. Eine vorhandene Verbindung mit `https://api.minimax.io/v1` kannst du weiterverwenden, ohne das Protokoll zu wechseln.
+2. Synchronisiere die Modelle und aktiviere die gewünschten Einträge. Für **MiniMax-M4**, **MiniMax-M4-Highspeed** und **MiniMax-M3.1-Flash** gibt es fünf Reasoning-Stufen von **Niedrig** bis **Maximum** (Standard). Ergänze bei Bedarf **Bild** und **Video** unter **Eingabemodalitäten**. Für native Videoeingabe nutze **Chat Completions** oder **Anthropic Messages**.
+3. Für Bilder und Videos ergänzt MatoLoop den Katalog um zunächst inaktive H3-Modelle. Das ist keine Zusage deines Tarifs. Aktiviere ein passendes H3-Image-Modell und wähle es unter **Standardmodelle > Bilder**. Für Videos wähle ein aktiviertes H3-Videomodell unter **Videogenerierung**, nicht unter **Videoanalyse**. Dein Agentenprofil muss das jeweilige Tool erlauben.
+
+Bild- und Videoaufträge verwenden unabhängig vom Chatprotokoll den Schlüssel des gewählten Medienproviders. **Beachte mögliche Kosten:** Prüfe die [Tarifgrenzen und die Nutzung zusätzlicher Credits](https://platform.minimax.io/docs/m-plan/usage-rules). Bei einem unterstützten M-Plan-Schlüssel zeigt MatoLoop die gemeldeten Kontingentfenster an. MatoLoop wechselt nicht selbst zu einem anderen Schlüssel.
+
+Für ein Video beschreibe Motiv und Bewegung. Du kannst ein Startbild, ein Endbild oder beides angeben. Die Bilder gehen direkt an MiniMax; Bildinhalte werden nicht pseudonymisiert. Ohne andere Angaben erstellt das Tool fünf Sekunden in 768P ohne Ton. Bei reiner Texteingabe ist 16:9 voreingestellt, sonst bestimmt das Bild das Format.
+
+MatoLoop wartet im laufenden Chat auf das MP4. Das Zeitlimit beträgt standardmäßig 900 Sekunden. Falls das Tool nach einem Timeout eine Fortsetzungsreferenz erhält, bitte innerhalb von 24 Stunden in derselben Session um Fortsetzung mit unveränderten Eingaben. **Starte nicht vorschnell einen neuen Auftrag:** Auch nach einem Abbruch kann MiniMax die ursprüngliche Generierung abschließen und berechnen. Ohne bestätigte Auftrags-ID ist keine sichere Fortsetzung möglich. Bei H3-Bildern wartet MatoLoop mindestens 600 Sekunden und wiederholt die Generierung nicht automatisch.
+
+### Benutzerdefiniert (OpenAI- oder Anthropic-kompatibel) {#openai-kompatibel}
+
+Verwende eine eigene Basis-URL, einen optionalen API-Schlüssel und **Chat Completions**, **Responses API** oder **Anthropic Messages**. Für Messages endet die Basis-URL mit `/v1`, ohne `/messages`. Die feste Vorlage **Anthropic** ist nur für die direkte Claude-API gedacht. Modelle werden möglichst über `/models` erkannt; bei fehlender Erkennung ist eine manuelle Modell-ID möglich.
 
 MatoLoop übernimmt Eingabemodalitäten aus `input_modalities` oder ersatzweise `architecture.input_modalities`. Synchronisiere bestehende Modelle erneut, um diese Angaben zu aktualisieren. Gufo meldet Bildunterstützung nur mit geladenem Vision-Projektor (`mmproj`); der Modellname allein schaltet sie nicht frei. Für den Alias `gufo-flash-next` stehen mit Chat Completions **Aus**, **Minimal**, **Niedrig**, **Mittel**, **Hoch**, **Sehr hoch** und **Maximum** mit **Sehr hoch** als Standard bereit. Gültige Reasoning-Angaben aus der Modellerkennung haben Vorrang. Video- und Audioeingabe werden nicht aus diesem Alias abgeleitet.
 

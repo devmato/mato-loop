@@ -19,6 +19,8 @@ from mato_loop_backend.providers.codex import adapter as codex_adapter
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.codex.quota import fetch_quota as fetch_codex_quota
 from mato_loop_backend.providers.github_copilot import adapter as copilot_adapter
+from mato_loop_backend.providers.minimax.models import is_minimax
+from mato_loop_backend.providers.minimax.quota import fetch_minimax_quota
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel
 from mato_loop_backend.providers.quota import QuotaFetcher
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, ModelInputModality
@@ -99,6 +101,10 @@ def supports_native_media(
 ) -> bool:
     if modality not in model.input_modalities:
         return False
+    if provider.adapter_type == "openai-compatible" and provider.config.get("api_type") == "messages":
+        return modality == ModelInputModality.IMAGE or modality == (
+            ModelInputModality.VIDEO if is_minimax(provider) else ModelInputModality.PDF
+        )
     if modality == ModelInputModality.IMAGE:
         return provider.adapter_type in {
             "openai-compatible", "openai-codex", "github-copilot", "lemonade", "anthropic",
@@ -137,6 +143,10 @@ async def _discover_openai(
     timeout: float,
 ) -> list[DiscoveredModel]:
     payload = runtime.read_credential(credential) if credential else {}
+    if provider.config.get("api_type") == "messages":
+        return await anthropic.discover_messages(
+            _base_url(provider), anthropic.compatible_headers(provider, payload.get("api_key")), timeout,
+        )
     return await runtime.discover_openai(
         base_url=_base_url(provider),
         api_key=payload.get("api_key"),
@@ -202,6 +212,10 @@ async def _openai_operation(
     on_reasoning: ReasoningDeltaCallback | None,
 ) -> ProviderOperation:
     base_url = _base_url(provider)
+    if api_type == "messages":
+        return anthropic.messages_operation(
+            base_url, anthropic.compatible_headers(provider, api_key), request, on_delta, on_reasoning,
+        )
     if api_type == "responses":
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -281,3 +295,10 @@ PROVIDER_ADAPTERS: Mapping[str, ProviderAdapter] = MappingProxyType(
         for adapter in (_OPENAI_COMPATIBLE, _CODEX, _GITHUB_COPILOT, _LEMONADE, _AZURE_SPEECH, _ANTHROPIC)
     }
 )
+
+
+def quota_fetcher(provider: LlmProviderConfig) -> QuotaFetcher | None:
+    if is_minimax(provider):
+        return fetch_minimax_quota
+    adapter = PROVIDER_ADAPTERS.get(provider.adapter_type)
+    return adapter.fetch_quota if adapter is not None else None

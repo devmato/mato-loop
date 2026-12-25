@@ -198,7 +198,10 @@ const audiences = computed(() => auth.modelTrustEnabled
 const presetOptions = computed(() => tools.presetOptions)
 const presetInfo = ref(null)
 const presetDialogOpen = ref(false)
-const mediaByName = { generate_image: 'generateImage', edit_image: 'editImage', generate_speech: 'generateSpeech', generate_audio: 'generateAudio' }
+const mediaByName = {
+  generate_image: 'generateImage', edit_image: 'editImage', generate_video: 'generateVideo',
+  generate_speech: 'generateSpeech', generate_audio: 'generateAudio'
+}
 const readTimeouts = { transcribeAudio: 'Zeitlimit für Transkription', analyzeAudio: 'Zeitlimit zum Lesen von Audio', analyzeVideo: 'Zeitlimit zum Lesen von Videos' }
 const mediaFields = [...Object.values(mediaByName), ...Object.keys(readTimeouts)]
 const providerFields = [{ key: 'webSearch', label: 'Websuche' }, { key: 'webfetch', label: 'Webabrufe und Downloads' }]

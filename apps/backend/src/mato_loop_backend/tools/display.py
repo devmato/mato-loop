@@ -36,6 +36,7 @@ TOOL_ACTIVITY_LABELS = {
     "move_path": "Pfad verschieben", "web_search": "Im Web suchen", "webfetch": "Webseite abrufen",
     "fetch_transcript": "Untertitel abrufen", "generate_qr_code": "QR-Code erzeugen",
     "read_qr_code": "QR-Code lesen", "generate_image": "Bild erzeugen", "edit_image": "Bild bearbeiten",
+    "generate_video": "Video erzeugen",
     "generate_speech": "Sprache erzeugen", "generate_audio": "Audio erzeugen",
     "transcribe_audio": "Audio transkribieren", "analyze_video": "Video analysieren",
     "analyze_audio": "Audio analysieren",
@@ -120,7 +121,7 @@ _TOOL_GROUPS = {
         for name in (
             "generate_qr_code", "read_qr_code", "generate_image", "edit_image",
             "generate_speech", "generate_audio", "transcribe_audio", "analyze_video",
-            "analyze_audio",
+            "analyze_audio", "generate_video",
         )
     },
     **{

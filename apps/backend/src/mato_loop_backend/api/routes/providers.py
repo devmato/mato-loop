@@ -21,7 +21,7 @@ from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.models import UserAccount
-from mato_loop_backend.providers.adapters import PROVIDER_ADAPTERS, supports_native_media
+from mato_loop_backend.providers.adapters import ApiType, quota_fetcher, supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
     AdaptiveRoutes,
     adaptive_target,
@@ -38,6 +38,7 @@ from mato_loop_backend.providers.codex.oauth import (
     poll_device_code,
 )
 from mato_loop_backend.providers.media import media_model_available
+from mato_loop_backend.providers.minimax.models import MINIMAX_URLS, same_account_endpoint
 from mato_loop_backend.providers.quota import (
     ProviderQuota,
     QuotaConnection,
@@ -228,7 +229,7 @@ class ModelRuntimeRequest(ApiRequest):
 class OpenAIProviderRequest(ApiRequest):
     name: str = Field(min_length=1, max_length=160)
     base_url: HttpUrl
-    api_type: Literal["chat_completions", "responses"] = "chat_completions"
+    api_type: ApiType = "chat_completions"
     send_image_response_format: bool = True
     api_key: str | None = None
     remove_api_key: bool = False
@@ -395,11 +396,6 @@ def _provider_config_payload(config: dict[str, Any]) -> dict[str, Any]:
     return {aliases.get(key, key): value for key, value in config.items()}
 
 
-def _quota_fetcher(provider: LlmProviderConfig):
-    adapter = PROVIDER_ADAPTERS.get(provider.adapter_type)
-    return adapter.fetch_quota if adapter is not None else None
-
-
 def _model_config_payload(provider: LlmProviderConfig, model: ModelConfig) -> dict[str, Any]:
     if provider.adapter_type == "adaptive":
         return {"config": model.config}
@@ -450,7 +446,7 @@ def _settings_payload(
                     "websocketAllowed": websocket_allowed[provider.adapter_type],
                 } if provider.adapter_type in websocket_allowed else {}),
                 "hasCredential": provider.credential_id is not None,
-                "supportsAccountQuota": _quota_fetcher(provider) is not None,
+                "supportsAccountQuota": quota_fetcher(provider) is not None,
                 "supportsUsageAccounting": provider_usage_metric(provider.adapter_type) is not None,
                 "config": (
                     _provider_config_payload(provider.config)
@@ -512,6 +508,9 @@ def _settings_payload(
                 "supportsParallelToolCalls": model.supports_parallel_tool_calls,
                 "supportsStreaming": model.supports_streaming,
                 "inputModalities": sorted(item.value for item in model.input_modalities),
+                "supportsNativeVideoAnalysis": supports_native_media(
+                    providers_by_id[model.provider_id], model, ModelInputModality.VIDEO,
+                ),
                 "supportsNativeAudioAnalysis": supports_native_media(
                     providers_by_id[model.provider_id], model, ModelInputModality.AUDIO,
                 ),
@@ -589,6 +588,14 @@ async def _save_openai_provider(
     base_url = str(payload.base_url).rstrip("/")
     config: dict[str, Any] = {"base_url": base_url}
     if adapter_type == "openai-compatible":
+        if provider and provider.credential_id and not payload.remove_api_key and not (payload.api_key or "").strip():
+            previous = str(provider.config.get("base_url") or "").rstrip("/")
+            if previous != base_url and not same_account_endpoint(provider, base_url):
+                # Only the two official MiniMax paths share a key across Messages deployments.
+                if ("messages" in (provider.config.get("api_type"), payload.api_type)
+                        or "https://api.openai.com/v1" in (previous, base_url)
+                        or previous in MINIMAX_URLS or base_url in MINIMAX_URLS):
+                    raise ApiError(400, "provider.configurationInvalid", field="api_key")
         config["api_type"] = payload.api_type
         send_image_response_format = (
             provider.config.get("send_image_response_format", True)
@@ -1381,7 +1388,7 @@ async def provider_quota(
             return None
     elif provider.owner_id != user.id:
         return None
-    if (fetch := _quota_fetcher(provider)) is None:
+    if (fetch := quota_fetcher(provider)) is None:
         return None
     credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
     if credential is None:
@@ -1397,6 +1404,7 @@ async def provider_quota(
     current_settings = await load_effective_ai(db, user_id)
     if not any(item.id == provider.id and item.enabled and item.credential_id == connection.credential_id
                and item.adapter_type == provider.adapter_type and item.owner_id == connection.owner_id
+               and quota_fetcher(item) is fetch
                for item in current_settings.providers):
         return None
     return quota

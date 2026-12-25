@@ -1,4 +1,4 @@
-"""Native Claude Messages transport; tools are executed by MatoLoop."""
+"""Anthropic Messages transport; tools are executed by MatoLoop."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from mato_loop_backend.providers.base import (
     same_tool_arguments,
     tool_arguments_json,
 )
+from mato_loop_backend.providers.minimax.models import MINIMAX_URLS, is_minimax
 from mato_loop_backend.providers.openai_compatible import (
     DiscoveredModel,
     _ensure_success,
@@ -52,6 +53,16 @@ def _headers(api_key: str | None) -> dict[str, str]:
     return {"x-api-key": api_key, "anthropic-version": "2026-10-21", "User-Agent": f"MatoLoop/{__version__}"}
 
 
+def compatible_headers(provider: LlmProviderConfig, api_key: str | None) -> dict[str, str]:
+    headers = {"anthropic-version": "2023-06-01", "User-Agent": f"MatoLoop/{__version__}"}
+    if api_key:
+        if is_minimax(provider):
+            headers["Authorization"] = f"Bearer {api_key}"
+        else:
+            headers["x-api-key"] = api_key
+    return headers
+
+
 def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -71,20 +82,27 @@ def supports_system_updates(model: str) -> bool:
     return (int(major), int(minor or 0)) >= ((4, 8) if family == "opus" else (5, 5))
 
 
-def _model(entry: dict[str, Any]) -> DiscoveredModel:
+def _model(entry: dict[str, Any], *, official: bool = True) -> DiscoveredModel:
     capabilities = _object(entry.get("capabilities"))
     thinking = _object(_object(capabilities.get("thinking")).get("types"))
     adaptive = _supported(thinking.get("adaptive"))
     effort = _object(capabilities.get("effort"))
     input_limit = entry.get("max_input_tokens")
     output_limit = entry.get("max_tokens")
+    modalities = ["text", *(kind for kind in ("image", "pdf") if _supported(capabilities.get(f"{kind}_input")))]
+    if not official:
+        input_limit = entry.get("max_input_tokens", entry.get("context_length"))
+        output_limit = entry.get("max_output_tokens", output_limit)
+        declared = entry.get("input_modalities")
+        if isinstance(declared, list):
+            modalities.extend(kind for kind in ("image", "video", "pdf") if kind in declared)
     return DiscoveredModel(
-        id=entry["id"], name=entry.get("display_name"),
+        id=entry["id"], name=entry.get("display_name", entry.get("name")),
         context_length=input_limit if type(input_limit) is int and input_limit > 1 else None,
         anthropic_max_output_tokens=output_limit if type(output_limit) is int and output_limit > 0 else None,
-        supports_tools=True,
-        supports_parallel_tool_calls=True,
-        input_modalities=["text", *(kind for kind in ("image", "pdf") if _supported(capabilities.get(f"{kind}_input")))],
+        supports_tools=True if official else entry.get("supports_tools"),
+        supports_parallel_tool_calls=True if official else entry.get("supports_parallel_tool_calls"),
+        input_modalities=modalities if official or len(modalities) > 1 or entry.get("input_modalities") else None,
         reasoning_efforts=[level for level in ("low", "medium", "high", "xhigh", "max") if _supported(effort.get(level))]
         if adaptive and _supported(effort) else [],
         anthropic_adaptive_thinking=adaptive,
@@ -96,12 +114,18 @@ async def discover(
     runtime: AdapterRuntime, _db: AsyncSession, _provider: LlmProviderConfig, credential: Any | None, timeout: float,
 ) -> list[DiscoveredModel]:
     payload = runtime.read_credential(credential) if credential else {}
-    params = {"lifecycle[]": "active", "limit": "100"}
+    return await discover_messages(BASE_URL, _headers(payload.get("api_key")), timeout, official=True)
+
+
+async def discover_messages(
+    base_url: str, headers: dict[str, str], timeout: float, *, official: bool = False,
+) -> list[DiscoveredModel]:
+    params = {"lifecycle[]": "active", "limit": "100"} if official else {}
     models = []
     cursors: set[str] = set()
-    async with httpx.AsyncClient(timeout=timeout, headers=_headers(payload.get("api_key"))) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=False) as client:
         while True:
-            response = await client.get(f"{BASE_URL}/models", params=params)
+            response = await client.get(f"{base_url}/models", params=params)
             await _ensure_success(response, redact_errors=True)
             data = parse_provider_object(response.content)
             entries = data.get("data")
@@ -110,8 +134,8 @@ async def discover(
             for entry in entries:
                 if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
                     raise _invalid_response()
-                if entry.get("lifecycle", "active") == "active":
-                    models.append(_model(entry))
+                if not official or entry.get("lifecycle", "active") == "active":
+                    models.append(_model(entry, official=official))
             if not data.get("has_more"):
                 return models
             cursor = data.get("last_id")
@@ -125,9 +149,17 @@ def _text(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
-def _signed_block(block: dict[str, Any]) -> dict[str, Any] | None:
-    if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block.get("signature"):
-        return {key: block[key] for key in ("type", "thinking", "signature")}
+def _compatible(request: ProviderRequest) -> bool:
+    return request.continuation_scope.get("adapterType") == "openai-compatible"
+
+
+def _thinking_block(block: dict[str, Any], compatible: bool) -> dict[str, Any] | None:
+    if block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+        if compatible:
+            # Compatible servers can omit the signature and include their own opaque fields.
+            return {key: block[key] for key in sorted(block)}
+        if block.get("signature"):
+            return {key: block[key] for key in ("type", "thinking", "signature")}
     if block.get("type") == "redacted_thinking" and block.get("data"):
         return {key: block[key] for key in ("type", "data")}
     return None
@@ -158,13 +190,17 @@ def _assistant_blocks(message: dict[str, Any], scope: dict, prefix: str | None) 
                 offset += part
             elif isinstance(part, str):
                 blocks.append(calls[part])
-            elif prefix is not None and replay.get("prefix") == prefix and (block := _signed_block(_object(part))) is not None:
-                blocks.append(block)
+            elif prefix is not None and replay.get("prefix") == prefix:
+                if block := _thinking_block(_object(part), scope.get("adapterType") == "openai-compatible"):
+                    blocks.append(block)
         return blocks
     return ([_text(text)] if text else []) + list(calls.values())
 
 
 def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = None) -> dict[str, Any]:
+    compatible = _compatible(request)
+    minimax = compatible and request.continuation_scope.get("endpoint") in MINIMAX_URLS
+    replay_thinking = request.enable_thinking is True or (compatible and request.enable_thinking is None)
     messages: list[dict[str, Any]] = []
     system: list[dict[str, Any]] = []
     notices: list[dict[str, Any]] = []
@@ -172,6 +208,8 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
     leading = True
     tools = [{"name": tool["name"], "description": tool.get("description", ""),
               "input_schema": tool["parameters"]} for tool in request.tools]
+    if minimax and request.tool_choice == "none":
+        tools = []
     digest = hashlib.sha256()
     hashed = 0
     prefix_started = False
@@ -200,7 +238,8 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
     def flush_notices(next_role: str | None) -> None:
         if not notices:
             return
-        if request.anthropic_system_updates and next_role in {None, "assistant"} and messages and messages[-1]["role"] == "user":
+        if (not compatible and request.anthropic_system_updates and next_role in {None, "assistant"}
+                and messages and messages[-1]["role"] == "user"):
             append("system", notices)
         else:
             append("user", [_text(f'[Host context]\n{block["text"]}') for block in notices])
@@ -216,10 +255,12 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
         leading = False
         attachments = []
         for item in media.get(index, []):
-            if item.modality == "image" and item.data_url:
+            if item.data_url and (item.modality == "image" or (minimax and item.modality == "video")):
+                if item.modality == "video" and item.mime_type not in {"video/mp4", "video/quicktime"}:
+                    raise ProviderError("Unsupported video format", code="provider.modelCapabilityUnavailable")
                 _, _, encoded = item.data_url.partition(",")
-                kind = "image"
-            elif item.modality == "pdf" and item.data_base64:
+                kind = item.modality
+            elif not minimax and item.modality == "pdf" and item.data_base64:
                 encoded = item.data_base64
                 kind = "document"
             else:
@@ -242,43 +283,49 @@ def messages_body(request: ProviderRequest, *, input_prefix: list[str] | None = 
             if role == "assistant":
                 # Claude binds signed thinking to the input that preceded it. A changed
                 # tool offer, permission-filtered history, or compaction invalidates it.
-                saved_prefix = prefix() if messages and messages[-1]["role"] != "assistant" and request.enable_thinking else None
+                saved_prefix = prefix() if messages and messages[-1]["role"] != "assistant" and replay_thinking else None
                 append(role, _assistant_blocks(message, request.continuation_scope, saved_prefix))
                 append("user", attachments)
             else:
                 append(role, ([_text(text)] if text else []) + attachments)
     flush_notices(None)
-    if input_prefix is not None and messages:
+    if input_prefix is not None and messages and replay_thinking:
         input_prefix.append(prefix())
 
-    cache = {"type": "ephemeral"}
-    if tools:
-        tools[-1]["cache_control"] = cache
-    if system:
-        system[-1]["cache_control"] = cache
-    for message in reversed(messages):
-        tail = next((block for block in reversed(message["content"])
-                     if block["type"] not in {"thinking", "redacted_thinking"}), None)
-        if tail is not None:
-            tail["cache_control"] = cache
-            break
+    if not compatible:
+        cache = {"type": "ephemeral"}
+        if tools:
+            tools[-1]["cache_control"] = cache
+        if system:
+            system[-1]["cache_control"] = cache
+        for message in reversed(messages):
+            tail = next((block for block in reversed(message["content"])
+                         if block["type"] not in {"thinking", "redacted_thinking"}), None)
+            if tail is not None:
+                tail["cache_control"] = cache
+                break
 
-    body = {"model": request.model, "max_tokens": request.max_output_tokens or DEFAULT_MAX_TOKENS,
-            "messages": messages, "stream": request.stream}
+    body: dict[str, Any] = {"model": request.model}
+    # Local estimation precedes allocation; only dispatch knows the actual remaining budget.
+    if request.max_output_tokens is not None or not compatible:
+        body["max_tokens"] = request.max_output_tokens or DEFAULT_MAX_TOKENS
+    body.update(messages=messages, stream=request.stream)
     if system:
         body["system"] = system
     if tools:
         body["tools"] = tools
         choice = {"auto": "auto", "required": "any", "none": "none"}[request.tool_choice]
-        if choice == "any" and _NO_FORCED_TOOLS.match(request.model):
+        if minimax or (not compatible and choice == "any" and _NO_FORCED_TOOLS.match(request.model)):
             choice = "auto"
         body["tool_choice"] = {"type": choice}
-        if request.tool_choice != "none" and not request.supports_parallel_tool_calls:
+        if not minimax and request.tool_choice != "none" and not request.supports_parallel_tool_calls:
             body["tool_choice"]["disable_parallel_tool_use"] = True
     if request.enable_thinking is False:
         body["thinking"] = {"type": "disabled"}
     elif request.enable_thinking:
-        body["thinking"] = {"type": "adaptive", "display": "summarized"}
+        body["thinking"] = {"type": "adaptive"}
+        if not compatible:
+            body["thinking"]["display"] = "summarized"
         if request.reasoning_effort is not None:
             body["output_config"] = {"effort": request.reasoning_effort.value}
     return body
@@ -304,7 +351,7 @@ def _invalid_response() -> ProviderError:
     return ProviderError("Invalid Anthropic response", code="provider.invalidResponse")
 
 
-def _result(data: dict[str, Any]) -> ProviderResult:
+def _result(data: dict[str, Any], *, compatible: bool = False) -> ProviderResult:
     blocks = data.get("content")
     if not isinstance(blocks, list) or not all(isinstance(block, dict) and isinstance(block.get("type"), str) for block in blocks):
         raise _invalid_response()
@@ -321,14 +368,14 @@ def _result(data: dict[str, Any]) -> ProviderResult:
             call = parse_tool_call(block.get("id"), block.get("name"), block.get("input"))
             result.tool_calls.append(call)
             layout.append(call.id)
-        elif (signed := _signed_block(block)) is not None:
-            layout.append(signed)
-            if signed.get("thinking"):
-                thinking_parts.append(signed["thinking"])
+        elif (thinking := _thinking_block(block, compatible)) is not None:
+            layout.append(thinking)
+            if thinking.get("thinking"):
+                thinking_parts.append(thinking["thinking"])
     if result.finish_reason != "length" and bool(result.tool_calls) != (result.finish_reason == "tool_use"):
         raise _invalid_response()
     result.content = "".join(text_parts)
-    result.reasoning = _public_reasoning("\n\n".join(thinking_parts), kind="summary", usage=result.usage)
+    result.reasoning = _public_reasoning("\n\n".join(thinking_parts), kind="content" if compatible else "summary", usage=result.usage)
     if layout:
         result.provider_data[REPLAY_KEY] = {"layout": layout}
     return result.validate_tool_calls()
@@ -344,6 +391,7 @@ async def _stream_result(
     usage: dict[str, Any] = {}
     stop_reason = None
     started = False
+    reasoning_kind = "content" if _compatible(request) else "summary"
     for_tool_signal = request.on_tool_signal
     async for event in events:
         kind = event.get("type")
@@ -367,7 +415,7 @@ async def _stream_result(
             if on_delta and block.get("type") == "text" and block.get("text"):
                 await on_delta(block["text"])
             if on_reasoning and block.get("type") == "thinking" and block.get("thinking"):
-                await on_reasoning(block["thinking"], "summary")
+                await on_reasoning(block["thinking"], reasoning_kind)
         elif kind == "content_block_delta":
             if type(index) is not int or index not in open_blocks:
                 raise _invalid_response()
@@ -386,7 +434,7 @@ async def _stream_result(
                 if field == "text" and on_delta and value:
                     await on_delta(value)
                 if field == "thinking" and on_reasoning and value:
-                    await on_reasoning(value, "summary")
+                    await on_reasoning(value, reasoning_kind)
         elif kind == "content_block_stop":
             if type(index) is not int or index not in open_blocks:
                 raise _invalid_response()
@@ -416,7 +464,8 @@ async def _stream_result(
         elif kind == "message_stop":
             if not started or open_blocks or not stop_reason or max(blocks, default=-1) >= len(blocks):
                 raise _invalid_response()
-            return _result({"content": [blocks[i] for i in range(len(blocks))], "usage": usage, "stop_reason": stop_reason})
+            return _result({"content": [blocks[i] for i in range(len(blocks))], "usage": usage, "stop_reason": stop_reason},
+                           compatible=_compatible(request))
     raise ProviderError("Anthropic stream ended before completion", code="provider.connectionInterrupted")
 
 
@@ -425,16 +474,28 @@ async def operation(
     api_key: str | None, _api_type: ApiType, request: ProviderRequest, on_delta: DeltaCallback | None,
     on_reasoning: ReasoningDeltaCallback | None,
 ) -> ProviderOperation:
-    headers = _headers(api_key)
+    return messages_operation(BASE_URL, _headers(api_key), request, on_delta, on_reasoning)
+
+
+def messages_operation(
+    base_url: str, headers: dict[str, str], request: ProviderRequest,
+    on_delta: DeltaCallback | None, on_reasoning: ReasoningDeltaCallback | None,
+) -> ProviderOperation:
+    compatible = _compatible(request)
+    expected = request.continuation_scope.get("endpoint") if compatible else BASE_URL
+    if expected != base_url:
+        raise ProviderError("Mismatched Messages endpoint", code="provider.configurationInvalid")
+    if compatible and not request.max_output_tokens:
+        raise ProviderError("Missing Messages output budget", code="provider.configurationInvalid")
 
     async def execute() -> ProviderResult:
         input_prefix: list[str] = []
-        body = await asyncio.to_thread(messages_body, request, input_prefix=input_prefix if request.enable_thinking else None)
+        body = await asyncio.to_thread(messages_body, request, input_prefix=input_prefix)
         if request.observe_body:
             await request.observe_body(body)
         diagnostic = request.begin_http_diagnostic()
-        async with httpx.AsyncClient(timeout=request.timeout, headers=headers) as client:
-            url = f"{BASE_URL}/messages"
+        async with httpx.AsyncClient(timeout=request.timeout, headers=headers, follow_redirects=False) as client:
+            url = f"{base_url}/messages"
             if request.stream:
                 async with client.stream("POST", url, json=body) as response:
                     await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
@@ -445,13 +506,15 @@ async def operation(
             else:
                 response = await client.post(url, json=body)
                 await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)
-                result = _result(parse_provider_object(response.content))
+                result = _result(parse_provider_object(response.content), compatible=compatible)
                 if result.reasoning and on_reasoning:
                     await on_reasoning(result.reasoning.text, result.reasoning.kind)
                 if result.content and on_delta:
                     await on_delta(result.content)
         if request.tools and request.tool_choice == "required" and not result.tool_calls:
             raise ProviderError("Anthropic did not return a required tool call", code="provider.invalidResponse")
+        if compatible and result.tool_calls and (not request.tools or request.tool_choice == "none"):
+            raise _invalid_response()
         if input_prefix and REPLAY_KEY in result.provider_data:
             result.provider_data[REPLAY_KEY]["prefix"] = input_prefix[0]
         return result

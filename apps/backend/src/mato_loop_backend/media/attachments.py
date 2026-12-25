@@ -260,6 +260,16 @@ def _safe_metadata(metadata: dict | None) -> dict:
         return {}
     safe = {}
     for key, value in metadata.items():
+        if key == "usage" and isinstance(value, dict):
+            counts = {
+                name: amount for name in (
+                    "input_tokens", "output_tokens", "total_tokens", "generated_images",
+                    "total_seconds", "input_seconds", "output_seconds", "input_image_count",
+                ) if type(amount := value.get(name)) is int and 0 <= amount < 2**63
+            }
+            if counts:
+                safe[key] = counts
+            continue
         if key not in {
             "channels",
             "created",

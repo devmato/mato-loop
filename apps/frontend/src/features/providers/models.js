@@ -22,6 +22,7 @@ export const MODEL_CAPABILITY_OPTIONS = Object.freeze([
   { label: 'Echtzeit-Sprache', value: 'realtime_audio', icon: 'record_voice_over' },
   { label: 'Bildgenerierung', value: 'image_generation', icon: 'image' },
   { label: 'Bildbearbeitung', value: 'image_editing', icon: 'edit' },
+  { label: 'Videogenerierung', value: 'video_generation', icon: 'videocam' },
   { label: 'Sprachausgabe', value: 'speech_generation', icon: 'record_voice_over' },
   { label: 'Audio und Musik', value: 'audio_generation', icon: 'music_note' },
   { label: 'Transkription', value: 'audio_transcription', icon: 'graphic_eq' }

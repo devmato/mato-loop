@@ -36,6 +36,7 @@ AUTOMATIC_ACTION_GROUPS = {
     "Session-Dateien lesen, bearbeiten und organisieren": ("session.files.read", "session.files.write"),
     "Dateien bereitstellen": ("file.provide",),
     "Bilder erzeugen und bearbeiten": ("media.generate.image", "media.edit.image"),
+    "Videos erzeugen": ("media.generate.video",),
     "Sprache und Audio erzeugen und transkribieren": ("media.generate.speech", "media.generate.audio", "media.transcribe.audio"),
     "Skills laden": ("skills.load",),
     "Tool-Ergebnisse dieser Session nachlesen": ("session.tool_result.read",),

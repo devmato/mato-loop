@@ -24,6 +24,7 @@ const TOOL_DISPLAY = {
   generate_qr_code: { label: 'QR-Code erzeugen', icon: 'qr_code_2' },
   read_qr_code: { label: 'QR-Code lesen', icon: 'qr_code_scanner' },
   generate_image: { label: 'Bild erzeugen', icon: 'image' },
+  generate_video: { label: 'Video erzeugen', icon: 'videocam' },
   edit_image: { label: 'Bild bearbeiten', icon: 'auto_fix_high' },
   generate_speech: { label: 'Sprache erzeugen', icon: 'record_voice_over' },
   generate_audio: { label: 'Audio erzeugen', icon: 'graphic_eq' },
@@ -485,7 +486,7 @@ export function toolSummary(tool) {
   if (tool?.name === 'generate_speech' && typeof argumentsValue.text === 'string') {
     return truncate(argumentsValue.text)
   }
-  if (['generate_image', 'edit_image', 'generate_audio'].includes(tool?.name) && typeof argumentsValue.prompt === 'string') {
+  if (['generate_image', 'edit_image', 'generate_video', 'generate_audio'].includes(tool?.name) && typeof argumentsValue.prompt === 'string') {
     const duration = Number(argumentsValue.duration_seconds) > 0
       ? ` (${argumentsValue.duration_seconds} s)`
       : ''
@@ -558,6 +559,7 @@ function localizePlainToolResult(content, toolName) {
   const mediaResults = {
     generate_qr_code: ['QR code generated.', 'QR-Code erzeugt.'],
     generate_image: ['Image generated.', 'Bild erzeugt.'],
+    generate_video: ['Video generated.', 'Video erzeugt.'],
     generate_speech: ['Speech generated.', 'Sprachaufnahme erzeugt.'],
     generate_audio: ['Audio generated.', 'Audio erzeugt.']
   }

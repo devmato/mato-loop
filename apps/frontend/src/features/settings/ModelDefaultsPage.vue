@@ -124,6 +124,7 @@ const fields = [
   { key: 'audioAnalysisModelId', label: 'Audioanalyse', options: 'audioAnalysisModelOptions' },
   { key: 'imageGenerationModelId', label: 'Bilder', capability: 'image_generation' },
   { key: 'imageEditingModelId', label: 'Abweichendes Modell für Bildbearbeitung', capability: 'image_editing' },
+  { key: 'videoGenerationModelId', label: 'Videogenerierung', capability: 'video_generation' },
   { key: 'speechGenerationModelId', label: 'Spracherzeugung', capability: 'speech_generation' },
   { key: 'realtimeModelId', label: 'Echtzeit-Sprachmodus', capability: 'realtime_audio' },
   { key: 'audioGenerationModelId', label: 'Audioerzeugung', capability: 'audio_generation' }, { key: 'audioTranscriptionModelId', label: 'Transkription', capability: 'audio_transcription' }

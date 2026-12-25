@@ -178,6 +178,8 @@ def estimate_request_input_tokens(
         kind = value.get("type")
         source = value.get("source")
         if kind in ("image_url", "input_image", "image", "input_audio", "video_url", "input_file") or (
+            kind == "video" and isinstance(source, dict) and source.get("type") == "base64"
+        ) or (
             kind == "file" and isinstance(value.get("file"), dict) and "file_data" in value["file"]
         ) or (
             kind == "document" and isinstance(source, dict) and source.get("media_type") == "application/pdf"

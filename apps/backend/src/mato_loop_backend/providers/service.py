@@ -81,6 +81,7 @@ from mato_loop_backend.providers.base import (
 )
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.codex.auth import codex_headers, refresh_codex_credential
+from mato_loop_backend.providers.minimax.models import M4_MAX_OUTPUT, M4_MODELS, is_minimax
 from mato_loop_backend.providers.openai_compatible import (
     DiscoveredModel,
     _chat_body,
@@ -145,6 +146,11 @@ async def _provider_credential(db: AsyncSession, provider: LlmProviderConfig) ->
     if credential is None:
         # A stale provider snapshot must not turn a replaced key into anonymous access.
         raise ProviderError("Missing provider credential", code="provider.notConnected")
+    kind = getattr(credential, "kind", None)
+    if ((kind == "anthropic-api-key" and provider.adapter_type != "anthropic")
+            or (provider.adapter_type == "openai-compatible" and provider.config.get("api_type") == "messages"
+                and kind != "openai-compatible-api-key")):
+        raise ProviderError("Mismatched provider credential", code="provider.notConnected")
     return credential
 
 
@@ -223,7 +229,7 @@ def _project_provider_tools(
 
 @dataclass(slots=True, repr=False)
 class _PreparedTools:
-    key: tuple[ApiType, bool, str]
+    key: tuple[ApiType, bool, bool, str]
     source: list[dict]
     projected: list[dict]
     lengths: InputLengths = field(default_factory=InputLengths)
@@ -271,7 +277,7 @@ class PreparationCache:
     ) -> _PreparedTools:
         # Schema encoding depends only on the API, llama.cpp stripping and ordered
         # declarations. Check the actual values even if the caller reused a list.
-        key = (api_type, _is_llamacpp_model(provider, model),
+        key = (api_type, provider.adapter_type == "anthropic", _is_llamacpp_model(provider, model),
                json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
         if self._tools is None or self._tools.key != key:
             source = deepcopy(tools)
@@ -868,6 +874,7 @@ class ProviderService:
     ) -> dict[str, DecisionChoice]:
         """Score host-defined options without text generation, replay state or tools."""
         if (provider.adapter_type not in {"lemonade", "openai-compatible"} or model.provider_id != provider.id
+                or provider.config.get("api_type") == "messages"
                 or not provider.enabled or not model.enabled or model.capabilities != {ModelCapability.DECISION}
                 or provider.owner_id not in (None, usage_context.user_id)):
             raise ProviderError("Unsupported decision target", code="provider.modelCapabilityUnavailable")
@@ -982,6 +989,8 @@ class ProviderService:
                 "Unsupported provider adapter", code="provider.configurationInvalid"
             )
         api_type = adapter.api_type(provider, model)
+        if api_type == "messages" and provider.adapter_type == "openai-compatible" and tools and not model.supports_tools:
+            raise ProviderError("Model does not support tools", code="provider.modelCapabilityUnavailable")
         schemas = preparation_cache._project(provider, model, tools, api_type) if preparation_cache else None
         inputs = _RequestInputs(
             provider, model, messages, schemas.source if schemas else tools, tool_choice, timeout, target_trust_level,
@@ -1087,7 +1096,7 @@ class ProviderService:
             tools=schemas.projected if schemas else _project_provider_tools(provider, model, inputs.tools),
             tool_choice=tool_choice,
             stream=model.supports_streaming,
-            include_usage=model.supports_streaming and adapter.include_stream_usage,
+            include_usage=model.supports_streaming and adapter.include_stream_usage and api_type != "messages",
             supports_parallel_tool_calls=(
                 model.supports_tools and model.supports_parallel_tool_calls
             ),
@@ -1124,11 +1133,18 @@ class ProviderService:
             responses_reasoning_rejected=responses_reasoning_rejected,
             media=media,
         )
-        if api_type == "messages":
+        if adapter.adapter_type == "anthropic":
             request.anthropic_system_updates = model.config.get("anthropic_system_updates", anthropic.supports_system_updates(request.model)) is True
             if model.discovery_metadata.get("anthropic_adaptive_thinking") is True:
                 request.enable_thinking = effective_reasoning_effort != ReasoningEffort.NONE
             else:
+                request.reasoning_effort = None
+        elif api_type == "messages":
+            if (model.discovery_metadata.get("anthropic_adaptive_thinking") is True
+                    or (is_minimax(provider) and profile) or model.reasoning_fallback):
+                request.enable_thinking = effective_reasoning_effort != ReasoningEffort.NONE
+            else:
+                request.enable_thinking = None
                 request.reasoning_effort = None
         updates: dict[int, str] = {}
         if (adapter.codex_auth and model.discovery_metadata.get("supports_reasoning_effort_updates") is True
@@ -1275,7 +1291,7 @@ class ProviderService:
             async def observe_body(body):
                 nonlocal snapshot, replayed_thinking_blocks
                 snapshot = await asyncio.to_thread(
-                    cache_diagnostics.fingerprint, body, sources, moving_tail=prepared.api_type == "messages",
+                    cache_diagnostics.fingerprint, body, sources, moving_tail=provider.adapter_type == "anthropic",
                     projected_messages=request.messages if details else (), details=details,
                 )
                 if prepared.api_type == "messages":
@@ -1319,10 +1335,12 @@ class ProviderService:
             safety_reserve_tokens=safety_reserve_tokens,
         )
         request.max_output_tokens = (
-            min(allocated, anthropic.DEFAULT_MAX_TOKENS) if api_type == "messages" and limit is None
-            else allocated if not adapter.omit_generation_options and limit is not None
+            min(allocated, anthropic.DEFAULT_MAX_TOKENS) if provider.adapter_type == "anthropic" and limit is None
+            else allocated if not adapter.omit_generation_options and (limit is not None or api_type == "messages")
             else None
         )
+        if api_type == "messages" and is_minimax(provider) and model.model_id in M4_MODELS:
+            request.max_output_tokens = min(allocated, M4_MAX_OUTPUT)
         output_budget = {
             "estimatedInputTokens": input_tokens,
             "finalEstimatedInputTokens": final_input_tokens,

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 import posixpath
+from dataclasses import dataclass
 from io import BytesIO
 from uuid import UUID
 
 import zxingcpp
+from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image
 from pydantic import ValidationError
 
@@ -25,6 +29,7 @@ from mato_loop_backend.agent.video_analysis import (
     resolve_video_target,
     video_analysis_mode,
 )
+from mato_loop_backend.auth.credentials import CredentialCipher
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import MAX_IMAGE_ATTACHMENT_BYTES
 from mato_loop_backend.media.files import MediaFile, load_authorized_media, read_media_file
@@ -36,22 +41,27 @@ from mato_loop_backend.media.video_processing import (
     probe_media,
     video_container_candidate,
 )
-from mato_loop_backend.permissions.policy import media_permission
+from mato_loop_backend.permissions.policy import PermissionDecision, media_permission
 from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
     MediaKind,
+    VideoGenerationRequest,
+    VideoPending,
     native_attachment_kind,
 )
 from mato_loop_backend.providers.media import MediaService, ResolvedMediaModel
 from mato_loop_backend.settings import ModelCapability, ToolExecutionPolicy, load_effective_ai
+from mato_loop_backend.settings.models import effective_model_trust
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.arguments import (
     EditImageArguments,
+    FileReference,
     GenerateAudioArguments,
     GenerateImageArguments,
     GenerateQrCodeArguments,
     GenerateSpeechArguments,
+    GenerateVideoArguments,
     ReadArguments,
     ReadQrCodeArguments,
 )
@@ -91,11 +101,7 @@ async def _authorize_media(
                 provider_id=target.provider.id if target else None,
                 model_id=target.model.id if target else None,
                 model_name=(target.model.name or target.model.model_id) if target else None,
-                trust_level=(
-                    (target.model.trust_level or target.provider.trust_level).value
-                    if target
-                    else None
-                ),
+                trust_level=effective_model_trust(target.provider, target.model).value if target else None,
                 source_attachment_ids=source_attachment_ids,
                 source_files=source_files,
             ),
@@ -128,21 +134,21 @@ def _media_target_matches_binding(
     )
 
 
+async def _bound_media_target(context: ToolContext, capability: ModelCapability) -> ResolvedMediaModel | None:
+    target = await MediaService.resolve_model(
+        context.db, capability, active_model_id=context.model_id, user_id=context.session.user_id,
+    )
+    return target if _media_target_matches_binding(context, target) else None
+
+
 async def _generate_image(
     arguments: GenerateImageArguments, context: ToolContext
 ) -> ToolResult:
-    target = await MediaService.resolve_model(
-        context.db,
-        ModelCapability.IMAGE_GENERATION,
-        active_model_id=context.model_id,
-        user_id=context.session.user_id,
-    )
-    if not _media_target_matches_binding(context, target):
+    target = await _bound_media_target(context, ModelCapability.IMAGE_GENERATION)
+    if target is None:
         return ToolResult.unavailable("media_model_changed")
-    target_trust_level = target.model.trust_level or target.provider.trust_level
-    if error := await _authorize_media(
-        context, "media.generate.image", target
-    ):
+    target_trust_level = effective_model_trust(target.provider, target.model)
+    if error := await _authorize_media(context, "media.generate.image", target):
         return error
     result = await MediaService.generate_image(
         context.db,
@@ -282,21 +288,34 @@ async def _read_qr_code(
     )
 
 
-async def _edit_image(
-    arguments: EditImageArguments, context: ToolContext
-) -> ToolResult:
-    target = await MediaService.resolve_model(
-        context.db,
-        ModelCapability.IMAGE_EDITING,
-        active_model_id=context.model_id,
-        user_id=context.session.user_id,
-    )
-    if not _media_target_matches_binding(context, target):
-        return ToolResult.unavailable("media_model_changed")
-    target_trust_level = target.model.trust_level or target.provider.trust_level
+@dataclass(frozen=True)
+class _ImageInputs:
+    sources: list[MediaFile]
+    attachment_ids: tuple[UUID, ...]
+    files: list[dict[str, str]]
+    authorization_ids: list[UUID]
+    authorization_files: list[dict[str, str]]
+
+    async def authorize(self, context: ToolContext, capability: str, target: ResolvedMediaModel) -> ToolResult | None:
+        return await _authorize_media(
+            context, capability, target, tuple(self.authorization_ids), tuple(self.authorization_files),
+        )
+
+    def metadata(self) -> dict:
+        return {
+            "sourceAttachmentIds": [str(item) for item in self.attachment_ids],
+            "sourceFiles": self.files,
+            "authorizationSourceAttachmentIds": [str(item) for item in self.authorization_ids],
+            "authorizationSourceFiles": self.authorization_files,
+        }
+
+
+async def _read_image_inputs(
+    references: list[FileReference], context: ToolContext,
+) -> _ImageInputs | ToolResult:
     sources = []
     source_files = []
-    for reference in arguments.images:
+    for reference in references:
         source = await read_media_file(reference, context, kind="image", limit=MAX_IMAGE_ATTACHMENT_BYTES)
         if isinstance(source, ToolResult):
             return source
@@ -332,37 +351,38 @@ async def _edit_image(
     if len(authorization_source_ids) + len(authorization_source_files) > IMAGE_AUTHORIZATION_LINEAGE_LIMIT:
         authorization_source_ids = list(source_attachment_ids)
         authorization_source_files = list(source_files)
-    if error := await _authorize_media(
-        context,
-        "media.edit.image",
-        target,
-        source_attachment_ids=tuple(authorization_source_ids),
-        source_files=tuple(authorization_source_files),
-    ):
+    return _ImageInputs(
+        sources, source_attachment_ids, source_files, authorization_source_ids, authorization_source_files,
+    )
+
+
+async def _edit_image(
+    arguments: EditImageArguments, context: ToolContext
+) -> ToolResult:
+    target = await _bound_media_target(context, ModelCapability.IMAGE_EDITING)
+    if target is None:
+        return ToolResult.unavailable("media_model_changed")
+    target_trust_level = effective_model_trust(target.provider, target.model)
+    inputs = await _read_image_inputs(arguments.images, context)
+    if isinstance(inputs, ToolResult):
+        return inputs
+    if error := await inputs.authorize(context, "media.edit.image", target):
         return error
     result = await MediaService.edit_image(
         context.db,
         prompt=arguments.prompt,
-        images=tuple((source.data, source.mime_type) for source in sources),
-        source_attachment_ids=source_attachment_ids,
+        images=tuple((source.data, source.mime_type) for source in inputs.sources),
+        source_attachment_ids=inputs.attachment_ids,
         timeout=context.tool_settings.edit_image.timeout_seconds,
         active_model_id=context.model_id,
         expected_model_id=target.model.id,
         expected_trust_level=target_trust_level,
         user_id=context.session.user_id,
     )
-    result.metadata["authorizationSourceAttachmentIds"] = [
-        str(attachment_id) for attachment_id in authorization_source_ids
-    ]
-    result.metadata["sourceFiles"] = source_files
-    result.metadata["authorizationSourceFiles"] = authorization_source_files
-    identity_source = (
-        ordered[0]
-        if len(sources) == len(ordered) == 1
-        and ordered[0].category == "generated"
-        and ordered[0].purpose == "artifact"
-        else None
-    )
+    result.metadata.update(inputs.metadata())
+    identity_source = inputs.sources[0].attachment if len(inputs.sources) == 1 else None
+    if identity_source and (identity_source.category != "generated" or identity_source.purpose != "artifact"):
+        identity_source = None
     return ToolResult(
         "Image edited.",
         {},
@@ -377,6 +397,84 @@ async def _edit_image(
                 file_id=identity_source.file_id if identity_source else None,
             ),
         ),
+        trust_level=result.trust_level,
+    )
+
+
+def _video_resume_cipher(
+    context: ToolContext, target: ResolvedMediaModel, arguments: GenerateVideoArguments, inputs: _ImageInputs,
+) -> Fernet:
+    # Only the task handle is encrypted. Bind it to this destination and the exact authorized input.
+    scope = json.dumps([
+        str(context.session.user_id), str(context.session.id), str(target.provider.id),
+        target.provider.adapter_type, target.base_url, str(target.provider.credential_id),
+        str(target.model.id), target.model.model_id, effective_model_trust(target.provider, target.model).value,
+        arguments.model_dump(exclude={"resume_ref"}), inputs.metadata(), [source.sha256 for source in inputs.sources],
+    ], sort_keys=True, separators=(",", ":")).encode()
+    key = CredentialCipher().derive_key(b"matoloop-video-resume-v1\0" + scope)
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+async def _generate_video(arguments: GenerateVideoArguments, context: ToolContext) -> ToolResult:
+    target = await _bound_media_target(context, ModelCapability.VIDEO_GENERATION)
+    if target is None:
+        return ToolResult.unavailable("media_model_changed")
+    references = [frame for frame in (arguments.first_frame, arguments.last_frame) if frame is not None]
+    inputs = await _read_image_inputs(references, context)
+    if isinstance(inputs, ToolResult):
+        return inputs
+    task_id = None
+    if arguments.resume_ref is not None:
+        cipher = _video_resume_cipher(context, target, arguments, inputs)
+        try:
+            task_id = cipher.decrypt(arguments.resume_ref, ttl=86_400).decode()
+        except InvalidToken:
+            return ToolResult.error("tool.invalidArguments", field="resume_ref", params={
+                "executed": False,
+                "hint": "Use the exact pending reference and unchanged inputs in this session. Do not start a new task.",
+            })
+
+    if references:
+        # File approvals may have waited while the media policy changed.
+        context.tool_settings = await tools_access.profile_tool_settings(context)
+    if error := await inputs.authorize(context, "media.generate.video", target):
+        return error
+    if context.tool_settings._agent_profile_unavailable or not context.tool_settings.tool_availability.get("generate_video", True):
+        return ToolResult.unavailable("media_disabled")
+    for reference, source in zip(references, inputs.sources, strict=True):
+        request = files_access.filesystem_permission(
+            context, root=reference.root, path=source.path, capability="filesystem.read",
+            action_kind=context.tool_call.name, action_label="Mediendatei lesen",
+        )
+        if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
+            return ToolResult.error("permission.denied")
+    current = await _bound_media_target(context, ModelCapability.VIDEO_GENERATION)
+    if current is None or current != target:
+        return ToolResult.unavailable("media_model_changed")
+
+    frames = [(source.data, source.mime_type) for source in inputs.sources]
+    request = VideoGenerationRequest(
+        prompt=arguments.prompt, duration=arguments.duration, resolution=arguments.resolution,
+        aspect_ratio=arguments.aspect_ratio, generate_audio=arguments.generate_audio,
+        first_frame=frames[0] if arguments.first_frame is not None else None,
+        last_frame=frames[-1] if arguments.last_frame is not None else None,
+        timeout=context.tool_settings.generate_video.timeout_seconds,
+    )
+    try:
+        result = await MediaService.generate_video(current, request, task_id=task_id)
+    except VideoPending as exc:
+        cipher = _video_resume_cipher(context, target, arguments, inputs)
+        return ToolResult.json({
+            "status": "pending", "reason": exc.public_code,
+            "resume_ref": cipher.encrypt(exc.task_id.encode()).decode(),
+            "hint": "Resume within 24 hours with the same arguments plus resume_ref. Do not submit a new task.",
+        }, trust_level=effective_model_trust(current.provider, current.model))
+    return ToolResult(
+        "Video generated.", {},
+        attachments=(ToolAttachment(
+            result.data, result.mime_type, result.filename, kind="video",
+            metadata={**result.metadata, **inputs.metadata()},
+        ),),
         trust_level=result.trust_level,
     )
 
@@ -681,6 +779,20 @@ EDIT_IMAGE = ToolDefinition(
                 ),
             ),
         )
+
+GENERATE_VIDEO = ToolDefinition(
+    "generate_video",
+    "Generate and attach a short video. Describe the scene and motion. Optional first_frame and "
+    "last_frame use image files with root and path; frames set the aspect ratio. If pending, "
+    "resume with resume_ref instead of creating another task.",
+    GenerateVideoArguments,
+    _generate_video,
+    required_capability="media.generate.video",
+    group="media",
+    label="Video erzeugen",
+    icon="movie",
+    actions=(ToolAction("media.generate.video", "Videos erzeugen", category="write", mutates=True),),
+)
 
 GENERATE_SPEECH = ToolDefinition(
             "generate_speech",

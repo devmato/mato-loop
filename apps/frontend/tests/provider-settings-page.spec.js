@@ -36,6 +36,8 @@ it('keeps global and personal lists and creation scopes separate when switching 
     if (url === '/providers' && config?.params?.scope === 'personal') return Promise.resolve({ data: {
       providers: [
         { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
+        { id: 'mini', name: 'MiniMax', adapterType: 'openai-compatible', enabled: true, hasCredential: true, supportsAccountQuota: true,
+          config: { baseUrl: 'https://api.minimax.io/anthropic/v1', apiType: 'messages' } },
         { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true },
         { id: 'copilot', name: 'GitHub Copilot', adapterType: 'github-copilot', enabled: true, supportsUsageAccounting: true },
         { id: 'internal', name: 'Sprachstack', adapterType: 'internal-realtime', enabled: true }
@@ -45,6 +47,7 @@ it('keeps global and personal lists and creation scopes separate when switching 
         { id: 'broken', name: 'Defekt', providerId: 'internal', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: [] }
       ]
     } })
+    if (url === '/providers/mini/quota') return Promise.resolve({ data: { windows: [{ windowSeconds: 18000, remainingPercent: 73 }] } })
     if (url === '/token-usage/me' && config?.params?.providerId === 'claude' && config.params.period === '30') return Promise.resolve({ data: [
       { provider_id: 'claude', provider_usage: { amount: '0.125', unit: 'USD', source: 'estimated', missingAttempts: 0 } }
     ] })
@@ -140,13 +143,16 @@ it('keeps global and personal lists and creation scopes separate when switching 
   expect(Notify.create).toHaveBeenLastCalledWith({ type: 'positive', message: 'Provider-Modelle synchronisiert.' })
   expect(dismiss).toHaveBeenCalledOnce()
 
-  for (const [provider, amount] of [['Anthropic', '0,13 US‑$'], ['GitHub Copilot', '8,28 US‑$']]) {
+  useAuthStore(pinia).userId = 'owner'
+  for (const [provider, amount, selector = '.text-subtitle1'] of [
+    ['Anthropic', '0,13 US‑$'], ['GitHub Copilot', '8,28 US‑$'], ['MiniMax', '73 % übrig', 'dd']
+  ]) {
     root.querySelector(`[aria-label="Aktionen für ${provider}"]`).click()
     const usageAction = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')]
       .find(item => item.textContent.includes('Verbrauch & Kosten')))
     usageAction.click()
     const dialog = () => document.querySelector('[aria-labelledby="provider-usage-title"]')
-    await vi.waitFor(() => expect(dialog()?.querySelector('.text-subtitle1')?.textContent).toBe(amount))
+    await vi.waitFor(() => expect(dialog()?.querySelector(selector)?.textContent.trim()).toBe(amount))
     const close = [...dialog().querySelectorAll('button')].find(button => button.textContent === 'Schließen')
     close.click()
     await vi.waitFor(() => expect(dialog()).toBeNull())

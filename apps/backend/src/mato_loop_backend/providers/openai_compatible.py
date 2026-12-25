@@ -38,6 +38,7 @@ from mato_loop_backend.providers.base import (
     tool_arguments_json,
     unique_fields,
 )
+from mato_loop_backend.providers.minimax.models import OPENAI_BASE_URL as MINIMAX_BASE_URL
 from mato_loop_backend.providers.reasoning import (
     TaggedReasoningStream,
     split_tagged_reasoning,
@@ -1358,6 +1359,7 @@ async def chat_completions(
         explicit_reasoning_parts: list[str] = []
         reasoning_details: list[dict[str, Any]] = []
         splitter = TaggedReasoningStream()
+        terminal_delta: dict | None = None
         calls: dict[int, dict[str, Any]] = {}
         usage = None
         reported_usage = None
@@ -1382,12 +1384,23 @@ async def chat_completions(
                 if diagnostic is not None:
                     diagnostic["responseStarted"] = True
                 delta = choice.get("delta", {})
+                # MiniMax repeats the terminal choice on the extra usage chunk.
+                # Never replay calls or accept new content after completion.
+                if (terminal_delta is not None and choice.get("finish_reason") == finish_reason
+                        and isinstance(delta, dict) and delta.keys() <= {"role", "content"}
+                        and delta.get("role") in (None, "assistant")
+                        and delta.get("content") in (None, "", terminal_delta.get("content"))
+                        and _normalize_usage(event.get("usage"))):
+                    terminal_delta = None
+                    continue
                 if not isinstance(delta, dict) or finish_reason and delta:
                     raise ProviderError("Invalid provider delta", code="provider.invalidResponse")
                 if (reason := choice.get("finish_reason")) is not None:
                     if not isinstance(reason, str) or not reason.strip() or finish_reason:
                         raise ProviderError("Invalid provider finish reason", code="provider.invalidResponse")
                     finish_reason = reason
+                    if request.include_usage and base_url.rstrip("/") == MINIMAX_BASE_URL and not usage:
+                        terminal_delta = delta
                 reasoning_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
                 if isinstance(reasoning_delta, str) and reasoning_delta:
                     if reasoning_started_at is None:

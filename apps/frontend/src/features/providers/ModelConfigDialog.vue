@@ -238,7 +238,8 @@ const privacyProps = computed(() => ({
   modelTrustEnabled: auth.modelTrustEnabled
 }))
 const capabilityOptions = computed(() => MODEL_CAPABILITY_OPTIONS.filter(option =>
-  option.value !== 'decision' || props.provider?.adapterType === 'openai-compatible' || isDecision.value
+  option.value !== 'decision' || isDecision.value
+  || (props.provider?.adapterType === 'openai-compatible' && props.provider?.config?.apiType !== 'messages')
 ))
 const isRealtime = computed(() => ['azure-openai-realtime', 'openai-realtime'].includes(props.provider?.adapterType))
 const capabilityHint = computed(() => {
@@ -311,7 +312,8 @@ function selectCapabilities(values) {
 }
 
 function canUseInternalTarget(model, provider, capability) {
-  if (capability === 'chat') return model.supportsStreaming === true && model.supportsTools === true && provider.adapterType !== 'anthropic'
+  if (capability === 'chat') return model.supportsStreaming === true && model.supportsTools === true
+    && provider.adapterType !== 'anthropic' && provider.config?.apiType !== 'messages'
   if (capability === 'audio_transcription') {
     return ['lemonade', 'azure-speech'].includes(provider.adapterType) && modelCanExecuteCapability(model, capability)
   }

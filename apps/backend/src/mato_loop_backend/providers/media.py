@@ -19,10 +19,22 @@ from mato_loop_backend.media.attachments import AttachmentError, image_mime_type
 from mato_loop_backend.models import Credential
 from mato_loop_backend.privacy import PseudonymizationError, RequestPseudonymizer
 from mato_loop_backend.providers import azure_speech, lemonade, openai_images
-from mato_loop_backend.providers.base import MAX_PROVIDER_IMAGE_BYTES, ProviderError
+from mato_loop_backend.providers.base import (
+    MAX_PROVIDER_IMAGE_BYTES,
+    ProviderError,
+    VideoGenerationRequest,
+)
 from mato_loop_backend.providers.codex import images as codex_images
 from mato_loop_backend.providers.codex.auth import refresh_codex_credential
 from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
+from mato_loop_backend.providers.minimax import video as minimax_video
+from mato_loop_backend.providers.minimax.models import (
+    IMAGE_TIMEOUT,
+    MEDIA_MODELS,
+    OPENAI_BASE_URL,
+    VIDEO_MODELS,
+    is_minimax,
+)
 from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings import (
     AiSettings,
@@ -89,6 +101,7 @@ class ImageEditRequest:
 
 
 _DEFAULT_FIELDS = {
+    ModelCapability.VIDEO_GENERATION: "video_generation_model_id",
     ModelCapability.IMAGE_GENERATION: "image_generation_model_id",
     ModelCapability.IMAGE_EDITING: "image_editing_model_id",
     ModelCapability.SPEECH_GENERATION: "speech_generation_model_id",
@@ -136,7 +149,6 @@ def _media_target(
         or not provider.enabled
         or model.availability != ModelAvailability.AVAILABLE
         or capability not in model.capabilities
-        or capability not in _ADAPTER_CAPABILITIES.get(provider.adapter_type, ())
         or (
             provider.adapter_type == "azure-speech"
             and (
@@ -155,6 +167,11 @@ def _media_target(
             )
         )
     ):
+        return None
+    if is_minimax(provider):
+        if provider.credential_id is None or capability not in MEDIA_MODELS.get(model.model_id, ()):
+            return None
+    elif capability not in _ADAPTER_CAPABILITIES.get(provider.adapter_type, ()):
         return None
     return provider, model
 
@@ -504,6 +521,14 @@ async def _generate_image_with_openai(
     resolved: ResolvedMediaModel,
     request: ImageGenerationRequest,
 ) -> tuple[bytes, dict[str, Any]]:
+    minimax = is_minimax(resolved.provider)
+    if minimax:
+        if any(value is not None for value in (request.steps, request.cfg_scale, request.seed)):
+            raise ProviderError("Unsupported image options", code="provider.configurationInvalid")
+        if request.size:
+            width, height = map(int, request.size.split("x"))
+            if width * height < 655360 or max(width, height) > 3 * min(width, height):
+                raise ProviderError("Invalid H3 image size", code="provider.configurationInvalid")
     return await openai_images.generate_image(
         base_url=resolved.base_url,
         api_key=resolved.api_key,
@@ -513,8 +538,8 @@ async def _generate_image_with_openai(
         steps=request.steps,
         cfg_scale=request.cfg_scale,
         seed=request.seed,
-        send_response_format=resolved.provider.config.get("send_image_response_format", True),
-        timeout=request.timeout,
+        send_response_format=minimax or resolved.provider.config.get("send_image_response_format", True),
+        timeout=max(IMAGE_TIMEOUT, request.timeout) if minimax else request.timeout,
     )
 
 
@@ -587,6 +612,32 @@ def _validate_image_size(size: str | None) -> None:
         raise ProviderError("Invalid image size", code="provider.configurationInvalid")
 
 
+def _checked_trust(
+    target: ResolvedMediaModel, expected_model_id: UUID | None, expected_trust_level: TrustLevel | None,
+) -> TrustLevel:
+    trust = effective_model_trust(target.provider, target.model)
+    if ((expected_model_id is not None and target.model.id != expected_model_id)
+            or (expected_trust_level is not None and trust != expected_trust_level)):
+        raise ProviderError("Media target changed", code="provider.modelCapabilityUnavailable")
+    return trust
+
+
+def _generated_result(
+    data: bytes, metadata: dict[str, Any], resolved: ResolvedMediaModel, trust: TrustLevel,
+    mime_type: str,
+) -> MediaResult:
+    provider, model = resolved.provider, resolved.model
+    metadata.update(
+        providerAdapter=provider.adapter_type, providerName=provider.name,
+        modelId=model.model_id, modelName=model.name or model.model_id, targetTrustLevel=trust.value,
+    )
+    extension = {
+        "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+        "video/mp4": "mp4",
+    }[mime_type]
+    return MediaResult(data, mime_type, f"generated.{extension}", metadata, trust)
+
+
 def _image_result(
     data: bytes,
     metadata: dict[str, Any],
@@ -611,28 +662,7 @@ def _image_result(
                 else "provider.invalidResponse"
             ),
         ) from exc
-    metadata.update(
-        {
-            "providerAdapter": resolved.provider.adapter_type,
-            "providerName": resolved.provider.name,
-            "modelId": resolved.model.model_id,
-            "modelName": resolved.model.name or resolved.model.model_id,
-            "targetTrustLevel": trust_level.value,
-        }
-    )
-    extension = {
-        "image/png": "png",
-        "image/jpeg": "jpg",
-        "image/webp": "webp",
-        "image/gif": "gif",
-    }[mime_type]
-    return MediaResult(
-        data,
-        mime_type,
-        f"generated.{extension}",
-        metadata,
-        trust_level,
-    )
+    return _generated_result(data, metadata, resolved, trust_level, mime_type)
 
 
 class MediaService:
@@ -672,6 +702,9 @@ class MediaService:
         default_speech_voice: str | None = None,
     ) -> ResolvedMediaModel:
         base_url = str(provider.config.get("base_url") or "").rstrip("/")
+        if is_minimax(provider):
+            # The chat protocol may use /anthropic/v1. Image endpoints never do.
+            base_url = OPENAI_BASE_URL
         if provider.adapter_type in {"lemonade", "azure-speech"} and not base_url:
             raise ProviderError(
                 "Provider base URL is missing", code="provider.configurationInvalid"
@@ -707,6 +740,22 @@ class MediaService:
             default_speech_voice=default_speech_voice,
         )
 
+    @staticmethod
+    async def generate_video(
+        resolved: ResolvedMediaModel, request: VideoGenerationRequest, *, task_id: str | None = None,
+    ) -> MediaResult:
+        provider, model = resolved.provider, resolved.model
+        if not is_minimax(provider) or model.model_id not in VIDEO_MODELS or not resolved.api_key:
+            raise ProviderError("Video target unavailable", code="provider.modelCapabilityUnavailable")
+        trust = effective_model_trust(provider, model)
+        protected = await _protected_text(provider, model, _require_text(request.prompt, max_length=50_000))
+        data, metadata = await minimax_video.generate_video(
+            request=replace(request, prompt=protected), model=model.model_id,
+            task_id=task_id,
+            api_key=resolved.api_key,
+        )
+        return _generated_result(data, metadata, resolved, trust, "video/mp4")
+
     @classmethod
     async def generate_image(
         cls,
@@ -735,17 +784,7 @@ class MediaService:
             active_model_id=active_model_id,
             user_id=user_id,
         )
-        if expected_model_id is not None and resolved.model.id != expected_model_id:
-            raise ProviderError(
-                "Image generation target changed",
-                code="provider.modelCapabilityUnavailable",
-            )
-        trust_level = effective_model_trust(resolved.provider, resolved.model)
-        if expected_trust_level is not None and trust_level != expected_trust_level:
-            raise ProviderError(
-                "Image generation target trust changed",
-                code="provider.modelCapabilityUnavailable",
-            )
+        trust_level = _checked_trust(resolved, expected_model_id, expected_trust_level)
         protected = await _protected_text(resolved.provider, resolved.model, prompt)
         request = ImageGenerationRequest(
             protected, size, steps, cfg_scale, seed, timeout
@@ -812,17 +851,7 @@ class MediaService:
             active_model_id=active_model_id,
             user_id=user_id,
         )
-        if expected_model_id is not None and resolved.model.id != expected_model_id:
-            raise ProviderError(
-                "Image editing target changed",
-                code="provider.modelCapabilityUnavailable",
-            )
-        trust_level = effective_model_trust(resolved.provider, resolved.model)
-        if expected_trust_level is not None and trust_level != expected_trust_level:
-            raise ProviderError(
-                "Image editing target trust changed",
-                code="provider.modelCapabilityUnavailable",
-            )
+        trust_level = _checked_trust(resolved, expected_model_id, expected_trust_level)
         protected = await _protected_text(resolved.provider, resolved.model, prompt)
         request = ImageEditRequest(protected, tuple(normalized_images), timeout)
         if resolved.provider.adapter_type == "openai-codex":
@@ -834,7 +863,7 @@ class MediaService:
                 model=resolved.model.model_id,
                 prompt=request.prompt,
                 images=request.images,
-                timeout=request.timeout,
+                timeout=max(IMAGE_TIMEOUT, request.timeout) if is_minimax(resolved.provider) else request.timeout,
             )
         else:
             raise ProviderError(

@@ -67,6 +67,14 @@ describe('tool settings store', () => {
     expect(store.configurationWebAccess).toEqual(configuration.webAccess)
   })
 
+  it('uses the video generation timeout independently from video analysis', () => {
+    const store = useToolSettingsStore()
+    store.assignConfiguration({ generateVideo: { timeoutSeconds: 1200 } })
+    expect(store.generateVideo.timeoutSeconds).toBe(1200)
+    store.assignConfiguration({ analyzeVideo: { timeoutSeconds: 600 } })
+    expect(store.generateVideo.timeoutSeconds).toBe(900)
+  })
+
   it('defaults shared web access to public addresses when the server omits the option', () => {
     const store = useToolSettingsStore()
 

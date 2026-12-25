@@ -9,6 +9,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mato_loop_backend.providers.base import ProviderError
+from mato_loop_backend.providers.minimax.models import OPENAI_BASE_URL as MINIMAX_BASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class _ImageResponse(BaseModel):
 
     data: list[_ImageData] = Field(min_length=1, max_length=1)
     created: int | None = None
+    usage: Any = None
 
 
 async def _request_image(
@@ -65,7 +67,8 @@ async def _request_image(
             ) as response:
                 if not response.is_success:
                     logger.warning("Images request failed with HTTP status %s", response.status_code)
-                    raise ProviderError("Images request failed", status_code=response.status_code)
+                    raise ProviderError("Images request failed", status_code=response.status_code,
+                                        code="provider.paymentRequired" if response.status_code == 402 else None)
                 content_length = response.headers.get("content-length")
                 if content_length is not None:
                     try:
@@ -94,7 +97,7 @@ async def _request_image(
             raise ProviderError(
                 "Images request timed out",
                 code="provider.timeout",
-                params={"timeoutSeconds": timeout, "retryable": True},
+                params={"timeoutSeconds": timeout, "retryable": base_url.rstrip("/") != MINIMAX_BASE_URL},
             ) from exc
         logger.warning(
             "Images network request failed: operation=%s exception=%s",
@@ -111,7 +114,14 @@ async def _request_image(
         raise ProviderError("Provider returned an empty image", code="provider.invalidResponse")
     if len(data) > MAX_IMAGE_BYTES:
         raise ProviderError("Provider image is too large", code="provider.responseTooLarge")
-    metadata = {"created": parsed.created} if parsed.created is not None else {}
+    metadata: dict[str, Any] = {"created": parsed.created} if parsed.created is not None else {}
+    if isinstance(parsed.usage, dict):
+        usage = {
+            key: value for key in ("generated_images", "input_tokens", "output_tokens", "total_tokens")
+            if type(value := parsed.usage.get(key)) is int and 0 <= value < 2**63
+        }
+        if usage:
+            metadata["usage"] = usage
     return data, metadata
 
 

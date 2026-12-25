@@ -77,7 +77,8 @@ async def count_chat_tokens(
     provider: LlmProviderConfig, request: ProviderRequest, *, api_key: str | None,
 ) -> int | None:
     base_url = str(provider.config.get("base_url") or "").rstrip("/")
-    if not base_url or request.media:
+    if (provider.adapter_type != "openai-compatible" or provider.config.get("api_type", "chat_completions") != "chat_completions"
+            or not base_url or request.media):
         return None
     key = (provider.id, base_url, provider.credential_id, request.model)
     if _unavailable_until.get(key, 0) > time.monotonic():

@@ -905,6 +905,7 @@ def media_permission(
     labels = {
         "media.generate.image": ("Bild erzeugen?", "ein Bild erzeugen"),
         "media.edit.image": ("Bild bearbeiten?", "Bilder bearbeiten"),
+        "media.generate.video": ("Video erzeugen?", "ein Video erzeugen"),
         "media.generate.speech": ("Sprache erzeugen?", "eine Sprachaufnahme erzeugen"),
         "media.generate.audio": ("Audio erzeugen?", "eine Audiodatei erzeugen"),
         "media.transcribe.audio": ("Audio transkribieren?", "eine Audiodatei transkribieren"),

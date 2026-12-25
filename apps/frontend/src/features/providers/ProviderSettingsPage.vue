@@ -633,7 +633,7 @@ function providerDescription(provider) {
     return `${provider.config?.baseUrl || provider.config?.base_url || 'Keine URL'} · Azure Speech`
   }
   const apiType = provider.config?.apiType || provider.config?.api_type
-  const protocol = apiType === 'responses' ? 'Responses API' : 'Chat Completions'
+  const protocol = apiType === 'messages' ? 'Anthropic Messages' : apiType === 'responses' ? 'Responses API' : 'Chat Completions'
   return `${provider.config?.baseUrl || provider.config?.base_url || 'Keine URL'} · ${protocol}`
 }
 

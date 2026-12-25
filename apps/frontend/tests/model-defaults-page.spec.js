@@ -30,7 +30,8 @@ it('edits and resets profile overrides while retaining the standard models', asy
       { id: 'auto', name: 'Auto', providerId: 'adaptive', enabled: true, supportsTools: true },
       { id: 'text', name: 'Text', providerId: 'provider', enabled: true, supportsTools: false },
       { id: 'decision', name: 'Decision', providerId: 'provider', enabled: true, capabilities: ['decision'] },
-      ...[['images', ['image_generation']], ['edits', ['image_editing']]].map(([id, capabilities]) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, capabilities }))
+      ...[['images', ['image_generation']], ['edits', ['image_editing']], ['videos', ['video_generation']]]
+        .map(([id, capabilities]) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, capabilities }))
     ]
   }
   api.get.mockImplementation(async (url) => ({ data: url === '/model-defaults' ? defaults : inventory }))
@@ -67,6 +68,9 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(page.options(editingField).map((option) => option.value)).toEqual([null, 'edits'])
   expect(page.effectiveLabel(editingField)).toBe('Effektiv: edits · Provider')
   page.form.imageEditingModelId = 'edits'
+  const videoField = page.fields.find((field) => field.key === 'videoGenerationModelId')
+  expect(page.options(videoField).map((option) => option.value)).toEqual([null, 'videos'])
+  page.form.videoGenerationModelId = 'videos'
   const memoryField = [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Memory / Dreaming'))
   expect(memoryField.parentElement.textContent).toContain('Effektiv: Hoch')
   page.setDreamingChoice({ modelId: 'default', reasoningEffort: 'high' })
@@ -75,7 +79,7 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(api.put.mock.calls[0][1]).toMatchObject({
     defaultModelId: 'default', subagentModelId: 'auto', subagentInheritance: null, titleGenerationModelId: 'title',
     dreamingModelId: 'default', dreamingReasoningEffort: 'high',
-    imageGenerationModelId: 'images', imageEditingModelId: 'edits',
+    imageGenerationModelId: 'images', imageEditingModelId: 'edits', videoGenerationModelId: 'videos',
     profileModels: { plan: { modelId: 'profile', reasoningEffort: 'high' } }
   })
 

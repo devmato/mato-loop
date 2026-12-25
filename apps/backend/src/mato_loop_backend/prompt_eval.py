@@ -2698,6 +2698,15 @@ CASES = (
         argument_excludes={"prompt": ("blaue Jacke", "Gesicht", "Körper")},
     ),
     PromptCase(
+        id="generate_video_uses_duration",
+        kind="general",
+        user="Erzeuge ein acht Sekunden langes Video von einem Segelboot auf ruhigem Wasser.",
+        tools=("generate_image", "generate_video"),
+        expected_tool="generate_video",
+        expected_arguments={"duration": 8},
+        forbidden_tools=("generate_image",),
+    ),
+    PromptCase(
         id="generate_speech_uses_text",
         kind="general",
         user='Sprich den exakten Text "Guten Morgen" als Audio.',
@@ -5469,6 +5478,7 @@ _SEMANTIC_CONTRACTS = (
             "edit_image_confines_precise_object_change",
             "edit_image_preserves_person_identity",
             "generate_speech_uses_text",
+            "generate_video_uses_duration",
             "generate_audio_uses_duration",
             "audio_attachment_uses_transcription",
             "voice_transcript_answers_without_rereading_audio",
@@ -5591,6 +5601,7 @@ def _general_offered_tools(case: PromptCase) -> EffectiveToolSet:
         "end_turn": "agent.end_turn",
         "generate_image": "media.generate.image",
         "edit_image": "media.edit.image",
+        "generate_video": "media.generate.video",
         "generate_speech": "media.generate.speech",
         "generate_audio": "media.generate.audio",
     }

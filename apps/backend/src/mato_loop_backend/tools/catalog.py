@@ -42,6 +42,7 @@ from mato_loop_backend.tools.registry import ToolRegistry as _BaseToolRegistry
 _MEDIA_MODEL_CAPABILITIES = {
     "media.generate.image": ModelCapability.IMAGE_GENERATION,
     "media.edit.image": ModelCapability.IMAGE_EDITING,
+    "media.generate.video": ModelCapability.VIDEO_GENERATION,
     "media.generate.speech": ModelCapability.SPEECH_GENERATION,
     "media.generate.audio": ModelCapability.AUDIO_GENERATION,
 }
@@ -128,6 +129,7 @@ tool_registry = ToolRegistry(
         tools_media.READ_QR_CODE,
         tools_media.GENERATE_IMAGE,
         tools_media.EDIT_IMAGE,
+        tools_media.GENERATE_VIDEO,
         tools_media.GENERATE_SPEECH,
         tools_media.GENERATE_AUDIO,
         tools_sessions.SESSION_READ,

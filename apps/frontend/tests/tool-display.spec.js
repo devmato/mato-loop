@@ -314,6 +314,7 @@ describe('tool display', () => {
     expect(toolIdentity('generate_qr_code')).toEqual({ label: 'QR-Code erzeugen', icon: 'qr_code_2' })
     expect(toolIdentity('read_qr_code')).toEqual({ label: 'QR-Code lesen', icon: 'qr_code_scanner' })
     expect(toolIdentity('generate_image')).toEqual({ label: 'Bild erzeugen', icon: 'image' })
+    expect(toolIdentity('generate_video')).toEqual({ label: 'Video erzeugen', icon: 'videocam' })
     expect(toolIdentity('edit_image')).toEqual({ label: 'Bild bearbeiten', icon: 'auto_fix_high' })
     expect(toolIdentity('generate_speech')).toEqual({ label: 'Sprache erzeugen', icon: 'record_voice_over' })
     expect(toolIdentity('generate_audio')).toEqual({ label: 'Audio erzeugen', icon: 'graphic_eq' })
@@ -321,6 +322,8 @@ describe('tool display', () => {
     expect(toolIdentity('analyze_video')).toEqual({ label: 'Video analysieren', icon: 'video_file' })
     expect(toolSummary({ name: 'generate_image', arguments: { prompt: 'Ein ruhiger See' } }))
       .toBe('Ein ruhiger See')
+    expect(toolSummary({ name: 'generate_video', arguments: { prompt: 'Wellen im See', duration_seconds: 6 } }))
+      .toBe('Wellen im See (6 s)')
     expect(toolSummary({ name: 'generate_qr_code', arguments: { content: 'vertraulich' } }))
       .toBe('QR-Code')
     expect(toolSummary({
@@ -347,6 +350,7 @@ describe('tool display', () => {
 
   it('localizes plain host-controlled tool results', () => {
     expect(parseToolResult('QR code generated.', 'generate_qr_code').text).toBe('QR-Code erzeugt.')
+    expect(parseToolResult('Video generated.', 'generate_video').text).toBe('Video erzeugt.')
     expect(parseToolResult(
       'Image generated.\n\n[Image saved but not sent to the current text-only model.]',
       'generate_image'
