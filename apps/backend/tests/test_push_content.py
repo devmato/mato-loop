@@ -17,6 +17,7 @@ from mato_loop_backend.api.routes import notifications as routes
 from mato_loop_backend.execution import ShellInspectResult
 from mato_loop_backend.models import (
     AgentRun,
+    ApprovalRequest,
     ChatSession,
     ExecutionAgent,
     Notification,
@@ -139,6 +140,34 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     assert push_content._question(question, chat).category == "ML_QUESTION"
 
 
+@pytest.mark.parametrize("action", ["allow_session", "approve", "allow_once"])
+async def test_native_decision_matches_the_original_request(chat, monkeypatch, tmp_path, action):
+    db = AsyncMock(spec=AsyncSession)
+    cipher = CredentialCipher(tmp_path / "test.key")
+    monkeypatch.setattr(push_content, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(routes, "CredentialCipher", lambda: cipher)
+    monkeypatch.setattr(approvals, "decide_approval", decide := AsyncMock())
+    draft = "a" * 64 if action == "allow_once" else None
+    approval = ApprovalRequest(
+        id=uuid4(), user_id=chat.user_id, session_id=chat.id, status="pending", title="Prüfen", summary="Details",
+        run_id=None if action == "approve" else uuid4(), available_decisions=[action, "deny"],
+        request_type="memory_change" if action == "approve" else "agent_action",
+        action_kind="build_skill" if draft else "memory_update" if action == "approve" else "read",
+        payload={"draftFile": {"initialRevision": draft}} if draft else {},
+    )
+    db.get.return_value = approval
+    db.scalars.return_value = [approval.id]
+    db.scalar.side_effect = [chat, chat, None]
+    login = SimpleNamespace(id=uuid4(), user_id=chat.user_id)
+    snapshot = await push_content.request_snapshot(db, chat.user_id, {approval.id})
+    preview = snapshot.desktop_payload(login.id, uuid4())["notification"]
+    assert preview["target"] == {"type": "session", "sessionId": str(chat.id), "approvalId": str(approval.id)}
+    assert push_content.ACTIONS[preview["category"]] == {action, "deny"}
+    args = routes.NotificationAction(refs={approval.id}, action=action, ticket=preview["ticket"])
+    await routes.desktop_action(args, login, SimpleNamespace(id=chat.user_id), db)
+    assert decide.await_args.args[1] == approvals.ApprovalDecisionRequest(decision=action, expected_revision=draft)
+
+
 @pytest.mark.parametrize("desktop", [False, True])
 async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_scope(chat, monkeypatch, tmp_path, desktop):
     db = AsyncMock(spec=AsyncSession)
@@ -195,7 +224,7 @@ async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_s
     else:
         approval.payload["arguments"]["command"] = "mkdir other"
         next(i for i in approval.payload["displayItems"] if i["role"] == "command")["value"] = "mkdir other"
-        assert (await push_content.request_snapshot(db, chat.user_id, {approval.id})).category == "ML_APPROVAL_REVIEW"
+        assert "mkdir other" not in (await push_content.request_snapshot(db, chat.user_id, {approval.id})).body
     with pytest.raises(ApiError):
         await submit(args, login, user, db)
     assert resolve.await_count == 1

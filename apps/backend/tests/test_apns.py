@@ -47,7 +47,7 @@ async def test_siri_push_targets_only_registered_requesting_device_even_during_p
     delivery = apns.PreparedNativePush(owner, configured.settings, configured.key, (other, device))
     cipher = CredentialCipher(tmp_path / "siri.key")
     monkeypatch.setattr(apns, "CredentialCipher", lambda: cipher)
-    monkeypatch.setattr(apns, "push_pause_remaining", lambda _: 120)
+    monkeypatch.setattr(apns, "push_pause_remaining", lambda *_: 120)
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     snapshot = push_content.Snapshot((), "Antwort im Chat", "Chat", "Private answer", session_id=session)
     monkeypatch.setattr(apns, "siri_snapshot", AsyncMock(return_value=snapshot))
@@ -156,16 +156,19 @@ async def test_focus_during_registration_lookup_blocks_only_automatic_push(monke
     monkeypatch.setattr(apns, "CurlSession", MagicMock(return_value=client))
     registration = {"token": _TOKEN, "interactive": True}
     monkeypatch.setattr(apns, "CredentialCipher", MagicMock(return_value=MagicMock(decrypt=lambda _: registration)))
-    await apns.NativePushService.send(delivery, None, test=manual_test)
+    result = await apns.NativePushService.send(delivery, None, test=manual_test)
+    assert result.deferred == (not manual_test)
     assert client.post.await_count == int(manual_test)
+    target = WebPushSessionTarget(type="session", sessionId=uuid4())
+    await apns.NativePushService.send(delivery, target, ios_session=target.session_id)
+    assert client.post.await_count == int(manual_test) + 1
     await apns.NativePushService.send(delivery, None, sync=True)
     sent = client.post.await_args.kwargs
     assert (sent["headers"]["apns-push-type"], sent["headers"]["apns-priority"]) == ("background", "5")
     assert sent["json"] == {"aps": {"content-available": 1}, "subscriptionId": str(delivery.subscription_ids[0]), "sync": True}
 
 
-@pytest.mark.parametrize("catch_up", [False, True])
-async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch, catch_up):
+async def test_native_delivery_keeps_distinct_session_targets_without_web_push(monkeypatch):
     user_id = uuid4()
     notice = Notification(id=uuid4(), user_id=user_id, session_id=uuid4(), kind="session.response")
     db = AsyncMock(spec=AsyncSession)
@@ -174,20 +177,14 @@ async def test_native_delivery_uses_existing_batch_without_web_push(monkeypatch,
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=[notice, other]))
     delivery = object()
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
-    monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: 0)
     monkeypatch.setattr(notifications.WebPushService, "prepare_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=delivery))
     monkeypatch.setattr(apns.NativePushService, "send", send := AsyncMock())
-    batch = notifications._PushBatch(notices={notice.id: True, other.id: False}, catch_up=catch_up)
-    await notifications._send_pending_push(user_id, batch.notices, batch=batch)
-    if catch_up:
-        send.assert_awaited_once_with(delivery, notifications.WebPushNotificationCenterTarget(type="actions"),
-                                      silent=False, notices={notice.id, other.id})
-        return
+    await notifications._send_pending_push(user_id, {notice.id: True, other.id: False})
     assert send.await_count == 2
     for item in (notice, other):
         send.assert_any_await(delivery, WebPushSessionTarget(type="session", sessionId=item.session_id),
-                              silent=item is notice, notices={item.id})
+                              silent=item is notice, notices={item.id}, ios_session=None)
 
 
 async def test_cookie_api_registration_replacement_rotation_and_logout(request, monkeypatch, tmp_path, configured):

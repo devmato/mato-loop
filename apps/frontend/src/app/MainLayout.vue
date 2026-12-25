@@ -63,7 +63,7 @@
 </template>
 
 <script setup>
-import { computed, provide, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import AppNavigation from 'src/app/AppNavigation.vue'
@@ -180,6 +180,17 @@ function openNavigation() {
 function restoreSplit() {
   controlCenterMaximized.value = false
 }
+
+function revealNotificationChat() {
+  restoreSplit()
+  mobileDrawer.value = false
+  if ($q.screen.lt.md) void setControlCenterOpen(false)
+  const sessionId = route.query.session
+  delete sessionTabs.readingPositions[sessionId]
+  sessionTabs.followLatestRequest = { sessionId }
+}
+onMounted(() => window.addEventListener('matoloop:reveal-chat', revealNotificationChat))
+onBeforeUnmount(() => window.removeEventListener('matoloop:reveal-chat', revealNotificationChat))
 
 async function confirmDiscardedEdit({ discard = true } = {}) {
   if (!workspace.hasDirtyEditors && !automations.dirty) return true

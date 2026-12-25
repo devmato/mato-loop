@@ -58,22 +58,17 @@ async function permission(request = false) {
 const labels = {
   allow_once: 'Für diesen Lauf erlauben', allow_session: 'Für diese Session erlauben',
   option1: 'Option 1', option2: 'Option 2', option3: 'Option 3',
-  deny: 'Ablehnen', yes: 'Ja', no: 'Nein', read: 'Als gelesen markieren'
+  approve: 'Genehmigen', deny: 'Ablehnen', yes: 'Ja', no: 'Nein', read: 'Als gelesen markieren'
 }
 
-function shortcuts(category, body, platform = process.platform) {
+function shortcuts(category, platform = process.platform) {
   // The banner click already opens the chat. Reserve button slots for decisions.
   let buttons = [], reply
   switch (category) {
-    case 'ML_APPROVAL_SESSION':
-    case 'ML_APPROVAL': {
-      // Older servers provided long details for a separate confirmation dialog.
-      const lines = body.split('\n')
-      if ([...body].length > 180 || lines.length > 4 || lines.includes('')) break
-      buttons = ['deny', 'allow_once']
-      if (category === 'ML_APPROVAL_SESSION') buttons.push('allow_session')
-      break
-    }
+    case 'ML_APPROVAL_SESSION': buttons = ['deny', 'allow_once', 'allow_session']; break
+    case 'ML_APPROVAL': buttons = ['deny', 'allow_once']; break
+    case 'ML_APPROVAL_SESSION_ONLY': buttons = ['deny', 'allow_session']; break
+    case 'ML_APPROVAL_MEMORY': buttons = ['deny', 'approve']; break
     case 'ML_YESNO': buttons = ['yes', 'no']; break
     case 'ML_CHOICE_2': buttons = ['option1', 'option2']; break
     case 'ML_CHOICE_3': buttons = ['option1', 'option2', 'option3']; break
@@ -86,4 +81,28 @@ function shortcuts(category, body, platform = process.platform) {
   return { buttons, reply, options: { actions, ...(reply ? { hasReply: true, replyPlaceholder: 'Antwort' } : {}) } }
 }
 
-module.exports = { appId, permission, platformStatus, settingsUrl, shortcuts }
+function monitorPresence(power, changed, platform = process.platform) {
+  let locked = power.getSystemIdleState(1) === 'locked'
+  let sleeping = false
+  function lock(value) {
+    if (locked === value) return
+    locked = value
+    if (!sleeping) changed(locked)
+  }
+  power.on('lock-screen', () => lock(true))
+  power.on('unlock-screen', () => lock(false))
+  power.on('suspend', () => {
+    sleeping = true
+    if (!locked) changed(true)
+  })
+  power.on('resume', () => {
+    sleeping = false
+    if (power.getSystemIdleState(1) === 'locked') locked = true
+    if (!locked) changed(false)
+  })
+  // Electron emits lock events only on Windows and macOS.
+  if (platform === 'linux') setInterval(() => lock(power.getSystemIdleState(1) === 'locked'), 5000).unref()
+  return () => locked || sleeping
+}
+
+module.exports = { appId, permission, platformStatus, settingsUrl, shortcuts, monitorPresence }

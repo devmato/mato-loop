@@ -117,7 +117,7 @@ Aktiviere unter **Control Center > Benachrichtigungen** die **Desktop-Benachrich
 
 Erweitere die Systemmitteilung für Direktaktionen. Fahre auf dem Mac mit dem Mauszeiger über die Mitteilung und öffne das Aktionsmenü. Ein Klick auf den Text öffnet dagegen den Chat. Je nach System kannst du direkt antworten, **Ja** oder **Nein** oder eine nummerierte Option wählen.
 
-**Freigaben gelten sofort.** Prüfe vor dem Erlauben oder Ablehnen den vollständigen Umfang. Ist die Vorschau abgeschnitten, fehlt eine Aktion oder möchtest du den Umfang ändern, öffne den Chat. Ist eine Aktion nach 15 Minuten abgelaufen oder nicht bestätigt, prüfe zuerst den aktuellen Stand in der App.
+**Freigaben gelten sofort für die gesamte Anfrage**, auch wenn die Vorschau gekürzt ist oder vertrauliche Details ausblendet. Du kannst direkt entscheiden oder den Chat öffnen, um die Details zu prüfen oder den Umfang zu ändern. Ist eine Aktion nach 15 Minuten abgelaufen oder nicht bestätigt, prüfe zuerst den aktuellen Stand in der App.
 
 Der Schalter speichert deine Wahl für dieses Konto. macOS fragt beim Aktivieren nach der Freigabe, falls noch keine Entscheidung vorliegt. Steht die Freigabe noch aus, wähle **Berechtigung anfragen**. Bei einer Sperre kannst du auf dem Mac und unter Windows **Systemeinstellungen öffnen**. Unter Linux kann die App den Dienst prüfen, aber nicht die Bannerfreigabe deiner Desktop-Umgebung.
 
@@ -133,11 +133,11 @@ Auf dem Mac öffnet **⌘ N** einen neuen Chat, **⌘ ,** die Einstellungen und 
 
 Die Produktionsanwendung lässt sich über deinen Browser als Web-App installieren. Verwende vertrauenswürdiges HTTPS. Für Push muss ein Administrator zuerst [die Instanz einrichten](betrieb-und-datensicherung.md#app-und-push-benachrichtigungen). Aktiviere anschließend Push pro Browser oder installierter App im Benachrichtigungsbereich. Auf iOS/iPadOS benötigst du mindestens Version 16.4 und die Installation über **Zum Home-Bildschirm**.
 
-Web Push und sichtbare Apple-Mitteilungen pausieren bis fünf Minuten nach deiner letzten Aktivität in MatoLoop. Ein kurzer Wechsel in eine andere App löst daher keinen Push aus. Ein nur geöffnetes Fenster verlängert die Pause nicht; wenn MatoLoop das Schließen des letzten aktiven Fensters erkennt, endet sie früher. MatoLoop erfasst keine Aktivität in anderen Apps. Hinweise in MatoLoop bleiben sichtbar. [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) auf dem anfragenden Gerät sind von der Pause ausgenommen.
+**Am Rechner:** Bis fünf Minuten nach deiner letzten Aktivität in MatoLoop am Desktop oder im Browser pausieren Web Push und sichtbare Apple-Mitteilungen. Ein Fensterwechsel beendet die Pause nicht. Erkennt die Desktop-App eine Bildschirmsperre oder den Ruhezustand, meldet sie sich früher ab. Andere aktive Fenster behalten ihre eigene Pause. MatoLoop erfasst keine Eingaben in anderen Apps.
 
-Endet die Pause, kommen noch ungelesene Hinweise als Sammelmeldung. Die native iOS-App erinnert dich an jede offene Freigabe und Rückfrage einzeln. Web Push fasst offene Anfragen zusammen. Auch wenn du den Hinweis bereits gelesen oder gelöscht hast, findest du offene Anfragen im jeweiligen Chat.
+**In der nativen iOS-App:** Wechselst du in eine andere App oder sperrst du das Gerät, endet die Pause des iPhones. Erreicht diese Meldung den Server nicht, läuft sie spätestens zehn Sekunden nach dem letzten Aktivitätssignal aus. Hast du den Auftrag in der iOS-App gestartet, verzögert die Arbeit in einem anderen Chat am Rechner die Apple-Mitteilung zu diesem Lauf nicht. Im Vordergrund gibt es keine zusätzlichen Push-Banner oder Töne. [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) gehen weiterhin direkt an das anfragende Gerät.
 
-Außerhalb der Pause meldet MatoLoop neue Freigaben und Rückfragen sofort. Ungelesene Antworten und Agentenhinweise bündelt es pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. In der nativen iOS-App gibt es im Vordergrund keine zusätzlichen Push-Banner oder Töne.
+**Wenn die Pause endet:** Alte Antworten bleiben in MatoLoop und werden nicht nachträglich als Push verschickt. An noch offene Freigaben und Rückfragen erinnert dich die iOS-App einzeln, Web Push fasst sie zusammen. Neue Antworten, Agentenhinweise und Anfragen verschickt MatoLoop ohne Sammelzeit. Ist der betreffende Chat sichtbar, brauchst du dafür keine zusätzliche Mitteilung.
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
@@ -150,7 +150,7 @@ Verschlüsselte Vorschauen und passende Direktaktionen gehören automatisch dazu
 Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
 
 - Antworte auf die letzte abgeschlossene Chatantwort oder markiere die Hinweise als gelesen. Deine Chatantwort startet einen neuen Auftrag. Eine einzelne kurze Rückfrage beantwortest du per Texteingabe, mit **Ja** oder **Nein** oder über die Nummer einer von bis zu drei Optionen. Gib hier keine Zugangsdaten ein.
-- **Für diesen Lauf erlauben**, **Für diese Session erlauben** und **Ablehnen** wirken nach dem Entsperren ohne weitere Bestätigung. Prüfe vorher den vollständigen Umfang. Ist die Vorschau abgeschnitten oder brauchst du andere Optionen, öffne die Anfrage mit **Details prüfen**. Umfangreiche oder sensible Anfragen bearbeitest du im Chat.
+- Bei Freigaben siehst du die für diese Anfrage verfügbaren Entscheidungen, etwa **Für diesen Lauf erlauben**, **Für diese Session erlauben** oder **Ablehnen**. Memory-Vorschläge kannst du **Genehmigen** oder ablehnen. **Deine Entscheidung gilt ohne weitere Bestätigung für die gesamte Anfrage**, auch bei gekürzter oder geschützter Vorschau. Mit **Details prüfen** öffnest du die Anfrage, etwa um sie zu bearbeiten oder einen anderen Umfang zu wählen. Passwörter gibst du separat in der App ein.
 
 Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest.
 

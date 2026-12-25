@@ -14,6 +14,7 @@ vi.mock('src/mobile/client', () => ({ get device() { return device } }))
 import NotificationCenterApp from '../src/features/notifications/NotificationCenterApp.vue'
 import NotificationToasts from '../src/features/notifications/NotificationToasts.vue'
 import { listenForDesktopPush } from '../src/features/notifications/desktop'
+import { useChatStore } from '../src/features/chat/store'
 import { useAuthStore } from '../src/stores/auth'
 import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
 import { useQuestionStore } from '../src/stores/questions'
@@ -130,8 +131,11 @@ describe('notification center', () => {
     expect(bridge.notify.mock.calls).toEqual([[{ id: notificationId, title: 'Neu', body: '' }]])
     await click('/?session=unknown')
     expect(router.currentRoute.value.query).toEqual({})
-    await click(notificationId)
-    expect(router.currentRoute.value.query).toEqual({ session: sessionId })
+    const opening = click(notificationId)
+    await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: sessionId }))
+    expect(api.post).not.toHaveBeenCalled()
+    useChatStore().liveTranscriptSessionId = sessionId
+    await opening
     expect(api.post).toHaveBeenCalledWith(`/notifications/${notificationId}/read`)
     store.setDesktopOwner(null)
     expect(bridge.setAuthenticated).toHaveBeenLastCalledWith(false)

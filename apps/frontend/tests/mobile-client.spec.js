@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 const device = vi.hoisted(() => ({ routerReady: vi.fn(), consumeConversation: vi.fn() }))
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => device }))
+const chat = reactive({ liveTranscriptSessionId: 'previous' })
+vi.mock('src/features/chat/store', () => ({ useChatStore: () => chat }))
 
 it('receives a queued cold-start destination only after initial navigation', async () => {
   vi.stubGlobal('location', new URL('capacitor://localhost/'))
@@ -30,4 +34,23 @@ it('receives a queued cold-start destination only after initial navigation', asy
   window.dispatchEvent(new CustomEvent('matoloop:open', { detail: { ...detail, launchId: 'fresh' } }))
   await vi.waitFor(() => expect(voiceShortcut.value?.session).toBe('chat'))
   expect(router.push).toHaveBeenCalledTimes(2)
+})
+
+it('confirms the requested chat and approval, not a redirect to the previous chat', async () => {
+  const { connectMobileRouter } = await import('src/mobile/client')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: {} }] })
+  await router.push('/?session=previous')
+  device.routerReady.mockReset()
+  await connectMobileRouter(router)
+  const path = '/?session=target&approval=request'
+  const remove = router.beforeEach(to => to.query.session === 'target' ? '/?session=previous' : true)
+  expect(await window.matoLoopOpenNotification(path)).toBe('retry')
+  remove()
+  const unblock = router.beforeEach(() => false)
+  expect(await window.matoLoopOpenNotification(path)).toBe('cancelled')
+  unblock()
+  const opened = window.matoLoopOpenNotification(path)
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'target', approval: 'request' }))
+  chat.liveTranscriptSessionId = 'target'
+  expect(await opened).toBe('opened')
 })

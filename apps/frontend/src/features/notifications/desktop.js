@@ -1,8 +1,8 @@
-import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { api } from 'src/boot/axios'
 import { randomUuid } from 'src/utils/random-id'
 import { device } from 'src/mobile/client'
 import { parsePushPayload, pushTargetPath } from './push'
+import { openNativeNotification } from './native-navigation'
 
 export function desktopBridge() {
   if (device || typeof window === 'undefined' || window.top !== window) return null
@@ -39,8 +39,7 @@ export function listenForDesktopPush(router, notifications) {
       return
     }
     try {
-      const failure = await router.push(entry.path)
-      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+      if (await openNativeNotification(router, entry.path) !== 'opened') return
       if (entry.notificationId && entry.owner === notifications.desktopPushOwner) await notifications.markRead(entry.notificationId)
     } catch {
       // The inbox stays available when navigation or acknowledgement fails.

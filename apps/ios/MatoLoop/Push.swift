@@ -58,7 +58,7 @@ import UserNotifications
 }
 
 @MainActor final class Push: ObservableObject {
-    struct Route: Equatable { let id = UUID(); let path: String }
+    struct Route: Equatable { let id = UUID(); let subscription: UUID; let path: String }
     static let shared = Push()
     static var categories: Set<UNNotificationCategory> {
         func category(_ name: String, _ hint: String, _ actions: [(String, String, String)]) -> UNNotificationCategory {
@@ -83,6 +83,7 @@ import UserNotifications
         let later = ("later", "Später im Chat prüfen", "clock")
         let review = ("review", "Details prüfen", "text.bubble")
         let allowRun = ("allow_once", "Für diesen Lauf erlauben", "checkmark")
+        let allowSession = ("allow_session", "Für diese Session erlauben", "checkmark.circle")
         let deny = ("deny", "Ablehnen", "xmark")
         let choices = (1...3).map { ("option\($0)", "Option \($0)", "\($0).circle") }
         return [category("ML_MESSAGE", "Neue Antwort", [("reply", "Antworten", "arrowshape.turn.up.left"), read]),
@@ -92,8 +93,9 @@ import UserNotifications
                 category("ML_CHOICE_2", "Rückfrage", [later, choices[0], choices[1]]),
                 category("ML_CHOICE_3", "Rückfrage", [later] + choices),
                 category("ML_APPROVAL", "Freigabe erforderlich", [review, allowRun, deny]),
-                category("ML_APPROVAL_SESSION", "Freigabe erforderlich", [review, allowRun,
-                         ("allow_session", "Für diese Session erlauben", "checkmark.circle"), deny]),
+                category("ML_APPROVAL_SESSION", "Freigabe erforderlich", [review, allowRun, allowSession, deny]),
+                category("ML_APPROVAL_SESSION_ONLY", "Freigabe erforderlich", [review, allowSession, deny]),
+                category("ML_APPROVAL_MEMORY", "Memory-Vorschlag", [review, ("approve", "Genehmigen", "checkmark"), deny]),
                 category("ML_APPROVAL_REVIEW", "Freigabe erforderlich", [review])]
     }
     @Published private(set) var pending: Route?
@@ -265,11 +267,13 @@ import UserNotifications
     }
 
     func open(subscription: UUID, path: String) {
-        guard accepts(subscription: subscription) else { return }
-        pending = Route(path: path)
+        // A tap may arrive before the login keychain is unlocked. Recheck it at delivery.
+        guard enabled, !disconnecting, let registration, registration.id == subscription,
+              registration.store == InstanceStore.current?.storeID else { return }
+        pending = Route(subscription: subscription, path: path)
     }
 
-    func acknowledge(_ id: UUID) { if pending?.id == id { pending = nil } }
+    func finishOpen(_ id: UUID) { if pending?.id == id { pending = nil } }
     func accepts(subscription: UUID) -> Bool {
         guard enabled, !disconnecting, let instance = InstanceStore.current, SessionCookie.read(instance) != nil,
               let registration else { return false }

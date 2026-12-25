@@ -1,5 +1,6 @@
 import { registerPlugin } from '@capacitor/core'
 import { shallowRef } from 'vue'
+import { openNativeNotification } from 'src/features/notifications/native-navigation'
 
 export const mobile = globalThis.location?.protocol === 'capacitor:' && globalThis.location.host === 'localhost'
 export const device = mobile ? registerPlugin('MatoDevice') : null
@@ -14,6 +15,10 @@ export async function connectMobileRouter(router) {
     voiceShortcut.value = null
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancelVoice() })
+  window.matoLoopOpenNotification = async path => {
+    cancelVoice()
+    return openNativeNotification(router, path)
+  }
   window.addEventListener('matoloop:open', async ({ detail }) => {
     cancelVoice()
     if (typeof detail === 'string') {

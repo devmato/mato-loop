@@ -278,6 +278,7 @@ class PreparedNativePush:
 class NativePushResult:
     attempted: int = 0
     accepted: int = 0
+    deferred: bool = False
 
 
 class NativePushService:
@@ -367,6 +368,7 @@ class NativePushService:
         delivery: PreparedNativePush, target: WebPushTarget | None, *, silent: bool = False,
         test: bool = False, notices: set[UUID] | None = None, requests: set[UUID] | None = None,
         siri_result: UUID | None = None, siri_notice: bool = False, sync: bool = False,
+        ios_session: UUID | None = None,
     ) -> NativePushResult:
         try:
             snapshot = None
@@ -413,10 +415,12 @@ class NativePushService:
                             client, delivery, item_id, cipher, headers,
                             _payload(subscription_id=item_id, silent=silent, test=test), target=target,
                             test=test, snapshot=snapshot, badge=badge, siri_reply=siri_result is not None,
+                            ios_session=ios_session,
                         )
 
                 results = await asyncio.gather(*(send_one(item_id) for item_id in delivery.subscription_ids))
-            return NativePushResult(sum(item.attempted for item in results), sum(item.accepted for item in results))
+            return NativePushResult(sum(item.attempted for item in results), sum(item.accepted for item in results),
+                                    any(item.deferred for item in results))
         except Exception:
             # Transport exception strings may contain a device token in the URL.
             logger.warning("Native Push delivery failed")
@@ -427,6 +431,7 @@ class NativePushService:
         client: CurlSession, delivery: PreparedNativePush, item_id: UUID, cipher: CredentialCipher,
         headers: dict, payload: dict, *, target: WebPushTarget | None = None, test: bool = False,
         snapshot: Snapshot | None = None, badge: int = 0, siri_reply: bool = False,
+        ios_session: UUID | None = None,
     ) -> NativePushResult:
         attempted = 0
         try:
@@ -450,8 +455,10 @@ class NativePushService:
             if not isinstance(token, str) or not _TOKEN_PATTERN.fullmatch(token):
                 raise ValueError("invalid stored APNs device token")
             # Registration lookup and the concurrency limit can both outlive the focus check.
-            if not (test or siri_reply or sync) and push_pause_remaining(delivery.user_id):
-                return NativePushResult()
+            if not isinstance(target, WebPushSessionTarget) or target.session_id != ios_session:
+                ios_session = None
+            if not (test or siri_reply or sync) and push_pause_remaining(delivery.user_id, ios_session):
+                return NativePushResult(deferred=True)
             attempted = 1
             response = await client.post(
                 f"{_ENDPOINTS[delivery.settings.environment]}/3/device/{token}", headers=headers, json=payload,

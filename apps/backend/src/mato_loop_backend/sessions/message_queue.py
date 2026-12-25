@@ -257,6 +257,7 @@ async def deliver_next(session_id):
             await start_message(db, session, payload["content"], profile_id, run_id=entry_id, attachments=attachments,
                 agent_profile_id_override=profile_id,
                 voice_transcript=payload.get("_voice") is True,
+                ios_origin=payload.get("_iosOrigin") is True,
                 active_file=payload.get("active_file"), message_source=payload.get("_source"),
                 command_context_snapshot=payload.get("_command_context"),
                 **({

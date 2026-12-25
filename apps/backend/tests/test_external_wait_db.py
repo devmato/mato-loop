@@ -412,7 +412,7 @@ async def test_missing_project_directory_keeps_submission_and_reports_in_chat(on
             user = await db.get(UserAccount, owner_id)
             await service.send_message(session_id, session_routes.SendMessageRequest(
                 content="Continue", enqueue=True, run_id=request_id,
-            ), user, db, attachments=None, owned_session_query=service.get_owned_session,
+            ), user, db, attachments=None, ios_origin=request_id == first, owned_session_query=service.get_owned_session,
                 duplicate_submission=AsyncMock(return_value=None), message_serializer=lambda _: {})
     await message_queue.deliver_next(session_id)
     await runtime.AgentRuntime._run(first)
@@ -421,6 +421,7 @@ async def test_missing_project_directory_keeps_submission_and_reports_in_chat(on
         run = await db.get(AgentRun, first)
         user_message = await db.get(Message, run.input_message_id)
         waiting = await db.get(QueuedMessage, second)
+        assert user_message.provider_data["_matoloop"]["iosOrigin"] and "_iosOrigin" not in waiting.payload
         host = next(call.args[1] for call in publish.await_args_list if call.args[1]["type"] == "message.completed")
         context = await runtime.AgentRuntime._records(db, session_id, for_context=True)
         assert (context, host["message"]["origin"], host["message"]["state"], execute.await_count,

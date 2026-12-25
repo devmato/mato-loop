@@ -313,6 +313,7 @@ def test_send_message_http_response_accepts_nested_message(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post(
             f"/api/sessions/{session.id}/messages",
+            headers={"X-MatoLoop-Client": "ios"},
             json={
                 "content": "Nachricht",
                 "active_file": {
@@ -326,6 +327,7 @@ def test_send_message_http_response_accepts_nested_message(monkeypatch) -> None:
         )
 
     assert response.status_code == 202
+    assert AgentRuntime.start.await_args.kwargs["ios_origin"] is True
     assert response.json() == {
         "runId": str(run.id),
         "agentProfileId": None,

@@ -1661,11 +1661,10 @@ async def test_normal_run_push_uses_canonical_session_target(
     delivery_db.scalars.return_value = Mock(all=Mock(return_value=[notice]))
     from mato_loop_backend import notifications
 
-    monkeypatch.setattr(notifications, "PUSH_BATCH_SECONDS", 0)
     monkeypatch.setattr("mato_loop_backend.notifications.AsyncSessionFactory", lambda: delivery_db)
     await db.commit()
     await mock_agent_runtime.NotificationService.deliver_message_after_commit(message.id)
-    await notifications._push_batches[session.user_id].task
+    await notifications._push_batches[session.user_id, None].task
 
     prepared, payload = deliver.await_args.args
     WebPushService.prepare_delivery.assert_awaited_once_with(session.user_id)

@@ -57,10 +57,7 @@ import SwiftUI
             assistant.acknowledge(route.id)
         }
         .onChange(of: push.pending, initial: true) { _, route in
-            guard let route else { return }
-            showingSettings = false
-            destination = .page(route.path)
-            push.acknowledge(route.id)
+            if route != nil { showingSettings = false }
         }
     }
 
@@ -87,6 +84,8 @@ import SwiftUI
 }
 
 @MainActor private struct InstanceContent: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var push = Push.shared
     @StateObject private var client: WebClient
     @Binding private var destination: WebDestination?
     private let present: (String) -> Void
@@ -114,8 +113,16 @@ import SwiftUI
             }
         }
         .onAppear { client.present = present }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .inactive { client.setPresenceSuspended(phase == .background) }
+        }
         .onChange(of: destination, initial: true) { _, target in
             if let target { client.load(target); destination = nil }
+        }
+        .task(id: scenePhase == .active && client.ready ? push.pending : nil) {
+            guard scenePhase == .active, client.ready, let route = push.pending,
+                  push.accepts(subscription: route.subscription) else { return }
+            await client.openNotification(route)
         }
         .onDisappear { if InstanceStore.current != client.instance { client.detach() } }
     }

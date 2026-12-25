@@ -3,6 +3,7 @@ import { createApp, h, inject, nextTick, reactive } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import MainLayout from '../src/app/MainLayout.vue'
+import * as mobileClient from 'src/mobile/client'
 import { useChatStore } from 'src/features/chat/store'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useBrowserStore } from 'stores/browser'
@@ -756,6 +757,44 @@ it.each([true, false])('acknowledges only a focused visible session (unread=%s)'
 
   focus.mockRestore()
   visibility.mockRestore()
+})
+
+it('releases the blurred desktop lease on lock and renews it only after returning', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const suspend = detail => window.dispatchEvent(new CustomEvent('matoloop:presence-suspended', { detail }))
+  window.dispatchEvent(new Event('focus'))
+  await vi.advanceTimersByTimeAsync(0)
+  const { clientId } = notifications.markPresent.mock.lastCall[0]
+  focus.mockReturnValue(false)
+  window.dispatchEvent(new Event('blur'))
+  await vi.advanceTimersByTimeAsync(0)
+  notifications.markPresent.mockClear()
+  suspend(true)
+  focus.mockReturnValue(true)
+  await vi.advanceTimersByTimeAsync(5000)
+  suspend(false)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(notifications.markPresent.mock.calls.map(([report]) => report)).toEqual([
+    { clientId, sessionId: null, active: false, pushSeconds: 0 },
+    { clientId, sessionId: null, active: true, pushSeconds: 300 }
+  ])
+  focus.mockRestore()
+})
+
+it('renews short iOS presence while visible and releases it on visibility change without pagehide', async () => {
+  const mobile = vi.spyOn(mobileClient, 'mobile', 'get').mockReturnValue(true)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  notifications.markPresent.mockClear()
+  await vi.advanceTimersByTimeAsync(10000)
+  visibility.mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(5000)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(notifications.markPresent.mock.calls.map(([report]) => report.pushSeconds)).toEqual([10, 10, 0, 10])
+  visibility.mockRestore()
+  mobile.mockRestore()
 })
 
 it.each([['Neue Session', null], ['Neue Session in Alpha', 'a']])('opens the blank new-session view from %s', async (label, projectId) => {

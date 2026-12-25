@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -31,7 +31,12 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.notification_content import NotificationPriority, notification_title
-from mato_loop_backend.sessions.presence import push_pause_remaining, session_is_present
+from mato_loop_backend.push_content import pending_requests
+from mato_loop_backend.sessions.presence import (
+    desktop_paused,
+    push_pause_remaining,
+    session_is_present,
+)
 from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
 from mato_loop_backend.web_push import (
     WebPushMemoryApprovalTarget,
@@ -46,21 +51,19 @@ from mato_loop_backend.web_push import (
 SESSION_REQUEST_KINDS = ("approval.requested", "question.requested")
 READ_ONCE_KINDS = ("session.response", *SESSION_REQUEST_KINDS)
 IMMEDIATE_PUSH_KINDS = (*SESSION_REQUEST_KINDS, "memory.approval")
-PUSH_BATCH_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class _PushBatch:
-    ready_at: float = 0.0
-    catch_up: bool = False
+    ios_session: UUID | None = None
     notices: dict[UUID, bool] = field(default_factory=dict)
     requests: set[UUID] = field(default_factory=set)
     block_changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
 
 
-_push_batches: dict[UUID, _PushBatch] = {}
+_push_batches: dict[tuple[UUID, UUID | None], _PushBatch] = {}
 _push_syncs: dict[UUID, asyncio.Task] = {}
 _sync_needed: set[UUID] = set()
 
@@ -96,10 +99,12 @@ def _send_desktop_notice(user_id: UUID, notice: DesktopNotice) -> None:
         queue.put_nowait(notice)
 
 
-def _batch_for(user_id: UUID) -> _PushBatch:
-    batch = _push_batches.get(user_id)
+def _batch_for(user_id: UUID, ios_session: UUID | None) -> _PushBatch:
+    # A phone-originated run can become deliverable while desktop work continues.
+    key = (user_id, ios_session)
+    batch = _push_batches.get(key)
     if batch is None:
-        batch = _push_batches[user_id] = _PushBatch()
+        batch = _push_batches[key] = _PushBatch(ios_session=ios_session)
         batch.task = asyncio.create_task(_deliver_push_batch(user_id, batch))
     return batch
 
@@ -129,100 +134,71 @@ async def _wait_for_push(batch: _PushBatch, delay: float) -> None:
         pass
 
 
-async def _send_pushes(user_id: UUID, sends: Sequence[Awaitable[bool | NativePushResult]]) -> float | None:
+async def _prepare_pushes(user_id: UUID, ios_session: UUID | None):
+    if ios_session and desktop_paused(user_id):
+        return None, await NativePushService.prepare_delivery(user_id)
+    return await asyncio.gather(WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id))
+
+
+async def _send_pushes(user_id: UUID, sends: Sequence[Awaitable[bool | NativePushResult]],
+                       ios_session: UUID | None) -> bool:
     # A client can regain focus during per-device validation. Never replay a partial send.
     results = await asyncio.gather(*sends)
     if any(result.attempted if isinstance(result, NativePushResult) else result for result in results):
-        return None
-    return push_pause_remaining(user_id) or None
+        return False
+    return any(isinstance(r, NativePushResult) and r.deferred for r in results) or bool(push_pause_remaining(user_id, ios_session))
 
 
 async def _send_pending_push(
-    user_id: UUID, notices: dict[UUID, bool], *, batch: _PushBatch | None = None,
-) -> float | None:
-    """Return a deferral in seconds, or None if this set of notices is finished."""
-    pending = notices.copy()
-    web, native = await asyncio.gather(
-        WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
-    )
-    has_delivery = web is not None or native is not None
-    items = []
-    if has_delivery:
-        async with AsyncSessionFactory() as db:
-            items = (await db.scalars(select(Notification).outerjoin(ChatSession).where(
-                Notification.user_id == user_id, Notification.id.in_(pending),
-                Notification.read_at.is_(None),
-                or_(Notification.session_id.is_(None), ~deleted_session_clause()),
-            ))).all()
-
-    if batch is not None and (batch.block_changed.is_set() or pending != notices):
-        return 0.0
-    delay = push_pause_remaining(user_id) if has_delivery else 0.0
-    if delay > 0:
-        return delay
-
-    # Retire the validated window at handoff, not after network I/O: new arrivals
-    # during the send get their own window, including corrections to existing IDs.
-    notices.clear()
-    catch_up = batch is not None and batch.catch_up
-    if batch is not None:
-        batch.catch_up = False
-    if items:
-        silent = all(pending[item.id] for item in items)
-        center_target = WebPushNotificationCenterTarget(type="actions")
-        sends = []
-        if web is not None:
-            payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
-                title=f"{len(items)} neue Session-Hinweise",
-                body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
-                tag="session-responses", target=center_target, silent=silent,
-            )
-            sends.append(WebPushService.send(web, payload))
-        if native is not None:
-            groups: dict[UUID | None, list[Notification]] = {}
-            for item in items:
-                groups.setdefault(item.session_id, []).append(item)
-            native_groups = [items] if catch_up else groups.values()
-            for group in native_groups:
-                target = (center_target if catch_up and len(groups) > 1
-                          else _notification_push_target(group[0]) or center_target)
-                sends.append(NativePushService.send(native, target, silent=all(pending[item.id] for item in group),
-                                                    notices={item.id for item in group}))
-        delay = await _send_pushes(user_id, sends)
-        if delay and batch is not None:
-            for item in items:
-                notices[item.id] = notices.get(item.id, True) and pending[item.id]
-            batch.catch_up = True
-        return delay
-    return None
+    user_id: UUID, notices: dict[UUID, bool], *, ios_session: UUID | None = None,
+) -> bool:
+    """Return true only when presence deferred all delivery attempts."""
+    web, native = await _prepare_pushes(user_id, ios_session)
+    if web is None and native is None:
+        return False
+    async with AsyncSessionFactory() as db:
+        items = (await db.scalars(select(Notification).outerjoin(ChatSession).where(
+            Notification.user_id == user_id, Notification.id.in_(notices), Notification.read_at.is_(None),
+            or_(Notification.session_id.is_(None), ~deleted_session_clause()),
+        ))).all()
+    if not items:
+        return False
+    if push_pause_remaining(user_id, ios_session):
+        return True
+    center_target = WebPushNotificationCenterTarget(type="actions")
+    sends = []
+    if web is not None:
+        silent = all(notices[item.id] for item in items)
+        payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
+            title=f"{len(items)} neue Session-Hinweise",
+            body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
+            tag="session-responses", target=center_target, silent=silent,
+        )
+        sends.append(WebPushService.send(web, payload))
+    if native is not None:
+        groups: dict[UUID | None, list[Notification]] = {}
+        for item in items:
+            groups.setdefault(item.session_id, []).append(item)
+        for group in groups.values():
+            target = _notification_push_target(group[0]) or center_target
+            sends.append(NativePushService.send(native, target, silent=all(notices[item.id] for item in group),
+                                                notices={item.id for item in group}, ios_session=ios_session))
+    return await _send_pushes(user_id, sends, ios_session)
 
 
 async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
     # Reading a chat can delete the notice without resolving the underlying request.
     pending = batch.requests.copy()
-    web, native = await asyncio.gather(
-        WebPushService.prepare_delivery(user_id), NativePushService.prepare_delivery(user_id),
-    )
+    web, native = await _prepare_pushes(user_id, batch.ios_session)
     if web is None and native is None:
         batch.requests.difference_update(pending)
         return
-    available = ~deleted_session_clause()
-    approvals = select(ApprovalRequest.session_id, ApprovalRequest.id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
-        ApprovalRequest.id.in_(pending), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
-        or_(and_(ChatSession.user_id == user_id, available),
-            and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
-    )
-    questions = select(QuestionRequest.session_id, QuestionRequest.id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
-        QuestionRequest.id.in_(pending), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
-    )
     async with AsyncSessionFactory() as db:
-        groups: dict[UUID | None, set[UUID]] = {}
-        for session_id, request_id in await db.execute(approvals.union_all(questions)):
-            groups.setdefault(session_id, set()).add(request_id)
-    if push_pause_remaining(user_id) or batch.block_changed.is_set() or pending != batch.requests:
+        requests = list(await db.execute(pending_requests(user_id, pending)))
+    if push_pause_remaining(user_id, batch.ios_session) or batch.block_changed.is_set() or pending != batch.requests:
         return
     batch.requests.clear()
-    if not groups:
+    if not requests:
         return
 
     def destination(session_id):
@@ -230,8 +206,9 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
                 else WebPushNotificationCenterTarget(type="actions"))
 
     sends = []
-    target = destination(next(iter(groups)) if len(groups) == 1 else None)
     if web is not None:
+        sessions = {session for _, session in requests}
+        target = destination(sessions.pop() if len(sessions) == 1 else None)
         payload = web_push_payload(
             title="MatoLoop wartet auf dich", body="Prüfe deine offenen Freigaben und Rückfragen.",
             tag="pending-requests", target=target,
@@ -239,36 +216,45 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
         sends.append(WebPushService.send(web, payload))
     if native is not None:
         # A combined reminder cannot offer an action bound to one specific request.
-        for session_id, requests in groups.items():
-            for request_id in requests:
-                sends.append(NativePushService.send(native, destination(session_id), requests={request_id}))
-    if await _send_pushes(user_id, sends):
+        for request_id, session_id in requests:
+            sends.append(NativePushService.send(native, destination(session_id), requests={request_id},
+                                                ios_session=batch.ios_session))
+    if await _send_pushes(user_id, sends, batch.ios_session):
         batch.requests.update(pending)
 
 
 async def _deliver_push_batch(user_id: UUID, batch: _PushBatch) -> None:
     try:
-        loop = asyncio.get_running_loop()
         while batch.notices or batch.requests:
             batch.block_changed.clear()
-            delay = push_pause_remaining(user_id)
+            delay = push_pause_remaining(user_id, batch.ios_session)
             if delay > 0:
-                batch.catch_up |= bool(batch.notices)
+                # Only bridge the last foreground heartbeat. A renewed lease means
+                # the app stayed open; do not replay old replies when it closes.
+                if batch.ios_session is None and desktop_paused(user_id):
+                    batch.notices.clear()
+                    if not batch.requests:
+                        break
+                held = set(batch.notices)
                 await _wait_for_push(batch, delay)
+                if held and not batch.block_changed.is_set() and push_pause_remaining(user_id, batch.ios_session):
+                    for notice_id in held:
+                        batch.notices.pop(notice_id, None)
                 continue
-            if batch.requests:
-                await _remind_pending_requests(user_id, batch)
-                continue
-            delay = 0 if batch.catch_up else batch.ready_at - loop.time()
-            if delay > 0:
-                await _wait_for_push(batch, delay)
+            if batch.notices:
+                notices, batch.notices = batch.notices, {}
+                if await _send_pending_push(user_id, notices, ios_session=batch.ios_session):
+                    # Preserve newer updates queued while subscriptions were being checked.
+                    for notice_id, silent in notices.items():
+                        batch.notices.setdefault(notice_id, silent)
             else:
-                await _send_pending_push(user_id, batch.notices, batch=batch)
+                await _remind_pending_requests(user_id, batch)
     except Exception:
         logger.exception("Deferred notification push delivery failed")
     finally:
-        if _push_batches.get(user_id) is batch:
-            _push_batches.pop(user_id)
+        key = (user_id, batch.ios_session)
+        if _push_batches.get(key) is batch:
+            _push_batches.pop(key)
 
 
 class NotificationDraft(BaseModel):
@@ -496,7 +482,9 @@ class NotificationService:
             session is None or session.parent_session_id is not None
             or session.session_type != "chat"
             or (session.last_read_at is not None and session.last_read_at >= message.created_at)
-            or session_is_present(session.user_id, session.id)
+            # iOS may have suspended before reporting background. Keep an unread
+            # notice until the live chat actually acknowledges this message.
+            or session_is_present(session.user_id, session.id, desktop_only=True)
         ):
             return None
         if await NotificationService._suppressed(db, message):
@@ -519,17 +507,20 @@ class NotificationService:
         )
 
     @staticmethod
-    async def deliver_after_commit(notification_id: UUID, *, silent: bool = False) -> None:
+    async def deliver_after_commit(notification_id: UUID, *, silent: bool = False, ios_session: UUID | None = None) -> None:
         async with AsyncSessionFactory() as db:
             item = await db.get(Notification, notification_id)
             if item and item.kind == "agent.notice" and item.deduplication_key.startswith("tool:"):
-                if await NotificationService._deliver_siri(db, notification_id, notice=item):
+                origin = await NotificationService._route_reply(db, notification_id, notice=item)
+                if origin == "siri":
                     return
+                if origin == "ios":
+                    ios_session = item.session_id
         if item is not None:
-            await NotificationService._dispatch_push(item, silent=silent)
+            await NotificationService._dispatch_push(item, silent=silent, ios_session=ios_session)
 
     @staticmethod
-    async def _deliver_siri(db: AsyncSession, result_id: UUID, *, notice: Notification | None = None) -> bool:
+    async def _route_reply(db: AsyncSession, result_id: UUID, *, notice: Notification | None = None) -> Literal["siri", "ios"] | None:
         # A tool notice replaces the automatic completion. Claim the same destination for either path.
         meta = Message.provider_data["_matoloop"]
         match = AgentRun.result_message_id == result_id
@@ -538,78 +529,102 @@ class NotificationService:
         prompt = await db.scalar(select(Message).join(AgentRun, AgentRun.input_message_id == Message.id).where(
             match, AgentRun.session_id == Message.session_id,
             Message.role == "user", meta["requestId"].as_string() == AgentRun.id.cast(String),
-            meta["siriReply"].as_string().is_not(None),
+            or_(meta["siriReply"].as_string().is_not(None), meta["iosOrigin"].as_boolean().is_(True)),
         ).with_for_update(of=Message))
         if prompt is None:
-            return False
+            return None
         data = prompt.provider_data["_matoloop"]
+        if "siriReply" not in data:
+            return "ios"
         device = data["siriReply"]
         if device in ("off", "claimed"):
-            return True
+            return "siri"
         if notice is None:
             answer = await db.get(Message, result_id)
             if not answer or answer.session_id != prompt.session_id or await NotificationService._suppressed(db, answer):
-                return True
+                return "siri"
         owner = await db.scalar(select(ChatSession.user_id).where(
             ChatSession.id == prompt.session_id, ChatSession.parent_session_id.is_(None),
             ChatSession.session_type == "chat", ~deleted_session_clause(),
         ))
         if not owner:
-            return True
+            return "siri"
         # Claim before network I/O. Even a failed or stale destination never falls back to broadcast.
         prompt.provider_data = {**prompt.provider_data, "_matoloop": {**data, "siriReply": "claimed"}}
         session_id = prompt.session_id
         await db.commit()
         await NativePushService.send_siri_reply(owner, UUID(device), session_id, result_id, notice=notice is not None)
-        return True
+        return "siri"
 
     @staticmethod
     async def deliver_message_after_commit(message_id: UUID | None) -> None:
         if message_id is None:
             return
         async with AsyncSessionFactory() as db:
-            if await NotificationService._deliver_siri(db, message_id):
+            origin = await NotificationService._route_reply(db, message_id)
+            if origin == "siri":
                 return
             item = await db.scalar(select(Notification).where(
                 Notification.deduplication_key == f"message:{message_id}",
                 Notification.kind == "session.response", Notification.read_at.is_(None),
             ))
         if item is not None:
-            await NotificationService._dispatch_push(item)
+            await NotificationService._dispatch_push(item, ios_session=item.session_id if origin == "ios" else None)
 
     @staticmethod
-    async def deliver_request_after_commit(user_id: UUID, request_id: UUID, notification_id: UUID | None) -> None:
+    async def request_ios_session(db: AsyncSession, session_id: UUID, prompt: Message | None,
+                                  parent_run_id: UUID | None) -> UUID | None:
+        if parent_run_id is not None:
+            prompt = await db.scalar(select(Message).join(AgentRun, AgentRun.input_message_id == Message.id).where(
+                AgentRun.id == parent_run_id, AgentRun.session_id == session_id,
+            ))
+        if prompt and prompt.session_id == session_id and (prompt.provider_data or {}).get("_matoloop", {}).get("iosOrigin") is True:
+            return session_id
+        return None
+
+    @staticmethod
+    async def deliver_request_after_commit(user_id: UUID, request_id: UUID, notification_id: UUID | None,
+                                           *, ios_session: UUID | None = None) -> None:
         # A visible chat can prevent an inbox notice from being created. The request
         # is still pending even if the client became inactive before this commit.
-        if notification_id is None or push_pause_remaining(user_id):
-            _send_desktop_notice(user_id, DesktopNotice(notification_id, request_id))
-            _batch_for(user_id).requests.add(request_id)
+        if notification_id is None or push_pause_remaining(user_id, ios_session):
+            if notification_id is not None:
+                _send_desktop_notice(user_id, DesktopNotice(notification_id, request_id))
+            _batch_for(user_id, ios_session).requests.add(request_id)
         else:
-            await NotificationService.deliver_after_commit(notification_id)
+            await NotificationService.deliver_after_commit(notification_id, ios_session=ios_session)
 
     @staticmethod
-    async def _dispatch_push(item: Notification, *, silent: bool = False) -> None:
+    async def _dispatch_push(item: Notification, *, silent: bool = False, ios_session: UUID | None = None) -> None:
         if item.read_at is not None:
             return
         user_id = item.user_id
-        if not silent:
+        visible = item.session_id and session_is_present(user_id, item.session_id)
+        if not silent and not visible:
             _send_desktop_notice(user_id, DesktopNotice(item.id))
+        paused = push_pause_remaining(user_id, ios_session)
         if item.kind in IMMEDIATE_PUSH_KINDS:
-            if push_pause_remaining(user_id) or await _send_pending_push(user_id, {item.id: silent}):
+            if paused or await _send_pending_push(user_id, {item.id: silent}, ios_session=ios_session):
                 request_id = item.approval_id or UUID(item.deduplication_key.removeprefix("question:"))
-                _batch_for(user_id).requests.add(request_id)
+                _batch_for(user_id, ios_session).requests.add(request_id)
             return
-        batch = _batch_for(user_id)
-        batch.catch_up |= bool(push_pause_remaining(user_id))
-        if not batch.notices:
-            batch.ready_at = asyncio.get_running_loop().time() + PUSH_BATCH_SECONDS
+        if paused:
+            # A first reply can beat both the new chat's presence report and the
+            # phone's background signal. Keep it only for the current mobile lease.
+            if ios_session is None and (not visible or desktop_paused(user_id)):
+                return
+            if item.kind not in ("session.response", "agent.notice") or (
+                visible and session_is_present(user_id, item.session_id, desktop_only=True)
+            ):
+                return
+        batch = _batch_for(user_id, ios_session)
         batch.notices[item.id] = batch.notices.get(item.id, True) and silent
 
     @staticmethod
     def push_block_changed(user_id: UUID) -> None:
-        if batch := _push_batches.get(user_id):
-            batch.catch_up |= bool(batch.notices and push_pause_remaining(user_id))
-            batch.block_changed.set()
+        for (owner, _), batch in _push_batches.items():
+            if owner == user_id:
+                batch.block_changed.set()
 
     @staticmethod
     def schedule_push_sync(user_id: UUID) -> None:

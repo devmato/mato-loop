@@ -156,6 +156,7 @@ extension ShareAccess {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if method != "GET" && method != "HEAD" { request.setValue("ios", forHTTPHeaderField: "X-MatoLoop-Client") }
         if let siriReply { request.setValue(siriReply, forHTTPHeaderField: "X-MatoLoop-Siri-Reply") }
         if let type { request.setValue(type, forHTTPHeaderField: "Content-Type") }
         if let cookie { request.setValue("\(instance.cookieName)=\(cookie.value)", forHTTPHeaderField: "Cookie") }

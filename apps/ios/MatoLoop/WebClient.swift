@@ -25,7 +25,9 @@ enum WebDestination: Equatable {
     @Published private(set) var failed = false
     private var lastPath = "/"
     private var active = true
-    private var ready = false
+    private let presenceClientId = UUID().uuidString.lowercased()
+    private var presenceRelease: Task<Void, Never>?
+    @Published private(set) var ready = false
     private var queuedDestination: WebDestination?
     private var downloads: [WKDownload: URL] = [:]
     private var pendingExports: [URL] = []
@@ -49,7 +51,10 @@ enum WebDestination: Equatable {
         view = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         if let encoded = try? JSONEncoder().encode(instance.origin.absoluteString) {
-            let script = "Object.defineProperty(window, 'matoLoopOrigin', {value: \(String(decoding: encoded, as: UTF8.self))});"
+            let script = """
+            Object.defineProperty(window, 'matoLoopOrigin', {value: \(String(decoding: encoded, as: UTF8.self))});
+            Object.defineProperty(window, 'matoLoopPresenceClientId', {value: '\(presenceClientId)'});
+            """
             delegation.contentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         capacitor = CapacitorBridge(with: config, delegate: self, cordovaConfiguration: descriptor.cordovaConfiguration,
@@ -77,6 +82,27 @@ enum WebDestination: Equatable {
         if case .conversation = queuedDestination { queuedDestination = nil }
     }
 
+    func setPresenceSuspended(_ suspended: Bool) {
+        guard active, InstanceStore.current == instance else { return }
+        presenceRelease?.cancel()
+        view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('matoloop:presence-suspended', {detail}))",
+                                 arguments: ["detail": suspended], in: nil, in: .page, completionHandler: nil)
+        // WebKit can freeze before visibilitychange reaches the local transport.
+        guard suspended else { return }
+        let api = APIClient(origin: instance.origin)
+        let release = Task { [presenceClientId] in
+            _ = try? await api.json("/api/notifications/presence", method: "PUT", body: [
+                "clientId": presenceClientId, "sessionId": NSNull(), "active": false, "pushSeconds": 0
+            ])
+        }
+        presenceRelease = release
+        let background = UIApplication.shared.beginBackgroundTask { release.cancel() }
+        Task {
+            await release.value
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+    }
+
     func load(_ target: WebDestination) {
         guard active else { return }
         let path: String
@@ -100,6 +126,25 @@ enum WebDestination: Equatable {
         guard ready else { queuedDestination = target; return }
         view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('matoloop:open', {detail}))",
                                  arguments: ["detail": detail], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func openNotification(_ route: Push.Route) async {
+        guard active, !Task.isCancelled, Push.shared.pending == route else { return }
+        if failed { retry(); return }
+        do {
+            let result = try await view.callAsyncJavaScript("return await window.matoLoopOpenNotification(path)",
+                arguments: ["path": route.path], in: nil, in: .page)
+            guard active, !Task.isCancelled, Push.shared.pending == route else { return }
+            switch result as? String {
+            case "opened": lastPath = route.path
+            case "cancelled": break
+            default: return // Retry only navigation, never the underlying notification action.
+            }
+            Push.shared.finishOpen(route.id)
+        } catch {
+            // Keep the destination across WebKit process loss. Retry only after routerReady.
+            if active, !Task.isCancelled, Push.shared.pending == route { failed = true }
+        }
     }
 
     func retry() {

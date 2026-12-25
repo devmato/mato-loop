@@ -99,14 +99,11 @@ async def request_question(
     transition_run_status(run, "waiting_input")
     await db.flush()
     notification_id = await NotificationService.create_for_question(db, request)
-    if isinstance(questions, QuestionArguments) and run.input_message_id is not None:
-        input_message = await db.get(Message, run.input_message_id)
-        if (
-            input_message is not None
-            and input_message.source_type == "endpoint"
-            and input_message.source_endpoint_id is not None
-        ):
-            await enqueue_question_prompt(db, request)
+    input_message = await db.get(Message, run.input_message_id) if run.input_message_id else None
+    if (isinstance(questions, QuestionArguments) and input_message is not None
+            and input_message.source_type == "endpoint" and input_message.source_endpoint_id is not None):
+        await enqueue_question_prompt(db, request)
+    ios_session = await NotificationService.request_ios_session(db, origin.id, input_message, parent_run_id)
     question_id = request.id
     waiter = question_coordinator.register(question_id)
     # Look up the current owner after the awaits in the user-facing path.
@@ -134,7 +131,8 @@ async def request_question(
                 "activityLabel": run_activity_label("waiting_input"),
             },
         )
-        await NotificationService.deliver_request_after_commit(origin.user_id, question_id, notification_id)
+        await NotificationService.deliver_request_after_commit(origin.user_id, question_id, notification_id,
+                                                               ios_session=ios_session)
         from mato_loop_backend.agent.session_execution import interaction_wait
 
         async with interaction_wait(run_id):

@@ -1,6 +1,5 @@
-"""Project existing approval details into a short, complete native notification."""
+"""Describe a native approval without deriving permissions from its preview."""
 
-import json
 import re
 from uuid import UUID
 
@@ -20,105 +19,56 @@ _PROTECTED_TEXT = re.compile(
 
 
 def _displayable(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable() and not _PROTECTED_TEXT.search(value)
 
 
-def _compact_request(approval: ApprovalRequest, details: dict[str, str], args: dict) -> list[str] | None:
-    """Render only the verified original scope; never parse the localized grant description."""
+def _preview(lines: list[str]) -> str:
+    # Keep actions and routing inside the encrypted APNs envelope, even for long commands.
+    text = "\n".join(lines)
+    if len(text) <= 180 and len(lines) <= 4:
+        return text
+    return " · ".join(lines)[:155].rstrip() + "… (Vorschau gekürzt)"
+
+
+def push_approval_summary(approval: ApprovalRequest) -> str:
+    """Use host display fields only. Never copy arbitrary arguments or draft contents."""
+    payload = approval.payload or {}
+    if approval.request_type == "memory_change":
+        return _preview([approval.title, approval.summary])
+    if payload.get("sensitiveAccess") is not False:
+        return "Vertraulicher Zugriff. Geschützte Details im Chat prüfen."
+    title = approval.title if _displayable(approval.title) else "Freigabe erforderlich"
+    if approval.resource_type == "execution_administrator":
+        return _preview([title, "Administratorrechte · Details im Chat prüfen."])
+    if payload.get("shellAnalysisComplete") is False:
+        return _preview([title, "Befehlsanalyse unvollständig · Details im Chat prüfen."])
+    target = payload.get("resourceDisplay")
+    if approval.capability == "execution_agent.select" and _displayable(target):
+        return _preview([title, f"Zielcomputer: {target}"])
+    if approval.resource_type not in {"shell_command", "execution_directory", "root_path"}:
+        summary = approval.summary if _displayable(approval.summary) else "Geschützte Details im Chat prüfen."
+        return _preview([title, summary])
+
     grants = validated_session_grants(approval)
+    fallback = _preview([title, "Vollständige Details im Chat prüfen."])
     if len(grants) != 1 or grants[0].access == "read_sensitive":
-        return None
+        return fallback
     grant = grants[0]
-    target = approval.payload.get("resourceDisplay")
-    if not _displayable(target):
-        return None
+    items = payload.get("displayItems") or []
+    fields = {item.get("role"): item.get("value") for item in items if isinstance(item, dict) and item.get("role")}
+    computer = fields.get("computer")
+    if approval.resource_type != "root_path" and not _displayable(computer):
+        return fallback
     if approval.resource_type == "shell_command":
         scope = _shell_command_scope(approval.resource_scope)
-        if (not scope or not scope["analysisComplete"] or approval.payload.get("shellAnalysisComplete") is not True
-                or approval.action_kind != "shell_run" or approval.payload.get("tool") != "shell_run"
-                or grant.resource_type != "shell_action" or grant.access not in scope.get("requiredCategories", [])
-                or set(details) != {"command", "computer", "directory"}
-                or scope["currentDirectory"] != target or details["directory"] != target
-                or args != {"command": details["command"]}
-                or grant.resource_scope != shell_action_scope(UUID(scope["agentId"]), target, details["command"])):
-            return None
-        return [f"Computer: {details['computer']}", *grant_descriptions(grants), "Nebenwirkungen möglich."]
-
-    session_file = approval.resource_type == "root_path"
-    if set(details) != (set() if session_file else {"computer"}):
-        return None
-    scope = json.loads(grant.resource_scope)
-    path = scope["path"]
-    expected = f"{scope['root']}:{path}" if session_file else path
-    roots = ("files", "session") if session_file else ("computer", "workspace")
-    if (target != expected or grant.resource_display != expected
-            or args.get("root", roots[0]) not in roots or args.get("path") != path or args.keys() - {"root", "path"}):
-        return None
-    location = "Session-Dateien" if session_file else f"Computer: {details['computer']}"
-    return [approval.title, location, *grant_descriptions(grants)]
-
-
-def push_approval_summary(approval: ApprovalRequest) -> str | None:
-    """Use the original requested grant; use the full card for other scope options or missing details."""
-    payload = approval.payload
-    if (
-        approval.request_type != "agent_action" or approval.status != "pending" or approval.decision is not None
-        or approval.resolved_at is not None or not approval.session_id or not approval.run_id
-        or not isinstance(payload, dict) or payload.get("sensitiveAccess") is not False
-        or "skillDraft" in payload or "sharedDraft" in payload or payload.get("shellAnalysisComplete") is False
-        or approval.resource_type == "execution_administrator"
-    ):
-        return None
-
-    items = payload.get("displayItems")
-    arguments = payload.get("arguments")
-    if not isinstance(items, list) or not isinstance(arguments, dict):
-        return None
-    args = {k: v for k, v in arguments.items() if k != "_reason" and v is not None and v != []
-            and not (k == "elevated" and v is False)}
-    compact = approval.resource_type in {"shell_command", "execution_directory", "root_path"}
-    details = {}
-    sections = [approval.title, approval.summary]
-    covered = []
-    target = payload.get("resourceDisplay")
-    if target is not None:
-        covered.append(target)
-        sections.append(f"Ziel: {target}")
-    has_grant = False
-    for item in items:
-        if not isinstance(item, dict):
-            return None
-        role, value = item.get("role"), item.get("value")
-        if role == "grant":
-            if has_grant or item.get("format") != "list" or not isinstance(value, list) or not value:
-                return None
-            has_grant = True
-            continue
-        if compact:
-            if role not in ("command", "computer", "directory") or role in details or not _displayable(value):
-                return None
-            details[role] = value
-            continue
-        values = value if item.get("format") == "list" else [value]
-        if (not _displayable(item.get("label")) or not isinstance(values, list) or not values
-                or not all(_displayable(line) for line in values)):
-            return None
-        covered.extend(values)
-        sections.append(f"{item['label']}: " + " · ".join(values))
-    if has_grant != ("allow_session" in approval.available_decisions):
-        return None
-    if compact:
-        sections = _compact_request(approval, details, args)
-    else:
-        # Never copy undisplayed parameters or redacted content to the device.
-        if not covered or not all(_displayable(v) for v in covered) or any(v not in covered for v in args.values()):
-            return None
-        if has_grant:
-            grants = validated_session_grants(approval)
-            if not grants or any(g.access == "read_sensitive" for g in grants):
-                return None
-            sections.extend(grant_descriptions(grants))
-    if not sections or len(sections) > 4 or not all(_displayable(line) for line in sections):
-        return None
-    text = "\n".join(sections)
-    return text if len(text) <= 180 and not _PROTECTED_TEXT.search(text) else None
+        command, directory = fields.get("command"), fields.get("directory")
+        if (scope and scope["analysisComplete"] and payload.get("shellAnalysisComplete") is True
+                and grant.resource_type == "shell_action" and _displayable(command) and _displayable(directory)
+                and directory == scope["currentDirectory"] and command == (payload.get("arguments") or {}).get("command")
+                and grant.resource_scope == shell_action_scope(UUID(scope["agentId"]), directory, command)):
+            return _preview([f"Computer: {computer}", *grant_descriptions(grants), "Nebenwirkungen möglich."])
+        return fallback
+    if not _displayable(target) or grant.resource_display != target:
+        return fallback
+    location = "Session-Dateien" if approval.resource_type == "root_path" else f"Computer: {computer}"
+    return _preview([title, location, *grant_descriptions(grants)])

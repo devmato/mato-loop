@@ -303,6 +303,7 @@ class AgentRuntime:
         source_endpoint_id: UUID | None = None,
         message_source: str | None = None,
         siri_reply: str | None = None,
+        ios_origin: bool = False,
         handoff_source_id: UUID | None = None,
         expected_handoff_model: list[str] | None = None,
         command_context_snapshot: dict | None = None,
@@ -478,6 +479,7 @@ class AgentRuntime:
                 **({"voiceContext": voice_context} if voice_connection_id and voice_context else {}),
                 **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 **({"siriReply": siri_reply} if siri_reply is not None else {}),
+                **({"iosOrigin": True} if ios_origin else {}),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,
                 **({"codingCommand": command_data} if command_data else {}),
                 **({"source": {"type": message_source, **(

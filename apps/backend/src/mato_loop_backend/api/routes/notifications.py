@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, Form, Header, Query, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -53,7 +53,6 @@ from mato_loop_backend.security import CredentialCipher, require_admin, require_
 from mato_loop_backend.sessions.presence import (
     PUSH_IDLE_SECONDS,
     mark_user_present,
-    push_pause_remaining,
 )
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, WebPushSettings
@@ -215,21 +214,20 @@ async def mark_notification_presence(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: NotificationPresenceRequest | None = None,
+    client: Annotated[str | None, Header(alias="X-MatoLoop-Client")] = None,
 ) -> Response:
     if payload and payload.session_id is not None and await db.scalar(select(ChatSession.id).where(
         ChatSession.id == payload.session_id, ChatSession.user_id == user.id,
     )) is None:
         raise ApiError(404, "session.notFound")
-    before = push_pause_remaining(user.id)
     if payload is not None:
-        mark_user_present(
+        changed = mark_user_present(
             user.id, client_id=payload.client_id, session_id=payload.session_id,
-            active=payload.active, push_seconds=payload.push_seconds,
+            active=payload.active, push_seconds=payload.push_seconds, ios=client == "ios",
         )
     else:
-        mark_user_present(user.id)
-    after = push_pause_remaining(user.id)
-    if bool(before) != bool(after) or before - after > 1:
+        changed = mark_user_present(user.id)
+    if changed:
         NotificationService.push_block_changed(user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -473,7 +471,7 @@ class NotificationAction(BaseModel):
     refs: set[UUID] = Field(min_length=1, max_length=MAX_REFS)
     ticket: Annotated[SecretStr, Field(min_length=1, max_length=96)]
     action: Literal["reply", "read", "yes", "no", "answer", "option1", "option2", "option3",
-                    "allow_once", "allow_session", "deny"]
+                    "allow_once", "allow_session", "approve", "deny"]
     text: SecretStr | None = Field(default=None, max_length=20_000)
 
 
@@ -564,8 +562,8 @@ async def _apply_notification_action(
     ):
         raise ApiError(409, "http.conflict")
     ref = snapshot.refs[0]
-    is_approval = action in {"allow_once", "allow_session", "deny"}
-    if action not in {"reply", "read"}:
+    is_approval = snapshot.approval_id is not None
+    if action not in {"reply", "read"} and snapshot.category != "ML_APPROVAL_MEMORY":
         # Only the matching request notice is consumed with the decision. A reminder
         # may not have a notice at all when the original chat was already visible.
         prefix = "approval" if is_approval else "question"
@@ -576,7 +574,9 @@ async def _apply_notification_action(
         if notice is not None:
             await db.delete(notice)
     if is_approval:
-        await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(decision=action), user, db)
+        await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(
+            decision=action, expected_revision=snapshot.draft_revision if action.startswith("allow_") else None,
+        ), user, db)
     elif action in {"yes", "no", "answer", "option1", "option2", "option3"}:
         question = (await db.get(QuestionRequest, ref, with_for_update=True)).questions[0]
         if action.startswith("option"):
@@ -593,7 +593,7 @@ async def _apply_notification_action(
             # One run per source notice, even across two phones or a lost response.
             await sessions.send_message(snapshot.session_id, SendMessageRequest(
                 content=text, run_id=uuid5(ref, "MatoLoop.push.reply"),
-            ), user, db)
+            ), user, db, client="ios" if isinstance(payload, PushAction) else None)
         else:
             await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

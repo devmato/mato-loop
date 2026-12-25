@@ -30,11 +30,16 @@ from mato_loop_backend.sessions.state import archived_session_clause, deleted_se
 
 MAX_REFS = 16
 DESKTOP_CONTEXT = "desktop-login-v1"
+APPROVAL_ACTIONS = {
+    "ML_APPROVAL": {"allow_once", "deny"},
+    "ML_APPROVAL_SESSION": {"allow_once", "allow_session", "deny"},
+    "ML_APPROVAL_SESSION_ONLY": {"allow_session", "deny"},
+    "ML_APPROVAL_MEMORY": {"approve", "deny"},
+}
 ACTIONS = {
     "ML_MESSAGE": {"read", "reply"}, "ML_READ": {"read"}, "ML_QUESTION": {"answer"},
     "ML_CHOICE_2": {"option1", "option2"}, "ML_CHOICE_3": {"option1", "option2", "option3"},
-    "ML_YESNO": {"yes", "no"}, "ML_APPROVAL": {"allow_once", "deny"},
-    "ML_APPROVAL_SESSION": {"allow_once", "allow_session", "deny"},
+    "ML_YESNO": {"yes", "no"}, **APPROVAL_ACTIONS,
 }
 
 
@@ -56,6 +61,7 @@ class Snapshot:
     revision: str = ""
     session_id: UUID | None = None
     approval_id: UUID | None = None
+    draft_revision: str | None = None
 
     def desktop_payload(self, login_id: UUID, notification_id: UUID | None) -> dict:
         target = {"type": "actions"}
@@ -105,8 +111,10 @@ class Snapshot:
             aps["thread-id"] = cipher.derive_key(b"ios-thread-v1:" + subscription.bytes + self.session_id.bytes).hex()
         if not key:
             return
-        if self.approval_id and self.session_id:
-            target = {"type": "session", "sessionId": str(self.session_id), "approvalId": str(self.approval_id)}
+        if self.approval_id:
+            target = {"type": "memoryApproval", "approvalId": str(self.approval_id)}
+            if self.session_id:
+                target.update(type="session", sessionId=str(self.session_id))
         elif self.category in ("ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3"):
             target = {"type": "session", "sessionId": str(self.session_id), "questionId": str(self.refs[0])}
         content = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
@@ -155,17 +163,22 @@ def _question(item: QuestionRequest, session: ChatSession) -> Snapshot:
                     category, _digest(_session_context(session), item.run_id, item.questions), session.id)
 
 
-async def pending_ids(db: AsyncSession, user_id: UUID, ids: set[UUID]) -> set[UUID]:
+def pending_requests(user_id: UUID, ids: set[UUID]):
+    """The same ownership and pending checks apply to reminders, actions and device sync."""
     available = ~deleted_session_clause()
-    approvals = select(ApprovalRequest.id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
+    approvals = select(ApprovalRequest.id, ApprovalRequest.session_id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
         ApprovalRequest.id.in_(ids), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
         or_(and_(ChatSession.user_id == user_id, available),
             and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
     )
-    questions = select(QuestionRequest.id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
+    questions = select(QuestionRequest.id, QuestionRequest.session_id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
         QuestionRequest.id.in_(ids), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
     )
-    return set(await db.scalars(approvals.union_all(questions)))
+    return approvals.union_all(questions)
+
+
+async def pending_ids(db: AsyncSession, user_id: UUID, ids: set[UUID]) -> set[UUID]:
+    return set(await db.scalars(pending_requests(user_id, ids)))
 
 
 async def _chat(db, owner, session_id):
@@ -183,26 +196,27 @@ async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, loc
         return Snapshot(refs[:MAX_REFS], f"{len(refs)} offene Anfragen warten auf dich.", session_id=session_id)
     approval = await db.get(ApprovalRequest, refs[0], with_for_update=lock)
     if approval:
-        if approval.status != "pending" or approval.user_id != owner:
+        if (approval.status != "pending" or approval.user_id != owner or approval.decision is not None
+                or approval.resolved_at is not None or approval.action_kind == "terminal_command"):
             return None
         fallback = Snapshot(refs, "Eine Freigabe wartet auf dich.", category="ML_APPROVAL_REVIEW",
                             session_id=approval.session_id, approval_id=approval.id)
-        if not approval.session_id:
+        memory = approval.request_type == "memory_change"
+        session = await _chat(db, owner, approval.session_id) if approval.session_id else None
+        if (approval.session_id and not session) or (not memory and (not session or not approval.run_id)):
             return fallback
-        session = await _chat(db, owner, approval.session_id)
-        if not session:
-            return fallback
-        preview = replace(fallback, title=f"Freigabe · {session.title[:70]}")
+        title = f"Freigabe · {session.title[:70]}" if session else "Memory-Vorschlag"
         decisions = set(approval.available_decisions)
-        if decisions not in (ACTIONS["ML_APPROVAL"], ACTIONS["ML_APPROVAL_SESSION"]):
-            return preview
+        category = next((name for name, actions in APPROVAL_ACTIONS.items() if decisions == actions), None)
+        if not category or memory != ("approve" in decisions):
+            return replace(fallback, title=title)
+        # A preview is presentation only. The ticket covers even the parts not shown.
         summary = push_approval_summary(approval)
-        if not summary:
-            return preview
-        revision = _digest(summary, _session_context(session),
+        revision = _digest(summary, _session_context(session) if session else None,
                            *(getattr(approval, c.key) for c in ApprovalRequest.__table__.columns))
-        category = "ML_APPROVAL_SESSION" if "allow_session" in decisions else "ML_APPROVAL"
-        return replace(preview, body=summary, category=category, revision=revision)
+        draft = (approval.payload or {}).get("draftFile")
+        return replace(fallback, title=title, body=summary, category=category, revision=revision,
+                       draft_revision=draft.get("initialRevision") if isinstance(draft, dict) else None)
     question = await db.get(QuestionRequest, refs[0], with_for_update=lock)
     if not question or question.status != "pending":
         return None

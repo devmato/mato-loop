@@ -24,7 +24,7 @@ from mato_loop_backend.api.routes.questions import (
     reject_question,
 )
 from mato_loop_backend.events import run_events
-from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest, UserAccount
+from mato_loop_backend.models import AgentRun, ChatSession, Message, QuestionRequest, UserAccount
 from mato_loop_backend.personal_variables import PersonalVariableError
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.settings import ToolExecutionPolicy, ToolSettings
@@ -195,8 +195,10 @@ def test_question_placeholder_error_preserves_nested_location() -> None:
 async def test_agent_question_push_is_sent_after_commit(monkeypatch, redirected) -> None:
     request_id = uuid4()
     session = ChatSession(id=uuid4(), user_id=uuid4(), title="Test")
-    run = AgentRun(id=uuid4(), session_id=session.id)
+    run = AgentRun(id=uuid4(), session_id=session.id, input_message_id=uuid4())
     db = AsyncMock(spec=AsyncSession)
+    db.get.return_value = Message(id=run.input_message_id, session_id=session.id, role="user",
+                                  provider_data={"_matoloop": {"requestId": str(run.id), "iosOrigin": True}})
     created = asyncio.Event()
 
     async def flush() -> None:
@@ -206,7 +208,7 @@ async def test_agent_question_push_is_sent_after_commit(monkeypatch, redirected)
     async def publish(*_args) -> None:
         created.set()
 
-    async def deliver(*_args) -> None:
+    async def deliver(*_args, **_kwargs) -> None:
         assert db.commit.await_count == 1
 
     db.flush.side_effect = flush
@@ -238,7 +240,7 @@ async def test_agent_question_push_is_sent_after_commit(monkeypatch, redirected)
         assert AgentRuntime.claim_question_resolution(request_id) is True
         assert AgentRuntime.resolve_question(request_id, {"format": ["Kurz"]}) is True
         assert await task == {"format": ["Kurz"]}
-    push.assert_awaited_once_with(notification_id)
+    push.assert_awaited_once_with(notification_id, ios_session=session.id)
 
 
 @pytest.mark.parametrize("skip_note", [False, True])

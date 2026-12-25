@@ -27,6 +27,7 @@ import { dispatchResourceChanges } from 'src/app/resource-changes'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
+import { mobile } from 'src/mobile/client'
 import { listenForDesktopPush } from 'src/features/notifications/desktop'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
@@ -76,7 +77,11 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   let refreshing = false
   let disposed = false
   const pendingChanges = new Map()
-  const presenceClientId = randomUuid(window.crypto)
+  // The native host can release this exact lease even if the renderer freezes first.
+  const presenceClientId = (mobile ? window.matoLoopPresenceClientId : window.matoDesktop?.presenceClientId)
+    || randomUuid(window.crypto)
+  let suspended = false
+  let nativeSuspended = window.matoDesktop?.isSuspended?.() ?? false
   const activeView = ref(appIsFocused())
   const displayedSessionId = computed(() => (
     !chat.loading && route.name === 'chat' && !route.query.subagent
@@ -90,7 +95,6 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   let presenceRequest = Promise.resolve()
   let lastPresence = null
   let lastInteraction = activeView.value ? Date.now() : -Infinity
-  let suspended = false
 
   function handleSearchShortcut(event) {
     const action = searchShortcutAction(event, search.dialogOpen)
@@ -103,13 +107,19 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   }
 
   function appIsFocused() {
-    return document.visibilityState === 'visible' && document.hasFocus()
+    return !suspended && !nativeSuspended && document.visibilityState === 'visible' && (mobile || document.hasFocus())
+  }
+
+  function pushPauseSeconds(active) {
+    if (suspended || nativeSuspended) return 0
+    if (mobile) return active ? 2 * PRESENCE_REFRESH_MS / 1000 : 0
+    const remaining = IDLE_AFTER_MS + lastInteraction - Date.now()
+    return Math.ceil(Math.min(IDLE_AFTER_MS, Math.max(0, remaining)) / 1000)
   }
 
   function refreshAppPresence(event) {
     if (disposed) return
-    const focused = !suspended && appIsFocused()
-    const active = focused && Date.now() - lastInteraction < IDLE_AFTER_MS
+    const active = appIsFocused() && (mobile || Date.now() - lastInteraction < IDLE_AFTER_MS)
     activeView.value = active
     const presence = { clientId: presenceClientId, sessionId: visibleSessionId.value, active }
     const leaving = event === 'leave'
@@ -118,8 +128,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     lastPresence = presence
     presenceRequest = presenceRequest.then(() => {
       if (lastPresence !== presence) return
-      const pushSeconds = suspended ? 0 : Math.min(300, Math.max(0, Math.ceil((IDLE_AFTER_MS + lastInteraction - Date.now()) / 1000)))
-      const report = { ...presence, pushSeconds }
+      const report = { ...presence, pushSeconds: pushPauseSeconds(active) }
       return leaving ? notifications.markPresent(report, true) : notifications.markPresent(report)
     }).catch(() => {
       if (lastPresence === presence) lastPresence = null
@@ -133,7 +142,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   }
 
   function focusApp() {
-    // Returning to the window counts once. Remaining focused does not keep it active.
+    // On desktop, returning to the window counts once; remaining focused does not.
     if (appIsFocused()) lastInteraction = Date.now()
     refreshAppPresence()
   }
@@ -147,6 +156,17 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   function resumePage() {
     suspended = false
     focusApp()
+  }
+
+  function nativePresenceChanged({ detail }) {
+    nativeSuspended = detail
+    if (mobile) {
+      // The native release may have succeeded while WebKit was frozen.
+      refreshAppPresence('heartbeat')
+    } else if (nativeSuspended) {
+      lastInteraction = -Infinity
+      refreshAppPresence('leave')
+    } else focusApp()
   }
 
   function refreshSessionsWhenVisible() {
@@ -402,7 +422,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     const source = new EventSource(query ? `/api/events?${query}` : '/api/events')
     changeSource = source
     if (owner) source.addEventListener('desktop-push', event => {
-      if (disposed || source !== changeSource || suspended || owner !== previewOwner.value) return
+      if (disposed || source !== changeSource || suspended || nativeSuspended || owner !== previewOwner.value) return
       const payload = JSON.parse(event.data)
       if (!appIsFocused()) {
         desktopPush?.show(payload)
@@ -513,6 +533,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     window.addEventListener('beforeunload', preventDiscardOnUnload)
     window.addEventListener('pagehide', leavePage)
     window.addEventListener('pageshow', resumePage)
+    window.addEventListener('matoloop:presence-suspended', nativePresenceChanged)
     for (const type of ACTIVITY_EVENTS) window.addEventListener(type, recordInteraction, { capture: true, passive: true })
     document.addEventListener('visibilitychange', refreshSessionsWhenVisible)
     window.addEventListener('matoloop:service-worker-ready', refreshPushState)
@@ -547,6 +568,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     window.removeEventListener('beforeunload', preventDiscardOnUnload)
     window.removeEventListener('pagehide', leavePage)
     window.removeEventListener('pageshow', resumePage)
+    window.removeEventListener('matoloop:presence-suspended', nativePresenceChanged)
     for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, recordInteraction, true)
     chat.flushDraftWrite()
     terminal.release()

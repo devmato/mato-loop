@@ -183,15 +183,12 @@ async def request_approval(
     transition_run_status(run, "waiting_approval")
     await db.flush()
     notification_id = await NotificationService.create_for_approval(db, approval)
-    if run.input_message_id is not None:
-        input_message = await db.get(Message, run.input_message_id)
-        if (
-            input_message is not None
-            and input_message.source_type == "endpoint"
-            and input_message.source_endpoint_id is not None
-        ):
-            await enqueue_approval_prompt(db, approval)
+    input_message = await db.get(Message, run.input_message_id) if run.input_message_id else None
+    if (input_message is not None and input_message.source_type == "endpoint"
+            and input_message.source_endpoint_id is not None):
+        await enqueue_approval_prompt(db, approval)
     approval_id, run_id = approval.id, run.id
+    ios_session = await NotificationService.request_ios_session(db, origin.id, input_message, parent_run_for_child(run_id))
     waiter = approval_coordinator.register(approval_id)
     parent_run_id = parent_run_for_child(run_id)
     cls._waiting_interactions[run_id] = (parent_run_id, waiter)
@@ -213,7 +210,8 @@ async def request_approval(
                 "activityLabel": run_activity_label("waiting_approval"),
             },
         )
-        await NotificationService.deliver_request_after_commit(approval.user_id, approval_id, notification_id)
+        await NotificationService.deliver_request_after_commit(approval.user_id, approval_id, notification_id,
+                                                               ios_session=ios_session)
         from mato_loop_backend.agent.session_execution import interaction_wait
 
         wait_started_at = time.monotonic()

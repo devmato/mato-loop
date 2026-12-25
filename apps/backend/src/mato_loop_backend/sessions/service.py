@@ -1829,6 +1829,7 @@ async def create_session(
     handoff_private: bool = False,
     handoff_source_model_id: UUID | None = None,
     expected_handoff_start: tuple[UUID, list[str], UUID | None, str | None, str] | None = None,
+    ios_origin: bool = False,
     after_acceptance: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
 ) -> dict[str, Any]:
     duplicate = await duplicate_submission(db, payload.run_id, user.id)
@@ -1982,6 +1983,7 @@ async def create_session(
                 attachments=attachments,
                 active_file=await active_file_payload(payload.active_file, item, db),
                 **({"prepared_session_ai": ai} if ordinary_first_turn else {}),
+                **({"ios_origin": True} if ios_origin else {}),
                 **({"after_acceptance": defer_dispatch} if ordinary_first_turn and after_acceptance is not None else {}),
                 **({"message_source": message_source} if message_source else {}),
                 **({"handoff_source_id": handoff_source_id} if handoff_source_id is not None else {}),
@@ -2349,6 +2351,7 @@ async def send_message(
     message_serializer: MessageSerializer,
     voice: bool = False,
     siri_reply: str | None = None,
+    ios_origin: bool = False,
 ) -> dict[str, Any]:
     await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
     item = await owned_session_query(db, session_id, user.id, for_update=True)
@@ -2381,6 +2384,7 @@ async def send_message(
         entry = await enqueue(db, item, request_id, {
             "content": content,
             **({"_voice": True} if voice else {}),
+            **({"_iosOrigin": True} if ios_origin else {}),
             **({"agent_profile_id": str(payload.agent_profile_id)} if payload.agent_profile_id else {}),
             "active_file": await active_file_payload(payload.active_file, item, db),
         }, attachments, after_run_id=after_run_id)
@@ -2412,6 +2416,7 @@ async def send_message(
             active_file=await active_file_payload(payload.active_file, item, db),
             **({"voice_transcript": True} if voice else {}),
             **({"siri_reply": siri_reply} if siri_reply is not None else {}),
+            **({"ios_origin": True} if ios_origin else {}),
             **(
                 {"agent_profile_id_override": requested_profile}
                 if "agent_profile_id" in payload.model_fields_set

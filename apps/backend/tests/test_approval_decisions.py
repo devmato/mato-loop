@@ -806,7 +806,7 @@ async def test_approval_wait_has_no_inactivity_timeout(monkeypatch, reusable) ->
     assert AgentRuntime.resolve_approval(approval_id, "allow_once") is True
     async with asyncio.timeout(1):
         assert await task == "allow_once"
-    push.assert_awaited_once_with(notification_id)
+    push.assert_awaited_once_with(notification_id, ios_session=None)
     wait_for.assert_not_awaited()
 
 

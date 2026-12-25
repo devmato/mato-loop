@@ -27,6 +27,7 @@ if (managed) useSetupProfile(app, managed)
 const config = path.join(app.getPath('userData'), 'desktop.json')
 const placement = path.join(app.getPath('userData'), 'window.json')
 let window, tray, browser, quitting, failed, server, authenticated, prompted
+let presenceClientId, isSuspended
 let menuTabs = []
 let microphoneUntil = 0
 const notices = new Map()
@@ -325,9 +326,25 @@ function updateFallback(offer) {
   window.webContents.send('desktop-update', offer.target)
 }
 
-ipcMain.on('identity', (event, active) => {
+function powerChanged(suspended) {
+  if (!authenticated || !window || window.isDestroyed() || !isClient(window.webContents.getURL(), server)) return
+  const contents = window.webContents
+  if (suspended && presenceClientId) {
+    // The renderer may freeze before it receives the suspend event.
+    void contents.session.fetch(`${server}/api/notifications/presence`, {
+      method: 'PUT', credentials: 'include', redirect: 'error', bypassCustomProtocolHandlers: true,
+      headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ clientId: presenceClientId, sessionId: null, active: false, pushSeconds: 0 })
+    }).catch(() => {})
+  }
+  contents.send('presence-suspended', suspended)
+}
+
+ipcMain.on('identity', (event, active, clientId) => {
   if (!trusted(event) || (authenticated && active)) return
   authenticated = active === true
+  presenceClientId = authenticated && typeof clientId === 'string' && /^[a-f0-9-]{36}$/.test(clientId) ? clientId : null
+  if (authenticated) event.sender.send('presence-suspended', isSuspended())
   if (!authenticated) {
     clearNotices()
     browser?.close()
@@ -386,7 +403,7 @@ ipcMain.on('notice', async (event, data) => {
     notices.delete(old)
     notice.close()
   }
-  const { buttons, reply, options } = notifications.shortcuts(data.category, body)
+  const { buttons, reply, options } = notifications.shortcuts(data.category)
   const notification = new Notification({ title: title.slice(0, 200), body: body.slice(0, 1000), icon: logo, ...options })
   notices.set(id, notification)
   const current = () => generation === noticeGeneration && authenticated && trusted(event)
@@ -420,6 +437,7 @@ else {
   app.on('activate', show)
   app.on('before-quit', () => { quitting = true; browser?.close(); clearNotices() })
   app.whenReady().then(async () => {
+    isSuspended = notifications.monitorPresence(powerMonitor, powerChanged)
     if (smoke) {
       await open(null)
       const contents = window.webContents

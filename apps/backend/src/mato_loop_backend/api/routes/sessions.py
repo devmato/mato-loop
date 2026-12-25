@@ -16,6 +16,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     Query,
     Request,
     UploadFile,
@@ -534,6 +535,9 @@ async def archive_session(
     return await _session_payload(db, item)
 
 
+ClientHeader = Annotated[str | None, Header(alias="X-MatoLoop-Client")]
+
+
 async def _create_session(
     payload: SessionCreateRequest,
     user: UserAccount,
@@ -541,6 +545,7 @@ async def _create_session(
     attachments: list[AttachmentInput] | None = None,
     *,
     background_tasks: BackgroundTasks | None = None,
+    ios_origin: bool = False,
 ) -> dict:
     try:
         return await session_service.create_session(
@@ -549,6 +554,7 @@ async def _create_session(
             db,
             attachments=attachments,
             storage_factory=SessionStorage,
+            ios_origin=ios_origin,
             session_serializer=_session_payload,
             message_serializer=message_payload,
             duplicate_submission=_duplicate_submission_response,
@@ -575,12 +581,13 @@ async def create_session(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     background_tasks: BackgroundTasks = None,
+    client: ClientHeader = None,
 ) -> dict:
     if payload.voice_attachment_indices:
         raise ApiError(422, "validation.invalid", field="voiceAttachmentIndices")
     if payload.content is None and (payload.run_id is not None or payload.active_file is not None):
         raise ApiError(422, "validation.invalid", field="content")
-    return await _create_session(payload, user, db, background_tasks=background_tasks)
+    return await _create_session(payload, user, db, background_tasks=background_tasks, ios_origin=client == "ios")
 
 
 @router.post("/with-attachments", status_code=status.HTTP_201_CREATED)
@@ -589,6 +596,7 @@ async def create_session_with_attachments(
     attachments: Annotated[list[UploadFile], File()],
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    client: ClientHeader = None,
 ) -> dict:
     request = _multipart_payload(payload, SessionCreateRequest)
     assert isinstance(request, SessionCreateRequest)
@@ -606,6 +614,7 @@ async def create_session_with_attachments(
             await _attachment_uploads(
                 attachments, instance_limits, request.voice_attachment_indices
             ),
+            ios_origin=client == "ios",
         )
     except AttachmentError as exc:
         raise _attachment_api_error(exc) from exc
@@ -1308,7 +1317,7 @@ async def _send_message(
     user: UserAccount,
     db: AsyncSession,
     attachments: list[AttachmentInput] | None = None,
-    *, siri_reply: str | None = None,
+    *, siri_reply: str | None = None, ios_origin: bool = False,
 ) -> dict[str, Any]:
     try:
         return await session_service.send_message(
@@ -1318,6 +1327,7 @@ async def _send_message(
             db,
             attachments=attachments,
             siri_reply=siri_reply,
+            ios_origin=ios_origin,
             owned_session_query=_mutable_session,
             duplicate_submission=_duplicate_submission_response,
             message_serializer=message_payload,
@@ -1349,12 +1359,13 @@ async def send_message(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     siri_reply: Annotated[str | None, Depends(_siri_reply)] = None,
+    client: ClientHeader = None,
 ) -> dict[str, Any]:
     if payload.voice_attachment_indices:
         raise ApiError(422, "validation.invalid", field="voiceAttachmentIndices")
     if siri_reply is not None and payload.enqueue:
         raise ApiError(422, "validation.invalid", field="enqueue")
-    return await _send_message(session_id, payload, user, db, siri_reply=siri_reply)
+    return await _send_message(session_id, payload, user, db, siri_reply=siri_reply, ios_origin=client == "ios")
 
 
 @router.post("/{session_id}/messages/with-attachments", status_code=status.HTTP_202_ACCEPTED)
@@ -1364,6 +1375,7 @@ async def send_message_with_attachments(
     attachments: Annotated[list[UploadFile], File()],
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    client: ClientHeader = None,
 ) -> dict[str, Any]:
     if await _mutable_session(db, session_id, user.id) is None:
         raise ApiError(404, "session.notFound")
@@ -1384,6 +1396,7 @@ async def send_message_with_attachments(
             await _attachment_uploads(
                 attachments, instance_limits, request.voice_attachment_indices
             ),
+            ios_origin=client == "ios",
         )
     except AttachmentError as exc:
         raise _attachment_api_error(exc) from exc

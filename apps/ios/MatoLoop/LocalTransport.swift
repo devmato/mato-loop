@@ -254,6 +254,7 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
             request.setValue(source.value(forHTTPHeaderField: name), forHTTPHeaderField: name)
         }
         if !read {
+            request.setValue("ios", forHTTPHeaderField: "X-MatoLoop-Client")
             if let body = source.httpBody { request.httpBody = body }
             else if let stream = source.httpBodyStream { request.httpBodyStream = stream }
             else if source.value(forHTTPHeaderField: "X-MatoLoop-Has-Body") == "1" { throw URLError(.requestBodyStreamExhausted) }
@@ -280,7 +281,8 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
                   let status = try JSONSerialization.jsonObject(with: data) as? [String: Any], status["authenticated"] as? Bool == false {
             try instance.updateLogin(nil)
         }
-        if (200..<300).contains(http.statusCode), remote.path == "/api/notifications" || (!read && (
+        if (200..<300).contains(http.statusCode), remote.path != "/api/notifications/presence",
+           remote.path == "/api/notifications" || (!read && (
             remote.path.hasSuffix("/read") || remote.path.hasPrefix("/api/notifications/") ||
             remote.path.hasPrefix("/api/approvals/") || remote.path.hasPrefix("/api/questions/"))) {
             Push.shared.refreshState()
