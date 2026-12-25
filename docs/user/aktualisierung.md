@@ -151,7 +151,7 @@ Beim Wechsel zur alleinigen Tool-Konfiguration entfernt die Datenmigration alte 
 
 ### Windows-CLI nachrüsten
 
-Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **Einstellungen > Computer > Geräte** aus. Wird **Adopt** vorgeschlagen, übernimm zuerst den bestehenden Agent. Starte das Setup danach erneut und wähle **Update**. Deinstalliere oder bereinige vorher nichts: Kopplung und Workspace bleiben erhalten. Starte danach ein neues Terminal. Die CLI-Einrichtung erfolgt vor dem Versionswechsel und kann nach einem fehlgeschlagenen Update bestehen bleiben.
+Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **Einstellungen > Computer > Geräte** aus. Wird **Adopt an existing installation** vorgeschlagen, übernimm zuerst den bestehenden Agent. Starte das Setup danach erneut und wähle **Update**, falls die Version vom Serverstand abweicht. Deinstalliere oder bereinige vorher nichts: Kopplung und Workspace bleiben erhalten. Starte danach ein neues Terminal. Die CLI-Einrichtung erfolgt vor dem Versionswechsel und kann nach einem fehlgeschlagenen Update bestehen bleiben.
 
 ### Automationen und Aufnahmen
 

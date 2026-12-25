@@ -35,10 +35,12 @@ Der Agent läuft unabhängig von der Desktop-App. Desktop benötigt eine HTTPS-I
 
 Der kopierte Installationsbefehl aus **Computer hinzufügen** öffnet unter Linux, macOS und Windows das englischsprachige Setup. Verwende ihn nur für eine **vertrauenswürdige** Instanz.
 
-1. Beende die Desktop-App vollständig, auf dem Mac mit **⌘Q**. Prüfe die erkannten Installationen. Wähle **Install** für neue Komponenten, **Update** für verwaltete oder **Adopt** für eine [bestehende Installation](#bestehende-installation-ubernehmen).
+1. Beende die Desktop-App vollständig, auf dem Mac mit **⌘Q**. Prüfe die erkannten Installationen. Wähle **Install** für neue Komponenten, **Update** zum Aktualisieren oder **Adopt an existing installation** für die [Übernahme](#bestehende-installation-ubernehmen). Das Menü zeigt nur passende Aktionen. Mit **0** beendest du das Setup.
 2. Wähle **Desktop + Agent**, **Desktop** oder **Agent (Headless)**. Über SSH und bei erkannter Sitzung ohne grafische Oberfläche bietet das Setup nur den Agent an. Du kannst weiterhin interaktiv wählen, was du mit ihm machen möchtest. Mit `--desktop` oder `--all` wählst du auf unterstützten Systemen ausdrücklich auch die Desktop-App.
-3. Prüfe Instanz, Quelle und Zielordner. Bestätige **Proceed? [y/N]** mit `y`. Die Eingabetaste allein bricht ab.
+3. Prüfe Instanz, Komponenten und Quelle. Bestätige **Proceed? [y/N]** mit `y`. Die Eingabetaste allein bricht ab.
 4. Auf dem Mac findest du die eingerichtete App in deinen Benutzerprogrammen. Öffne im Finder mit **⇧⌘G** den Ordner `~/Applications`. Das Setup bietet dir auch an, MatoLoop direkt zu starten.
+
+**Up to date** bedeutet, dass die Version zur Instanz passt. **Differs from server** weist auf einen anderen Stand hin, nicht zwingend auf eine neuere Version. Fehlt das Versionsdatum, siehst du eine kurze Build-Kennung. Unter **Installation details** findest du die vollständigen Versionsangaben und Pfade auch ohne Serververbindung.
 
 Wenn du das Skript vor dem Start prüfen möchtest, lade es separat herunter. Unter Windows findest du es unter `/api/execution-agents/setup.ps1` auf deiner Instanz. Unter Linux und macOS ersetzt du im folgenden Beispiel die Adresse:
 
@@ -49,7 +51,7 @@ sh install.sh
 
 Aus einem offiziellen MatoLoop-Checkout startest du `./scripts/install.sh` oder unter Windows `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`. Bestehende Agents bleiben im bisherigen Verzeichnis. Deinstalliere sie nicht vor dem Wechsel.
 
-**Automatic** bevorzugt bei einer Neuinstallation das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. Die Quelle wählst du dort unter **Advanced options**, unter Windows bei **Source**. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
+**Automatic** bevorzugt bei einer Neuinstallation das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. Die Quelle wählst du dort unter **Advanced options**, unter Windows bei **Choose a source**. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
 
 Ein lokaler Build benötigt Git, auf dem Mac die Xcode Command Line Tools und für Desktop zusätzlich Node.js 22 mit npm, Corepack und Node-Headern. Unter Linux braucht der Agent-Build `objdump` aus `binutils`. Fehlendes `uv` wird unter Linux und macOS temporär bereitgestellt. Unter Windows baut das Setup nur den Agent lokal; dafür muss `uv` verfügbar sein. Der Windows-Desktop verwendet ein fertiges GitHub-Paket.
 

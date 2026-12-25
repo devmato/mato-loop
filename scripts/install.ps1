@@ -6,10 +6,10 @@ param(
     [Alias('-desktop')][switch] $Desktop,
     [Alias('-agent')][switch] $Agent,
     [Alias('-all')][switch] $All,
-    [Alias('-from-github')][switch] $FromGitHub,
-    [Alias('-build-local')][switch] $BuildLocal,
-    [Alias('-from-source')][switch] $FromSource,
-    [Alias('-instance-url')][string] $InstanceUrl,
+    [Alias('-from-github','from-github')][switch] $FromGitHub,
+    [Alias('-build-local','build-local')][switch] $BuildLocal,
+    [Alias('-from-source','from-source')][switch] $FromSource,
+    [Alias('-instance-url','instance-url')][string] $InstanceUrl,
     [Alias('-purge')][switch] $Purge,
     [Alias('-yes')][switch] $Yes,
     [Alias('-help','h')][switch] $Help
@@ -53,19 +53,56 @@ function Save-Desktop($State) {
         Move-Item -LiteralPath $temporary -Destination $desktopFile -Force
     } finally { [IO.File]::Delete($temporary) }
 }
-function Assert-InstanceUrl {
-    $uri = [Uri]$InstanceUrl
+function Assert-InstanceUrl($Url = $InstanceUrl) {
+    $uri = [Uri]$Url
     if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @('https','http') -or -not $uri.Host -or $uri.UserInfo -or
-        $uri.Query -or $uri.Fragment -or $InstanceUrl -match '[\s"\\]') { throw 'Invalid instance URL.' }
+        $uri.Query -or $uri.Fragment -or $Url -match '[\s"\\]') { throw 'Invalid instance URL.' }
 }
-function Get-Target {
-    Assert-InstanceUrl
-    $value = Invoke-RestMethod -Uri "$InstanceUrl/api/execution-agents/installation-target" -MaximumRedirection 0 -TimeoutSec 30
+function Get-Target($Url = $InstanceUrl, [int] $Timeout = 30) {
+    Assert-InstanceUrl $Url
+    $value = Invoke-RestMethod -Uri "$Url/api/execution-agents/installation-target" -MaximumRedirection 0 -TimeoutSec $Timeout
     if ($value.revision -isnot [string] -or $value.revision -cnotmatch '\A[0-9a-f]{40}\z' -or
         $value.version -isnot [string] -or $value.version -cnotmatch ('\A\d{4}-\d{2}-\d{2}-' + $value.revision.Substring(0,8) + '\z')) {
         throw 'Invalid backend installation target.'
     }
     return $value
+}
+
+function Read-Choice($Question, $Options) {
+    $keys = @($Options.Keys)
+    Write-Host "`n$Question`n"
+    for ($i = 0; $i -lt $keys.Count; $i++) {
+        Write-Host ('  {0}) {1}' -f ($i + 1), $Options[$keys[$i]])
+    }
+    Write-Host "  0) Exit`n"
+    while ($true) {
+        $answer = Read-Host 'Select an option [1]'
+        if (-not $answer) { return $keys[0] }
+        if ($answer -eq '0') { exit 0 }
+        if ($answer -match '^[1-9]$' -and [int]$answer -le $keys.Count) { return $keys[([int]$answer - 1)] }
+        Write-Host "Enter a number from 0 to $($keys.Count)."
+    }
+}
+
+function Write-SetupLine($Text, $Color) {
+    if ($Color -and -not [Console]::IsOutputRedirected -and -not $env:NO_COLOR -and $env:TERM -ne 'dumb') {
+        Write-Host $Text -ForegroundColor $Color
+    } else { Write-Host $Text }
+}
+
+function Show-Component($Name, $Actions, $State, $Revision, $Current) {
+    $color = $null
+    $label = ''
+    if ($Revision -cmatch '^[a-f0-9]{40}$') { $label = 'Build ' + $Revision.Substring(0,8) }
+    if ($State.version -cmatch '^\d{4}-\d{2}-\d{2}-[a-f0-9]{8}$') { $label = $State.version }
+    $status = if ($Current) { $label = $preview.version; $color = 'Green'; 'Up to date' }
+        elseif ($Actions -contains 'install') { 'Not installed' }
+        elseif ($Actions -contains 'adopt') { 'Not managed' }
+        elseif ($Actions -notcontains 'update') { 'Local checkout' }
+        elseif ($label -and $State.instanceUrl -ne $previewUrl) { 'Different server' }
+        elseif ($label -and $preview) { $color = 'Yellow'; 'Differs from server' }
+        else { 'Installed' }
+    Write-SetupLine ('  {0,-9} {1,-20} {2}' -f $Name,$label,$status) $color
 }
 
 # NSIS can uninstall a previously registered copy even with /D. Check before any component changes.
@@ -127,24 +164,44 @@ if (-not $Agent) {
     if ($found.Count -gt 1) { throw 'Multiple Desktop installations. Resolve the conflict first.' }
 }
 $legacyDesktop = $found.Count -and -not $desktopState
-$legacyAgent = $agentState -and -not $agentState.setupManaged -and $agentState.sourceMode -ne 'checkout'
+$agentMode = if ($agentState.sourceMode) { $agentState.sourceMode } elseif ($agentState.buildLocal) { 'local' }
+    elseif ($agentState -and $agentState.PSObject.Properties['packageRevision'] -and -not $agentState.packageRevision) { 'checkout' } else { 'auto' }
+$desktopActions = if ($Agent) { @() } elseif ($legacyDesktop) { 'adopt' } elseif ($found.Count) { 'update','uninstall' } else { 'install' }
+$agentActions = if (-not $agentState) { 'install' } elseif ($agentMode -eq 'checkout') { 'uninstall' }
+    elseif (-not $agentState.setupManaged) { 'adopt' } else { 'update','uninstall' }
+$preview = $null
 if ($chooseAction) {
-    Write-Host 'MatoLoop Setup - Windows x64'
-    if (-not $Agent) {
-        if ($found.Count) { Write-Host "Desktop: $($desktopRoots[$found[0]])" } else { Write-Host 'Desktop: not installed' }
+    Write-Host "`nMatoLoop Setup`n----------------------------------------`nPlatform: Windows (x64)"
+    $previewUrl = if ($InstanceUrl) { $InstanceUrl.TrimEnd('/') } elseif ($agentState) { $agentState.instanceUrl }
+        elseif (-not $Agent) { $desktopState.instanceUrl }
+    if ($previewUrl) {
+        Assert-InstanceUrl $previewUrl
+        Write-Host "Server:   $previewUrl"
+        if ($found.Count -or $agentState) {
+            Write-Host 'Checking for updates...'
+            try {
+                $preview = Get-Target $previewUrl -Timeout 4
+                Write-Host "Version:  $($preview.version)"
+            } catch { Write-SetupLine 'Could not check the server version.' Yellow }
+        }
     }
-    if ($agentState) { Write-Host "Agent: $agentRoot" } else { Write-Host 'Agent: not installed' }
-    $default = if ($legacyDesktop -or $legacyAgent) { '5' } elseif ($found.Count -or $agentState) { '2' } else { '1' }
-    $choice = Read-Host "1 Install   2 Update   3 Status   4 Uninstall   5 Adopt [$default]"
-    if (-not $choice) { $choice = $default }
-    $Command = switch ($choice) {
-        '1' { 'install' }
-        '2' { 'update' }
-        '3' { 'status' }
-        '4' { 'uninstall' }
-        '5' { 'adopt' }
-        default { throw 'Invalid action.' }
-    }
+    $desktopCurrent = $preview -and $desktopActions -contains 'update' -and $desktopState.instanceUrl -eq $previewUrl -and
+        $desktopState.revision -ceq $preview.revision
+    $agentCurrent = $preview -and $agentActions -contains 'update' -and $agentState.instanceUrl -eq $previewUrl -and
+        ($agentState.packageRevision -ceq $preview.revision -or (-not $agentState.packageRevision -and $agentState.version -ceq $preview.version))
+    if ($desktopCurrent) { $desktopActions = 'uninstall' }
+    if ($agentCurrent) { $agentActions = 'uninstall' }
+    Write-Host ''
+    if (-not $Agent) { Show-Component Desktop $desktopActions $desktopState $desktopState.revision $desktopCurrent }
+    Show-Component Agent $agentActions $agentState $agentState.packageRevision $agentCurrent
+    $actions = @($desktopActions) + @($agentActions)
+    $menu = [ordered]@{}
+    if ($actions -contains 'adopt') { $menu.adopt = 'Adopt an existing installation' }
+    if ($actions -contains 'update') { $menu.update = 'Update' }
+    if ($actions -contains 'install') { $menu.install = 'Install' }
+    $menu.status = 'Installation details'
+    if ($actions -contains 'uninstall') { $menu.uninstall = 'Uninstall' }
+    $Command = Read-Choice 'What would you like to do?' $menu
     if ($Command -in @('status','uninstall')) { $InstanceUrl = $null }
 }
 $setup = $Command -in @('install','update')
@@ -180,30 +237,22 @@ if ($handoff) {
 }
 if (-not ($Desktop -or $Agent -or $All)) {
     if ($interactive -and $Command -notin @('status','source')) {
-        $default = '1'
-        if ($adopt) {
-            if (-not $legacyAgent) { $default = '2' } elseif (-not $legacyDesktop) { $default = '3' }
-        } elseif ($Command -ne 'install') {
-            if (-not $agentState) { $default = '2' } elseif (-not $found.Count) { $default = '3' }
-        }
-        $choice = Read-Host "1 Desktop + Agent   2 Desktop   3 Agent (Headless) [$default]"
-        if (-not $choice) { $choice = $default }
-        switch ($choice) {
-            '1' { $All = $true }
-            '2' { $Desktop = $true }
-            '3' { $Agent = $true }
-            default { throw 'Invalid component selection.' }
+        $Desktop = $desktopActions -contains $Command
+        $Agent = $agentActions -contains $Command
+        if (-not ($Desktop -or $Agent)) { throw 'No matching components. Check installation details.' }
+        if ($Desktop -and $Agent) {
+            $choice = Read-Choice 'Choose components:' ([ordered]@{all='Desktop + Agent'; desktop='Desktop'; agent='Agent (Headless)'})
+            $All = $choice -eq 'all'
+            $Desktop = $choice -eq 'desktop'
+            $Agent = $choice -eq 'agent'
         }
         if ($setup -and -not ($FromGitHub -or $BuildLocal -or $FromSource)) {
-            $choices = 'Source: [1] Automatic (keep previous choice, otherwise GitHub), [2] GitHub'
-            if ($Agent) { $choices += ', [3] Build official commit locally, [4] Local checkout' }
-            switch (Read-Host "$choices (1)") {
-                { $_ -in @('','1') } { break }
-                '2' { $FromGitHub = $true }
-                '3' { $BuildLocal = $true }
-                '4' { $FromSource = $true }
-                default { throw 'Invalid source selection.' }
-            }
+            $sources = [ordered]@{auto='Automatic (keep previous choice, otherwise GitHub)'; github='GitHub package'}
+            if ($Agent) { $sources.local = 'Local build'; $sources.checkout = 'Local checkout' }
+            $choice = Read-Choice 'Choose a source:' $sources
+            $FromGitHub = $choice -eq 'github'
+            $BuildLocal = $choice -eq 'local'
+            $FromSource = $choice -eq 'checkout'
         }
     } elseif ($Command -eq 'uninstall') { throw 'Choose --agent, --desktop or --all for removal.' }
     else { $All = $true }
@@ -212,9 +261,7 @@ if ($All) { $Agent = $Desktop = $true }
 if ($Desktop -and ($BuildLocal -or $FromSource)) { throw 'Windows Desktop requires a GitHub package. Use --agent for local builds.' }
 if ($Purge -and -not $Agent) { throw '--purge applies only to Agent data.' }
 $desktopMode = if ($FromGitHub) { 'github' } elseif ($desktopState.mode) { $desktopState.mode } else { 'auto' }
-$agentMode = if ($FromSource) { 'checkout' } elseif ($FromGitHub) { 'github' } elseif ($BuildLocal) { 'local' }
-    elseif ($agentState.sourceMode) { $agentState.sourceMode } elseif ($agentState.buildLocal) { 'local' }
-    elseif ($agentState -and $agentState.PSObject.Properties['packageRevision'] -and -not $agentState.packageRevision) { 'checkout' } else { 'auto' }
+if ($FromSource) { $agentMode = 'checkout' } elseif ($FromGitHub) { $agentMode = 'github' } elseif ($BuildLocal) { $agentMode = 'local' }
 if ($Command -eq 'status') {
     if ($Desktop) {
         try {
@@ -291,15 +338,20 @@ if ($setup -or $adopt) {
     }
     if (-not $Yes) {
         if (-not $interactive) { throw 'Unattended setup requires --yes.' }
-        Write-Host "MatoLoop $Command - $InstanceUrl"
+        Write-Host "`nMatoLoop $Command`nServer:   $InstanceUrl"
+        if ($preview -and $previewUrl -eq $InstanceUrl -and -not $FromSource -and -not $adopt) {
+            Write-Host "Version:  $($preview.version)"
+        }
+        $labels = @{auto='Automatic'; github='GitHub package'; local='Local build'; checkout='Local checkout'}
         if ($Desktop) {
             $change = if ($adopt) { 'adopt existing app' } elseif ($installedVersion) { 'update existing app' } else { 'install' }
-            Write-Host "Desktop: $change ($desktopMode) - $desktopRoot"
+            Write-Host "Desktop:  $change ($($labels[$desktopMode]))"
         }
         if ($Agent) {
             $change = if ($adopt) { 'adopt existing Agent' } elseif ($agentState) { 'update and restart' } else { 'install' }
-            Write-Host "Agent: $change ($agentMode) - $agentRoot"
+            Write-Host "Agent:    $change ($($labels[$agentMode]))"
         }
+        Write-Host ''
         if ((Read-Host 'Proceed? [y/N]') -notin @('y','yes','j','ja')) { return }
     }
     if (-not $FromSource -and ($setup -or $Desktop)) { $target = Get-Target }
@@ -326,6 +378,7 @@ function Get-DesktopPackage {
         if ($version -eq $installedVersion -and $desktopState.revision -ceq $sha) { return }
         throw 'Desktop target is not newer. Refusing to downgrade or replace an unrelated build.'
     }
+    if ($interactive) { Write-Host 'Downloading the Desktop package...' }
     Invoke-WebRequest -UseBasicParsing -Uri "$url/$name" -OutFile $package -TimeoutSec 900
     return @{version=$version; digest=$digest; build=$release.build}
 }
@@ -375,6 +428,7 @@ function Confirm-DesktopPayload {
     return (Get-FileHash -LiteralPath "$expected\Uninstall MatoLoop.exe").Hash
 }
 function Install-Desktop {
+    if ($interactive) { Write-Host 'Verifying the Desktop package...' }
     $hash = [Security.Cryptography.SHA512]::Create()
     $file = [IO.File]::Open($package, 'Open', 'Read', [IO.FileShare]::Read)
     try {
@@ -397,6 +451,7 @@ function Install-Desktop {
             Remove-Item Env:MATOLOOP_DESKTOP_*
         }
         if (Get-Process -Name MatoLoop -ErrorAction SilentlyContinue) { throw 'Quit MatoLoop Desktop before continuing.' }
+        if ($interactive) { Write-Host 'Installing MatoLoop Desktop...' }
         $result = Start-Process -FilePath $package -ArgumentList "/currentuser /S /D=$desktopRoot" -Wait -PassThru
         if ($result.ExitCode -or (Get-DesktopVersion -AfterInstall) -ne $download.version) { throw 'Desktop installation failed.' }
     } finally { $file.Dispose(); $hash.Dispose() }
@@ -446,9 +501,10 @@ try {
         if ($Agent -and $bootstrap -ne $helper) { Copy-Item -LiteralPath $bootstrap -Destination $helper -Force }
         $line = '@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0matoloop.ps1" %*'
         if (-not (Test-Path -LiteralPath $cli)) { [IO.File]::WriteAllText($cli, $line + "`r`n", [Text.Encoding]::ASCII) }
-        Write-Host "CLI: $cli"
+        if (-not $interactive) { Write-Host "CLI: $cli" }
     }
     if ($Agent -and -not ($source -or $adopt)) {
+        if ($interactive -and $setup) { Write-Host 'Preparing the Agent...' }
         $options = @($Command,'-Unified')
         if ($setup) {
             $options += @('-InstanceUrl', $InstanceUrl)
@@ -471,7 +527,8 @@ try {
             if ($adopt -and $digest -ne $expectedHash) { throw 'Desktop uninstaller changed during adoption.' }
             Save-Desktop @{component='desktop';layout=$layout;instanceUrl=$InstanceUrl;version=$target.version;
                 revision=$target.revision;build=$download.build;mode=$desktopMode;uninstallerHash=$digest}
-            if (-not $handoff) { Write-Host "Desktop: $app" }
+            if ($interactive) { Write-SetupLine 'MatoLoop Desktop is ready.' Green }
+            elseif (-not $handoff) { Write-Host "Desktop: $app" }
             elseif (-not (Get-Process -Name MatoLoop -ErrorAction SilentlyContinue)) { Start-Process -FilePath $app }
         } else {
             if (Get-Process -Name MatoLoop -ErrorAction SilentlyContinue) { throw 'Quit MatoLoop Desktop before continuing.' }

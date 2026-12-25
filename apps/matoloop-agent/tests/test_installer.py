@@ -244,7 +244,7 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             master, slave = os.openpty()
             with os.fdopen(master, "wb", buffering=0) as terminal, os.fdopen(slave, "rb") as stdin:
-                terminal.write(b"3\n")  # Status
+                terminal.write(b"2\n")  # Installation details on a new headless host
                 result = subprocess.run(
                     ["sh", INSTALLER_PATH.with_name("install-matoloop-agent.sh"), "--setup"],
                     env={"HOME": home, "SSH_TTY": os.ttyname(slave), "DISPLAY": ":10"},
@@ -254,7 +254,7 @@ class InstallerTests(unittest.TestCase):
                     timeout=10,
                     check=True,
                 )
-            self.assertIn("3 Status", result.stderr)
+            self.assertIn("2) Installation details", result.stderr)
             self.assertNotIn("Desktop", result.stdout + result.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX setup with Linux AppImage")

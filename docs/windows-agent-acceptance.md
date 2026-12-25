@@ -12,7 +12,7 @@ standalone installation. Only source installs require Git for version stamping.
 ## Unified setup on a disposable x64 Windows VM
 
 1. As a normal user run the copied Windows command from **Computer hinzufügen**.
-   Choose **Install**, **Desktop + Agent** and **Automatic**. Check the instance and paths,
+   Choose **Install**, **Desktop + Agent** and **Automatic**. Check the instance and sources,
    then press Enter at **Proceed? [y/N]**. Verify that no package, directory or task was created.
    Repeat and confirm with `y`. Alternatively run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
    .\scripts\install.ps1 install --all --from-github --instance-url URL`.

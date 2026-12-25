@@ -212,7 +212,11 @@ also supports the same selection when saved as `install.sh` or run from a file w
 The copied Linux and macOS commands pass `--setup --instance-url`. The Windows command downloads
 `scripts/install.ps1` from `/api/execution-agents/setup.ps1` and passes `-InstanceUrl`.
 None preselects a component. Terminal prompts are in English on all three platforms.
-The menu suggests adoption for unmanaged installations and updates for managed ones. Interactive
+The interactive menu checks the instance version when an installation and server are known.
+It compares local revisions without executing discovered applications. A mismatch does not
+guarantee that a newer package exists. The preview is advisory: failure leaves offline actions
+available, and installation still validates its own target. Explicit `status` stays offline.
+The menu offers adoption for unmanaged installations and omits current components from updates. Interactive
 installation, adoption and updates require confirmation before staging or downloading packages.
 Interactive setup limits implicit choices to Agent over SSH, on Linux ARM64 or without X11/Wayland,
 on macOS without a GUI login, and in Windows session 0 or Server Core/Nano Server. Explicit component
@@ -267,8 +271,8 @@ pairing and is not cached. The backend refuses missing, dirty, or inconsistent
 build metadata with `maintenance.targetUnavailable`; there is no fallback branch.
 Production images stamp the full revision together with the display version.
 
-Standalone Linux, macOS and Windows setup asks for the instance URL, retrieves this target
-once, and fetches the matching [native archive](ci-and-releases.md#desktop-test-packages)
+Standalone Linux, macOS and Windows setup asks for the instance URL if needed, retrieves the
+installation target and fetches the matching [native archive](ci-and-releases.md#desktop-test-packages)
 and SHA-256 file from the fixed official GitHub repository. The installer checks
 the digest and embedded Agent revision before activation. In automatic mode an interactive
 POSIX setup can offer a local build only if both package and checksum are absent (404).

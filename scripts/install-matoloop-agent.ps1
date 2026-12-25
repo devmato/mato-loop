@@ -752,12 +752,12 @@ function Invoke-WithEnvironment($Variables, [scriptblock] $Action) {
     }
 }
 
+$showProgress = $Unified -and -not $Yes
 function Build-AgentPackage([string] $Directory) {
     # Build exactly the official target, never the caller's working tree or a moving ref.
     $tree = Join-Path $Directory 'src'
-    if (-not (Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-        Fail 'Local builds require uv on PATH. Use -FromGitHub for a prebuilt package.'
-    }
+    $builder = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $builder) { Fail 'Local builds require uv on PATH. Use -FromGitHub for a prebuilt package.' }
     $git = Resolve-Git
     $buildEnv = @{
         PATH=(Split-Path -Parent $git) + ';' + $env:PATH; BUILD_REVISION=$Revision
@@ -780,8 +780,15 @@ function Build-AgentPackage([string] $Directory) {
         }
         & $git -C $tree checkout --quiet --detach $Revision
         if ($LASTEXITCODE -or (& $git -C $tree rev-parse HEAD) -cne $Revision) { Fail 'Agent checkout revision mismatch.' }
-        & uv.exe run --no-project --python 3.13 (Join-Path $tree 'scripts\build-agent.py') --output-dir $Directory
-        if ($LASTEXITCODE) { Fail 'Local Agent build failed.' }
+        $buildArgs = 'run','--no-project','--python','3.13',(Join-Path $tree 'scripts\build-agent.py'),'--output-dir',$Directory
+        if ($showProgress) {
+            # Windows PowerShell treats redirected native stderr as errors, even on success.
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = $null
+            $tail = & $builder @buildArgs 2>&1 | Select-Object -Last 25
+            if ($LASTEXITCODE -ne 0) { $tail | Out-Host }
+        } else { & $builder @buildArgs }
+        if ($LASTEXITCODE -ne 0) { Fail 'Local Agent build failed.' }
     }
 }
 
@@ -793,10 +800,15 @@ function Get-AgentPackage {
     try {
         $archive = Join-Path $temporary $name
         $ProgressPreference = 'SilentlyContinue'
-        if ($BuildLocal) { Build-AgentPackage $temporary } else {
+        if ($BuildLocal) {
+            if ($showProgress) { Write-Host 'Building the Agent locally. This may take a few minutes...' }
+            Build-AgentPackage $temporary
+        } else {
+            if ($showProgress) { Write-Host 'Downloading the Agent package...' }
             Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile "$archive.sha256" -TimeoutSec 60
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive -TimeoutSec 900
         }
+        if ($showProgress) { Write-Host 'Verifying and installing the Agent...' }
         Expand-AgentPackage $archive $newVenv $Revision
     } finally { Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue }
 }
