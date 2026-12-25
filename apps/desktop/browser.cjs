@@ -39,7 +39,6 @@ async function captureHiddenPage(contents) {
       failure = error
     }
   }
-  console.warn('Hidden tab capture failed:', failure.message)
   throw failure
 }
 
@@ -271,7 +270,13 @@ function attachWorker(socket, parent, proof, onClose) {
     try { packet = JSON.parse(data) } catch { socket.terminate(); return }
     if (!packet || typeof packet.method !== 'string' || !Number.isInteger(packet.id)) return socket.terminate()
     const { id, sessionId } = packet
-    invoke(packet).then(result => send({ id, sessionId, result: result ?? {} }), () => {
+    invoke(packet).then(result => send({ id, sessionId, result: result ?? {} }), error => {
+      if (packet.method === 'Page.captureScreenshot') {
+        // Keep arbitrary debugger messages, page data and session IDs out of logs.
+        const known = ['Current display surface not available for capture', 'Empty browser screenshot',
+          'Object has been destroyed', 'Failed to capture frame']
+        console.warn('Browser screenshot failed:', known.includes(error?.message) ? error.message : 'Unknown capture error')
+      }
       send({ id, sessionId, error: { code: -32000, message: 'Page command unavailable' } })
     })
   })

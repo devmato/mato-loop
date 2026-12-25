@@ -281,9 +281,12 @@ class BrowserWorker:
             self.add_page(page)
         if not self.context.pages:
             raise fail("notReady")
-        await self.context.pages[0].bring_to_front()
-        await self.page_sessions[self.context.pages[0]]
-        await self.context.pages[0].screenshot(type="png", timeout=8000)
+        page = self.context.pages[0]
+        await page.bring_to_front()
+        await self.page_sessions[page]
+        # Electron starts with a hidden view. Its CDP session can be ready before the first paint.
+        if self.desktop is None:
+            await page.screenshot(type="png", timeout=8000)
         if sys.platform in {"win32", "darwin"}:
             self.server = await asyncio.start_server(self.authenticated_view, "127.0.0.1", 0)
             self.view_endpoint = {
