@@ -6,6 +6,7 @@ const LABELS = {
   queued: 'Arbeiten',
   preparing_context: 'Arbeiten',
   waiting_model: 'Arbeiten',
+  streaming: 'Arbeiten',
   compacting_context: 'Gesprächskontext wird verdichtet',
   waiting_approval: 'Freigabe erforderlich',
   waiting_input: 'Antwort erforderlich',
@@ -33,6 +34,7 @@ const ACTIVITY_ICONS = {
   queued: 'auto_awesome',
   preparing_context: 'auto_awesome',
   waiting_model: 'auto_awesome',
+  streaming: 'auto_awesome',
   compacting_context: 'compress',
   waiting_approval: 'pending_actions',
   waiting_input: 'help_outline',
@@ -130,7 +132,7 @@ export function agentRunPresentation({
   activity = null,
   streamReasoning = null,
   streamContextSummary = null,
-  streamContent = '',
+  textPaused = false,
   transcript = null
 } = {}) {
   const hidden = { showActivity: false, label: '', summary: '', announcement: '', entry: null }
@@ -149,7 +151,7 @@ export function agentRunPresentation({
     !stopping
     && !approval
     && !question
-    && (streamContent || ['streaming', 'finalizing'].includes(activity?.phase))
+    && (activity?.phase === 'finalizing' || (activity?.phase === 'streaming' && !textPaused))
   ) {
     return { ...hidden, announcement: 'Antwort' }
   }
@@ -163,7 +165,7 @@ export function agentRunPresentation({
   const suppliedReasoningLabel = typeof activity?.reasoningLabel === 'string'
     ? activity.reasoningLabel.trim()
     : ''
-  const reasoningSummary = activity?.phase === 'waiting_model' && !streamContent
+  const reasoningSummary = activity?.phase === 'waiting_model'
     && (streamReasoning || suppliedReasoningLabel)
     ? suppliedReasoningLabel || reasoningStatusLabel(streamReasoning) || 'Nachdenken'
     : ''

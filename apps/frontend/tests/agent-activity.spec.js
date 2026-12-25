@@ -42,7 +42,7 @@ describe('agent activity', () => {
       phase: 'unknown', activityLabel: 'Kanonische Aktivität'
     })).toBe('Kanonische Aktivität')
     expect(agentActivityLabel({ phase: 'streaming', activityLabel: '   ' }))
-      .toBe('Agent arbeitet')
+      .toBe('Arbeiten')
   })
 
   it('reuses readable tool identities without exposing arguments', () => {
@@ -132,8 +132,7 @@ describe('agent activity', () => {
     expect(agentRunPresentation({
       running: true,
       activity: { phase: 'streaming' },
-      streamReasoning: { kind: 'summary', text: '**Ergebnisse prüfen**\nDetails' },
-      streamContent: 'Antwort'
+      streamReasoning: { kind: 'summary', text: '**Ergebnisse prüfen**\nDetails' }
     }))
       .toMatchObject({
         showActivity: false,

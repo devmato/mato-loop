@@ -1,4 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }))
@@ -12,6 +13,7 @@ import { useApprovalStore } from '../src/stores/approvals'
 import { useQuestionStore } from '../src/stores/questions'
 import { buildChatTranscript } from '../src/features/chat/transcript'
 import { activityDurationMs, agentRunPresentation } from '../src/features/chat/agent-activity'
+import { useStreamActivity } from '../src/features/chat/useStreamActivity'
 
 class EventSourceMock {
   static instances = []
@@ -142,6 +144,7 @@ describe('read-only subagents', () => {
   })
 
   it.each(['parent', 'child'])('projects the full activity event sequence for %s', async (consumer) => {
+    vi.useFakeTimers()
     chat.current = { id: 'parent', messages: [] }
     chat.watchRun('parent', 'parent-run', { status: 'running' })
     await store.loadChildren('parent')
@@ -150,9 +153,10 @@ describe('read-only subagents', () => {
     const source = EventSourceMock.instances[consumer === 'parent' ? 0 : 1]
     // Keep canonical refresh pending to exercise the event-to-REST gap.
     api.get.mockImplementation(() => new Promise(() => {}))
+    const textPaused = useStreamActivity(target, () => target.runId || target.run?.id)
     const presentation = () => agentRunPresentation({
       running: target.running, activity: target.activity,
-      streamContent: target.streamContent, streamReasoning: target.streamReasoning,
+      textPaused: textPaused.value, streamReasoning: target.streamReasoning,
       transcript: buildChatTranscript(target.current.messages, [], {
         running: target.running, toolExecutionActive: target.activity.phase === 'processing_tool',
         activeToolCallId: target.activity.toolCallId, completedToolCallId: target.completedToolCallId
@@ -161,7 +165,12 @@ describe('read-only subagents', () => {
     source.emit('run.started', {})
     expect(presentation().label).toBe('Arbeiten')
     source.emit('run.phase', { phase: 'waiting_model', modelRequest: 1 })
-    source.emit('message.delta', { delta: 'Ich prüfe das.' })
+    source.emit('message.delta', { delta: 'Ich prüfe' })
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    expect(presentation().label).toBe('Arbeiten')
+    source.emit('message.delta', { delta: ' das.' })
+    await nextTick()
     expect(presentation().entry).toBeNull()
     const tool = { id: 'read', name: 'read_file', arguments: { path: 'README.md' } }
     source.emit('message.completed', { message: {

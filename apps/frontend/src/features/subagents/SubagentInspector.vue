@@ -60,6 +60,7 @@ import { useApprovalStore } from 'stores/approvals'
 import { useQuestionStore } from 'stores/questions'
 import { buildChatTranscript } from 'src/features/chat/transcript'
 import { agentRunPresentation } from 'src/features/chat/agent-activity'
+import { useStreamActivity } from 'src/features/chat/useStreamActivity'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { reuseList } from 'src/utils/api-snapshot'
 
@@ -84,6 +85,7 @@ const pendingQuestions = computed(previous => reuseList(previous, questions.forS
   .filter(item => item.payload?.subagentSessionId === props.childId)))
 const waiting = computed(() => ['waiting_approval', 'waiting_input'].includes(inspector.run?.status))
 const hasStreamText = computed(() => Boolean(inspector.streamContent))
+const textPaused = useStreamActivity(inspector, () => inspector.run?.id)
 const readStreamText = () => inspector.streamContent
 const readProcessOutput = toolCallId => inspector.processOutputs[toolCallId]
 const transcript = computed(() => buildChatTranscript(inspector.current?.messages, pendingApprovals.value, {
@@ -105,7 +107,7 @@ const transcript = computed(() => buildChatTranscript(inspector.current?.message
 }))
 const presentation = computed(() => agentRunPresentation({
   runId: inspector.run?.id,
-  running: inspector.running, activity: inspector.activity, streamContent: hasStreamText.value,
+  running: inspector.running, activity: inspector.activity, textPaused: textPaused.value,
   streamReasoning: inspector.streamReasoning, streamContextSummary: inspector.streamContextSummary,
   transcript: transcript.value
 }))

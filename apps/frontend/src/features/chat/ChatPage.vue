@@ -298,6 +298,7 @@ import { runWebSessionCommand } from 'src/features/commands/web-session'
 import { newSessionQueueKey, queueKeyForEntry, sessionScopeKey } from './state'
 import { readComposerDraft as parseComposerDraft } from './quote-drafts'
 import { useChatNavigation } from './useChatNavigation'
+import { useStreamActivity } from './useStreamActivity'
 import { useSessionTabs } from './useSessionTabs'
 import { shellJobContextKey, useShellJobsStore } from './shell-jobs'
 import SessionTabs from './components/SessionTabs.vue'
@@ -604,6 +605,7 @@ provide(voiceViewKey, {
 })
 const activeQuestion = computed(() => sessionQuestions.value[0] || null)
 const hasStreamText = computed(() => Boolean(chat.streamContent))
+const textPaused = useStreamActivity(chat, () => chat.runId || chat.current?.activeRun?.id)
 const readStreamText = () => chat.streamContent
 const readProcessOutput = toolCallId => chat.processOutputs[toolCallId]
 const transcript = computed(() => {
@@ -660,7 +662,7 @@ const runPresentation = computed(() => agentRunPresentation({
   activity: chat.activity,
   streamReasoning: chat.streamReasoning,
   streamContextSummary: chat.streamContextSummary,
-  streamContent: hasStreamText.value,
+  textPaused: textPaused.value,
   transcript: transcript.value
 }))
 const trustedImageOrigins = computed(() => (
