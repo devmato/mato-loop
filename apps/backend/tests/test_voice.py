@@ -2106,7 +2106,7 @@ async def test_named_cancellation_binds_other_run_not_default(voice_db, monkeypa
     submit = voice_db.coordinator.submit
     await say(voice_db, live, 'local', 'Prüfe das Wetter.')
     async with voice_db.factory() as db:
-        other = ChatSession(user_id=live.user_id, title='Coding')
+        other = ChatSession(user_id=live.user_id, title='Coding', title_generation_status='skipped')
         db.add(other)
         await db.flush()
         run = await AgentRuntime.start(db, other, 'Prüfe CI.')
