@@ -93,7 +93,7 @@ Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt 
 
 Schalte unter **Control Center > Benachrichtigungen** die **In-App-Benachrichtigungen** ein, um im aktiven Fenster kurze Vorschauen aus anderen Chats zu sehen. Die Einstellung gilt für dein Konto und ist zunächst aus. Sie ist unabhängig von Push und Ton.
 
-Mit **Antworten** sendest du eine neue Nachricht in den angezeigten Chat. Mit **Beantworten** füllst du eine Rückfrage aus, mit **Prüfen** siehst du die Freigabedetails und entscheidest selbst. Dein aktueller Chat bleibt geöffnet. **Öffnen** wechselt zum Quellchat. Wegwischen blendet nur die Vorschau aus.
+Mit **Öffnen** wechselst du zum Quellchat. Wegwischen blendet nur die Vorschau aus. In der Liste stehen Antworten, Rückfragen und Freigaben zusammen in zeitlicher Reihenfolge.
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 
@@ -115,7 +115,9 @@ Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt über
 
 Aktiviere unter **Control Center > Benachrichtigungen** die **Desktop-Benachrichtigungen**. Wenn du in einer anderen App arbeitest oder MatoLoop minimiert ist, zeigt dir die laufende, verbundene Desktop-App neue Hinweise lokal an. Sie wartet nicht auf die fünfminütige Push-Pause. Inhalte können auf dem Sperrbildschirm erscheinen. Bei aktivem MatoLoop-Fenster oder nach dem Beenden erscheinen keine neuen Desktop-Mitteilungen. Push auf anderen Geräten bleibt unabhängig davon.
 
-Klicke auf die Mitteilung, um die zugehörige Session oder Anfrage zu öffnen. Je nach System kannst du direkt antworten, Ja oder Nein wählen oder eine Freigabe für den Lauf oder die Session auswählen. Vor der Entscheidung zeigt dir MatoLoop die Freigabedetails zur Bestätigung. Komplexe Anfragen und Änderungen bearbeitest du in der Session. Ist eine Aktion nach 15 Minuten abgelaufen oder nicht bestätigt, prüfe zuerst den aktuellen Stand in der App.
+Erweitere die Systemmitteilung für Direktaktionen. Fahre auf dem Mac mit dem Mauszeiger über die Mitteilung und öffne das Aktionsmenü. Ein Klick auf den Text öffnet dagegen den Chat. Je nach System kannst du direkt antworten, **Ja** oder **Nein** oder eine nummerierte Option wählen.
+
+**Freigaben gelten sofort.** Prüfe vor dem Erlauben oder Ablehnen den vollständigen Umfang. Ist die Vorschau abgeschnitten, fehlt eine Aktion oder möchtest du den Umfang ändern, öffne den Chat. Ist eine Aktion nach 15 Minuten abgelaufen oder nicht bestätigt, prüfe zuerst den aktuellen Stand in der App.
 
 Der Schalter speichert deine Wahl für dieses Konto. macOS fragt beim Aktivieren nach der Freigabe, falls noch keine Entscheidung vorliegt. Steht die Freigabe noch aus, wähle **Berechtigung anfragen**. Bei einer Sperre kannst du auf dem Mac und unter Windows **Systemeinstellungen öffnen**. Unter Linux kann die App den Dienst prüfen, aber nicht die Bannerfreigabe deiner Desktop-Umgebung.
 
@@ -133,9 +135,7 @@ Die Produktionsanwendung lässt sich über deinen Browser als Web-App installier
 
 Web Push und sichtbare Apple-Mitteilungen pausieren bis fünf Minuten nach deiner letzten Aktivität in MatoLoop. Ein kurzer Wechsel in eine andere App löst daher keinen Push aus. Ein nur geöffnetes Fenster verlängert die Pause nicht; wenn MatoLoop das Schließen des letzten aktiven Fensters erkennt, endet sie früher. MatoLoop erfasst keine Aktivität in anderen Apps. Hinweise in MatoLoop bleiben sichtbar. [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) auf dem anfragenden Gerät sind von der Pause ausgenommen.
 
-Endet die Pause, kommen noch ungelesene Hinweise als eine Sammelmeldung. Für weiterhin offene Freigaben und Rückfragen gibt es eine separate Erinnerung. Bereits gelesene Hinweise und erledigte Anfragen werden nicht nachgeschickt.
-
-Tippe auf die Erinnerung, um den betroffenen Chat zu öffnen. Bei mehreren Chats findest du die offenen Anfragen unter **Benachrichtigungen > Wartet auf dich**. Dort bleiben sie erreichbar, auch wenn du den ursprünglichen Hinweis gelesen oder gelöscht hast.
+Endet die Pause, kommen noch ungelesene Hinweise als Sammelmeldung. Die native iOS-App erinnert dich an jede offene Freigabe und Rückfrage einzeln. Web Push fasst offene Anfragen zusammen. Auch wenn du den Hinweis bereits gelesen oder gelöscht hast, findest du offene Anfragen im jeweiligen Chat.
 
 Außerhalb der Pause meldet MatoLoop neue Freigaben und Rückfragen sofort. Ungelesene Antworten und Agentenhinweise bündelt es pro Konto 30 Sekunden lang ab dem ersten Hinweis. Neue Hinweise verlängern das Fenster nicht. In der nativen iOS-App gibt es im Vordergrund keine zusätzlichen Push-Banner oder Töne.
 
@@ -149,8 +149,8 @@ Verschlüsselte Vorschauen und passende Direktaktionen gehören automatisch dazu
 
 Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
 
-- Antworte auf die letzte abgeschlossene Chatantwort oder markiere die angezeigten Hinweise als gelesen. Eine Chatantwort von dir startet einen neuen Auftrag. Bei einer einfachen Rückfrage beantwortest du dagegen genau diese Frage per Texteingabe oder mit **Ja** oder **Nein**. Gib hier keine Zugangsdaten ein.
-- Wenn iOS den beantragten Umfang vollständig anzeigen kann, wähle **Für diesen Lauf erlauben**, **Für diese Session erlauben** oder **Ablehnen**, sofern MatoLoop die Option für diese Anfrage anbietet. Ein nativer Bestätigungsdialog zeigt den Umfang vollständig; er wählt keine weiter gefasste Berechtigung. Über **Details prüfen** öffnest du die konkrete Anfrage mit allen regulären Optionen. Nutze das insbesondere für umfangreiche Anfragen, andere Berechtigungsumfänge und geschützte Eingaben.
+- Antworte auf die letzte abgeschlossene Chatantwort oder markiere die Hinweise als gelesen. Deine Chatantwort startet einen neuen Auftrag. Eine einzelne kurze Rückfrage beantwortest du per Texteingabe, mit **Ja** oder **Nein** oder über die Nummer einer von bis zu drei Optionen. Gib hier keine Zugangsdaten ein.
+- **Für diesen Lauf erlauben**, **Für diese Session erlauben** und **Ablehnen** wirken nach dem Entsperren ohne weitere Bestätigung. Prüfe vorher den vollständigen Umfang. Ist die Vorschau abgeschnitten oder brauchst du andere Optionen, öffne die Anfrage mit **Details prüfen**. Umfangreiche oder sensible Anfragen bearbeitest du im Chat.
 
 Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest.
 

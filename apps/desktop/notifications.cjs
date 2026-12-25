@@ -56,17 +56,27 @@ async function permission(request = false) {
 }
 
 const labels = {
-  open: 'Details prüfen', allow_once: 'Für diesen Lauf erlauben', allow_session: 'Für diese Session erlauben',
+  allow_once: 'Für diesen Lauf erlauben', allow_session: 'Für diese Session erlauben',
+  option1: 'Option 1', option2: 'Option 2', option3: 'Option 3',
   deny: 'Ablehnen', yes: 'Ja', no: 'Nein', read: 'Als gelesen markieren'
 }
 
-function shortcuts(category, platform = process.platform) {
-  // Keep the primary action non-authorizing. The server validates the exact revision and scope.
+function shortcuts(category, body, platform = process.platform) {
+  // The banner click already opens the chat. Reserve button slots for decisions.
   let buttons = [], reply
   switch (category) {
-    case 'ML_APPROVAL_SESSION': buttons = ['open', 'allow_once', 'allow_session', 'deny']; break
-    case 'ML_APPROVAL': buttons = ['open', 'allow_once', 'deny']; break
-    case 'ML_YESNO': buttons = ['open', 'yes', 'no']; break
+    case 'ML_APPROVAL_SESSION':
+    case 'ML_APPROVAL': {
+      // Older servers provided long details for a separate confirmation dialog.
+      const lines = body.split('\n')
+      if ([...body].length > 180 || lines.length > 4 || lines.includes('')) break
+      buttons = ['deny', 'allow_once']
+      if (category === 'ML_APPROVAL_SESSION') buttons.push('allow_session')
+      break
+    }
+    case 'ML_YESNO': buttons = ['yes', 'no']; break
+    case 'ML_CHOICE_2': buttons = ['option1', 'option2']; break
+    case 'ML_CHOICE_3': buttons = ['option1', 'option2', 'option3']; break
     case 'ML_QUESTION': reply = 'answer'; break
     case 'ML_MESSAGE': reply = 'reply'; buttons = ['read']; break
     case 'ML_READ': buttons = ['read']; break
@@ -76,4 +86,4 @@ function shortcuts(category, platform = process.platform) {
   return { buttons, reply, options: { actions, ...(reply ? { hasReply: true, replyPlaceholder: 'Antwort' } : {}) } }
 }
 
-module.exports = { appId, permission, platformStatus, settingsUrl, shortcuts, labels }
+module.exports = { appId, permission, platformStatus, settingsUrl, shortcuts }

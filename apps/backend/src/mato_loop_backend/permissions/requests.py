@@ -86,12 +86,14 @@ async def request_approval(
     if run.id in cls._pending_continuations:
         raise ToolCallSuperseded
     origin = await permission_origin(db, chat_session)
+    computer_resolved = False
     if permission.resource_type in {"execution_administrator", "execution_directory", "shell_command"}:
         agent = await db.get(ExecutionAgent, UUID(json.loads(permission.resource_scope)["agentId"]))
         if isinstance(agent, ExecutionAgent) and agent.user_id == chat_session.user_id:
+            computer_resolved = True
             permission = replace(
                 permission, title=f"Administratorzugriff auf „{agent.display_name}“ erlauben?" if permission.resource_type == "execution_administrator" else permission.title,
-                display_items=tuple(replace(item, value=agent.display_name) if item.label == "Computer" else item for item in permission.display_items),
+                display_items=tuple(replace(item, value=agent.display_name) if item.role == "computer" else item for item in permission.display_items),
             )
     resource_display = permission.resource_display
     if (
@@ -165,10 +167,12 @@ async def request_approval(
                     "label": item.label,
                     "value": list(item.value) if isinstance(item.value, tuple) else item.value,
                     "format": item.format,
+                    **({"role": item.role} if item.role and (item.role != "computer" or computer_resolved) else {}),
                 }
                 for item in permission.display_items
             ] + ([{
                 "label": "Freigegebener Bereich",
+                "role": "grant",
                 "value": session_grants_display(permission),
                 "format": "list",
             }] if "allow_session" in available_decisions else []),

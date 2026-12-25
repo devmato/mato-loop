@@ -201,7 +201,8 @@ async def test_pause_reminds_once_for_unresolved_requests(monkeypatch, still_pen
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
     request_id = uuid4()
-    db.execute.return_value = [(session_id, request_id)] if still_pending else []
+    second_session, second_request = uuid4(), uuid4()
+    db.execute.return_value = [(session_id, request_id), (second_session, second_request)] if still_pending else []
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     web, native = AsyncMock(), AsyncMock()
     for service, send in ((notifications.WebPushService, web), (notifications.NativePushService, native)):
@@ -217,13 +218,17 @@ async def test_pause_reminds_once_for_unresolved_requests(monkeypatch, still_pen
     monkeypatch.setattr(notifications, "push_pause_remaining", lambda _: remaining)
     monkeypatch.setattr(notifications, "_wait_for_push", wait)
     await NotificationService.deliver_request_after_commit(user.id, request_id, None)
+    await NotificationService.deliver_request_after_commit(user.id, second_request, None)
     decision = _notification(user.id)
     decision.kind, decision.approval_id = "memory.approval", uuid4()
     await NotificationService._dispatch_push(decision)
     await notifications._push_batches[user.id].task
-    assert web.await_count == native.await_count == int(still_pending)
+    assert web.await_count == int(still_pending)
+    assert native.await_count == 2 * int(still_pending)
     if still_pending:
-        assert web.await_args.args[1].notification.target.session_id == native.await_args.args[1].session_id == session_id
+        assert {call.args[1].session_id: call.kwargs["requests"] for call in native.await_args_list} == {
+            session_id: {request_id}, second_session: {second_request},
+        }
 
 
 @pytest.mark.parametrize("web_attempted", [True, False])

@@ -64,7 +64,8 @@
           <q-item-section>
             <q-item-label>{{ notifications.desktopOwner ? 'Desktop-Benachrichtigungen' : 'Push-Benachrichtigungen' }}</q-item-label>
             <q-item-label caption aria-live="polite">{{ pushStatus }}</q-item-label>
-            <q-item-label v-if="device" caption>Wer Vorschauen auf dem Sperrbildschirm sehen kann, bestimmst du in den iOS-Einstellungen.</q-item-label>
+            <q-item-label v-if="device" caption>Halte eine Mitteilung für Direktaktionen gedrückt. Wer Vorschauen auf dem Sperrbildschirm sehen kann, bestimmst du in den iOS-Einstellungen.</q-item-label>
+            <q-item-label v-else-if="notifications.desktopPushOwner" caption>Erweitere die Systemmitteilung für verfügbare Aktionen. Ein Klick auf den Text öffnet MatoLoop.</q-item-label>
             <q-btn v-if="deviceFailed" flat dense no-caps color="primary" label="Erneut versuchen" @click="refreshDevice" />
             <q-btn v-else-if="state?.permission === 'denied'" flat dense no-caps color="primary" label="iOS-Einstellungen öffnen" @click="openNotificationSettings" />
             <template v-if="notifications.desktopPushOwner && desktop?.notificationStatus">
@@ -97,22 +98,6 @@
             />
           </q-item-section>
         </q-item>
-        <section v-if="pendingRequests.length || approvals.loadFailed || questions.loadFailed" class="q-mb-md" aria-labelledby="notification-pending-title">
-          <h3 id="notification-pending-title" class="text-subtitle2 q-mt-none q-mb-xs">Wartet auf dich</h3>
-          <div v-if="approvals.loadFailed || questions.loadFailed" class="text-body2 app-muted" role="status">
-            Offene Anfragen konnten nicht vollständig geladen werden.
-            <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="refresh" />
-          </div>
-          <q-list v-if="pendingRequests.length" bordered separator class="rounded-borders app-surface" aria-label="Offene Freigaben und Rückfragen">
-            <q-item v-for="request in pendingRequests" :key="request.id" clickable @click="openTarget(request.target)">
-              <q-item-section>
-                <q-item-label caption>{{ request.kind }}</q-item-label>
-                <q-item-label class="ellipsis-2-lines">{{ request.title }}</q-item-label>
-              </q-item-section>
-              <q-item-section side><q-icon name="chevron_right" /></q-item-section>
-            </q-item>
-          </q-list>
-        </section>
         <div v-if="notifications.loading && !notifications.loaded">
           <div v-for="index in 3" :key="index" class="row items-center no-wrap q-gutter-md q-py-sm">
             <q-skeleton type="QAvatar" />
@@ -124,7 +109,7 @@
           <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="refresh" />
         </div>
         <AppStateMessage
-          v-if="notifications.loaded && !notifications.visibleItems.length && !pendingRequests.length && !approvals.loadFailed && !questions.loadFailed"
+          v-if="notifications.loaded && !notifications.visibleItems.length"
           class="q-pa-xl"
           icon="notifications_none"
           title="Keine Benachrichtigungen"
@@ -176,11 +161,9 @@ import { useQuasar } from 'quasar'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useOpenNotification } from './useOpenNotification'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
-import { useApprovalStore } from 'stores/approvals'
 import { useAuthStore } from 'stores/auth'
 import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
-import { useQuestionStore } from 'stores/questions'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from 'src/utils/date-time'
 import { notificationTargetRoute } from 'src/features/notifications/target'
 import { desktopBridge } from './desktop'
@@ -200,19 +183,6 @@ const desktopBusy = ref(false)
 const permission = ref('unknown')
 let desktopCheck = 0
 const { state, failed: deviceFailed, saving, refresh: refreshDevice, change } = useDeviceSettings()
-const approvals = useApprovalStore()
-const questions = useQuestionStore()
-// Request lifetimes are independent of their optional, dismissible notices.
-const pendingRequests = computed(() => [
-  ...approvals.pending.filter(item => item.sessionId || item.requestType === 'memory_change').map(item => ({
-    id: item.id, kind: 'Freigabe', title: item.title,
-    target: item.sessionId ? { type: 'session', sessionId: item.sessionId, approvalId: item.id } : { type: 'memoryApproval', approvalId: item.id }
-  })),
-  ...questions.pending.map(item => ({
-    id: item.id, kind: 'Rückfrage', title: item.questions[0]?.question || 'Im Chat antworten',
-    target: { type: 'session', sessionId: item.sessionId, questionId: item.id }
-  }))
-])
 const refreshing = ref(false)
 const timestampNow = ref(new Date())
 const pushToggleDisabled = computed(() => (
@@ -329,8 +299,6 @@ async function refresh() {
   timestampNow.value = new Date()
   await Promise.allSettled([
     notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }),
-    approvals.fetchPending({ suppressErrorToast: true }),
-    questions.fetchPending({ suppressErrorToast: true }),
     !preferences.loaded && preferences.fetchSettings()
   ])
   refreshing.value = false

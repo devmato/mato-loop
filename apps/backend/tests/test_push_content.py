@@ -99,9 +99,12 @@ def test_no_inline_answer_for_sensitive_or_ambiguous_prompts(question, chat, kin
     assert not snapshot.category and not snapshot.body
 
 
+@pytest.mark.parametrize("action,label", [("yes", "Ja"), ("option2", "Morgen")])
 async def test_direct_answer_revalidates_current_question_and_uses_original_option_label(
-    chat, question, monkeypatch, tmp_path,
+    chat, question, monkeypatch, tmp_path, action, label,
 ):
+    if action == "option2":
+        question.questions[0].update(question="Wann?", options=[{"label": "Heute"}, {"label": label}])
     db = AsyncMock(spec=AsyncSession)
     cipher = CredentialCipher(tmp_path / "test.key")
     key = base64.b64encode(AESGCM.generate_key(256)).decode()
@@ -115,14 +118,20 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     db.get.side_effect = lambda cls, *_args, **_kwargs: question if cls is QuestionRequest else None
     snapshot = await push_content.request_snapshot(db, chat.user_id, {question.id})
     now = int(push_content.time.time())
-    payload = routes.PushAction(subscription=device.id, refs={question.id}, action="yes",
+    payload = routes.PushAction(subscription=device.id, refs={question.id}, action=action,
                                 ticket=snapshot.ticket(cipher, device.id, key, now))
-    assert not snapshot.accepts(cipher, device.id, key, "yes", snapshot.ticket(cipher, device.id, key, now - 901))
+    assert not snapshot.accepts(cipher, device.id, key, action, snapshot.ticket(cipher, device.id, key, now - 901))
+    if action == "option2":
+        assert snapshot.body == "Wann?\n1. Heute\n2. Morgen"
+        assert not snapshot.accepts(cipher, device.id, key, "option3", payload.ticket.get_secret_value())
     user = SimpleNamespace(id=chat.user_id)
     await routes.push_action(payload, None, user, db)
     assert resolve.await_args.args[0] == question.id
-    assert resolve.await_args.args[1].answers == {"publish": ["Ja"]}
-    question.questions[0]["question"] = "Andere Frage?"
+    assert resolve.await_args.args[1].answers == {"publish": [label]}
+    if action == "option2":
+        question.questions[0]["options"].reverse()
+    else:
+        question.questions[0]["question"] = "Andere Frage?"
     with pytest.raises(ApiError):
         await routes.push_action(payload, None, user, db)
     assert resolve.await_count == 1
@@ -157,11 +166,15 @@ async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_s
                                argument_edit=_argument_edit_payload(SHELL_RUN, call.arguments))
     approval = capture.add.call_args.args[0]
     approval.id, approval.status = uuid4(), "pending"
+    for item in approval.payload["displayItems"]:
+        item["label"] = "Translated field"
+    approval.payload["displayItems"].reverse()
     db.scalars.return_value = [approval.id]
     db.get.return_value = approval
     db.scalar.side_effect = lambda stmt: chat if "chat_sessions.id" in str(stmt) else None
     snapshot = await push_content.request_snapshot(db, chat.user_id, {approval.id})
-    assert snapshot.category == "ML_APPROVAL_SESSION" and f"Shell-Befehl:\n{command}" in snapshot.body
+    assert snapshot.category == "ML_APPROVAL_SESSION" and f"Shell-Befehl ausführen: {command} · Arbeitsverzeichnis: /work" in snapshot.body
+    assert "Computer: Workstation" in snapshot.body
     user = SimpleNamespace(id=chat.user_id)
     login = SimpleNamespace(id=uuid4(), user_id=user.id)
     if desktop:
@@ -177,7 +190,12 @@ async def test_native_session_decision_reuses_chat_handler_and_binds_the_exact_s
         submit = routes.push_action
     await submit(args, login, user, db)
     assert resolve.await_args.args[1] == approvals.ApprovalDecisionRequest(decision="allow_session")
-    approval.payload["sessionGrants"][0]["resourceType"] = "shell_computer"
+    if desktop:
+        approval.payload["sessionGrants"][0]["resourceType"] = "shell_computer"
+    else:
+        approval.payload["arguments"]["command"] = "mkdir other"
+        next(i for i in approval.payload["displayItems"] if i["role"] == "command")["value"] = "mkdir other"
+        assert (await push_content.request_snapshot(db, chat.user_id, {approval.id})).category == "ML_APPROVAL_REVIEW"
     with pytest.raises(ApiError):
         await submit(args, login, user, db)
     assert resolve.await_count == 1

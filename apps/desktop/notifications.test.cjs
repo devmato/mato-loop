@@ -3,13 +3,16 @@ const assert = require('node:assert/strict')
 const { appId, platformStatus, shortcuts } = require('./notifications.cjs')
 
 test('only eligible previews offer the corresponding scope and supported reply field', () => {
-  assert.deepEqual(shortcuts('ML_APPROVAL_SESSION').buttons, ['open', 'allow_once', 'allow_session', 'deny'])
-  assert.deepEqual(shortcuts('ML_APPROVAL').buttons, ['open', 'allow_once', 'deny'])
-  assert.deepEqual(shortcuts('ML_APPROVAL_REVIEW').buttons, [])
-  assert.deepEqual(shortcuts('ML_YESNO').buttons, ['open', 'yes', 'no'])
-  assert.equal(shortcuts('ML_QUESTION', 'linux').reply, undefined)
-  assert.equal(shortcuts('ML_QUESTION', 'win32').reply, 'answer')
-  assert.equal(shortcuts('ML_MESSAGE', 'darwin').reply, 'reply')
+  assert.deepEqual(shortcuts('ML_APPROVAL_SESSION', 'Lesen: /work', 'darwin').buttons, ['deny', 'allow_once', 'allow_session'])
+  assert.deepEqual(shortcuts('ML_APPROVAL', 'Lesen: /work').buttons, ['deny', 'allow_once'])
+  assert.deepEqual(shortcuts('ML_APPROVAL', 'a'.repeat(181)).buttons, [])
+  assert.deepEqual(shortcuts('ML_APPROVAL_SESSION', 'Lesen\n\nZiel: /work').buttons, [])
+  assert.deepEqual(shortcuts('ML_APPROVAL_REVIEW', 'Prüfen').buttons, [])
+  assert.deepEqual(shortcuts('ML_YESNO').buttons, ['yes', 'no'])
+  assert.deepEqual(shortcuts('ML_CHOICE_3').buttons, ['option1', 'option2', 'option3'])
+  assert.equal(shortcuts('ML_QUESTION', 'Wann?', 'linux').reply, undefined)
+  assert.equal(shortcuts('ML_QUESTION', 'Wann?', 'win32').reply, 'answer')
+  assert.equal(shortcuts('ML_MESSAGE', 'Hallo', 'darwin').reply, 'reply')
 })
 
 test('Windows checks the packaged desktop identity and distinguishes a missing shortcut from a block', async () => {

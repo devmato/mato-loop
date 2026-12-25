@@ -17,10 +17,10 @@ from mato_loop_backend.permissions.policy import (
     PermissionPolicy,
     PermissionRequest,
     SessionGrantScope,
-    session_grant_matches_request,
     session_grant_options,
     session_grants_fingerprint,
     session_grants_payload,
+    validated_session_grants,
 )
 
 
@@ -254,40 +254,8 @@ async def _decide_agent_action(
         approval.resolved_at = datetime.now(UTC)
         await db.commit()
         raise ApprovalDecisionError(409, "approval.runInactive")
-    if reusable and (
-        not isinstance(scopes, list)
-        or not 1 <= len(scopes) <= 257
-        or (approval.payload or {}).get("sessionGrantsFingerprint")
-        != session_grants_fingerprint(
-            approval.capability,
-            approval.resource_type,
-            approval.resource_scope,
-            scopes,
-        )
-        or any(
-            not isinstance(scope, dict)
-            or set(scope) != {"category", "resourceType", "resourceScope", "resourceDisplay"}
-            or scope["category"] not in {"read", "read_sensitive", "write", "delete", "navigate"}
-            or not isinstance(scope["resourceType"], str)
-            or not 1 <= len(scope["resourceType"]) <= 80
-            or not isinstance(scope["resourceScope"], str)
-            or len(scope["resourceScope"]) > 1_048_576
-            or scope["resourceDisplay"] is not None
-            and not isinstance(scope["resourceDisplay"], str)
-            or not session_grant_matches_request(
-                approval.capability,
-                approval.resource_type,
-                approval.resource_scope,
-                SessionGrantScope(
-                    scope["category"],
-                    scope["resourceType"],
-                    scope["resourceScope"],
-                    scope["resourceDisplay"],
-                ),
-            )
-            for scope in scopes
-        )
-    ):
+    requested = validated_session_grants(approval) if reusable else ()
+    if reusable and not requested:
         AgentRuntime.release_approval_resolution(approval.id)
         raise ApprovalDecisionError(409, "approval.targetChanged")
 
@@ -297,9 +265,7 @@ async def _decide_agent_action(
             resource_scope=approval.resource_scope, action_kind=approval.action_kind,
             risk_level=approval.risk_level, title=approval.title, summary=approval.summary,
             available_decisions=tuple(approval.available_decisions),
-            session_grants=tuple(SessionGrantScope(
-                item["category"], item["resourceType"], item["resourceScope"], item["resourceDisplay"],
-            ) for item in scopes),
+            session_grants=requested,
         )
         option = session_grant_options(request).get(grant_option)
         offered = next((item for item in approval.payload.get("grantOptions", [])

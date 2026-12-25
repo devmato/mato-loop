@@ -77,32 +77,19 @@ describe('notification center', () => {
     expect(api.put).toHaveBeenCalledExactlyOnceWith('/users/me/preferences', { inAppNotificationsEnabled: true })
   })
 
-  it('replies through the issued action without switching chats', async () => {
+  it('opens the source chat without an in-app action dialog', async () => {
     const { instance, router } = await mountCenter(false, NotificationToasts)
     const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
     await instance.show({ title: 'Antwort', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
       target: { type: 'session', sessionId: 'other' } })
-    notify.mock.calls[0][0].actions[0].handler()
-    await nextTick()
-    const input = document.querySelector('[role="dialog"] textarea')
-    input.value = 'Danke'
-    input.dispatchEvent(new Event('input'))
-    await nextTick()
-    await instance.show({ title: 'Weitere Antwort', category: 'ML_MESSAGE', ref: 'second', ticket: 'fixture',
-      target: { type: 'session', sessionId: 'second-chat' } })
-    const second = notify.mock.calls[1][0].actions[0]
-    second.handler()
-    expect(second.noDismiss).toBe(true)
-    expect(notify.mock.results[1].value).not.toHaveBeenCalled()
-    Array.from(document.querySelectorAll('[role="dialog"] button')).find(btn => btn.textContent.includes('Senden')).click()
-    await vi.waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
-      refs: ['notice'], ticket: 'fixture', action: 'reply', text: 'Danke'
-    }, expect.anything()))
-    expect(router.currentRoute.value.query).toEqual({})
+    const { actions } = notify.mock.calls[0][0]
+    expect(actions.map(action => action.label)).toEqual(['Öffnen'])
+    await actions[0].handler()
+    expect(router.currentRoute.value.query).toEqual({ session: 'other' })
   })
 
   it('keeps the exact question when a newer pending refresh supersedes the first', async () => {
-    const { instance } = await mountCenter(false, NotificationToasts)
+    const { instance, router } = await mountCenter(false, NotificationToasts)
     const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -113,9 +100,8 @@ describe('notification center', () => {
       const questions = useQuestionStore()
       await Promise.all([showing, questions.fetchPending()])
       expect(notify.mock.calls[0][0].caption).toBe('Wann?')
-      questions.pending = [{ ...request, id: 'replacement' }]
-      notify.mock.calls[0][0].actions[0].handler()
-      expect(notify).toHaveBeenLastCalledWith({ message: 'Diese Anfrage ist nicht mehr offen.' })
+      await notify.mock.calls[0][0].actions[0].handler()
+      expect(router.currentRoute.value.query).toEqual({ session: 'other', question: 'q' })
     } finally {
       focus.mockRestore()
       visibility.mockRestore()
@@ -207,20 +193,12 @@ describe('notification center', () => {
     expect(root.textContent).not.toContain('Vorschau in Mitteilungen')
   })
 
-  it('links unresolved requests from two chats even without notification history', async () => {
+  it('does not reinsert dismissed notices for still pending requests', async () => {
     response = { items: [], unreadCount: 0, nextCursor: null }
-    api.get.mockImplementation(async path => ({ data: {
-      '/notifications': response,
-      '/approvals/pending': [{ id: 'a', sessionId: 'first', title: 'Lesen erlauben?' }],
-      '/questions/pending': [{ id: 'q', sessionId: 'second', questions: [{ question: 'Welche Datei?' }] }]
-    }[path] }))
-    const router = await mountCenter()
-    const rows = root.querySelectorAll('[aria-label="Offene Freigaben und Rückfragen"] > .q-item')
-    for (const [index, session] of ['first', 'second'].entries()) {
-      rows[index].click()
-      await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe(session))
-    }
-    expect(api.post).not.toHaveBeenCalled()
+    api.get.mockImplementation(async path => ({ data: path === '/questions/pending'
+      ? [{ id: 'q', sessionId: 'second', questions: [{ question: 'Welche Datei?' }] }] : response }))
+    await mountCenter()
+    expect(root.textContent).toContain('Keine Benachrichtigungen')
   })
 
   it('does not offer a manual push pause when web push is enabled', async () => {
@@ -283,6 +261,7 @@ describe('notification center', () => {
 
   it.each([
     [{ type: 'session', sessionId: 'parent' }, 'chat', { session: 'parent' }],
+    [{ type: 'session', sessionId: 'parent', approvalId: 'a' }, 'chat', { session: 'parent', approval: 'a' }],
     [{ type: 'memoryApproval', approvalId: 'memory' }, 'settings-memory', { tab: 'dreaming', approval: 'memory' }]
   ])('opens the target and marks the notice read (%j)', async (target, name, query) => {
     const notice = response.items[0]

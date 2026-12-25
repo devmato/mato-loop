@@ -472,7 +472,8 @@ class NotificationAction(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     refs: set[UUID] = Field(min_length=1, max_length=MAX_REFS)
     ticket: Annotated[SecretStr, Field(min_length=1, max_length=96)]
-    action: Literal["reply", "read", "yes", "no", "answer", "allow_once", "allow_session", "deny"]
+    action: Literal["reply", "read", "yes", "no", "answer", "option1", "option2", "option3",
+                    "allow_once", "allow_session", "deny"]
     text: SecretStr | None = Field(default=None, max_length=20_000)
 
 
@@ -576,9 +577,12 @@ async def _apply_notification_action(
             await db.delete(notice)
     if is_approval:
         await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(decision=action), user, db)
-    elif action in {"yes", "no", "answer"}:
+    elif action in {"yes", "no", "answer", "option1", "option2", "option3"}:
         question = (await db.get(QuestionRequest, ref, with_for_update=True)).questions[0]
-        if action != "answer":
+        if action.startswith("option"):
+            # The ticket binds the original option order and category (including its size).
+            text = question["options"][int(action[-1]) - 1]["label"]
+        elif action != "answer":
             labels = {"ja", "yes"} if action == "yes" else {"nein", "no"}
             text = next(option["label"] for option in question["options"] if option["label"].casefold() in labels)
         await questions.answer_question(ref, questions.QuestionAnswerRequest(answers={question["id"]: [text]}), user, db)

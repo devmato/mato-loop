@@ -22,6 +22,7 @@ from mato_loop_backend.execution.paths import (
 from mato_loop_backend.files.service import FileRoot, RootFileError, RootFileService
 from mato_loop_backend.integrations.youtube_transcript.client import canonicalize_youtube_video_url
 from mato_loop_backend.models import (
+    ApprovalRequest,
     Automation,
     ChatSession,
     Credential,
@@ -61,6 +62,7 @@ class PermissionDisplayItem:
     label: str
     value: str | tuple[str, ...]
     format: Literal["text", "code", "list"] = "text"
+    role: Literal["computer", "command", "directory"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,8 +262,12 @@ def session_grants_fingerprint(
 
 
 def session_grants_display(request: PermissionRequest) -> list[str]:
+    return grant_descriptions(request.effective_session_grants)
+
+
+def grant_descriptions(grants: tuple[SessionGrantScope, ...]) -> list[str]:
     result = []
-    for grant in request.effective_session_grants:
+    for grant in grants:
         if grant.access == "navigate":
             result.append(f"Navigation im Ordner und seinen Unterordnern: {grant.resource_display}")
             continue
@@ -655,7 +661,7 @@ def execution_directory_permission(
         resource_display=path,
         use_integration_policy=False,
         sensitive_access=capability != "file.provide" and confidential_execution_path(path),
-        display_items=(PermissionDisplayItem("Computer", str(agent_id)),),
+        display_items=(PermissionDisplayItem("Computer", str(agent_id), role="computer"),),
         available_decisions=(
             ("allow_once", "allow_session", "deny")
             if access is not None
@@ -1316,9 +1322,9 @@ def shell_command_permissions(
     ))
     may_expose_secret = _shell_may_expose_secret(current_directory, inspection)
     display_items = (
-        PermissionDisplayItem("Shell-Befehl", command_line, "code"),
-        PermissionDisplayItem("Computer", str(agent_id)),
-        PermissionDisplayItem("Arbeitsverzeichnis", current_directory, "code"),
+        PermissionDisplayItem("Shell-Befehl", command_line, "code", role="command"),
+        PermissionDisplayItem("Computer", str(agent_id), role="computer"),
+        PermissionDisplayItem("Arbeitsverzeichnis", current_directory, "code", role="directory"),
     )
     if confidential_paths:
         display_items += (PermissionDisplayItem("Besonders geschützte Pfade", confidential_paths, "list"),)
@@ -1400,7 +1406,7 @@ def administrator_permission(
         risk_level="high", title="Administratorzugriff erlauben?",
         summary="Die angezeigte Aktion wird mit Administratorrechten auf dem ausgewählten Computer ausgeführt.",
         resource_display=path or current_directory,
-        display_items=(PermissionDisplayItem("Computer", str(agent_id)),
+        display_items=(PermissionDisplayItem("Computer", str(agent_id), role="computer"),
                        PermissionDisplayItem("Shell-Befehl" if command is not None else "Datei", command or path, "code")),
         approval_details={
             "administratorAgentId": str(agent_id),
@@ -1510,6 +1516,35 @@ def shell_prefix_allowed(settings: ToolSettings, request: PermissionRequest) -> 
         any(prefix[: len(candidate)] == candidate for candidate in allowed)
         for prefix in prefixes
     )
+
+
+def validated_session_grants(approval: ApprovalRequest) -> tuple[SessionGrantScope, ...]:
+    """Validate the original grants, never an alternative offered by the scope picker."""
+    payload = approval.payload or {}
+    scopes = payload.get("sessionGrants")
+    if (not isinstance(scopes, list) or not 1 <= len(scopes) <= 257
+            or payload.get("sessionGrantsFingerprint") != session_grants_fingerprint(
+                approval.capability, approval.resource_type, approval.resource_scope, scopes,
+            )):
+        return ()
+    grants = []
+    for scope in scopes:
+        if (
+            not isinstance(scope, dict)
+            or set(scope) != {"category", "resourceType", "resourceScope", "resourceDisplay"}
+            or scope["category"] not in ("read", "read_sensitive", "write", "delete", "navigate")
+            or not isinstance(scope["resourceType"], str)
+            or not 1 <= len(scope["resourceType"]) <= 80
+            or not isinstance(scope["resourceScope"], str)
+            or len(scope["resourceScope"]) > 1_048_576
+            or scope["resourceDisplay"] is not None and not isinstance(scope["resourceDisplay"], str)
+        ):
+            return ()
+        grant = SessionGrantScope(scope["category"], scope["resourceType"], scope["resourceScope"], scope["resourceDisplay"])
+        if not session_grant_matches_request(approval.capability, approval.resource_type, approval.resource_scope, grant):
+            return ()
+        grants.append(grant)
+    return tuple(grants)
 
 
 def session_grant_matches_request(

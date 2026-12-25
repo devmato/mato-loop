@@ -32,22 +32,6 @@ import SwiftUI
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Schließen") { showingSettings = false } } }
             }
         }
-        .sheet(item: $push.approvalConfirmation) { approval in
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(approval.title).font(.headline)
-                        Text(approval.body).font(.body.monospaced()).textSelection(.enabled)
-                        Button(approval.label, role: approval.action == "deny" ? .destructive : nil) {
-                            Task { await push.confirm(approval) }
-                        }.buttonStyle(.borderedProminent)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
-                }
-                .navigationTitle("Freigabe prüfen")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { push.approvalConfirmation = nil } } }
-            }
-        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             await push.activate()
@@ -55,7 +39,6 @@ import SwiftUI
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background else { return }
-            push.approvalConfirmation = nil
             assistant.cancelConversation()
             if case .conversation = destination { destination = nil }
         }

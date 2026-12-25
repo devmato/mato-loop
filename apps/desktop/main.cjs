@@ -1,6 +1,6 @@
 'use strict'
 
-const { app, BrowserWindow, Menu, Tray, Notification, ipcMain, nativeImage, session, dialog, shell, screen, clipboard, systemPreferences } = require('electron')
+const { app, BrowserWindow, Menu, Tray, Notification, ipcMain, nativeImage, session, dialog, shell, screen, clipboard, systemPreferences, powerMonitor } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -372,31 +372,24 @@ ipcMain.on('notice', async (event, data) => {
     notices.delete(old)
     notice.close()
   }
-  const { buttons, reply, options } = notifications.shortcuts(data.category)
+  const { buttons, reply, options } = notifications.shortcuts(data.category, body)
   const notification = new Notification({ title: title.slice(0, 200), body: body.slice(0, 1000), icon: logo, ...options })
   notices.set(id, notification)
   const current = () => generation === noticeGeneration && authenticated && trusted(event)
-  async function activate(action, text) {
+  function activate(action, text) {
     if (!action || !current() || notices.get(id) !== notification) return
     notices.delete(id)
-    if (action === 'allow_once' || action === 'allow_session' || action === 'deny') {
-      // System banners may truncate details. Confirm the full scope like the iOS sheet.
-      const { response } = await dialog.showMessageBox({
-        message: notifications.labels[action] + '?', detail: `${title}\n\n${body}`,
-        buttons: ['Abbrechen', notifications.labels[action], 'Details im Chat'], defaultId: 0, cancelId: 0
-      }).catch(() => ({ response: 0 }))
-      if (!current() || response === 0) return
-      if (response === 2) action = 'open'
-    }
+    // Do not accept decisions from a locked desktop or an unknown lock state.
+    if (action !== 'open' && !['active', 'idle'].includes(powerMonitor.getSystemIdleState(1))) action = 'open'
     if (action === 'open') show()
     event.sender.send('open-notice', id, action, text)
   }
-  notification.on('click', () => { void activate('open') })
+  notification.on('click', () => activate('open'))
   notification.on('action', ({ actionIndex }) => {
-    if (Number.isInteger(actionIndex)) void activate(buttons[actionIndex])
+    if (Number.isInteger(actionIndex)) activate(buttons[actionIndex])
   })
   if (reply) notification.on('reply', event => {
-    if (typeof event.reply === 'string' && event.reply.trim()) void activate(reply, event.reply)
+    if (typeof event.reply === 'string' && event.reply.trim()) activate(reply, event.reply)
   })
   const remove = () => { if (notices.get(id) === notification) notices.delete(id) }
   notification.on('close', remove)

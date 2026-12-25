@@ -58,13 +58,23 @@ def approval_for(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("kind", "scope"), [("file", "exakter Pfad"), ("directory", "einschließlich Unterpfaden")])
 async def test_native_confirmation_shows_the_requested_scope_without_an_extension_filter(approval_for, kind, scope):
     approval = await approval_for("/work/results", computer=uuid4(), kind=kind)
+    approval.summary = "A different introduction."
+    for item in approval.payload["displayItems"]:
+        item["label"] = "Translated label"
+    approval.payload["displayItems"].reverse()
     text = push_approval_summary(approval)
-    assert f"Lesen · {scope}: /work/results" in text
+    assert text == f"Pfad lesen?\nComputer: Mac\nLesen · {scope}: /work/results"
+
+
+async def test_session_path_uses_the_verified_scope_not_the_grant_caption(approval_for):
+    approval = await approval_for()
+    approval.payload["displayItems"][0]["value"] = ["New wording"]
+    assert "Lesen · exakter Pfad: session:notes.txt" in push_approval_summary(approval)
 
 
 @pytest.mark.parametrize("path", [
     "/work/.env", "/work/.ssh/info.txt", "/work/credentials.txt", "/work/secrets/intro.md",
-    "/work/a\u202eb.md",
+    "/work/a\u202eb.md", "/work/" + "a" * 180,
 ])
 async def test_private_ambiguous_or_incomplete_resources_stay_in_chat(approval_for, path):
     assert push_approval_summary(await approval_for(path, computer=uuid4())) is None
@@ -81,9 +91,11 @@ async def test_other_or_unbound_actions_are_not_eligible(approval_for, changes):
 
 
 @pytest.mark.parametrize("changes", [
-    {"sensitiveAccess": True}, {"sessionGrants": []}, {"sessionGrantsFingerprint": "invalid"},
+    {"sensitiveAccess": True}, {"shellAnalysisComplete": False}, {"sessionGrants": []}, {"sessionGrantsFingerprint": "invalid"},
     {"arguments": {"root": "files", "path": "notes.txt", "elevated": True}},
     {"arguments": {"root": "files", "path": "other.txt"}},
+    {"arguments": {"root": "computer", "path": "notes.txt"}},
+    {"displayItems": [{"label": "Legacy scope", "format": "list", "value": ["notes.txt"]}]},
     {"displayItems": []},
 ])
 async def test_unverified_or_additional_effects_are_not_eligible(approval_for, changes):

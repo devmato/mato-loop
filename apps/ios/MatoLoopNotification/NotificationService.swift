@@ -18,9 +18,7 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         content.title = preview.title
         content.body = preview.body
-        let categories = ["ML_MESSAGE", "ML_READ", "ML_QUESTION", "ML_YESNO", "ML_APPROVAL", "ML_APPROVAL_SESSION"]
-        content.categoryIdentifier = preview.category == "ML_APPROVAL_REVIEW" || (preview.action?.isEmpty == false && categories.contains(preview.category))
-            ? preview.category : ""
+        content.categoryIdentifier = preview.notificationCategory
         finish(content)
     }
 

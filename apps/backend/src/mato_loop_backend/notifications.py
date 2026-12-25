@@ -238,7 +238,10 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
         )
         sends.append(WebPushService.send(web, payload))
     if native is not None:
-        sends.append(NativePushService.send(native, target, requests=set().union(*groups.values())))
+        # A combined reminder cannot offer an action bound to one specific request.
+        for session_id, requests in groups.items():
+            for request_id in requests:
+                sends.append(NativePushService.send(native, destination(session_id), requests={request_id}))
     if await _send_pushes(user_id, sends):
         batch.requests.update(pending)
 

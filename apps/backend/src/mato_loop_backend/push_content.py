@@ -32,6 +32,7 @@ MAX_REFS = 16
 DESKTOP_CONTEXT = "desktop-login-v1"
 ACTIONS = {
     "ML_MESSAGE": {"read", "reply"}, "ML_READ": {"read"}, "ML_QUESTION": {"answer"},
+    "ML_CHOICE_2": {"option1", "option2"}, "ML_CHOICE_3": {"option1", "option2", "option3"},
     "ML_YESNO": {"yes", "no"}, "ML_APPROVAL": {"allow_once", "deny"},
     "ML_APPROVAL_SESSION": {"allow_once", "allow_session", "deny"},
 }
@@ -64,7 +65,7 @@ class Snapshot:
             if not self.session_id:
                 target = {"type": "memoryApproval"}
             target["approvalId"] = str(self.approval_id)
-        elif self.session_id and self.category in ("", "ML_QUESTION", "ML_YESNO"):
+        elif self.session_id and self.category in ("", "ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3"):
             target["questionId"] = str(self.refs[0])
         notice = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
                   "target": target, "silent": False, "category": self.category, "ref": str(self.refs[0])}
@@ -106,6 +107,8 @@ class Snapshot:
             return
         if self.approval_id and self.session_id:
             target = {"type": "session", "sessionId": str(self.session_id), "approvalId": str(self.approval_id)}
+        elif self.category in ("ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3"):
+            target = {"type": "session", "sessionId": str(self.session_id), "questionId": str(self.refs[0])}
         content = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
                    "category": self.category, "target": target, "refs": self.refs}
         if self.category in ACTIONS:
@@ -135,11 +138,17 @@ def _question(item: QuestionRequest, session: ChatSession) -> Snapshot:
         return fallback
     if q.get("type") == "free_text":
         category = "ML_QUESTION"
-    elif q.get("type") == "single_choice" and len(options := q.get("options", [])) == 2 and (
-        {option["label"].casefold() for option in options} in ({"ja", "nein"}, {"yes", "no"})
-        and not any(option.get("description") for option in options)
-    ):
-        category = "ML_YESNO"
+    elif q.get("type") == "single_choice" and 2 <= len(options := q.get("options", [])) <= 3:
+        labels = [option["label"] for option in options]
+        if any(option.get("description") for option in options) or not all(s.isprintable() for s in [text, *labels]):
+            return fallback
+        if len(labels) == 2 and {label.casefold() for label in labels} in ({"ja", "nein"}, {"yes", "no"}):
+            category = "ML_YESNO"
+        else:
+            text += "\n" + "\n".join(f"{i}. {label}" for i, label in enumerate(labels, 1))
+            if len(text) > 160:
+                return fallback
+            category = f"ML_CHOICE_{len(labels)}"
     else:
         return fallback
     return Snapshot((item.id,), fallback.fallback, f"Rückfrage · {session.title[:70]}", text,

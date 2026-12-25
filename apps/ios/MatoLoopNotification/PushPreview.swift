@@ -10,6 +10,21 @@ enum PushPreview {
         let action: String?
         let target: [String: String]?
         let refs: [String]?
+
+        var notificationCategory: String {
+            if category == "ML_APPROVAL_REVIEW" { return category }
+            guard action?.isEmpty == false else { return "" }
+            switch category {
+            case "ML_APPROVAL", "ML_APPROVAL_SESSION":
+                // Older servers sent multi-paragraph details for a separate review sheet.
+                let lines = body.components(separatedBy: "\n")
+                return body.unicodeScalars.count <= 180 && lines.count <= 4 && !lines.contains("")
+                    ? category : "ML_APPROVAL_REVIEW"
+            case "ML_MESSAGE", "ML_READ", "ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3":
+                return category
+            default: return ""
+            }
+        }
     }
 
     private struct Binding: Codable {
