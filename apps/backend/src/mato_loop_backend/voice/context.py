@@ -32,7 +32,7 @@ def summary(session: ChatSession) -> dict:
     return value
 
 
-async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, *, references=()) -> dict:
+async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, *, connected_at, references=()) -> dict:
     data = {'session': clean(session.title, 160), 'status': run.status if run else 'idle'}
     if references and references[0].kind == 'listed':
         data['listed'] = [ref.title for ref in references]
@@ -54,7 +54,8 @@ async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | No
     stored = summary(session)
     # Only ordinary user messages and actual final answers, never tools or host commentary.
     query = select(Message.role, func.left(Message.content, 4000)).where(
-        Message.session_id == session.id, Message.content != '', Message.generation_status == 'completed',
+        Message.session_id == session.id, Message.created_at < connected_at,
+        Message.content != '', Message.generation_status == 'completed',
         Message.error_code.is_(None), Message.provider_data['_matoloop']['source']['noteOnly'].as_boolean().is_not(True),
         (Message.role == 'user') | ((Message.role == 'assistant') & select(AgentRun.id).where(
             AgentRun.session_id == session.id, AgentRun.result_message_id == Message.id,
@@ -64,7 +65,7 @@ async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | No
         anchor = await db.scalar(select(Message.created_at).where(
             Message.id == UUID(stored['coveredThroughMessageId']), Message.session_id == session.id,
         ))
-        if anchor:
+        if anchor and anchor < connected_at:
             data['overview'] = clean(stored.get('overview'), 240)
             data['items'] = [{'status': item['status'], 'text': clean(item['text'], 220)}
                              for item in stored.get('items', [])[:6]]
@@ -73,6 +74,13 @@ async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | No
     data['recent'] = [{'role': role, 'text': excerpt} for role, text in reversed(rows)
                       if (excerpt := clean(text, 350))]
     return data
+
+
+async def request_excerpt(db: AsyncSession, session: ChatSession, run_id: UUID) -> str:
+    return clean(await db.scalar(select(func.left(Message.content, 4000)).join(AgentRun, AgentRun.input_message_id == Message.id).where(
+        AgentRun.id == run_id, AgentRun.session_id == session.id, Message.session_id == session.id, Message.role == 'user',
+        Message.provider_data['_matoloop']['source']['noteOnly'].as_boolean().is_not(True),
+    )), 200)
 
 
 async def project_names(db, user_id, limit):

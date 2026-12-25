@@ -44,11 +44,31 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     }
     assert request["tool_choice"] == "required"
     assert {tool['name']: set(tool['parameters']['properties']) for tool in request['tools']} == {
-        'session_send': {'target', 'title', 'project', 'cue', 'verbatim'},
+        'session_send': {'target', 'chat_title', 'project', 'cue', 'relation', 'verbatim'},
         'session_read': {'target', 'title', 'project', 'view'},
-        'session_switch': {'target', 'title', 'project', 'number'},
-        'sessions': {'view', 'project'}, 'notifications': {'action'}, 'respond': {'action', 'reply', 'target', 'title', 'project'},
+        'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create'},
+        'sessions': {'view', 'title', 'project', 'project_number'}, 'notifications': {'action'},
+        'respond': {'action', 'reply', 'target', 'title', 'project', 'waiting'},
     }
+
+
+async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
+    complete, config = target
+    history = [('Voriger Chat', 'Privat'), controller.Dialogue('Mein Passwort ist privat.'),
+               ('', 'Ich schaue nach.'), controller.Dialogue('Zwölf Gäste.', 'Alle zum Essen?'),
+               controller.Dialogue('Ja, drei vegetarisch.')]
+    args = {'target': 'current', 'turns': [2, 1, 2]}
+    complete.return_value = ProviderResult(tool_calls=[ToolCall('a', 'session_send', args)])
+    words = 'Mach daraus eine PDF.'
+    decision = await converse(None, **config, history=history, text=words)
+    assert decision._dialogue == tuple(history[-2:])
+    send = next(tool for tool in complete.call_args.kwargs['tools'] if tool['name'] == 'session_send')
+    assert 'turns' in send['parameters']['required']
+    visible = json.loads(complete.call_args.kwargs['messages'][-1]['content'])['history']
+    assert [entry['turn'] for entry in visible if isinstance(entry, dict)] == [1, 2]
+    for update in ({'turns': [3]}, {'turns': [1], 'target': 'referenced'}):
+        args.update(update)
+        assert await converse(None, **config, history=history, text=words) == controller._CLARIFY
 
 
 @pytest.mark.parametrize('address,title,words', [
@@ -58,13 +78,25 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
 async def test_echoed_chat_label_keeps_the_bound_target(target, address, title, words):
     complete, config = target
     complete.return_value = ProviderResult(content="Schon erledigt.", finish_reason="tool_calls", tool_calls=[
-        ToolCall(str(i), 'session_send', {'target': address, 'title': title, 'cue': 'Ich sehe kurz nach.'}) for i in range(2)
+        ToolCall(str(i), 'session_send', {'target': address, 'chat_title': title, 'cue': 'Ich sehe kurz nach.'}) for i in range(2)
     ])
-    context = {'session': 'Alltag', 'notices': 1, 'reference': {'kind': 'notice', 'title': 'Coding'}}
+    context = {'session': 'Alltag', 'notices': 1, 'reference': {'kind': 'notice', 'title': 'Coding'},
+               'activeTask': {'request': 'Prüfe CI.'}, 'interruptedSpeech': True}
     decision = await converse(None, **config, history=[], context=context, text=words)
     assert decision == controller.Send(target=address, cue='Ich sehe kurz nach.')
+    assert complete.call_args.kwargs['messages'][0]['content'] == controller.CONVERSE
     assert json.loads(complete.call_args.kwargs['messages'][-1]['content'])['session'] == context
     complete.assert_awaited_once()
+
+
+async def test_project_echo_requires_one_bound_project(target):
+    complete, config = target
+    complete.return_value = ProviderResult(tool_calls=[ToolCall('a', 'session_switch', {
+        'target': 'current', 'project': 'Mondgarten', 'create': True,
+    })])
+    for names in ([], ['Mondgarten', 'Reisen'], ['Mondgarten']):
+        route = await converse(None, **config, history=[], context={'projects': names}, text='Mach dort einen neuen Chat auf.')
+        assert route == (controller.Switch(target='current', create=True, project='Mondgarten') if len(names) == 1 else controller._CLARIFY)
 
 
 @pytest.mark.parametrize('action', ['ignore', 'request_stop'])
@@ -79,8 +111,10 @@ async def test_control_never_speaks_model_commentary(target, action):
     ProviderResult(tool_calls=[ToolCall("a", "session_send", {"target": "current", "profile": "Build"})]),
     ProviderResult(tool_calls=[ToolCall("a", "session_send", {"target": "current", "title": "Hallo"})]),
     ProviderResult(tool_calls=[ToolCall("a", "session_switch", {"target": "current", "title": "Berlin"})]),
+    ProviderResult(tool_calls=[ToolCall("a", "sessions", {"view": "sessions", "title": "Berlin"})]),
     ProviderResult(tool_calls=[ToolCall("a", "session_send", {"target": "other"})]),
     ProviderResult(tool_calls=[ToolCall("a", "respond", {"action": "stop"})]),
+    ProviderResult(tool_calls=[ToolCall('a', 'respond', {'action': 'replace', 'waiting': 'off'})]),
     ProviderResult(tool_calls=[ToolCall("a", "respond", {"action": "reply", "reply": "Wie lautet dein Passwort?"})]),
     ProviderResult(tool_calls=[ToolCall("a", "respond", {"action": "command", "command": "git-push"})]),
     ProviderResult(tool_calls=[ToolCall("a", "secret_input", {})]),
@@ -134,7 +168,7 @@ async def test_news_keeps_spoken_transitions_without_reading_citations(target):
               '2. **Wetter**: 7 Grad. [2](https://example.org/42)')
     natural = 'Bei der Bahn fallen zwölf Züge aus. Und beim Wetter bleibt es kühl, mit sieben Grad.'
     complete.return_value = ProviderResult(content=natural)
-    assert await summarize(None, **config, text=source) == natural
+    assert await summarize(None, **config, text=plain_answer(source, narration=True)) == natural
     assert json.loads(complete.call_args.kwargs['messages'][-1]['content'])['source'] == (
         'Nachrichten. Bahn: 12 Züge fallen aus. Wetter: 7 Grad.'
     )

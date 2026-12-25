@@ -101,6 +101,19 @@
         class="text-primary"
       >Ursprungs-Session</router-link>
     </AgentActivityPanel>
+    <details
+      v-if="!readOnly && message.role === 'user' && message.voice && message.voiceContext?.length"
+      class="q-mt-xs"
+      @toggle="emit('resized')"
+    >
+      <summary class="text-caption app-muted cursor-pointer q-py-xs" @click="emit('resize-start')">Gesprächskontext</summary>
+      <div class="work-history__reasoning-detail">
+        <template v-for="(exchange, index) in message.voiceContext" :key="index">
+          <p v-if="exchange.user" class="work-history__reasoning-block"><strong>Du:</strong> {{ exchange.user }}</p>
+          <p v-if="exchange.assistant" class="work-history__reasoning-block"><strong>Assistent:</strong> {{ exchange.assistant }}</p>
+        </template>
+      </div>
+    </details>
     <ChatFiles
       v-if="message.attachments?.length"
       class="q-mt-sm"

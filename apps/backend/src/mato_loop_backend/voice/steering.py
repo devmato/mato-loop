@@ -13,7 +13,7 @@ from mato_loop_backend.models import AgentRun, ChatSession
 from mato_loop_backend.privacy import PseudonymizationError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.settings import load_effective_ai
-from mato_loop_backend.voice import context, controller
+from mato_loop_backend.voice import context, controller, delegation
 
 
 async def conversation_target(db: AsyncSession, live) -> dict | None:
@@ -41,6 +41,25 @@ async def dialogue(db: AsyncSession, live, instructions: str, *, route=None, **d
         return ''
 
 
+def failure(code: str) -> str:
+    """Only speak public, localized causes, never raw provider or exception text."""
+    return {
+        'session.modelUnavailable': 'Für diesen Chat ist kein Arbeitsmodell verfügbar. Bitte wähle ein Modell aus.',
+        'session.modelSelectionRequired': 'Bitte wähle zuerst ein Arbeitsmodell für diesen Chat aus.',
+        'session.privateModelRequired': 'Dieser Chat braucht ein privates Arbeitsmodell.',
+        'session.modelToolsUnavailable': 'Das gewählte Arbeitsmodell unterstützt keine Werkzeuge.',
+        'agentProfile.selectedUnavailable': 'Das gewählte Agentenprofil ist nicht verfügbar.',
+        'executionAgent.unavailable': 'Der ausgewählte Computer ist nicht verfügbar.',
+        'session.runAlreadyActive': 'Die Session ist belegt. Ich habe nichts gestartet. Bitte wiederhole den Auftrag später.',
+        'session.runInactive': 'Der Auftrag läuft nicht mehr. Ich konnte die Ergänzung nicht übermitteln.',
+        'session.queueContextChanged': 'Das Auftragsziel hat sich geändert. Bitte wiederhole deinen Auftrag.',
+        'agent.repeatedToolCall': 'Ich bin bei deiner Anfrage nicht weitergekommen.',
+        'provider.timeout': 'Ich habe nicht rechtzeitig eine Antwort bekommen.',
+        'provider.notConnected': 'Der Modellanbieter ist nicht verbunden.',
+        'provider.requestFailed': 'Die Anfrage beim Modellanbieter ist fehlgeschlagen.',
+    }.get(code, 'Ich konnte deine Anfrage gerade nicht abschließen.')
+
+
 def progress(run: AgentRun | None) -> str:
     if run is None:
         return "Im Moment läuft kein Auftrag."
@@ -55,17 +74,56 @@ def progress(run: AgentRun | None) -> str:
     return "Der Auftrag läuft noch."
 
 
+async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, live) -> dict:
+    data = await context.orientation(db, session, run, references=live.references, connected_at=live.connected_at)
+    if live.quiet_waits:
+        data['waitingRemarks'] = 'off'
+    if live.handoff:
+        if not live.handoff.superseded:
+            data['lastRequest'] = live.handoff.turn.request
+            data['handoff'] = 'awaiting acceptance'
+    elif live.current_request not in live.superseded and (latest := live.run_turns.get(live.current_request)):
+        data['lastRequest'] = latest.request
+        data['revision'] = latest.revision
+    if live.projects:
+        data['projects'] = [p.name for p in live.projects]
+    if run:
+        turn = live.run_turns.get(run.id)
+        request = turn.request if turn else await context.request_excerpt(db, session, run.id)
+        data['activeTask'] = {'request': request, 'progress': progress(run)}
+    reading = live.reading if live.reading and live.reading.started else live.paused_reading
+    if reading:
+        data['interruptedSpeech'] = True
+        if reading.dialogue and any(pair is reading.dialogue for pair in live.history):
+            data['interruptedQuestion'] = context.clean(reading.dialogue.user, 350)
+        if reading.origin in {'task_result', 'conversation'}:
+            data['confirmedSpeech'] = context.clean(reading.heard, 350)
+    if pending := await delegation.next_result(db, live):
+        if not (live.reading and live.reading.started and live.reading.message_id == pending.result_message_id):
+            turn = live.run_turns.get(pending.run_id)
+            request = turn.request if turn else await context.request_excerpt(db, session, pending.run_id)
+            data['pendingResult'] = {'request': request, 'playback': 'not_started'}
+    return data
+
+
+def awaiting_input(run: AgentRun | None) -> bool:
+    return run is not None and run.status in {'waiting_approval', 'waiting_input'}
+
+
+async def audio_context(db: AsyncSession, session: ChatSession, live) -> dict | None:
+    run = await delegation.current_run(db, session.id)
+    return None if awaiting_input(run) else await orientation(db, session, run, live)
+
+
 async def decide(db: AsyncSession, session: ChatSession, live, text: str, run: AgentRun | None,
-                 *, hint: controller.VoiceTool | None = None) -> controller.VoiceTool:
-    if run and run.status in {'waiting_approval', 'waiting_input'}:
-        return controller.Respond(action='reply', reply='Bitte prüfe die offene Anfrage im Chat.')
+                 *, hint: controller.VoiceTool | None = None) -> controller.VoiceTool | str:
     if hint is None:
         if live.native:
             return controller._CLARIFY
         target = await conversation_target(db, live)
         if not target:
-            return controller.Send(target='current')
-        orientation = await context.orientation(db, session, run, references=live.references)
+            return 'Mir fehlt ein verfügbares Gesprächsmodell. Ich habe keinen Auftrag gestartet.'
+        facts = await orientation(db, session, run, live)
         await db.commit()
-        hint = await controller.converse(db, **target, history=list(live.history), text=text, context=orientation)
+        hint = await controller.converse(db, **target, history=list(live.history), text=text, context=facts)
     return hint if isinstance(hint, controller.VoiceTool) else controller._CLARIFY

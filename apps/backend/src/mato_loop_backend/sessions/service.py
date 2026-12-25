@@ -2165,6 +2165,7 @@ async def continue_run(
     message_serializer: MessageSerializer,
     voice: bool = False,
     voice_question_id: UUID | None = None,
+    voice_context: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     session = await owned_session_query(db, session_id, user.id, for_update=True)
     if session is None:
@@ -2229,6 +2230,7 @@ async def continue_run(
             provider_data={"_matoloop": {
                 "continuationRunId": str(run_id),
                 **({"voice": True} if voice else {}),
+                **({"voiceContext": voice_context} if voice and not voice_question_id and voice_context else {}),
                 **({"requestedAgentProfileId": str(requested_profile)} if requested_profile is not None else {}),
                 **({"activeFile": active_file} if active_file is not None else {}),
             }},

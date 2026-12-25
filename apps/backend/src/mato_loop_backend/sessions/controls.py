@@ -47,13 +47,13 @@ async def work_summary(db: AsyncSession, user_id: UUID) -> str:
     )
 
 
-async def find_sessions(db, user_id, title='', project='', *, exclude=None, limit=10, since=None):
+async def find_sessions(db, user_id, title='', *, project_id=None, exclude=None, limit=10, since=None):
     query = select(ChatSession).where(
         ChatSession.user_id == user_id, ChatSession.session_type == 'chat', ChatSession.parent_session_id.is_(None),
         ~deleted_session_clause(), ~archived_session_clause(),
     )
-    if project:
-        query = query.join(Project, Project.id == ChatSession.project_id).where(Project.user_id == user_id, func.lower(Project.name) == func.lower(project))
+    if project_id:
+        query = query.join(Project, Project.id == ChatSession.project_id).where(Project.user_id == user_id, Project.id == project_id)
     if title:
         direct = ChatSession.title.icontains(title, autoescape=True)
         contained = func.strpos(func.lower(title), func.lower(ChatSession.title)) > 0
@@ -78,9 +78,9 @@ async def _identity(_db: AsyncSession, session: ChatSession, **kwargs) -> dict:
 duplicate_submission = partial(service.duplicate_submission_response, session_serializer=_identity, message_serializer=message_payload)
 
 
-async def create_chat(db: AsyncSession, user: UserAccount) -> UUID:
+async def create_chat(db: AsyncSession, user: UserAccount, *, project_id: UUID | None = None, creation_id: UUID | None = None) -> UUID:
     result = await service.create_session(
-        SessionCreateRequest(content=None), user, db,
+        SessionCreateRequest(content=None, project_id=project_id), user, db, creation_id=creation_id,
         attachments=None, storage_factory=SessionStorage, session_serializer=_identity,
         message_serializer=message_payload, commit=False,
         duplicate_submission=duplicate_submission,

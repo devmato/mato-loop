@@ -292,6 +292,7 @@ class AgentRuntime:
         run_id: UUID | None = None,
         voice_connection_id: UUID | None = None,
         voice_transcript: bool = False,
+        voice_context: list[dict[str, str]] | None = None,
         attachments: list[AttachmentInput] | None = None,
         automation_run: AutomationRun | None = None,
         model_id_override: UUID | None = None,
@@ -474,6 +475,7 @@ class AgentRuntime:
             provider_data={"_matoloop": {
                 "requestId": str(run_id),
                 **({"voice": True} if voice_transcript or voice_connection_id is not None else {}),
+                **({"voiceContext": voice_context} if voice_connection_id and voice_context else {}),
                 **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 **({"siriReply": siri_reply} if siri_reply is not None else {}),
                 "executionAgentId": str(execution_agent.id) if execution_agent else None,

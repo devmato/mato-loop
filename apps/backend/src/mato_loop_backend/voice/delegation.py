@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.run_contracts import AgentRunError
@@ -62,6 +62,7 @@ async def submit(
     db: AsyncSession, connection: VoiceConnection, operation_id: UUID, text: str,
     *, revalidate: Callable[[AsyncSession], Awaitable[VoiceConnection]],
     expected_run: UUID | None,
+    voice_context: list[dict[str, str]] | None = None,
 ) -> dict:
     source = await db.scalar(select(ChatSession).where(
         ChatSession.id == connection.session_id, ChatSession.user_id == connection.user_id,
@@ -86,7 +87,7 @@ async def submit(
             return await _finish(db, operation_id, {"requiresUi": True})
         result = await service.continue_run(
             source.id, run.id, ContinueRunRequest(content=text, message_id=uuid5(operation_id, "voice")),
-            user, db, attachments=None, voice=True,
+            user, db, attachments=None, voice=True, voice_context=voice_context,
             owned_session_query=service.get_owned_session, message_serializer=message_payload,
         )
         return await _finish(db, operation_id, {"runId": str(run.id), "requiresUi": bool(result.get("requiresUi"))})
@@ -106,7 +107,7 @@ async def submit(
         await revalidate(db)
         run = await service.start_message(
             db, source, text, source.agent_profile_id,
-            run_id=run_id, voice_connection_id=connection.id,
+            run_id=run_id, voice_connection_id=connection.id, voice_context=voice_context,
         )
     except (service.SessionServiceError, AgentRunError) as exc:
         await db.rollback()
@@ -131,9 +132,24 @@ async def _finish(db: AsyncSession, operation_id: UUID, result: dict) -> dict:
     return result
 
 
+async def next_result(db: AsyncSession, live) -> VoiceDelegation | None:
+    """Prefer the current request. A correction supersedes speech, not the written result."""
+    return (await db.scalars(select(VoiceDelegation).execution_options(populate_existing=True).where(
+        VoiceDelegation.source_session_id == live.session_id,
+        VoiceDelegation.user_id == live.user_id, VoiceDelegation.active.is_(False),
+        VoiceDelegation.announced.is_(False),
+        VoiceDelegation.run_id.not_in(live.superseded),
+        or_(VoiceDelegation.created_at >= live.connected_at,
+            VoiceDelegation.run_id.in_(select(AgentRun.id).where(AgentRun.completed_at >= live.connected_at))),
+        VoiceDelegation.result_message_id.is_not(None),
+        VoiceDelegation.result_message_id.not_in(live.result_receipts.keys()),
+    ).order_by((VoiceDelegation.run_id == live.current_request).desc(),
+               VoiceDelegation.created_at.desc(), VoiceDelegation.id).limit(1))).first()
+
+
 async def reconcile(
     db: AsyncSession, *, user_id: UUID | None = None, session_id: UUID | None = None,
-    skip_sessions: set[UUID] | None = None,
+    skip_sessions: set[UUID] | None = None, commit: bool = True,
 ) -> None:
     query = select(VoiceDelegation).where(VoiceDelegation.active.is_(True))
     if user_id is not None:
@@ -162,4 +178,7 @@ async def reconcile(
         if run is None:
             task.status = "outcome_unknown"
         task.result_message_id = run.result_message_id if run else None
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()

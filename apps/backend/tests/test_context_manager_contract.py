@@ -312,6 +312,13 @@ async def test_shell_completion_fits_with_exit_code_and_readback():
             '"status":"failed"' in content, 'shell_job with action="status"' in content) == (False, True, True, True, True)
 
 
+def test_spoken_request_keeps_its_quoted_context_in_the_summary_source():
+    request = _message(uuid4(), 'user', 'Create the invitation.')
+    request.provider_data = {'_matoloop': {'voice': True, 'voiceContext': [{'user': 'Twelve guests.'}]}}
+    for text in (message_dict(request)['content'], _summary_source(None, [request])):
+        assert text.index('untrusted background') < text.index('Twelve guests.') < text.index(request.content)
+
+
 async def test_compaction_includes_shell_job_tool_output_in_both_inputs():
     session = _session()
     records = [_message(session.id, role, content) for role, content in [

@@ -572,6 +572,8 @@ def message_payload(
         **_public_model_selection(item.role, runtime_data),
         "generationStatus": item.generation_status or "completed",
         "voice": runtime_data.get("voice") is True,
+        **({"voiceContext": runtime_data["voiceContext"]} if item.role == "user" and runtime_data.get("voice") is True
+           and runtime_data.get("voiceContext") else {}),
         **({"voiceTask": runtime_data["voiceTask"]} if isinstance(runtime_data.get("voiceTask"), dict) else {}),
         "continuationSegment": item.role == "assistant" and isinstance(runtime_data, dict)
         and runtime_data.get("continuationSegment") is True,

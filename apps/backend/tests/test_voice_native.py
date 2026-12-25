@@ -27,7 +27,7 @@ def test_custom_realtime_deployment_requires_explicit_audio_capability():
 
 async def start_route(text='Hallo', **kwargs):
     router, send = native.RealtimeRouter(), AsyncMock()
-    assert await router.request(send, "vad", text, history=[], pseudonymize=False, **kwargs)
+    await router.request(send, "vad", text, history=[], pseudonymize=False, **kwargs)
     request = send.await_args.args[0]
     response = {"id": "route", "metadata": request["response"]["metadata"]}
     assert router.consume({"type": "response.created", "response": response})
@@ -79,7 +79,9 @@ async def test_realtime_survey_offers_only_the_supplied_response_schema():
 async def test_send_discards_sensitive_cue_and_does_not_restart_the_turn():
     router, _, response = await start_route()
     assert router.consume(done(response, 'session_send', '{"target":"current","cue":"Dein Passwort ist privat."}'))
-    assert not await router.request(AsyncMock(), "vad", "Hallo", history=[], pseudonymize=False)
+    duplicate = AsyncMock()
+    await router.request(duplicate, "vad", "Hallo", history=[], pseudonymize=False)
+    duplicate.assert_not_awaited()
     assert router.take("vad", "Hallo") == controller.Send(target='current')
 
 
@@ -117,7 +119,9 @@ async def test_unsupported_sideband_blocks_current_late_and_subsequent_work(time
     assert router.consume(done(response, 'session_send', '{"target":"current"}'))
     assert router.take("vad", "Hallo").action == "reply"
     assert router.take("next", "Hallo").action == "reply"
-    assert not await router.request(AsyncMock(), "next", "Hallo", history=[], pseudonymize=False)
+    following = AsyncMock()
+    await router.request(following, "next", "Hallo", history=[], pseudonymize=False)
+    following.assert_not_awaited()
 
 
 async def test_internal_audio_is_transient_and_requires_one_usable_transcript(monkeypatch):
@@ -136,5 +140,7 @@ async def test_internal_audio_is_transient_and_requires_one_usable_transcript(mo
     text, reply = await native.audio_turn(None, **target)
     assert (text, reply.action, reply.reply) == ('Moin!', 'reply', 'Hallo!')
     request = complete.await_args.kwargs
+    send = next(tool for tool in request['tools'] if tool['name'] == 'session_send')
+    assert 'transcript' in send['parameters']['required']
     assert request["media_inputs"] == [ProviderMediaInput(1, b"test", "audio/wav", "audio")]
     assert request["pseudonymization_enabled"] and request["tool_choice"] == "required"

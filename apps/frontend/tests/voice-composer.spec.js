@@ -442,12 +442,19 @@ describe('voice attachment composer', () => {
     expect(launch).toHaveBeenCalledOnce()
     voice.$patch({ sessionId: data.id, connectionId: 'live', phase: 'listening' })
     await nextTick()
-    data = { id: data.id, agentProfileId: 'agent-b', messages: [{ id: 'spoken', role: 'user', content: 'Meine Frage', voice: true }],
+    data = { id: data.id, agentProfileId: 'agent-b', messages: [{
+      id: 'spoken', role: 'user', content: 'Meine Frage', voice: true,
+      voiceContext: [{ user: '<b>Hallo</b>', assistant: 'Hallo!' }, { user: 'Noch etwas' }]
+    }],
       activeRun: { id: 'run', status: 'running', agentProfileId: 'agent-b', modelName: 'Neues Modell' } }
     await voice.end()
     await nextTick()
     expect([chat.activeAgentProfileId, chat.runAgentProfileId]).toEqual(['agent-b', 'agent-b'])
     expect(root.querySelector('.chat-transcript').textContent).toContain('Meine Frage')
+    const context = root.querySelector('[data-message-id="spoken"] details')
+    context.querySelector('summary').click()
+    expect([...context.querySelectorAll('details[open] p')].map(p => p.textContent))
+      .toEqual(['Du: <b>Hallo</b>', 'Assistent: Hallo!', 'Du: Noch etwas'])
     expect(root.querySelector('[aria-label="Agent-Anfrage stoppen"]').disabled).toBe(false)
     const start = root.querySelector('[aria-label="Sprachmodus starten"]')
     expect(start.disabled).toBe(false)

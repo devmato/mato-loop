@@ -66,27 +66,24 @@ class RealtimeRouter:
     async def request(
         self, send: Callable[[dict], Awaitable[None]], item_id: str, text: str, *,
         history: list[tuple[str, str]], pseudonymize: bool, context: dict | None = None,
-        schema=None, instructions=controller.CONVERSE,
-    ) -> bool:
-        """True keeps the final transcript at the head of the VAD queue."""
+        schema=None, instructions=None,
+    ) -> None:
+        """Keep at most one request in flight. Late events stay bound to the original item."""
         turn = (item_id, text.strip())
-        if self._response:
-            if self._response.unsupported:
-                return False
-            if not self._response.done or turn == self._turn:
-                return not self._response.done
+        if self._response and (self._response.unsupported or not self._response.done or turn == self._turn):
+            return
         if not turn[1] or len(text) > 16_000:
-            return False
-        data = controller.conversation_input(history, context)
+            return
+        snapshot = controller.conversation_input(history, context)
+        data = snapshot.text
         if pseudonymize:
             data = await asyncio.to_thread(RequestPseudonymizer().protect_text, data)
         self._turn = turn
-        self._titles = controller.bound_titles(context)
+        self._snapshot = snapshot
         self._schemas = {'respond': schema} if schema else controller.VOICE_TOOLS
-        self._response = RouteResponse(controller.tool_specs(self._schemas))
+        self._response = RouteResponse(controller.tool_specs(self._schemas, snapshot))
         self._deadline = time.monotonic() + controller._TIMEOUT
-        await send(self._response.create(item_id, instructions=instructions, context=data))
-        return True
+        await send(self._response.create(item_id, instructions=instructions or controller.CONVERSE, context=data))
 
     def consume(self, event: dict) -> bool:
         return bool(self._response and self._response.consume(event))
@@ -104,7 +101,7 @@ class RealtimeRouter:
         self._turn = None
         self._response = None
         route = controller.parse_route(response.result, self._schemas)
-        return (route and controller.validated_tool(route, text, self._titles)) or controller._CLARIFY
+        return self._snapshot.resolve(route, text) or controller._CLARIFY
 
 
 async def audio_turn(
@@ -115,10 +112,11 @@ async def audio_turn(
     if (not wav or provider.id != model.provider_id or ModelCapability.CHAT not in model.capabilities
             or not model.supports_tools or not supports_native_media(provider, model, ModelInputModality.AUDIO)):
         return None
+    snapshot = controller.conversation_input(history, context)
     try:
         route = await controller.complete(
             db, **target, instructions=controller.CONVERSE + _TRANSCRIBE, route=_AUDIO_TOOLS,
-            text=controller.conversation_input(history, context),
+            text=snapshot,
             media_inputs=[ProviderMediaInput(1, wav, 'audio/wav', 'audio')],
         )
     except (ProviderError, PseudonymizationError):
@@ -126,7 +124,7 @@ async def audio_turn(
     if route is None:
         return None
     text = route.transcript.strip()
-    decision = controller.validated_tool(route, text, controller.bound_titles(context))
+    decision = snapshot.resolve(route, text)
     if not decision or not any(c.isalnum() for c in text) or controller._MARKER_PREFIX in text or controller.protected(text):
         return None
     return text, decision

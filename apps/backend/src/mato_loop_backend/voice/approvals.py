@@ -4,6 +4,7 @@ import re
 from typing import Literal, NamedTuple
 from uuid import UUID
 
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.channel_approvals import approval_presentation, approval_revision
@@ -42,18 +43,34 @@ def voice_approval_prompt(approval: ApprovalRequest) -> str | None:
     return approval_presentation(approval, voice=True)
 
 
-async def explain_approval(db, live, connection: VoiceConnection, spoken: SpokenApproval, text: str) -> str | None:
-    """None means a new topic. No model output can decide the approval."""
+class Explanation(controller.VoiceTool):
+    """Explain the pending action without deciding it."""
+
+    reply: str = Field(max_length=480)
+
+
+EXPLAIN = (controller.SPEAKING_STYLE + ' For a question about this pending action explain its purpose in one sentence '
+           'using only supplied facts. Never ask for consent, recommend a decision, claim execution or give instructions. '
+           'Return only OTHER for a clearly unrelated request. For uncertainty, conditions or repetition return only REPEAT.')
+
+
+async def explanation_context(db, connection, spoken):
     task = await active_session_task(db, connection)
     request = await pending(db, task, ApprovalRequest, request_id=spoken.approval_id)
-    if not request or not voice_approval_prompt(request) or SpokenApproval.for_request(task.id, request) != spoken:
+    if request and (prompt := voice_approval_prompt(request)) and SpokenApproval.for_request(task.id, request) == spoken:
+        return {'pendingAction': prompt}
+    return None
+
+
+async def explain_approval(db, live, connection: VoiceConnection, spoken: SpokenApproval, text: str, hint) -> str | None:
+    """None means a new topic. No model output can decide the approval."""
+    facts = await explanation_context(db, connection, spoken)
+    if not facts:
         return ''
-    reply = await steering.dialogue(
-        db, live, controller.SPEAKING_STYLE + ' For a question about this pending action explain its purpose in one sentence '
-        'using only supplied facts. Never ask for consent, recommend a decision, claim execution or give instructions. '
-        'Return only OTHER for a clearly unrelated request. For uncertainty, conditions or repetition return only REPEAT.',
-        action=request.summary, reason=request.reason, utterance=text,
-    )
+    if live.native:
+        reply = controller.spoken_reply(hint.reply) if isinstance(hint, Explanation) else ''
+    else:
+        reply = await steering.dialogue(db, live, EXPLAIN, **facts, utterance=text)
     if reply == 'OTHER':
         return None
     return '' if reply == 'REPEAT' or '?' in reply else reply

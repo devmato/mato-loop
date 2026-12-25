@@ -129,8 +129,8 @@ async def test_invalid_or_sensitive_handoff_approval_is_never_offered_or_disclos
 async def test_pseudonymized_approval_never_arms_a_spoken_answer(monkeypatch, local):
     live = SimpleNamespace(
         internal=None, pseudonymize=True, phase="listening", response_active=False, user_speaking=False,
-        audio_buffer_pending=False, turns={}, playback=None, diagnostic=Mock(), turn_id=None,
-        prompt_played=Mock(), result_check_pending=False,
+        audio_buffer_pending=False, turns={}, playback=None, diagnostic=Mock(), turn_id=None, input_worker=None,
+        prompt_played=Mock(), result_wakeup=Mock(),
     )
     approval = SpokenApproval.for_request(uuid4(), await _handoff(monkeypatch))
     coordinator = service.VoiceCoordinator()
@@ -152,7 +152,7 @@ async def test_pseudonymized_approval_never_arms_a_spoken_answer(monkeypatch, lo
 
         monkeypatch.setattr(internal, "stream_voice_pcm", stream)
         speaker.send = send
-        await speaker._answer(None, "Original", approval, "approval")
+        await speaker._answer("Original", approval, "approval")
         assert spoken == ["Bitte prüfe die Freigabe im Chat."]
         live.prompt_played.assert_not_called()
     else:

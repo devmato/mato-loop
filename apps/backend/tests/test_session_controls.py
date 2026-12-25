@@ -31,9 +31,10 @@ async def test_project_hint_disambiguation_uses_owner_scoped_ids():
     owner = uuid4()
     sessions = [ChatSession(id=uuid4(), title='Planung', user_id=owner) for _ in range(2)]
     db.scalars.return_value = MagicMock(all=lambda: sessions)
-    assert await controls.find_sessions(db, owner, 'Plan', 'Büro') == sessions
+    project_id = uuid4()
+    assert await controls.find_sessions(db, owner, 'Plan', project_id=project_id) == sessions
     query = db.scalars.await_args.args[0].compile()
-    assert all(value in query.params.values() for value in (owner, 'Büro', 'Plan'))
+    assert all(value in query.params.values() for value in (owner, project_id, 'Plan'))
     assert 'parent_session_id IS NULL' in str(query) and 'LIKE' in str(query)
 
 
