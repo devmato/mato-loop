@@ -44,11 +44,13 @@ def test_liveness() -> None:
 def test_agent_installer_is_publicly_available() -> None:
     with closing(TestClient(app)) as client:
         response = client.get("/api/execution-agents/install.sh")
+        windows = client.get("/api/execution-agents/setup.ps1")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/x-shellscript")
     assert response.headers["cache-control"] == "no-cache"
     assert response.text.startswith("#!/usr/bin/env sh\n")
+    assert "matoloop install|adopt|update|status|uninstall" in windows.text
 
 
 def test_validation_errors_use_stable_codes() -> None:

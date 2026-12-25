@@ -77,6 +77,15 @@ async def download_windows_installer() -> FileResponse:
     )
 
 
+@router.get("/setup.ps1", include_in_schema=False)
+async def download_windows_setup() -> FileResponse:
+    return FileResponse(
+        PROJECT_ROOT / "scripts/install.ps1",
+        media_type="text/plain",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
 def _camel(value: str) -> str:
     first, *rest = value.split("_")
     return first + "".join(part.capitalize() for part in rest)

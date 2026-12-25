@@ -628,9 +628,14 @@ $pairedInstance = if ($connection) {
 if ($InstanceUrl -and $pairedInstance -and $InstanceUrl.TrimEnd('/') -ne $pairedInstance) {
     Fail 'The instance URL cannot change while pairing credentials are preserved.'
 }
-if (-not $InstanceUrl) { $InstanceUrl = if ($pairedInstance) { $pairedInstance } elseif ($existing) {
-    $existing.instanceUrl
-} else { Read-Host 'MatoLoop instance URL (https://host)' } }
+if (-not $InstanceUrl) { $InstanceUrl = if ($pairedInstance) { $pairedInstance } else { $existing.instanceUrl } }
+if (-not $InstanceUrl) {
+    if ($Yes) { Fail 'Specify -InstanceUrl URL with -Yes.' }
+    $InstanceUrl = Read-Host 'MatoLoop instance URL (https://host)'
+}
+if ($Yes -and (-not (Task) -or -not (Task $maintenanceTask))) {
+    Fail 'Agent task registration requires interactive setup. Run without -Yes first.'
+}
 try { $instance = [Uri] $InstanceUrl } catch { Fail 'Invalid instance URL.' }
 if ($instance.Scheme -notin @('https', 'http') -or -not $instance.Host -or $instance.UserInfo -or
     $instance.Query -or $instance.Fragment) { Fail 'Invalid instance URL.' }
@@ -871,6 +876,7 @@ try {
         Copy-Item -LiteralPath $sourceInstaller -Destination $installer -Force
     }
     if (-not (Task) -or -not (Task $maintenanceTask)) {
+        if ($Yes) { Fail 'Agent tasks changed. Run interactive setup to register them.' }
         $user = [Security.Principal.WindowsIdentity]::GetCurrent()
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         if (([Security.Principal.WindowsPrincipal]::new($user)).IsInRole(
@@ -989,5 +995,5 @@ if ($Command -eq 'install' -and -not $desktopNonInteractive -and -not $Yes -and 
         $installerMutex.ReleaseMutex()
         $installerMutex.Dispose()
     }
-    if ($Desktop -and -not $desktopNonInteractive) { [void](Read-Host 'Enter zum Schliessen') }
+    if ($Desktop -and -not $desktopNonInteractive) { [void](Read-Host 'Press Enter to close') }
 }

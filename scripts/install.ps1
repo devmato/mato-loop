@@ -24,15 +24,16 @@ if ($Help) {
     return
 }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or -not $env:LOCALAPPDATA) { throw 'Use x64 PowerShell on x64 Windows.' }
-$setup = $Command -in @('install','update')
-$adopt = $Command -eq 'adopt'
-$source = $Command -eq 'source'
-if ($Preference) { $Preference = $Preference.ToLowerInvariant() }
-if (($Desktop -and $Agent) -or ($All -and ($Desktop -or $Agent)) -or
-    ($FromGitHub -and ($BuildLocal -or $FromSource)) -or ($BuildLocal -and $FromSource) -or
-    (-not $setup -and ($FromGitHub -or $BuildLocal -or $FromSource)) -or ($InstanceUrl -and -not ($setup -or $adopt)) -or
-    ($Preference -and -not $source) -or ($Purge -and $Command -ne 'uninstall')) {
-    throw 'Invalid options. See matoloop --help.'
+$ssh = $env:SSH_CONNECTION -or $env:SSH_TTY
+$interactive = -not $Yes -and ([Environment]::UserInteractive -or $ssh) -and -not [Console]::IsInputRedirected
+$chooseAction = $interactive -and -not $PSBoundParameters.ContainsKey('Command') -and -not ($Desktop -or $Agent -or $All)
+if (-not ($Desktop -or $Agent -or $All) -and $Command -notin @('status','source')) {
+    if ($Yes) { throw 'Specify --agent, --desktop or --all with --yes.' }
+    if ($ssh -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+        (Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' InstallationType -ErrorAction SilentlyContinue) -in @('Server Core','Nano Server')) {
+        $Agent = $true
+        Write-Host 'Headless session: Agent only.'
+    }
 }
 
 function Assert-PlainPath([string] $Path) {
@@ -52,10 +53,13 @@ function Save-Desktop($State) {
         Move-Item -LiteralPath $temporary -Destination $desktopFile -Force
     } finally { [IO.File]::Delete($temporary) }
 }
-function Get-Target {
+function Assert-InstanceUrl {
     $uri = [Uri]$InstanceUrl
     if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @('https','http') -or -not $uri.Host -or $uri.UserInfo -or
         $uri.Query -or $uri.Fragment -or $InstanceUrl -match '[\s"\\]') { throw 'Invalid instance URL.' }
+}
+function Get-Target {
+    Assert-InstanceUrl
     $value = Invoke-RestMethod -Uri "$InstanceUrl/api/execution-agents/installation-target" -MaximumRedirection 0 -TimeoutSec 30
     if ($value.revision -isnot [string] -or $value.revision -cnotmatch '\A[0-9a-f]{40}\z' -or
         $value.version -isnot [string] -or $value.version -cnotmatch ('\A\d{4}-\d{2}-\d{2}-' + $value.revision.Substring(0,8) + '\z')) {
@@ -116,12 +120,44 @@ $desktopState = Read-Metadata $desktopFile
 $desktopRoots = @{managed=(Join-Path $base 'desktop'); programs=(Join-Path $env:LOCALAPPDATA 'Programs\MatoLoop');
     'programs-desktop'=(Join-Path $env:LOCALAPPDATA 'Programs\matoloop-desktop')}
 $layout = if ($desktopState.layout) { $desktopState.layout } else { 'managed' }
+$found = @()
 if (-not $Agent) {
     Assert-PlainPath (Join-Path $env:LOCALAPPDATA 'Programs')
     $found = @($desktopRoots.Keys | Where-Object { Test-Path -LiteralPath $desktopRoots[$_] })
     if ($found.Count -gt 1) { throw 'Multiple Desktop installations. Resolve the conflict first.' }
-    if ($found.Count -and ($adopt -or $Command -eq 'status') -and -not $desktopState) { $layout = $found[0] }
 }
+$legacyDesktop = $found.Count -and -not $desktopState
+$legacyAgent = $agentState -and -not $agentState.setupManaged -and $agentState.sourceMode -ne 'checkout'
+if ($chooseAction) {
+    Write-Host 'MatoLoop Setup - Windows x64'
+    if (-not $Agent) {
+        if ($found.Count) { Write-Host "Desktop: $($desktopRoots[$found[0]])" } else { Write-Host 'Desktop: not installed' }
+    }
+    if ($agentState) { Write-Host "Agent: $agentRoot" } else { Write-Host 'Agent: not installed' }
+    $default = if ($legacyDesktop -or $legacyAgent) { '5' } elseif ($found.Count -or $agentState) { '2' } else { '1' }
+    $choice = Read-Host "1 Install   2 Update   3 Status   4 Uninstall   5 Adopt [$default]"
+    if (-not $choice) { $choice = $default }
+    $Command = switch ($choice) {
+        '1' { 'install' }
+        '2' { 'update' }
+        '3' { 'status' }
+        '4' { 'uninstall' }
+        '5' { 'adopt' }
+        default { throw 'Invalid action.' }
+    }
+    if ($Command -in @('status','uninstall')) { $InstanceUrl = $null }
+}
+$setup = $Command -in @('install','update')
+$adopt = $Command -eq 'adopt'
+$source = $Command -eq 'source'
+if ($Preference) { $Preference = $Preference.ToLowerInvariant() }
+if (($Desktop -and $Agent) -or ($All -and ($Desktop -or $Agent)) -or
+    ($FromGitHub -and ($BuildLocal -or $FromSource)) -or ($BuildLocal -and $FromSource) -or
+    (-not $setup -and ($FromGitHub -or $BuildLocal -or $FromSource)) -or ($InstanceUrl -and -not ($setup -or $adopt)) -or
+    ($Preference -and -not $source) -or ($Purge -and $Command -ne 'uninstall')) {
+    throw 'Invalid options. See matoloop --help.'
+}
+if ($legacyDesktop -and ($adopt -or $Command -eq 'status')) { $layout = $found[0] }
 if ($layout -isnot [string] -or -not $desktopRoots.ContainsKey($layout)) { throw 'Unsupported Desktop location.' }
 $desktopRoot = $desktopRoots[$layout]
 $app = Join-Path $desktopRoot 'MatoLoop.exe'
@@ -142,18 +178,25 @@ if ($handoff) {
     if ($parent.Path -ne $app) { throw 'Unexpected Desktop process.' }
     [void]$parent.Handle # Keep the original process identity even if Windows reuses its PID.
 }
-$interactive = -not $Yes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
 if (-not ($Desktop -or $Agent -or $All)) {
-    if ($interactive -and $Command -eq 'install') {
-        switch (Read-Host 'Komponenten: [1] Desktop + Agent, [2] Desktop, [3] Agent (1)') {
-            { $_ -in @('','1') } { $All = $true }
+    if ($interactive -and $Command -notin @('status','source')) {
+        $default = '1'
+        if ($adopt) {
+            if (-not $legacyAgent) { $default = '2' } elseif (-not $legacyDesktop) { $default = '3' }
+        } elseif ($Command -ne 'install') {
+            if (-not $agentState) { $default = '2' } elseif (-not $found.Count) { $default = '3' }
+        }
+        $choice = Read-Host "1 Desktop + Agent   2 Desktop   3 Agent (Headless) [$default]"
+        if (-not $choice) { $choice = $default }
+        switch ($choice) {
+            '1' { $All = $true }
             '2' { $Desktop = $true }
             '3' { $Agent = $true }
             default { throw 'Invalid component selection.' }
         }
-        if (-not ($FromGitHub -or $BuildLocal -or $FromSource)) {
-            $choices = 'Quelle: [1] Automatisch (bisherige Wahl, sonst GitHub), [2] GitHub'
-            if ($Agent) { $choices += ', [3] Offiziellen Commit lokal bauen, [4] Eigener Checkout' }
+        if ($setup -and -not ($FromGitHub -or $BuildLocal -or $FromSource)) {
+            $choices = 'Source: [1] Automatic (keep previous choice, otherwise GitHub), [2] GitHub'
+            if ($Agent) { $choices += ', [3] Build official commit locally, [4] Local checkout' }
             switch (Read-Host "$choices (1)") {
                 { $_ -in @('','1') } { break }
                 '2' { $FromGitHub = $true }
@@ -169,7 +212,8 @@ if ($All) { $Agent = $Desktop = $true }
 if ($Desktop -and ($BuildLocal -or $FromSource)) { throw 'Windows Desktop requires a GitHub package. Use --agent for local builds.' }
 if ($Purge -and -not $Agent) { throw '--purge applies only to Agent data.' }
 $desktopMode = if ($FromGitHub) { 'github' } elseif ($desktopState.mode) { $desktopState.mode } else { 'auto' }
-$agentMode = if ($agentState.sourceMode) { $agentState.sourceMode } elseif ($agentState.buildLocal) { 'local' }
+$agentMode = if ($FromSource) { 'checkout' } elseif ($FromGitHub) { 'github' } elseif ($BuildLocal) { 'local' }
+    elseif ($agentState.sourceMode) { $agentState.sourceMode } elseif ($agentState.buildLocal) { 'local' }
     elseif ($agentState -and $agentState.PSObject.Properties['packageRevision'] -and -not $agentState.packageRevision) { 'checkout' } else { 'auto' }
 if ($Command -eq 'status') {
     if ($Desktop) {
@@ -225,20 +269,45 @@ if ($agentState.homeDirectory -and ($agentState.homeDirectory -eq $base -or
     throw 'Move the Agent workspace outside the installation base before continuing.'
 }
 if (-not $owned -and (Test-Path -LiteralPath $bin) -and (Get-ChildItem -LiteralPath $bin -Force)) { throw 'Unmanaged bin directory.' }
+if ($Desktop -and -not ($source -or $handoff) -and (Get-Process -Name MatoLoop -ErrorAction SilentlyContinue)) {
+    throw 'Quit MatoLoop Desktop before continuing.'
+}
 if ($setup -or $adopt) {
     if (-not $InstanceUrl -and $Agent -and $Desktop -and $agentState -and $desktopState -and
         $agentState.instanceUrl -ne $desktopState.instanceUrl) { throw 'Components use different instances. Update them separately.' }
     if (-not $InstanceUrl -and $Agent) { $InstanceUrl = $agentState.instanceUrl }
     if (-not $InstanceUrl -and $Desktop) { $InstanceUrl = $desktopState.instanceUrl }
-    if (-not $InstanceUrl -and $interactive) { $InstanceUrl = Read-Host 'MatoLoop-Instanz (https://host)' }
+    if (-not $InstanceUrl -and $interactive) { $InstanceUrl = Read-Host 'MatoLoop instance URL (https://host)' }
     if (-not $InstanceUrl) { throw 'Specify --instance-url URL.' }
     $InstanceUrl = $InstanceUrl.TrimEnd('/')
+    Assert-InstanceUrl
+    if ($Yes -and $setup -and $Agent) {
+        # Older installed Agent helpers may still open an elevation or password dialog.
+        foreach ($name in @('MatoLoop Agent','MatoLoop Agent Maintenance')) {
+            if (-not $agentState -or -not (Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction SilentlyContinue)) {
+                throw 'Agent task registration requires an interactive setup. Run without --yes first.'
+            }
+        }
+    }
+    if (-not $Yes) {
+        if (-not $interactive) { throw 'Unattended setup requires --yes.' }
+        Write-Host "MatoLoop $Command - $InstanceUrl"
+        if ($Desktop) {
+            $change = if ($adopt) { 'adopt existing app' } elseif ($installedVersion) { 'update existing app' } else { 'install' }
+            Write-Host "Desktop: $change ($desktopMode) - $desktopRoot"
+        }
+        if ($Agent) {
+            $change = if ($adopt) { 'adopt existing Agent' } elseif ($agentState) { 'update and restart' } else { 'install' }
+            Write-Host "Agent: $change ($agentMode) - $agentRoot"
+        }
+        if ((Read-Host 'Proceed? [y/N]') -notin @('y','yes','j','ja')) { return }
+    }
     if (-not $FromSource -and ($setup -or $Desktop)) { $target = Get-Target }
     if ($handoff -and $target.revision -cne $env:MATOLOOP_DESKTOP_REVISION) { throw 'Desktop update target changed.' }
 } elseif ($Command -eq 'uninstall' -and -not $Yes) {
     $selection = if ($Desktop -and $Agent) { 'Desktop + Agent' } elseif ($Desktop) { 'Desktop' } else { 'Agent' }
-    if ($Purge) { $selection += ' inkl. Agent-Daten und Kopplung' }
-    if (-not $interactive -or (Read-Host "$selection deinstallieren? [j/N]") -notin @('j','ja','y','yes')) { throw 'Removal cancelled.' }
+    if ($Purge) { $selection += ' including Agent data and pairing' }
+    if (-not $interactive -or (Read-Host "Uninstall $selection? [y/N]") -notin @('j','ja','y','yes')) { throw 'Removal cancelled.' }
 }
 
 function Get-DesktopPackage {

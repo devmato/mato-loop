@@ -17,7 +17,7 @@ if [ -f "$BASE/agent/.managed-by-matoloop-agent" ] || [ ! -e "$DEFAULT_ROOT" ]; 
 fi
 DESKTOP_REVISION=
 desktop_done() {
-    printf '\nEnter zum Schließen. '
+    printf '\nPress Enter to close. '
     read -r answer || true
 }
 case "${1:-}" in
@@ -90,7 +90,7 @@ fi
 INPUT=
 if [ -t 0 ]; then
     INPUT=/dev/stdin
-elif (: </dev/tty) 2>/dev/null; then
+elif [ "${MATOLOOP_AGENT_MAINTENANCE:-}" != 1 ] && (: </dev/tty) 2>/dev/null; then
     INPUT=/dev/tty
 fi
 
@@ -112,7 +112,7 @@ if [ "$INSTALLED" = false ]; then
             INPUT= SETUP=true
             set -- update --desktop ;;
         --setup) SETUP=true; shift ;;
-        --agent|--desktop|--all|--build-local|--from-github) SETUP=true ;;
+        --agent|--desktop|--all|--build-local|--from-github|--yes) SETUP=true ;;
     esac
 fi
 case "$SETUP:${1:-}" in
@@ -154,9 +154,13 @@ platform_target() {
     esac
 }
 
-installation_target() {
+validate_instance() {
     case "$INSTANCE_URL" in http://*|https://*) ;; *) fail 'A MatoLoop instance URL is required.' ;; esac
     case "${INSTANCE_URL#*://}" in ''|*@*|*\?*|*\#*|*[[:space:]]*) fail 'Invalid instance URL.' ;; esac
+}
+
+installation_target() {
+    validate_instance
     metadata=$(curl -q -gfsS --max-time 30 --max-filesize 4096 --proto '=https,http' -- "$INSTANCE_URL/api/execution-agents/installation-target")
     metadata=$(printf '%s' "$metadata" | tr -d '[:space:]')
     REVISION=$(printf '%s\n' "$metadata" | sed -nE 's/^\{"revision":"([0-9a-f]{40})","version":"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}"\}$/\1/p')
@@ -181,7 +185,7 @@ obtain() {
                 available=$(curl -q --proto '=https' --max-time 30 -sS -I -o /dev/null -w '%{http_code}' -- "$url")
                 [ "$available" = 404 ] || fail 'Package checksum missing. Refusing to build instead.'
                 if [ -z "$app_target" ]; then
-                    ask "Kein GitHub-Paket für $1. Jetzt und bei Updates lokal aus offiziellen Quellen bauen? [j/N] "
+                    ask "No GitHub package for $1. Build locally from official sources now and for future updates? [y/N] "
                     case "$answer" in j|ja|y|yes|J|Y) ;; *) fail 'Build cancelled.' ;; esac
                 fi
                 MODE=local
@@ -341,9 +345,33 @@ check_desktop() {
         done
     fi
     if [ "$action" != source ] && [ -z "$app_target" ]; then
+        if [ "$PLATFORM" = Darwin ]; then
+            # Older Electron builds can run without a lock in the managed profile.
+            processes=$(ps -U "$(id -u)" -ww -o comm=) || fail 'Cannot check running desktop applications.'
+            if printf '%s\n' "$processes" | grep -Eq '(^|/)MatoLoop\.app(\.before-matoloop)?/Contents/MacOS/MatoLoop$'; then
+                fail 'Quit MatoLoop Desktop with Command-Q and run setup again.'
+            fi
+        fi
         for dir in "$PROFILE" "$BASE" "${XDG_CONFIG_HOME:-$HOME/.config}/MatoLoop"; do
-            if [ -e "$dir/SingletonLock" ] || [ -L "$dir/SingletonLock" ]; then fail 'Quit MatoLoop Desktop before running setup.'; fi
+            if [ -e "$dir/SingletonLock" ] || [ -L "$dir/SingletonLock" ]; then fail 'Quit MatoLoop Desktop and run setup again.'; fi
         done
+    fi
+}
+
+mac_link_owned() {
+    [ -L "$mac_link" ] && [ "$(readlink "$mac_link")" = "$DESKTOP/MatoLoop.app" ]
+}
+
+finish_mac_setup() {
+    check_path "$HOME/Applications"
+    if ! mac_link_owned; then
+        mkdir -p "$HOME/Applications"
+        ln -s "$DESKTOP/MatoLoop.app" "$HOME/Applications/"
+    fi
+    printf '\nMatoLoop Desktop is ready.\nApplications: %s\n' "$mac_link"
+    if ! $yes; then
+        ask 'Launch MatoLoop now? [Y/n] '
+        case "$answer" in ''|j|ja|y|yes|J|Y) /usr/bin/open "$DESKTOP/MatoLoop.app" ;; esac
     fi
 }
 
@@ -500,7 +528,7 @@ show_components() {
             if [ "$PLATFORM" = Linux ]; then service=$(systemctl is-active matoloop-agent.service 2>/dev/null || :)
             elif launchctl print "gui/$(id -u)/com.matoloop.agent" >/dev/null 2>&1; then service=loaded; fi
             printf 'Agent: %s (%s, %s) · %s · %s · %s\n' "${version:-–}" "$agent_mode" "$agent_kind" "$agent_origin" "$INSTALL_ROOT" "${service:-–}"
-            if $agent_legacy; then echo 'Agent: Übernahme mit adopt --agent möglich.'; fi
+            if $agent_legacy; then echo 'Agent: use adopt --agent to manage this installation.'; fi
         fi
     fi
 }
@@ -526,6 +554,10 @@ setup() {
     case "${1:-}" in install|update|status|uninstall|source|adopt) action=$1; shift ;; esac
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --instance-url|--desktop-path|--desktop-revision|--home)
+                case "${2:-}" in ''|--*) fail "Missing value for $1." ;; esac ;;
+        esac
+        case "$1" in
             --agent|--desktop|--all) [ -z "$component" ] || fail 'Select one component option.'; component=${1#--} ;;
             auto|github|local) [ "$action" = source ] && [ -z "$source_mode" ] || fail 'Use source auto|github|local.'; source_mode=$1 ;;
             --from-github|--build-local|--from-source)
@@ -549,6 +581,25 @@ setup() {
         if [ -n "$desktop_path" ]; then [ -e "$desktop_path" ] || fail 'Desktop path not found.'; fi
     fi
     platform_target
+    choose_action=false
+    if $yes; then
+        case "$action" in
+            status|source) ;;
+            *) [ -n "$component" ] || fail 'Specify --agent, --desktop or --all with --yes.' ;;
+        esac
+        # Reuse the Agent's non-interactive maintenance path (including sudo -n).
+        INPUT=
+        exec </dev/null
+        export MATOLOOP_AGENT_MAINTENANCE=1 GIT_TERMINAL_PROMPT=0
+    elif [ -z "$component" ] && [ "$action" != status ] && [ "$action" != source ]; then
+        if [ -z "$action" ]; then choose_action=true; fi
+        if [ -n "${SSH_CONNECTION:-}${SSH_TTY:-}" ] || [ "$target" = linux-arm64 ] ||
+            { [ "$PLATFORM" = Linux ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; } ||
+            { [ "$PLATFORM" = Darwin ] && ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; }; then
+            component=agent
+            echo 'Headless session: Agent only.'
+        fi
+    fi
     DESKTOP="$BASE/desktop" PROFILE="$BASE/data/desktop" CLI="$BASE/bin/matoloop"
     LINK="$(dirname "$WRAPPER")/matoloop"
     check_path "$BASE"
@@ -567,18 +618,22 @@ setup() {
         read -r desktop_mode installed_revision installed_build installed_origin <<EOF
 $fields
 EOF
-        INSTANCE_URL=${INSTANCE_URL:-$installed_origin}
     fi
     if [ -n "$app_target" ]; then
+        INSTANCE_URL=${installed_origin:-}
         [ "$app_origin" = "$INSTANCE_URL" ] && [ "$app_current" = "$installed_revision" ] &&
             [ "$app_mode" = "$desktop_mode" ] && [ "$app_mode" != checkout ] || fail 'Desktop installation changed.'
     fi
     if [ "$component" != desktop ]; then detect_agent; fi
     if [ "$component" != agent ] && [ -z "$desktop_mode" ] && [ "$action" != source ]; then detect_desktop; fi
-    if [ -z "$action$component" ]; then
-        printf 'MatoLoop Setup · %s\nDesktop: %s · Agent: %s\n' "$target" "${desktop_mode:-${external:-–}}" "${agent_kind:-–}"
-        ask '1 Installieren   2 Aktualisieren   3 Status   4 Deinstallieren   5 Übernehmen [1]: '
-        case "$answer" in 1|'') action=install ;; 2) action=update ;; 3) action=status ;; 4) action=uninstall ;; 5) action=adopt ;; *) fail 'Invalid action.' ;; esac
+    if $choose_action; then
+        printf 'MatoLoop Setup · %s\n' "$target"
+        show_components
+        default=1
+        if $agent_present || [ -n "$desktop_mode" ]; then default=2; fi
+        if $agent_legacy || [ -n "$external" ]; then default=5; fi
+        ask "1 Install   2 Update   3 Status   4 Uninstall   5 Adopt [$default]: "
+        case "${answer:-$default}" in 1) action=install ;; 2) action=update ;; 3) action=status ;; 4) action=uninstall ;; 5) action=adopt ;; *) fail 'Invalid action.' ;; esac
     fi
     action=${action:-install}
     if [ "$action" = status ] || { [ "$action" = source ] && [ -z "$source_mode" ]; }; then
@@ -586,21 +641,22 @@ EOF
         return 0
     fi
     [ "$(id -u)" -ne 0 ] || fail 'Run setup as a regular user.'
-    if [ -z "$component" ] && { [ "$action" = install ] || [ "$action" = uninstall ] || { [ "$action" = adopt ] && [ -n "$INPUT" ] && ! $yes; }; }; then
+    if [ -z "$component" ] && [ "$action" != source ]; then
         default=1
-        if [ "$PLATFORM" = Linux ] && { [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ "$target" = linux-arm64 ]; }; then default=3; fi
-        if [ "$action" != install ]; then default=1; fi
+        if [ "$action" = update ] || [ "$action" = uninstall ]; then
+            if ! $agent_present; then default=2; elif [ -z "$desktop_mode" ]; then default=3; fi
+        fi
         if [ "$action" = adopt ] && [ -z "$external" ]; then default=3; fi
-        if [ "$action" = adopt ] && ! $agent_present; then default=2; fi
+        if [ "$action" = adopt ] && ! $agent_legacy; then default=2; fi
         while [ -z "$component" ]; do
-            ask "1 Desktop + Agent   2 Desktop   3 Agent (Headless)   4 Erweiterte Optionen [$default]: "
+            ask "1 Desktop + Agent   2 Desktop   3 Agent (Headless)   4 Advanced options [$default]: "
             case "${answer:-$default}" in
                 1) component=all ;; 2) component=desktop ;; 3) component=agent ;;
                 4) if [ "$action" = uninstall ]; then
-                       ask 'Auch verwaltete Daten und Zugangsdaten löschen? [j/N] '
+                       ask 'Also delete managed data and credentials? [y/N] '
                        case "$answer" in j|ja|y|yes) purge=true ;; *) purge=false ;; esac
                    else
-                       ask 'Quelle: 1 Automatisch   2 GitHub   3 Lokaler Build [1]: '
+                       ask 'Source: 1 Automatic   2 GitHub   3 Local build [1]: '
                        case "$answer" in 1|'') source_mode=auto ;; 2) source_mode=github ;; 3) source_mode=local ;; *) fail 'Invalid source.' ;; esac
                    fi ;;
                 *) fail 'Invalid component.' ;;
@@ -621,12 +677,13 @@ EOF
         case "$external" in 'DEB (system-managed)') fail 'Desktop is managed by dpkg. Use the system package manager.' ;; esac
         [ "$action" = adopt ] || fail 'Existing Desktop detected. Quit it and use adopt --desktop.'
         [ ! -e "$DESKTOP" ] || fail 'Desktop directory already exists.'
-        printf 'Desktop: %s → %s (Sicherung: %s.before-matoloop)\n' "$external" "$DESKTOP" "$external"
+        printf 'Desktop: %s -> %s (backup: %s.before-matoloop)\n' "$external" "$DESKTOP" "$external"
     fi
     if $agent && $agent_legacy && [ "$action" != adopt ]; then fail 'Use adopt --agent to take over the existing installation first.'; fi
     if $agent && $agent_present && [ "$agent_kind" = package ] && [ "$action" != adopt ]; then
         cmp -s "$launcher" "$INSTALL_ROOT/venv/scripts/install-matoloop-agent.sh" || fail 'Agent launcher does not match the installed release.'
     fi
+    if $desktop && [ -n "$desktop_mode" ]; then INSTANCE_URL=${INSTANCE_URL:-$installed_origin}; fi
     if $agent && $agent_present; then
         INSTANCE_URL=${INSTANCE_URL:-$agent_origin}
         if [ "$action" = adopt ]; then
@@ -643,13 +700,42 @@ EOF
     if $purge && [ "$action" != uninstall ]; then fail 'Use --purge only with uninstall.'; fi
     if $desktop && [ "$action" != source ]; then check_desktop; fi
     if [ -e "$CLI" ]; then grep -qx '# MatoLoop native setup and Agent launcher' "$CLI" || fail 'Unmanaged CLI.'; fi
-    if [ "$action" = adopt ] && ! $yes; then
-        ask 'Bestehende Installation übernehmen und auf den passenden Serverstand aktualisieren? [j/N] '
-        case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
+    mac_link=
+    if $desktop && [ "$PLATFORM" = Darwin ] && [ "$action" != source ] && [ -z "$app_target" ]; then
+        mac_link="$HOME/Applications/MatoLoop.app"
+        check_path "$HOME/Applications"
+        if [ "$action" != uninstall ] && [ "$mac_link" != "$external" ] && ! mac_link_owned &&
+            { [ -e "$mac_link" ] || [ -L "$mac_link" ]; }; then
+            fail "Desktop link path is occupied: $mac_link"
+        fi
+    fi
+    if [ "$action" != source ] && [ "$action" != uninstall ] && [ -z "$app_target" ]; then
+        if $agent && $agent_present && [ "$INSTANCE_URL" != "$agent_origin" ]; then
+            fail 'Agent belongs to another instance. Check the URL or update components separately.'
+        fi
+        if $yes && [ -z "$INSTANCE_URL" ]; then fail 'Specify --instance-url URL with --yes.'; fi
+        if [ -z "$INSTANCE_URL" ]; then ask 'MatoLoop instance URL (https://host): '; INSTANCE_URL=${answer%/}; fi
+        validate_instance
+        if ! $yes; then
+            printf '\nMatoLoop %s - %s\n' "$action" "$INSTANCE_URL"
+            if $desktop; then
+                change=install
+                if [ -n "$desktop_mode$external" ]; then change='update existing app'; fi
+                printf 'Desktop: %s (%s) · %s\n' "$change" "${source_mode:-${desktop_mode:-auto}}" "$DESKTOP"
+                if [ -n "$mac_link" ]; then printf 'Shortcut: %s\n' "$mac_link"; fi
+            fi
+            if $agent; then
+                change=install
+                if $agent_present; then change='update and restart'; fi
+                printf 'Agent: %s (%s) · %s\n' "$change" "${source_mode:-${agent_mode:-auto}}" "$INSTALL_ROOT"
+            fi
+            ask 'Proceed? [y/N] '
+            case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
+        fi
     elif [ "$action" = uninstall ] && ! $yes; then
-        detail='Daten behalten'
-        if $purge; then detail='inklusive verwalteter Daten und Zugangsdaten'; fi
-        ask "MatoLoop ($component) entfernen – $detail? [j/N] "
+        detail='keep data'
+        if $purge; then detail='including managed data and credentials'; fi
+        ask "Uninstall MatoLoop ($component) - $detail? [y/N] "
         case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
     fi
     mkdir -p "$BASE"
@@ -666,7 +752,7 @@ EOF
         fi
         if $desktop; then
             if [ "$PLATFORM" = Darwin ]; then
-                if [ "$(readlink "$HOME/Applications/MatoLoop.app" 2>/dev/null || :)" = "$DESKTOP/MatoLoop.app" ]; then rm "$HOME/Applications/MatoLoop.app"; fi
+                if mac_link_owned; then rm "$mac_link"; fi
             else
                 entry="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/matoloop-desktop.desktop"
                 if [ -f "$entry" ] && [ ! -L "$entry" ] && printf '[Desktop Entry]\nType=Application\nName=MatoLoop\nExec="%s"\n' "$DESKTOP/MatoLoop.AppImage" | cmp -s - "$entry"; then rm "$entry"; fi
@@ -687,14 +773,13 @@ EOF
         REVISION=$(git -C "$ROOT" rev-parse HEAD)
     fi
     if $desktop || [ "$action" = install ] || [ "$action" = adopt ] || [ -n "$source_mode" ]; then
-        if [ -z "$INSTANCE_URL" ]; then ask 'MatoLoop-Instanz (https://host): '; INSTANCE_URL=${answer%/}; fi
         if [ "$source_mode" != checkout ]; then installation_target; fi
     fi
     if $desktop; then
         if [ -n "$external" ]; then verify_desktop; fi
         [ -z "$app_target" ] || [ "$app_target" = "$REVISION" ] || fail 'Desktop update target changed.'
         if [ "$action" = update ] && [ -z "$source_mode" ] && [ "$installed_revision" = "$REVISION" ]; then
-            echo 'Desktop ist aktuell.'
+            echo 'Desktop is up to date.'
             desktop=false
         else prepare_desktop; fi
     fi
@@ -741,16 +826,13 @@ EOF
         if [ -e "$DESKTOP" ]; then mv "$DESKTOP" "$STAGE/previous"; fi
         mv "$STAGE/desktop" "$DESKTOP"
         if [ "$PLATFORM" = Darwin ]; then
-            if [ ! -e "$HOME/Applications/MatoLoop.app" ] && [ ! -L "$HOME/Applications/MatoLoop.app" ]; then
-                mkdir -p "$HOME/Applications"
-                ln -s "$DESKTOP/MatoLoop.app" "$HOME/Applications/MatoLoop.app"
-            fi
-            if [ -n "$app_pid" ]; then /usr/bin/open "$DESKTOP/MatoLoop.app"; else echo "$DESKTOP/MatoLoop.app"; fi
+            if [ -n "$app_pid" ]; then /usr/bin/open "$DESKTOP/MatoLoop.app"; fi
         elif [ -n "$app_pid" ]; then
             unset MATOLOOP_AGENT_INSTALL_ROOT
             "$DESKTOP/MatoLoop.AppImage" </dev/null >/dev/null 2>&1 &
         else echo "$DESKTOP/MatoLoop.AppImage"; fi
     fi
+    if [ -n "$mac_link" ]; then finish_mac_setup; fi
 }
 
 if $SETUP; then setup "$@"; exit 0; fi
@@ -850,7 +932,7 @@ if [ ! -f "$ROOT/apps/matoloop-agent/pyproject.toml" ] || [ -z "$ROOT" ]; then
             *) fail "Unknown installation option: $1" ;;
         esac
     done
-    if [ -z "$INSTANCE_URL" ]; then ask 'MatoLoop-Instanz (https://host): '; INSTANCE_URL=$answer; fi
+    if [ -z "$INSTANCE_URL" ]; then ask 'MatoLoop instance URL (https://host): '; INSTANCE_URL=$answer; fi
     INSTANCE_URL=${INSTANCE_URL%/}
     case "$INSTANCE_URL" in http://*|https://*) ;; *) fail 'A MatoLoop instance URL is required.' ;; esac
     STAGE=$(mktemp -d "${TMPDIR:-/tmp}/matoloop-package.XXXXXX")

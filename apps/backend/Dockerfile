@@ -53,6 +53,7 @@ COPY apps/backend/alembic ./alembic
 COPY apps/backend/alembic.ini ./alembic.ini
 COPY scripts/install-matoloop-agent.sh ./scripts/install-matoloop-agent.sh
 COPY scripts/install-matoloop-agent.ps1 ./scripts/install-matoloop-agent.ps1
+COPY scripts/install.ps1 ./scripts/install.ps1
 COPY LICENSE /usr/share/licenses/mato-loop/LICENSE
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 COPY --from=version-build /build-revision.txt /app/BUILD_REVISION

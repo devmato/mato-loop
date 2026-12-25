@@ -47,7 +47,7 @@
           <q-tab-panel name="settings" class="q-pa-none">
             <q-card-section class="q-gutter-md">
               <template v-if="!isEditing">
-                <div class="text-subtitle2">Agent installieren</div>
+                <div class="text-subtitle2">MatoLoop einrichten</div>
                 <div class="row items-center" role="group" aria-label="Betriebssystem auswählen">
                   <q-chip
                     v-for="platform in installationPlatforms"
@@ -68,10 +68,10 @@
                 </div>
                 <div class="text-body2 app-muted">
                   {{ installationPlatform === 'windows'
-                    ? 'PowerShell als normaler Benutzer öffnen. Bestätige die Aufgabenregistrierung mit demselben Konto. Für den Start beim Hochfahren wird dessen Passwort einmalig abgefragt.'
+                    ? 'Öffne PowerShell als normaler Benutzer und wähle Desktop, Agent oder beides. Für den Agent bestätigst du die Aufgabenregistrierung mit demselben Konto und gibst einmalig dessen Passwort ein.'
                     : installationPlatform === 'darwin'
-                    ? 'Auf einem Mac mit Apple Silicon als normaler Benutzer ausführen. Der Agent startet bei der Anmeldung und läuft nach der Abmeldung nicht weiter.'
-                    : 'Auf dem Zielcomputer als normaler Benutzer ausführen.' }}
+                    ? 'Auf einem Mac mit Apple Silicon als normaler Benutzer ausführen. Wähle im Setup Desktop, Agent oder beides. Der Agent läuft nur, solange du angemeldet bist.'
+                    : 'Auf dem Zielcomputer als normaler Benutzer ausführen. Wähle im Setup den Agent und bei Bedarf auch die Desktop-App.' }}
                 </div>
                 <q-input :model-value="installationCommand" readonly outlined dense type="textarea" autogrow label="Installationsbefehl">
                   <template #append>
@@ -204,8 +204,8 @@ const installationPlatforms = [
   { label: 'macOS (Apple Silicon)', value: 'darwin', icon: fabApple }
 ]
 const installationCommand = computed(() => installationPlatform.value === 'windows'
-  ? `$installer = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri '${serverOrigin()}/api/execution-agents/install.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}' } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }`
-  : `(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsS '${serverOrigin()}/api/execution-agents/install.sh' -o "$f" && sh "$f" --agent --instance-url '${serverOrigin()}')`)
+  ? `$installer = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri '${serverOrigin()}/api/execution-agents/setup.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}' } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }`
+  : `(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsS '${serverOrigin()}/api/execution-agents/install.sh' -o "$f" && sh "$f" --setup --instance-url '${serverOrigin()}')`)
 const alias = ref('')
 const autoUpdateEnabled = ref(null)
 const sudoCredentialId = ref(null)

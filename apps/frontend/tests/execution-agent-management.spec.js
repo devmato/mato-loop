@@ -102,7 +102,7 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
     .find(element => element.textContent.includes(label) || element.getAttribute('aria-label')?.includes(label)).click()
   await vi.waitFor(() => expect(root.textContent).toContain('Notebook'))
   expect(root.querySelector('table thead').textContent).toContain('Agent-Version')
-  expect(root.textContent).not.toContain('Agent installieren')
+  expect(root.textContent).not.toContain('MatoLoop einrichten')
   click('Notebook verwalten')
   await vi.waitFor(() => expect(document.querySelector('.q-tab--active').textContent).toBe('Übersicht'))
   expect(document.querySelector('.q-dialog').textContent).toContain('/home/user')
@@ -172,7 +172,7 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   newAlias.value = 'Neuer Computer'
   newAlias.dispatchEvent(new Event('input', { bubbles: true }))
   click('Windows')
-  await vi.waitFor(() => expect(command()).toContain('/api/execution-agents/install.ps1'))
+  await vi.waitFor(() => expect(command()).toContain('/api/execution-agents/setup.ps1'))
   click('Windows')
   expect(document.querySelectorAll('.q-chip[aria-pressed="true"]')).toHaveLength(1)
   expect(command()).not.toContain('/api/execution-agents/install.sh')
@@ -180,7 +180,7 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   document.querySelector('button[aria-label="Installationsbefehl kopieren"]').click()
   await vi.waitFor(() => expect(copyToClipboard).toHaveBeenLastCalledWith(command()))
   click('macOS (Apple Silicon)')
-  await vi.waitFor(() => expect(command()).toContain('/api/execution-agents/install.sh'))
+  await vi.waitFor(() => expect(command()).toContain('sh "$f" --setup --instance-url'))
   newAlias.value = ''
   newAlias.dispatchEvent(new Event('input', { bubbles: true }))
   const created = { id: '12345678-0000-4000-8000-000000000000', alias: '', displayName: 'Computer 12345678', pairingState: 'pending' }

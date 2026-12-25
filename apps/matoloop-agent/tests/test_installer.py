@@ -239,6 +239,24 @@ class InstallerTests(unittest.TestCase):
         )
         self.assertIn("Usage:", result.stdout)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux setup terminal")
+    def test_ssh_setup_keeps_interactive_agent_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            master, slave = os.openpty()
+            with os.fdopen(master, "wb", buffering=0) as terminal, os.fdopen(slave, "rb") as stdin:
+                terminal.write(b"3\n")  # Status
+                result = subprocess.run(
+                    ["sh", INSTALLER_PATH.with_name("install-matoloop-agent.sh"), "--setup"],
+                    env={"HOME": home, "SSH_TTY": os.ttyname(slave), "DISPLAY": ":10"},
+                    stdin=stdin,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+            self.assertIn("3 Status", result.stderr)
+            self.assertNotIn("Desktop", result.stdout + result.stderr)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX setup with Linux AppImage")
     def test_setup_protects_desktop_and_agent_on_update_and_removal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -277,7 +295,8 @@ esac""",
                 )
                 result = subprocess.run(
                     ["sh", script, *options],
-                    input=handoff,
+                    input=handoff or "",
+                    start_new_session=True,
                     env={
                         "PATH": f"{tools}:/usr/bin:/bin",
                         "HOME": temporary,
@@ -318,13 +337,15 @@ esac""",
                 setup("source", mode)
                 self.assertEqual(setup("source").strip(), f"Desktop: {mode}")
             self.assertEqual((home / "requests").read_text(), requests)
-            setup("update", rev="b", build=3, success=False)
-            setup("update", rev="b", payload="b", build=1, success=False)
+            setup("update", rev="b", payload="b", build=3, success=False)
+            self.assertEqual((home / "requests").read_text(), requests)
+            setup("update", "--yes", rev="b", build=3, success=False)
+            setup("update", "--yes", rev="b", payload="b", build=1, success=False)
             # Even after re-verification, closing the app must not activate a staged update.
             output = setup(rev="b", payload="b", build=3, success=False, handoff="restart\n")
             self.assertEqual(output.splitlines(), ["ready", "verified"])
             self.assertEqual(desktop.read_text().strip(), "a" * 40)
-            setup("update", rev="b", payload="b", build=3)
+            setup("update", "--yes", rev="b", payload="b", build=3)
             self.assertEqual(desktop.read_text().strip(), "b" * 40)
             foreign = desktop.parent / "user-file"
             foreign.touch()

@@ -209,8 +209,22 @@ after a WebUI update. Protocol compatibility remains independent of version equa
 Run `./scripts/install.sh` or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`
 from a trusted checkout. On Linux and macOS, the instance's `/api/execution-agents/install.sh`
 also supports the same selection when saved as `install.sh` or run from a file with `--setup`.
-The pipe form without component options remains Agent-only. Windows' existing instance endpoint
-serves the standalone Agent installer. There is no separate setup service.
+The copied Linux and macOS commands pass `--setup --instance-url`. The Windows command downloads
+`scripts/install.ps1` from `/api/execution-agents/setup.ps1` and passes `-InstanceUrl`.
+None preselects a component. Terminal prompts are in English on all three platforms.
+The menu suggests adoption for unmanaged installations and updates for managed ones. Interactive
+installation, adoption and updates require confirmation before staging or downloading packages.
+Interactive setup limits implicit choices to Agent over SSH, on Linux ARM64 or without X11/Wayland,
+on macOS without a GUI login, and in Windows session 0 or Server Core/Nano Server. Explicit component
+flags take precedence. SSH terminals still allow action selection and confirmation.
+For unattended setup, specify the action, component and `--yes`. The instance URL must be supplied
+or already known. Agent setup uses non-interactive sudo on Linux and requires existing scheduled
+tasks on Windows. This does not authorize an automatic fallback to local builds or interactive
+pairing. Desktop-initiated updates use the separate restart handshake.
+On macOS, setup checks for running apps even without a profile lock. It links the managed bundle
+in `~/Applications/MatoLoop.app` and offers to launch it after interactive setup.
+The POSIX pipe form without component options and the Windows `/api/execution-agents/install.ps1`
+endpoint remain Agent-only. There is no separate setup service.
 
 The installed `bin/matoloop` (`bin\matoloop.cmd` on Windows) accepts `install`, `adopt`, `update`,
 `status`, `source` and `uninstall`, scoped with `--agent`, `--desktop` or `--all`. Use `--instance-url`

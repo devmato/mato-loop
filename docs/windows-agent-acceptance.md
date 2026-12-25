@@ -11,10 +11,14 @@ standalone installation. Only source installs require Git for version stamping.
 
 ## Unified setup on a disposable x64 Windows VM
 
-1. As a normal user run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
-   .\scripts\install.ps1`. Choose both components, Automatic and the published
-   instance URL. Alternatively use `install --all --from-github --instance-url URL`.
-   `--yes` skips optional prompts, not UAC or task authentication. Check that
+1. As a normal user run the copied Windows command from **Computer hinzufügen**.
+   Choose **Install**, **Desktop + Agent** and **Automatic**. Check the instance and paths,
+   then press Enter at **Proceed? [y/N]**. Verify that no package, directory or task was created.
+   Repeat and confirm with `y`. Alternatively run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+   .\scripts\install.ps1 install --all --from-github --instance-url URL`.
+   Before task registration, `install --agent --instance-url URL --yes` must fail without UAC
+   or password prompts. Repeat after interactive registration to check unattended operation.
+   Over SSH the action menu should target only Agent unless an explicit component overrides it. Check that
    `%LOCALAPPDATA%\MatoLoop` contains `bin\matoloop.cmd`, `agent` and `desktop`.
    No PATH changes are required. On existing installations the Agent stays in
    `%LOCALAPPDATA%\matoloop-agent`; two Agent roots must stop setup.

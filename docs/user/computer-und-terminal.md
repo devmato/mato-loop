@@ -31,9 +31,16 @@ Für nichtinteraktive Kopplung müssen Backend-WebSocket-URL, `MATOLOOP_AGENT_ID
 
 ### Desktop und Agent gemeinsam einrichten
 
-Wähle im Setup **Desktop + Agent**, **Desktop** oder **Agent**. Der Agent läuft unabhängig von der Desktop-App. Unter Linux ohne grafische Sitzung ist der Agent vorausgewählt. Desktop benötigt eine HTTPS-Instanz ohne Pfad und unterstützt Linux x64, macOS mit Apple Silicon und Windows x64. Der Linux-Agent unterstützt zusätzlich ARM64.
+Der Agent läuft unabhängig von der Desktop-App. Desktop benötigt eine HTTPS-Instanz ohne Pfad und unterstützt Linux x64, macOS mit Apple Silicon und Windows x64. Der Linux-Agent unterstützt zusätzlich ARM64.
 
-Unter Linux und macOS kannst du das Setup von deiner **vertrauenswürdigen** Instanz herunterladen. Ersetze die Beispieladresse. Prüfe das Skript, bevor du es startest:
+Der kopierte Installationsbefehl aus **Computer hinzufügen** öffnet unter Linux, macOS und Windows das englischsprachige Setup. Verwende ihn nur für eine **vertrauenswürdige** Instanz.
+
+1. Beende die Desktop-App vollständig, auf dem Mac mit **⌘Q**. Prüfe die erkannten Installationen. Wähle **Install** für neue Komponenten, **Update** für verwaltete oder **Adopt** für eine [bestehende Installation](#bestehende-installation-ubernehmen).
+2. Wähle **Desktop + Agent**, **Desktop** oder **Agent (Headless)**. Über SSH und bei erkannter Sitzung ohne grafische Oberfläche bietet das Setup nur den Agent an. Du kannst weiterhin interaktiv wählen, was du mit ihm machen möchtest. Mit `--desktop` oder `--all` wählst du auf unterstützten Systemen ausdrücklich auch die Desktop-App.
+3. Prüfe Instanz, Quelle und Zielordner. Bestätige **Proceed? [y/N]** mit `y`. Die Eingabetaste allein bricht ab.
+4. Auf dem Mac findest du die eingerichtete App in deinen Benutzerprogrammen. Öffne im Finder mit **⇧⌘G** den Ordner `~/Applications`. Das Setup bietet dir auch an, MatoLoop direkt zu starten.
+
+Wenn du das Skript vor dem Start prüfen möchtest, lade es separat herunter. Unter Windows findest du es unter `/api/execution-agents/setup.ps1` auf deiner Instanz. Unter Linux und macOS ersetzt du im folgenden Beispiel die Adresse:
 
 ```sh
 curl -fsS https://mato.example/api/execution-agents/install.sh -o install.sh
@@ -42,9 +49,19 @@ sh install.sh
 
 Aus einem offiziellen MatoLoop-Checkout startest du `./scripts/install.sh` oder unter Windows `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`. Bestehende Agents bleiben im bisherigen Verzeichnis. Deinstalliere sie nicht vor dem Wechsel.
 
-**Automatisch** bevorzugt das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. **Erweiterte Optionen** erlaubt auch ausschließlich GitHub oder einen lokalen Build. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
+**Automatic** bevorzugt bei einer Neuinstallation das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. Die Quelle wählst du dort unter **Advanced options**, unter Windows bei **Source**. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
 
 Ein lokaler Build benötigt Git, auf dem Mac die Xcode Command Line Tools und für Desktop zusätzlich Node.js 22 mit npm, Corepack und Node-Headern. Unter Linux braucht der Agent-Build `objdump` aus `binutils`. Fehlendes `uv` wird unter Linux und macOS temporär bereitgestellt. Unter Windows baut das Setup nur den Agent lokal; dafür muss `uv` verfügbar sein. Der Windows-Desktop verwendet ein fertiges GitHub-Paket.
+
+#### Ohne Rückfragen ausführen
+
+Gib für das unbeaufsichtigte Setup die Komponente (`--agent`, `--desktop` oder `--all`) und `--yes` an. Bei einer Neuinstallation brauchst du außerdem `--instance-url`. Beispiel für einen Linux-Server mit heruntergeladenem `install.sh`:
+
+```sh
+sh install.sh install --agent --instance-url https://mato.example --yes
+```
+
+Fehlen Angaben oder Rechte, bricht das Setup ab. Unter Linux muss `sudo` ohne Rückfrage funktionieren. Unter Windows musst du die Aufgaben für den Agent zuerst interaktiv registrieren. Auf dem Mac benötigt der Agent eine aktive Benutzeranmeldung. Die Kopplung bleibt separat. Für einen lokalen Build ohne Rückfrage gib `--build-local` ausdrücklich an, falls die Quelle noch nicht gespeichert ist.
 
 #### Bestehende Installation übernehmen
 
@@ -81,7 +98,7 @@ Die Deinstallation erhält deine Einstellungen und Zugangsdaten. `--purge` lösc
 
 ### Ohne Desktop-App installieren
 
-Für einen einzelnen Agent nutze den Befehl aus den Computereinstellungen. Die Installation benötigt kein Electron oder Node.js. Die folgenden Pfade gelten für Neuinstallationen.
+Für einen einzelnen Agent nutze den Befehl aus den Computereinstellungen. Wähle **Install** und dann **Agent (Headless)**. Die Installation benötigt kein Electron oder Node.js. Die folgenden Pfade gelten für Neuinstallationen.
 
 ### Unter Linux installieren
 
