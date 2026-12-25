@@ -354,8 +354,15 @@ if ($setup -or $adopt) {
         Write-Host ''
         if ((Read-Host 'Proceed? [y/N]') -notin @('y','yes','j','ja')) { return }
     }
-    if (-not $FromSource -and ($setup -or $Desktop)) { $target = Get-Target }
-    if ($handoff -and $target.revision -cne $env:MATOLOOP_DESKTOP_REVISION) { throw 'Desktop update target changed.' }
+    if (-not $FromSource -and ($setup -or $Desktop)) {
+        try {
+            $target = Get-Target
+            if ($handoff -and $target.revision -cne $env:MATOLOOP_DESKTOP_REVISION) { throw 'Desktop update target changed.' }
+        } catch {
+            if ($handoff) { [Console]::WriteLine('error:target') }
+            throw
+        }
+    }
 } elseif ($Command -eq 'uninstall' -and -not $Yes) {
     $selection = if ($Desktop -and $Agent) { 'Desktop + Agent' } elseif ($Desktop) { 'Desktop' } else { 'Agent' }
     if ($Purge) { $selection += ' including Agent data and pairing' }
@@ -437,13 +444,16 @@ function Install-Desktop {
         if ($handoff) {
             [Console]::WriteLine('ready')
             if ([Console]::ReadLine() -cne 'restart') { throw 'Desktop update cancelled.' }
+            $script:updatePhase = 'target'
             $current = Get-Target
             if ($current.revision -cne $target.revision -or $current.version -cne $target.version -or $parent.HasExited) {
                 throw 'Desktop update target changed.'
             }
+            $script:updatePhase = 'verify'
             Assert-DesktopUnchanged
             $file.Position = 0
             if ([Convert]::ToBase64String($hash.ComputeHash($file)) -cne $download.digest) { throw 'Desktop checksum mismatch.' }
+            $script:updatePhase = $null
             [Console]::WriteLine('verified')
             if ([Console]::ReadLine() -cne 'activate') { throw 'Desktop update cancelled.' }
             if (-not $parent.WaitForExit(30000)) { throw 'Desktop did not quit.' }
@@ -462,7 +472,9 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     if ($Desktop -and ($setup -or $adopt)) {
         $package = Join-Path $work 'setup.exe'
+        $updatePhase = 'download'
         $download = Get-DesktopPackage
+        $updatePhase = 'verify'
         if (-not $download) { Write-Host 'Desktop already current.'; $Desktop = $false }
         if ($adopt) { $expectedHash = Install-Desktop }
     }
@@ -542,4 +554,7 @@ try {
         foreach ($file in @($helper,$controller,$cli,$marker)) { [IO.File]::Delete($file) }
         foreach ($dir in @($bin,$base)) { if (-not (Get-ChildItem -LiteralPath $dir -Force)) { [IO.Directory]::Delete($dir) } }
     }
+} catch {
+    if ($handoff -and $updatePhase) { [Console]::WriteLine("error:$updatePhase") }
+    throw
 } finally { Remove-Item -LiteralPath $work -Recurse -Force }

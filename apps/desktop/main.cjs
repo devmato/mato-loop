@@ -34,6 +34,7 @@ const testId = Symbol('test')
 let noticeGeneration = 0
 const bundledProfiles = new WeakSet()
 let updateOffer = null, updateCheck = 0, updating = false
+let lastUpdateCheck = 0, pendingUpdateCheck
 app.setAppUserModelId(notifications.appId)
 app.enableSandbox()
 
@@ -57,6 +58,8 @@ function closeBanners() {
 }
 
 function clearNotices() {
+  clearTimeout(pendingUpdateCheck)
+  pendingUpdateCheck = null
   updateCheck++
   updateOffer?.setup?.cancel()
   updateOffer = null
@@ -244,10 +247,21 @@ ipcMain.handle('connect-instance', (event, value) => {
   setImmediate(() => open(origin))
   return true
 })
+// Resume and reconnect often arrive together, sometimes just after an offline check.
+function scheduleUpdateCheck() {
+  if (!authenticated || pendingUpdateCheck) return
+  const delay = Math.max(0, lastUpdateCheck + 30000 - Date.now())
+  pendingUpdateCheck = setTimeout(() => checkDesktopUpdate(), delay).unref()
+}
+ipcMain.on('desktop-online', event => { if (trusted(event)) scheduleUpdateCheck() })
+
 async function checkDesktopUpdate(win = window) {
+  clearTimeout(pendingUpdateCheck)
+  pendingUpdateCheck = null
   const active = () => !quitting && authenticated && window === win && win && !win.isDestroyed() &&
     isClient(win.webContents.getURL(), server)
-  if (!app.isPackaged || !active() || (updating && updateOffer)) return
+  if (!app.isPackaged || !active() || (updating && updateOffer) || updateOffer?.target.action === 'restart') return
+  lastUpdateCheck = Date.now()
   const check = ++updateCheck
   const current = managed && desktopSetup()
   const offer = managed && !current ? null : await checkUpdates(win.webContents.session, server, current).catch(() => null)
@@ -271,7 +285,7 @@ ipcMain.handle('desktop-update-action', async (event, revision, action) => {
     else if (action === 'download' || action === 'setup') {
       if (action === 'setup') {
         const current = managed && desktopSetup()
-        if (!current || current.origin !== server || current.mode === 'checkout') return false
+        if (!current || current.origin !== server || current.mode === 'checkout') return { error: 'state' }
         if (current.mode === 'auto' && process.platform !== 'win32' && (await dialog.showMessageBox(window, {
           message: `MatoLoop Desktop auf ${offer.target.version} aktualisieren?`,
           detail: 'Falls kein GitHub-Paket verfügbar ist, wird die App jetzt und bei künftigen Updates lokal aus den offiziellen Quellen gebaut.',
@@ -297,9 +311,9 @@ ipcMain.handle('desktop-update-action', async (event, revision, action) => {
       return offer.target.action === 'restart'
     } else return false
     return true
-  } catch {
+  } catch (error) {
     if (action !== 'manual') updateFallback(offer)
-    return false
+    return { error: error.updatePhase || action }
   } finally { updating = false }
 })
 
@@ -438,7 +452,10 @@ else {
       tray = new Tray(icon)
       if (!mac) tray.on('click', show)
     } catch { tray = null }
-    if (app.isPackaged) setInterval(checkDesktopUpdate, 6 * 60 * 60 * 1000).unref()
+    if (app.isPackaged) {
+      setInterval(scheduleUpdateCheck, 15 * 60 * 1000).unref()
+      powerMonitor.on('resume', scheduleUpdateCheck)
+    }
     await open(server)
   }).catch(() => app.exit(1))
 }

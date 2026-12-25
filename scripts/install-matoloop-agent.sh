@@ -231,7 +231,10 @@ obtain() {
         checkout) [ "$1" = desktop ] || fail 'Use --from-source for a local Agent checkout.' ;;
         *) fail 'Invalid installation source.' ;;
     esac
-    if [ "$MODE" = local ] || [ "$MODE" = checkout ]; then build_native "$1" "$2" </dev/null >&2; fi
+    if [ "$MODE" = local ] || [ "$MODE" = checkout ]; then
+        update_phase=build
+        build_native "$1" "$2" </dev/null >&2
+    fi
 }
 
 digest() {
@@ -340,9 +343,33 @@ if [ "${1:-}" = --stage-package ]; then
     exit 0
 fi
 
+# Only one contender can rename the dead owner's exact stage. An empty lock
+# might belong to an older installer or one still starting: never steal it.
+setup_lock() {
+    lock="$BASE/.setup-lock" stale=
+    if ! mkdir "$lock" 2>/dev/null; then
+        [ -d "$lock" ] && [ ! -L "$lock" ] && [ -O "$lock" ] || fail 'Cannot create setup lock.'
+        set -- "$lock"/*
+        [ "$#" = 1 ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || fail 'Cannot identify setup lock owner.'
+        name=${1##*/}
+        case "$name" in *[!a-zA-Z0-9.]*) fail 'Invalid setup lock owner.' ;; esac
+        printf '%s\n' "$name" | grep -Eq '^[1-9][0-9]{0,8}\.[a-zA-Z0-9]{6}$' || fail 'Invalid setup lock owner.'
+        if kill -0 "${name%%.*}" 2>/dev/null; then fail 'Another setup is running.'; fi
+        stale="$BASE/.setup.$name"
+        [ ! -e "$stale" ] && [ ! -L "$stale" ] || fail 'Setup recovery path occupied.'
+        mv "$1" "$stale" || fail 'Setup lock changed.'
+    fi
+    STAGE=$(mktemp -d "$lock/$$.XXXXXX") || { rmdir "$lock"; exit 1; }
+    if [ -n "$stale" ] && [ ! -e "$stale/previous" ] && [ ! -L "$stale/previous" ]; then rm -rf "$stale"; fi
+}
+
 # Keep the setup CLI independent of either component's lifetime. Neither the
 # shared base nor an existing Electron profile is ever removed recursively.
 setup_cleanup() {
+    if [ "$?" -ne 0 ] && [ -n "$app_target" ] && [ -n "$update_phase" ]; then
+        (printf 'error:%s\n' "$update_phase") || :
+    fi
+    [ -n "$STAGE" ] || return 0
     if [ -n "${saved_app:-}" ] && [ ! -e "$external" ] && [ ! -L "$external" ] && [ ! -e "$DESKTOP" ]; then
         mv "$saved_app" "$external" || return 1
     fi
@@ -484,7 +511,9 @@ prepare_desktop() {
     esac
     printf '%s\n' "$INSTANCE_URL" | grep -Eq "^$origin_pattern$" || fail 'Expected an HTTPS origin without a path.'
     MODE=${source_mode:-${desktop_mode:-auto}}
+    update_phase=download
     obtain desktop "$format"
+    update_phase=verify
     progress 'Verifying the Desktop package...'
     verify_archive
     if [ "$MODE" = auto ] || [ "$MODE" = github ]; then desktop_build "$REVISION" > "$STAGE/desktop-build"; fi
@@ -498,10 +527,13 @@ prepare_desktop() {
     # cancel, including ordinary quit. Recheck the original digest on restart.
     if [ -n "$app_target" ]; then
         rm -rf "$STAGE/build"
+        update_phase=
         printf 'ready\n'
         read -r decision && [ "$decision" = restart ] || exit 1
+        update_phase=target
         installation_target
         [ "$app_target" = "$REVISION" ] || fail 'Desktop update target changed.'
+        update_phase=verify
         check_desktop
         actual=$(digest)
         [ "${actual%% *}" = "$expected" ] || fail 'Desktop archive changed.'
@@ -869,10 +901,10 @@ EOF
         case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
     fi
     mkdir -p "$BASE"
-    mkdir "$BASE/.setup-lock" || fail 'Another setup is running.'
-    STAGE=$(mktemp -d "$BASE/.setup.XXXXXX") || { rmdir "$BASE/.setup-lock"; exit 1; }
-    trap setup_cleanup EXIT
+    update_phase=lock
+    setup_lock
     trap 'exit 1' HUP INT TERM
+    update_phase=target
     if [ "$action" = source ]; then set_source; return 0; fi
     if [ "$action" = uninstall ]; then
         if $agent; then
@@ -933,6 +965,7 @@ EOF
         fi
     fi
     if [ -n "$app_target" ]; then
+        update_phase=
         printf 'verified\n'
         read -r decision && [ "$decision" = activate ] || exit 1
         attempts=30
@@ -968,7 +1001,12 @@ EOF
     if [ -n "$mac_link" ]; then finish_mac_setup; fi
 }
 
-if $SETUP; then setup "$@"; exit 0; fi
+if $SETUP; then
+    STAGE= update_phase=state
+    trap setup_cleanup EXIT
+    setup "$@"
+    exit 0
+fi
 
 if [ -f "$INSTALL_ROOT/venv/revision.txt" ] || { [ -x "$PYTHON" ] && [ -f "$MANAGER" ]; }; then
     frozen=false

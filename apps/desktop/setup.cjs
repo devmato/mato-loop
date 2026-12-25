@@ -82,7 +82,11 @@ async function prepareUpdate(setup, revision) {
   child.once('error', cancel)
   child.stdin.once('error', cancel)
   const expect = async message => {
-    if ((await lines.next()).value !== message) { cancel(); throw new Error('Desktop setup failed') }
+    const { value } = await lines.next()
+    if (value === message) return
+    cancel()
+    const phase = /^error:(state|lock|target|download|build|verify)$/.exec(value)?.[1] || 'setup'
+    throw Object.assign(new Error(`Desktop setup failed: ${phase}`), { updatePhase: phase })
   }
   await expect('ready')
   return {

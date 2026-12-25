@@ -42,7 +42,7 @@ Im Browser und in der installierten Web-App prüft MatoLoop bei der Rückkehr in
 
 Bei **Update für MatoLoop Web verfügbar** übernimmst du die bereitstehende Weboberfläche mit **Jetzt neu laden**. Das aktualisiert nicht den Server.
 
-Die Desktop-App enthält ihre eigene Oberfläche. Nach der Anmeldung und danach alle sechs Stunden prüft sie auf ein passendes Update.
+Die Desktop-App enthält ihre eigene Oberfläche. Sie prüft nach der Anmeldung und danach alle 15 Minuten auf Updates. Sie prüft auch, wenn dein Computer aufwacht oder die App wieder online ist. Dafür musst du die App nicht neu starten.
 
 Bei **Update für MatoLoop Desktop verfügbar** wählst du **Jetzt aktualisieren**. Die App bereitet das Update im Hintergrund vor. Speichere deine Arbeit und wähle **Jetzt neu starten**, um es zu installieren. Normales Beenden installiert nichts.
 

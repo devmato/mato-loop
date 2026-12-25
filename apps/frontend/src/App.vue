@@ -161,6 +161,16 @@ async function detectWaitingUpdate() {
   }
 }
 
+const desktopUpdateErrors = {
+  lock: 'Das Setup ist gesperrt. Prüfe, ob noch eine Installation läuft. Bleibt die Sperre bestehen, prüfe das Setup im Terminal.',
+  state: 'Die Desktop-Installation passt nicht mehr zur Instanz. Prüfe die Installationsdetails im Setup.',
+  target: 'Die Serverversion hat sich geändert oder ist nicht erreichbar. Prüfe die Verbindung und warte auf die nächste Updateprüfung.',
+  download: 'Das Updatepaket konnte nicht geladen werden. Prüfe die Verbindung zu GitHub.',
+  build: 'Der lokale Build ist fehlgeschlagen. Prüfe die Build-Werkzeuge und starte das Desktop-Update im Terminal.',
+  verify: 'Die Installation oder das Updatepaket konnte nicht verifiziert werden. Die App wurde nicht ersetzt.',
+  setup: 'Das Desktop-Setup ist fehlgeschlagen. Starte das Update im Terminal, um die Ursache zu prüfen.'
+}
+
 async function applyUpdate() {
   if (restarting.value) return
   const action = targetBuild.value?.action
@@ -171,21 +181,22 @@ async function applyUpdate() {
   if (desktop) {
     const revision = targetBuild.value.revision
     const owner = auth.userId
+    let accepted
     restarting.value = true
     try {
       // The app may close before the restart IPC response reaches this page.
       if (action === 'restart') rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)
-      const accepted = await desktop.applyUpdate(revision, action)
+      accepted = await desktop.applyUpdate(revision, action)
       if (revision !== targetBuild.value?.revision || owner !== auth.userId) return
       if (action === 'setup' && accepted === null) return
-      if (!accepted) throw new Error('Desktop update unavailable')
+      if (accepted !== true) throw new Error('Desktop update unavailable')
       if (action === 'manual') {
         rememberDesktopChangelog(owner, showChanges.value ? comparison.value : null)
         snoozeUpdate()
       }
     } catch (error) {
       if (action === 'restart') rememberDesktopChangelog(owner, null)
-      notifyError(error, 'Das Update konnte nicht abgeschlossen werden. Versuche es erneut.')
+      notifyError(error, desktopUpdateErrors[accepted?.error] || 'Das Update konnte nicht abgeschlossen werden. Versuche es erneut.')
     } finally { restarting.value = false }
     return
   }

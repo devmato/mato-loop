@@ -316,7 +316,8 @@ esac""",
                     text=True,
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
-                self.assertFalse(list(root.glob(".setup*")))
+                if result.stdout != "error:lock\n":
+                    self.assertFalse(list(root.glob(".setup*")))
                 return result.stdout
 
             external = home / "Applications/MatoLoop.AppImage"
@@ -341,6 +342,11 @@ esac""",
             self.assertEqual((home / "requests").read_text(), requests)
             setup("update", "--yes", rev="b", build=3, success=False)
             setup("update", "--yes", rev="b", payload="b", build=1, success=False)
+            # A second setup must leave a live owner alone, but recover a dead one's stage.
+            owner = root / ".setup-lock" / f"{os.getpid()}.abc123"
+            owner.mkdir(parents=True)
+            self.assertEqual(setup(rev="b", success=False, handoff=""), "error:lock\n")
+            owner.rename(owner.with_name("99999999.abc123"))
             # Even after re-verification, closing the app must not activate a staged update.
             output = setup(rev="b", payload="b", build=3, success=False, handoff="restart\n")
             self.assertEqual(output.splitlines(), ["ready", "verified"])

@@ -9,6 +9,7 @@ if (process.isMainFrame && process.platform === 'darwin') {
 }
 
 if (process.isMainFrame && location.protocol === 'https:') {
+  window.addEventListener('online', event => { if (event.isTrusted) ipcRenderer.send('desktop-online') })
   // The initial auth check may finish before Vue has mounted its notice area.
   let offer, onUpdate
   ipcRenderer.on('desktop-update', (_, target) => {

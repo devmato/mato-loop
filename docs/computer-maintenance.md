@@ -243,6 +243,11 @@ beside the NSIS-managed directory on Windows. The Agent's independent `agent/ins
 authoritative for headless maintenance. [Desktop updates](../apps/desktop/README.md) reuse the
 bundled installer; no additional service or background poller is required.
 
+On Linux and macOS, `.setup-lock` contains the installer's private `<pid>.<nonce>` staging directory.
+The next setup reclaims a dead owner's stage, preserving any `previous` backup outside the lock.
+An empty or unrecognized lock is not proof of a crash. Before removing an empty legacy lock with
+`rmdir`, verify that no setup or staged Desktop update is running. Never delete the shared base.
+
 Use `status` before `adopt`. On POSIX, adoption stages the backend target, checks the existing
 Agent registration before replacing its runtime in place, and backs up an external Desktop
 as `<original>.before-matoloop`. AppImages require a matching official digest; for renamed
