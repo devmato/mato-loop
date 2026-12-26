@@ -55,7 +55,7 @@ from mato_loop_backend.settings.models import (
 )
 from mato_loop_backend.tools.catalog import effective_tool_capabilities, tool_registry
 from mato_loop_backend.tools.context import ToolContext
-from mato_loop_backend.tools.media import _qr_code_png
+from mato_loop_backend.tools.media import _qr_code_png, read_media_info
 
 
 def wav_bytes() -> bytes:
@@ -272,7 +272,7 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
     mock_settings_load(monkeypatch, ToolSettings(), ai)
     ctx.agent_profile_id = profile_id
     ctx.tool_settings, _ = await load_agent_profile_tools(ctx.db, ctx.session.user_id, profile_id, TrustLevel.PUBLIC)
-    handler = AsyncMock(return_value={"mode": mode})
+    handler = AsyncMock(return_value={"mode": mode, "audioStatus": "absent" if kind == "video" else "transcribed"})
     setattr(ctx.media, f"{kind}_analysis", handler)
     if location == "files":
         ctx.root_files.create_file("session", filename, BytesIO(data), max_bytes=len(data))
@@ -283,6 +283,10 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
         )
     result = await tool_registry.execute(call, ctx)
     assert result.metadata.get("processingMode") == mode, result.content
+    media = json.loads(result.content)["media"]
+    assert (media["type"], media["delivery"], media["method"], media.get("audio")) == (
+        ("video", "fallback", "sampled_frames", "absent") if kind == "video" else ("audio", "fallback", "transcription", None)
+    )
     assert handler.await_args.args[0] == data and handler.await_args.args[-1] == ctx.media.question
     if kind == "video":
         probe.assert_called_once_with(data)
@@ -313,7 +317,17 @@ async def test_native_media_read_needs_only_file_access(tmp_path, monkeypatch, p
     result = await tool_registry.execute(call, ctx)
     assert [(a.kind, a.presentation, a.data) for a in result.attachments] == [(kind, "internal", data)], result.content
     assert result.metadata["processingMode"] == "chat_media"
+    media = json.loads(result.content)["media"]
+    assert (media["type"], media["delivery"], media.get("audio")) == (kind, "native", "native" if kind == "video" else None)
     ctx.ask_handler.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode,status,expected", [
+    ("native_audio_video", "analyzed", "audio_analysis"), ("native_video", "transcribed", "transcription"),
+])
+def test_video_analysis_is_not_direct_delivery(mode, status, expected):
+    media = read_media_info("video", mode, audio_status=status)
+    assert (media["delivery"], media["method"], media["audio"]) == ("fallback", "video_analysis", expected)
 
 
 def test_saved_profile_transcription_denial_survives_tool_removal():

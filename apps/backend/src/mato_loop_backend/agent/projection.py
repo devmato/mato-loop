@@ -548,9 +548,14 @@ def _coding_preview(content: str, fallback: str, name: str, limit: int | None, p
         elif not data.get("error") and type(data["exitCode"]) is int and data["exitCode"] in (0, 1):
             status = {k: data[k] for k in ("timedOut", "noMatches", "userEdited") if type(data.get(k)) is bool}
             fallback = _preview_envelope({"exitCode": data["exitCode"], **status}, reference)
-    elif name == "read" and isinstance(data, dict):
+    elif name in {"read", "media_read"} and isinstance(data, dict):
         fields = data
         keys = [k for k in ("preview", "result", "content") if isinstance(fields.get(k), str)]
+        # Large media analyses can consist entirely of segment arrays, with no text field to shorten.
+        if name == "media_read" and isinstance(data.get("media"), dict):
+            summary = _preview_envelope({"media": data["media"]}, reference)
+            if len(summary) <= limit:
+                fallback = summary
     elif name in {"grep", "glob", "web_search", "directory"}:
         return _row_preview(data, reference, fallback, limit, directory=name == "directory")
     else:
@@ -1237,6 +1242,8 @@ def render_tool_output(
     key = (item.id, projected["content"], tool_name, original, browser_inspect, preview and not coding, compact_directory, v2)
     projected["content"] = _cached_preview(preview_cache, key, lambda: _render_tool_result(*key))
     preview_kind = "directory" if directory else tool_name
+    if tool_name == "read" and host.get("readKind") in {"audio", "video", "image", "pdf", "office"}:
+        preview_kind = "media_read"
     if coding:
         fallback = _omitted_tool_result(item.id, item.content, reference)
         recipe = (projected["content"], fallback, preview_kind, None, pseudonymization_enabled)

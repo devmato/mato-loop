@@ -136,6 +136,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
 )
 from mato_loop_backend.tools.computer import SHELL_RUN
+from mato_loop_backend.tools.media import read_media_info
 from mato_loop_backend.tools.shell_job import SHELL_JOB
 
 
@@ -1941,6 +1942,34 @@ async def test_pseudonymized_prefix_is_identical_across_runs(tmp_path, serialize
         )
         bodies.append(serialize(prepared.request))
     assert bodies[0] == bodies[1] and "anna@example.com" not in str(bodies[0][history_key])
+
+
+async def test_read_media_provenance_survives_preview_and_model_switch(monkeypatch):
+    monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    session = _session()
+    provider = _prefix_provider("chat_completions")
+    records = [_message(session.id, "user", "Read both files.")]
+    for kind, mode in (("audio", "native_audio"), ("image", "chat_media")):
+        call = _message(session.id, "assistant", "")
+        call.tool_calls = [{"id": kind, "name": "read", "arguments": {}}]
+        payload = {"media": read_media_info(kind, mode)}
+        if kind == "audio":
+            payload["audioSegments"] = [{"text": "x" * 20_000}]
+        result = _message(session.id, "tool", json.dumps(payload))
+        result.tool_call_id = kind
+        result.provider_data = {"_matoloop": {"toolName": "read", "readKind": kind, "codingPreviewV1": True}}
+        records.extend([call, result])
+    image = _attach_image(result)
+    image.metadata_json = {"toolOutputPresentation": "internal"}
+    image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+    before = service_module._chat_body(await _prepare_prefix_request(session, records, provider, supports_image_input=True))
+    records.extend([_message(session.id, "assistant", "Done."), _message(session.id, "user", "Continue.")])
+    after = service_module._chat_body(await _prepare_prefix_request(session, records, provider))
+    assert "data:image/" in str(before) and "data:image/" not in str(after)
+    for body in (before, after):
+        assert "audio_analysis" in str(body) and "toolResultReference" in str(body)
+        assert "attached now" in str(body)
 
 
 @pytest.mark.parametrize("serialize, history_key, api_type", [

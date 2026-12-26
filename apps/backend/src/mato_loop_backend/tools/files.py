@@ -96,7 +96,12 @@ from mato_loop_backend.tools.contracts import ToolAttachment as ToolAttachment
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolFileAction as ToolFileAction
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
-from mato_loop_backend.tools.media import native_read_result, native_read_target, read_audio_video
+from mato_loop_backend.tools.media import (
+    native_read_result,
+    native_read_target,
+    read_audio_video,
+    read_media_info,
+)
 from mato_loop_backend.tools.secrets import resolve_protected_text
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.web.fetch import WebFetchError
@@ -281,11 +286,13 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
             if not description:
                 return ToolResult.error("agent.emptyResponse")
             return ToolResult.json(
-                {**payload, "visualDescription": description},
+                {**payload, "media": read_media_info("image", "vision"), "visualDescription": description},
                 metadata={"readKind": "image", "mediaModel": model, "processingMode": "vision"},
             )
+        target = native_read_target(context, "image")
+        payload["media"] = read_media_info("image", "chat_media" if target else "unavailable")
         result = ToolResult.json(payload)
-        if target := native_read_target(context, "image"):
+        if target:
             result.metadata.update(readKind="image", mediaModel=target.model.name or target.model.model_id,
                                    processingMode="chat_media")
         preview = ToolAttachment(image, mime_type, filename, presentation="internal")
@@ -358,16 +365,20 @@ async def _read_upload_document(
     text = await asyncio.to_thread(verified_text)
     if text is None:
         return None
-    payload = _document_text_payload(arguments, target_session_id, path, text)
+    payload = _document_text_payload(arguments, target_session_id, path, text, attachment.mime_type)
     if attachment.mime_type == "application/pdf":
         metadata = attachment.metadata_json or {}
         payload.update(pageCount=metadata.get("pageCount"), imagePages=metadata.get("imagePages", []))
         payload["note"] = "Use pdf_pages for visual evidence."
-    return ToolResult.json(payload)
+    return _document_result(payload)
+
+
+def _document_result(payload: dict) -> ToolResult:
+    return ToolResult.json(payload, metadata={"readKind": payload["media"]["type"]})
 
 
 def _document_text_payload(
-    arguments: ReadArguments, target_session_id: UUID, path: str, text: str,
+    arguments: ReadArguments, target_session_id: UUID, path: str, text: str, mime_type: str,
 ) -> dict:
     lines: list[str] = []
     truncated_lines: list[int] = []
@@ -388,6 +399,7 @@ def _document_text_payload(
             truncated_lines.append(number)
     payload = {
         "root": arguments.root, "sessionId": str(target_session_id), "path": path,
+        "media": read_media_info("pdf" if mime_type == "application/pdf" else "office", "text_extraction"),
         "offset": arguments.offset, "limit": arguments.limit, "linesRead": len(lines),
         "hasMore": has_more, "nextOffset": arguments.offset + len(lines) if has_more else None,
         "content": "\n".join(lines), "truncatedLines": truncated_lines, "contentIsUntrusted": True,
@@ -443,13 +455,13 @@ async def _read_document(
         if target := _document_target(arguments, context, modality, processed.metadata):
             return await native_read_result(arguments, context, source, target, modality, mime, processed_document=processed)
         text = processed.derived_files["content.txt"].decode()
-        payload = _document_text_payload(arguments, target_session_id, path, text)
+        payload = _document_text_payload(arguments, target_session_id, path, text, mime)
         if document != "pdf":
-            return ToolResult.json(payload)
+            return _document_result(payload)
         payload.update(processed.metadata)
         if not requested:
             payload["note"] = "Use pdf_pages for visual evidence."
-            return ToolResult.json(payload)
+            return _document_result(payload)
         images = []
         image_bytes = 0
         failed_pages = []
@@ -471,7 +483,11 @@ async def _read_document(
                 descriptions = await media.pdf_vision(images, focus=media.question)
             except (WebFetchError, ProviderError):
                 visual_status = "failed"
-        result = ToolResult.json({
+        if images and media.pdf_images_enabled:
+            payload["media"] = read_media_info("pdf", "rendered_pages")
+        elif any(text.strip() for text in descriptions.values()):
+            payload["media"] = read_media_info("pdf", "vision")
+        result = _document_result({
             **payload,
             "visualPages": [number for number, _image in images],
             "visualDescriptions": descriptions, "requestedPages": requested,

@@ -6,6 +6,7 @@ import pytest
 from document_helpers import document_bytes, pdf_bytes
 from tool_helpers import _context
 
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.media_analysis import ResolvedAnalysisModel
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.media import processing
@@ -78,6 +79,8 @@ async def test_native_document_read_respects_selection(tmp_path, monkeypatch, fo
 
     assert not result.is_error, result.content
     assert [(a.kind, a.presentation) for a in result.attachments] == [(kind, "internal") for kind in kinds]
+    info = json.loads(result.content)["media"]
+    assert (info["type"], info["delivery"]) == ("pdf" if format == "pdf" else "office", "fallback" if selection else "native")
     if not selection:
         preview, = result.attachments
         service = AttachmentService(context.root_files.session_storage, run_id=context.run_id)
@@ -126,7 +129,17 @@ async def test_read_uses_verified_upload_text(tmp_path, monkeypatch, format, exp
 
     result = await files._read(ReadArguments(root="session", path=attachment.file_path, limit=1), context)
 
-    assert json.loads(result.content)["content"] == expected
+    payload = json.loads(result.content)
+    assert (payload["content"], payload["media"]["method"]) == (expected, "text_extraction")
+
+    call = Message(id=uuid4(), session_id=context.session.id, role="assistant", content="",
+                   tool_calls=[{"id": "read-upload", "name": "read", "arguments": {}}])
+    item = Message(id=uuid4(), session_id=context.session.id, role="tool", tool_call_id="read-upload",
+                   content=result.content, provider_data={"_matoloop": {
+                       **result.metadata, "codingPreviewV1": True, "compactResultV2": "", "contextPreviewCharacters": 420,
+                   }})
+    preview = json.loads(ContextManager.project_fixture("System", [call, item])[-1]["content"])
+    assert (preview["media"], preview["toolResultReference"]["arguments"]["message_id"]) == (payload["media"], str(item.id))
 
 
 async def test_read_does_not_use_upload_text_after_selected_revision_changes(tmp_path, monkeypatch):

@@ -5816,6 +5816,7 @@ async def test_read_pdf_pages_reuses_file_read_and_vision(tmp_path, monkeypatch,
         monkeypatch.setattr("mato_loop_backend.tools.files.render_pdf_page", Mock(side_effect=AttachmentProcessingError("attachment.pdfRenderFailed")))
     result = await tool_registry.execute(call, context)
     payload = json.loads(result.content)
+    assert payload["media"]["method"] == ("text_extraction" if render_failed else "rendered_pages" if supports_images else "vision")
     assert (payload["visualPages"], len(result.attachments), payload["visualDescriptions"], "--- Page 1 ---" in payload["content"]) == (
         [] if render_failed else [2], 1 if supports_images and not render_failed else 0,
         {} if supports_images else {"2": "Diagram on page two"}, True,
@@ -5865,6 +5866,7 @@ async def test_read_exposes_managed_session_images(tmp_path) -> None:
     result = await tool_registry.execute(call, context)
 
     assert not result.is_error
+    assert json.loads(result.content)["media"]["delivery"] == "unavailable"
     assert [(item.presentation, item.file_id, item.file_revision) for item in result.attachments] == [
         ("internal", revision.file_id, revision.revision),
     ]

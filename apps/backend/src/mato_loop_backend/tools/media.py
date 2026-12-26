@@ -564,12 +564,40 @@ async def _refresh_read_policy(context: ToolContext, transcription: ResolvedAnal
     return _read_enabled(context, transcription)
 
 
+_READ_FALLBACKS = {
+    "vision": ("vision", "Model-generated visual description, not the image itself."),
+    "native_audio": ("audio_analysis", "Model-generated analysis, not the audio itself."),
+    "transcript_only": ("transcription", "Speech transcript only. No acoustic analysis."),
+    "native_video": ("video_analysis", "Model-generated analysis, not the video itself."),
+    "sampled_frames": ("sampled_frames", "Descriptions of sampled frames only. Events between frames may be missed."),
+    "rendered_pages": ("rendered_pages", "Only attached page images provide visual evidence."),
+    "text_extraction": ("text_extraction", "Extracted text only. Layout and images may be missing."),
+}
+
+
+def read_media_info(kind: MediaKind, mode: str, *, audio_status: str | None = None) -> dict[str, str]:
+    """Describe this read from the chat's perspective, not the analysis model's."""
+    if mode == "chat_media":
+        info = {"type": kind, "delivery": "native", "note": "Original read only. Rely on media only if attached now."}
+    elif mode == "unavailable":
+        info = {"type": kind, "delivery": "unavailable", "limitations": "Metadata only at read time. No visual evidence."}
+    else:
+        method, limitations = _READ_FALLBACKS["native_video" if mode == "native_audio_video" else mode]
+        if audio_status == "transcribed" and kind == "video":
+            limitations += " Audio: speech transcript only."
+        info = {"type": kind, "delivery": "fallback", "method": method, "limitations": limitations}
+    if kind == "video" and audio_status:
+        info["audio"] = {"analyzed": "audio_analysis", "transcribed": "transcription"}.get(audio_status, audio_status)
+    return info
+
+
 def _media_read_result(
     arguments: ReadArguments, source: MediaFile, target: ResolvedAnalysisModel,
-    kind: str, mode: str, payload: dict,
+    kind: MediaKind, mode: str, payload: dict,
 ) -> ToolResult:
     return ToolResult.json(
-        {"root": arguments.root, "path": source.path, "sha256": source.sha256, **payload},
+        {"root": arguments.root, "path": source.path, "sha256": source.sha256,
+         "media": read_media_info(kind, mode, audio_status=payload.get("audioStatus")), **payload},
         metadata={
             "readKind": kind, "mediaModel": target.model.name or target.model.model_id,
             "processingMode": mode,
@@ -583,7 +611,7 @@ def _media_read_result(
 async def native_read_result(
     arguments: ReadArguments, context: ToolContext, source: MediaFile, target: ResolvedAnalysisModel,
     modality: MediaKind, mime_type: str, duration_ms: int | None = None,
-    *, processed_document: ProcessingResult | None = None,
+    *, processed_document: ProcessingResult | None = None, has_audio: bool | None = None,
 ) -> ToolResult:
     # File approval may have waited while the active provider or read policy changed.
     if not await _refresh_read_policy(context):
@@ -594,6 +622,7 @@ async def native_read_result(
     result = _media_read_result(arguments, source, target, modality, "chat_media", {
         "mimeType": mime_type, "contentIsUntrusted": True,
         **({"durationMs": duration_ms} if duration_ms is not None else {}),
+        **({"audioStatus": "native" if has_audio else "absent"} if has_audio is not None else {}),
     })
     preview = ToolAttachment(
         source.data, mime_type, posixpath.basename(source.path),
@@ -651,6 +680,7 @@ async def read_audio_video(
     ):
         return await native_read_result(
             arguments, context, source, target, modality, processed.mime_type, processed.duration_ms,
+            has_audio=info.has_audio if modality == "video" else None,
         )
     mode = "overview"
     transcription = None

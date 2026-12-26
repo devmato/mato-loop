@@ -3076,7 +3076,10 @@ async def test_text_only_read_uses_configured_vision_for_image(monkeypatch, tmp_
     assert requests[1]["model"].model_id == "vision-model"
     assert requests[1]["media_inputs"][0].mime_type == "image/png"
     assert requests[1]["messages"][1]["content"] == "Aktuelle Frage"
-    assert json.loads(_tool_messages(db)[0].content)["visualDescription"] == "Zwei Kreise"
+    payload = json.loads(_tool_messages(db)[0].content)
+    assert (payload["visualDescription"], payload["media"]["delivery"], payload["media"]["method"]) == (
+        "Zwei Kreise", "fallback", "vision",
+    )
 
 
 @pytest.mark.parametrize("kind", ["video", "audio"])
