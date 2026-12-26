@@ -50,7 +50,7 @@ def test_agent_installer_is_publicly_available() -> None:
     assert response.headers["content-type"].startswith("text/x-shellscript")
     assert response.headers["cache-control"] == "no-cache"
     assert response.text.startswith("#!/usr/bin/env sh\n")
-    assert "matoloop install|adopt|update|status|uninstall" in windows.text
+    assert "matoloop-agent install|adopt|update|status|uninstall" in windows.text
 
 
 def test_validation_errors_use_stable_codes() -> None:

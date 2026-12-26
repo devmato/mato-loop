@@ -257,6 +257,49 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("2) Installation details", result.stderr)
             self.assertNotIn("Desktop", result.stdout + result.stderr)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux launcher and service status")
+    def test_public_agent_menu_pairs_with_saved_server_without_intercepting_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            root = home / ".local/share/matoloop/agent"
+            (root / "bin").mkdir(parents=True)
+            (root / "venv/bin").mkdir(parents=True)
+            (root / "venv/revision.txt").write_text("a" * 40)
+            (root / ".managed-by-matoloop-agent").touch()
+            state = {
+                "sourceType": "managed",
+                "instanceUrl": "https://mato.invalid/",
+                "setupManaged": True,
+            }
+            (root / "install.json").write_text(json.dumps(state, indent=2))
+            launcher = root / "bin/matoloop-agent"
+            shutil.copy2(INSTALLER_PATH.with_name("install-matoloop-agent.sh"), launcher)
+            command = home / "matoloop-agent"
+            command.symlink_to(launcher)
+            for name, body in {
+                "id": "echo 1000",
+                "curl": "exit 1",
+                "systemctl": "echo active",
+                "venv/bin/matoloop-agent": 'echo "$@"',
+            }.items():
+                tool = root / name if "/" in name else home / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o700)
+            env = {"PATH": f"{home}:/usr/bin:/bin", "HOME": temporary}
+            master, slave = os.openpty()
+            with os.fdopen(master, "wb", buffering=0) as terminal, os.fdopen(slave, "rb") as stdin:
+                terminal.write(b"1\n")
+                result = subprocess.run(
+                    [command], env=env, stdin=stdin, capture_output=True, text=True, timeout=10
+                )
+            self.assertIn("1) Pair agent", result.stderr)
+            self.assertIn("Service: Running\nPairing: Not paired", result.stderr)
+            pair = "pair --backend-url wss://mato.invalid/api/execution-agents/connect"
+            self.assertIn(pair, result.stdout)
+            direct = subprocess.check_output([command, "pair", "--agent"], env=env, text=True)
+            self.assertIn(pair, direct)
+            self.assertEqual(subprocess.check_output([command, "run"], env=env), b"run\n")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX setup with Linux AppImage")
     def test_setup_protects_desktop_and_agent_on_update_and_removal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -265,7 +308,6 @@ class InstallerTests(unittest.TestCase):
             agent = root / "agent"
             agent.mkdir(parents=True)
             (agent / ".managed-by-matoloop-agent").touch()
-            (agent / "install.json").write_text("{}")
             script = INSTALLER_PATH.with_name("install-matoloop-agent.sh")
             tools = home / "tools"
             tools.mkdir()
@@ -331,7 +373,9 @@ esac""",
             external.write_text("a" * 40 + "\n")
             setup("adopt", "--yes", *args)
             self.assertEqual(Path(f"{external}.before-matoloop").read_text(), "a" * 40 + "\n")
-            script = home / ".local/bin/matoloop"
+            script = home / ".local/bin/matoloop-agent"
+            self.assertEqual(script.resolve(), (home / ".local/bin/matoloop").resolve())
+            (agent / "install.json").write_text("{}")
             desktop = root / "desktop/MatoLoop.AppImage"
             requests = (home / "requests").read_text()
             for mode in ("github", "local", "auto"):
@@ -362,6 +406,12 @@ esac""",
             self.assertTrue((agent / "install.json").exists())
             self.assertTrue((root / "data/desktop").exists())
             self.assertTrue(script.exists())
+            self.assertEqual((home / ".profile").read_text().count("# MatoLoop CLI"), 1)
+            (agent / "install.json").unlink()
+            setup("install", "--yes", *args)
+            setup("uninstall", "--yes")
+            self.assertFalse(script.is_symlink())
+            self.assertNotIn("# MatoLoop CLI", (home / ".profile").read_text())
 
     def test_backend_url_validation_and_conversion(self) -> None:
         self.assertEqual(

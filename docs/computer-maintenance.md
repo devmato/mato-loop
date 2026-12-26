@@ -230,7 +230,12 @@ in `~/Applications/MatoLoop.app` and offers to launch it after interactive setup
 The POSIX pipe form without component options and the Windows `/api/execution-agents/install.ps1`
 endpoint remain Agent-only. There is no separate setup service.
 
-The installed `bin/matoloop` (`bin\matoloop.cmd` on Windows) accepts `install`, `adopt`, `update`,
+Run `matoloop-agent` in a new terminal for the interactive menu. `matoloop` remains an alias.
+`pair` uses the saved Agent server. Service state and the presence of local credentials are
+reported separately; neither is a live connection check. Explicit `run` starts the Agent.
+The shared setup adds the user command directory to PATH when missing, using the Windows
+user environment or a marked shell profile line for Bash, Zsh and sh. Final removal through
+setup removes its own PATH addition. The controller accepts `install`, `adopt`, `update`,
 `status`, `source` and `uninstall`, scoped with `--agent`, `--desktop` or `--all`. Use `--instance-url`
 to select the target instance. New installations share `${XDG_DATA_HOME:-~/.local/share}/matoloop`,
 `~/Library/Application Support/MatoLoop` or `%LOCALAPPDATA%\MatoLoop`. Agent state stays

@@ -12,17 +12,19 @@ standalone installation. Only source installs require Git for version stamping.
 ## Unified setup on a disposable x64 Windows VM
 
 1. As a normal user run the copied Windows command from **Computer hinzufügen**.
-   Choose **Install**, **Desktop + Agent** and **Automatic**. Check the instance and sources,
+   Choose **Install** and **Desktop + Agent**. Check the instance and automatic sources,
    then press Enter at **Proceed? [y/N]**. Verify that no package, directory or task was created.
    Repeat and confirm with `y`. Alternatively run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
    .\scripts\install.ps1 install --all --from-github --instance-url URL`.
    Before task registration, `install --agent --instance-url URL --yes` must fail without UAC
    or password prompts. Repeat after interactive registration to check unattended operation.
    Over SSH the action menu should target only Agent unless an explicit component overrides it. Check that
-   `%LOCALAPPDATA%\MatoLoop` contains `bin\matoloop.cmd`, `agent` and `desktop`.
-   No PATH changes are required. On existing installations the Agent stays in
+   `%LOCALAPPDATA%\MatoLoop` contains `bin\matoloop-agent.cmd`, `bin\matoloop.cmd`, `agent` and `desktop`.
+   In fresh CMD and PowerShell windows, verify `matoloop-agent` opens the same menu.
+   Confirm `Pair agent` is offered when unpaired, failed pairing offers a retry and
+   `matoloop-agent pair` uses the saved server. On existing installations the Agent stays in
    `%LOCALAPPDATA%\matoloop-agent`; two Agent roots must stop setup.
-2. Set `$cli = "$env:LOCALAPPDATA\MatoLoop\bin\matoloop.cmd"`. Run `& $cli status`
+2. Set `$cli = "$env:LOCALAPPDATA\MatoLoop\bin\matoloop-agent.cmd"`. Run `& $cli status`
    offline. Quit Desktop and run `& $cli update --all`. Verify one backend target,
    a matching Agent SHA and Desktop build, and refusal to downgrade Desktop.
    Invalid package checksums and network failures must never trigger a build.
@@ -48,14 +50,16 @@ standalone installation. Only source installs require Git for version stamping.
    keeps configuration, data and the external workspace. Reinstall and repeat
    with `--purge` **only on disposable data**: this also removes local Agent
    data and pairing, never the external workspace or Desktop profile. The last
-   removal cleans up the CLI but preserves unrelated files.
+   removal cleans up the CLI and only a PATH entry added by setup. Check that the
+   internal uv Python 3.13 junction does not block removal, but an external target
+   is rejected before stopping tasks or removing files.
 
 ## Adopt or change sources without reinstalling
 
 1. Use a current trusted checkout and `powershell.exe -NoProfile -ExecutionPolicy
    Bypass -File .\scripts\install.ps1 adopt --agent` to take over a native installation
    explicitly. Verify that only the controller and metadata change. Existing tasks,
-   runtime, account, pairing, PATH and workspace must stay intact. Test both a package
+   runtime, account, pairing, existing PATH entries and workspace must stay intact. Test both a package
    and a clean managed source snapshot. A development checkout, dirty snapshot, missing
    marker, foreign task or unsafe ACL must be rejected. Use the original checkout and
    `-FromSource` for a development installation.

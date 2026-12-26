@@ -235,8 +235,9 @@ class WindowsRuntimeTests(unittest.TestCase):
                 current_directory=self.wire,
                 command=(
                     "Write-Output 'Windows ready'; "
-                    "[Console]::WriteLine(('{0}|{1}|{2}' -f "
-                    "$env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:HOST_SECRET))"
+                    "[Console]::WriteLine(('{0}|{1}|{2}|{3}|{4}' -f "
+                    "$env:SystemDrive, $env:ProgramFiles, ${env:ProgramFiles(x86)}, "
+                    "${env:CommonProgramFiles(x86)}, $env:HOST_SECRET))"
                 ),
                 timeout=10,
                 stream=stream,
@@ -244,13 +245,15 @@ class WindowsRuntimeTests(unittest.TestCase):
             self.assertEqual(result["exitCode"], 0, chunks)
             self.assertIn("Windows ready", "".join(text for _, text in chunks))
             self.assertIn(
-                "C:\\Program Files|C:\\Program Files (x86)|",
+                "D:|C:\\Program Files|C:\\Program Files (x86)|C:\\Common Files (x86)|",
                 "".join(text for _, text in chunks).strip().splitlines(),
             )
 
         with patch.dict(
             os.environ,
             {
+                "SystemDrive": "D:",
+                "CommonProgramFiles(x86)": "C:\\Common Files (x86)",
                 "ProgramFiles": "C:\\Program Files",
                 "ProgramFiles(x86)": "C:\\Program Files (x86)",
                 "HOST_SECRET": "not-inherited",
@@ -528,6 +531,7 @@ class WindowsRuntimeTests(unittest.TestCase):
                 env={**os.environ, "LOCALAPPDATA": self.temporary.name},
             )
             self.assertIn(f"package {'a' * 40} ({location})", result.stdout, result.stderr)
+            self.assertIn("Pairing: Not paired", result.stdout)
 
     def test_unified_source_preserves_unadopted_agent(self) -> None:
         installer = Path(__file__).parents[3] / "scripts/install.ps1"
@@ -556,6 +560,49 @@ class WindowsRuntimeTests(unittest.TestCase):
         self.assertIn("adopt --agent", result.stderr)
         self.assertEqual(state.read_text(), original)
 
+    def test_uninstall_accepts_only_the_internal_uv_python_junction(self) -> None:
+        installer = Path(__file__).parents[3] / "scripts/install-matoloop-agent.ps1"
+        root = Path(self.temporary.name) / "MatoLoop/agent"
+        target = root / "tools/python/cpython-3.13.12-windows-x86_64-none"
+        target.mkdir(parents=True)
+        link = target.with_name("cpython-3.13-windows-x86_64-none")
+        (root / ".managed-by-matoloop-agent").touch()
+        (root / "install.json").write_text(json.dumps({"homeDirectory": str(self.home)}))
+        sentinel = self.home / "keep.txt"
+        sentinel.touch()
+        for destination in (self.home, target):
+            result = subprocess.run(
+                [
+                    self.process.shell,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "function Get-ScheduledTask {}; "
+                    "function Unregister-ScheduledTask { throw 'Unexpected task' }; "
+                    "New-Item -ItemType Junction -Path $env:LINK -Target $env:TARGET "
+                    "-ErrorAction Stop | Out-Null; "
+                    "& $env:TEST_INSTALLER uninstall -Yes -Purge; exit $LASTEXITCODE",
+                ],
+                env={
+                    **os.environ,
+                    "LOCALAPPDATA": self.temporary.name,
+                    "TEST_INSTALLER": str(installer),
+                    "LINK": str(link),
+                    "TARGET": str(destination),
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if destination == self.home:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(link.name, result.stderr)
+                link.rmdir()
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(root.exists())
+            self.assertTrue(sentinel.exists())
+
     def test_installer_preserves_unexpanded_user_path_and_registry_type(self) -> None:
         installer = Path(__file__).parents[3] / "scripts/install-matoloop-agent.ps1"
         # Redirect HKCU only inside the child process; never edit the user's real PATH.
@@ -572,6 +619,13 @@ class WindowsRuntimeTests(unittest.TestCase):
                 "$node -is [Management.Automation.Language.FunctionDefinitionAst] "
                 "-and $node.Name -eq 'Remove-LegacyCommandPath' "
                 "}, $true) | ForEach-Object { . ([ScriptBlock]::Create($_.Extent.Text)) }; "
+                "$ast=[Management.Automation.Language.Parser]::ParseFile("
+                "$env:TEST_SETUP, [ref]$tokens, [ref]$errors); "
+                "if ($errors) { throw 'Invalid setup syntax' }; "
+                "$ast.FindAll({ param($node) "
+                "$node -is [Management.Automation.Language.FunctionDefinitionAst] "
+                "-and $node.Name -eq 'Update-CommandPath' "
+                "}, $true) | ForEach-Object { . ([ScriptBlock]::Create($_.Extent.Text)) }; "
                 "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; "
                 'public static class TestRegistry { [DllImport("advapi32.dll")] '
                 "public static extern int RegOverridePredefKey(IntPtr key, IntPtr target); }'; "
@@ -585,6 +639,12 @@ class WindowsRuntimeTests(unittest.TestCase):
                 "if ([TestRegistry]::RegOverridePredefKey([IntPtr](-2147483647), "
                 "$key.Handle.DangerousGetHandle()) -ne 0) { throw 'Registry isolation failed' }; "
                 "$commandDirectory='C:\\agent\\bin'; Remove-LegacyCommandPath; "
+                "function Send-PathChange {}; "
+                "$commands=@{path=$null}; $bin='C:\\old-tool\\bin'; Update-CommandPath; "
+                "if ($commands.path) { throw 'Claimed a pre-existing PATH entry' }; "
+                "$bin=Join-Path $env:TEMP $name; Update-CommandPath; Update-CommandPath; "
+                "if ($commands.path -ne $bin) { throw 'Missing PATH registration' }; "
+                "Update-CommandPath -Remove; "
                 "$environment=$key.OpenSubKey('Environment'); "
                 "@{value=$environment.GetValue('Path',$null, "
                 "[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); "
@@ -602,6 +662,7 @@ class WindowsRuntimeTests(unittest.TestCase):
             env={
                 **os.environ,
                 "TEST_INSTALLER": str(installer),
+                "TEST_SETUP": str(installer.with_name("install.ps1")),
                 "MATOLOOP_PATH_TEST_HOME": "C:\\old-tool",
             },
         )

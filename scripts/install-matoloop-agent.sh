@@ -5,6 +5,7 @@ set -eu
 
 UV_VERSION=0.10.9
 PLATFORM=$(uname -s)
+USER_PATH=${PATH:-}
 DEFAULT_ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/matoloop-agent
 BASE=${XDG_DATA_HOME:-$HOME/.local/share}/matoloop
 if [ "$PLATFORM" = Darwin ]; then
@@ -110,10 +111,27 @@ progress() {
 
 SETUP=false
 app_target= app_pid=
-if [ "$INSTALLED" = false ]; then
+# The service explicitly uses run. Keep private lifecycle calls and scripted
+# Agent-only options on the native launcher, not the interactive controller.
+if $INSTALLED && [ -L "$0" ]; then
+    case "${1:-}" in
+        '') if [ -t 0 ]; then SETUP=true; fi ;;
+        pair) if [ "${2:-}" = --agent ] || { [ "$#" = 1 ] && [ -t 0 ]; }; then SETUP=true; fi ;;
+        status|adopt|--agent|--desktop|--all) SETUP=true ;;
+        --setup) SETUP=true; shift ;;
+        update|uninstall|install|source)
+            if [ -f "$BASE/bin/matoloop" ] && [ -t 0 ] && [ "$#" = 1 ]; then SETUP=true; fi
+            for option do
+                case "$option" in --desktop|--agent|--all|--from-github|--build-local|--from-source) SETUP=true ;; esac
+            done
+            if ! $SETUP && [ "$1" = uninstall ] && [ -f "$BASE/bin/matoloop" ]; then
+                SETUP=true; set -- "$@" --agent
+            fi ;;
+    esac
+elif ! $INSTALLED || [ "${1:-}" = --agent-bootstrap ]; then
     case "${RESOLVED_SCRIPT##*/}" in matoloop|install.sh) SETUP=true ;; esac
     case "${1:-}" in
-        --agent-bootstrap) SETUP=false; shift ;;
+        --agent-bootstrap) INSTALLED=false SETUP=false; shift ;;
         --desktop-update)
             app_target=${MATOLOOP_DESKTOP_REVISION:?} app_origin=${MATOLOOP_DESKTOP_ORIGIN:?}
             app_current=${MATOLOOP_DESKTOP_CURRENT:?} app_mode=${MATOLOOP_DESKTOP_MODE:?} app_pid=$PPID
@@ -144,6 +162,11 @@ ask() {
     [ -n "$INPUT" ] || fail 'Interactive selection requires a terminal.'
     printf '%s' "$1" >&2
     read -r answer < "$INPUT" || exit 1
+}
+
+confirm() {
+    ask "$1 [y/N] "
+    case "$answer" in j|ja|y|yes|J|Y) return 0 ;; *) return 1 ;; esac
 }
 
 # Each option is a single key:label argument.
@@ -218,8 +241,7 @@ obtain() {
                 available=$(curl -q --proto '=https' --max-time 30 -sS -I -o /dev/null -w '%{http_code}' -- "$url")
                 [ "$available" = 404 ] || fail 'Package checksum missing. Refusing to build instead.'
                 if [ -z "$app_target" ]; then
-                    ask "No GitHub package for $1. Build locally from official sources now and for future updates? [y/N] "
-                    case "$answer" in j|ja|y|yes|J|Y) ;; *) fail 'Build cancelled.' ;; esac
+                    confirm "No GitHub package for $1. Build locally from official sources now and for future updates?" || fail 'Build cancelled.'
                 fi
                 MODE=local
             else
@@ -380,6 +402,53 @@ setup_cleanup() {
     rmdir "$BASE/.setup-lock" "$BASE/bin" "$BASE/data" "$BASE" 2>/dev/null || :
 }
 
+link_command() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+        mkdir -p "$(dirname "$1")"
+        ln -s "$CLI" "$1"
+    fi
+}
+
+# Keep the line literal: never interpolate an installation path as shell code.
+profile_line='case ":$PATH:" in *":${XDG_BIN_HOME:-$HOME/.local/bin}:"*) ;; *) export PATH="$PATH:${XDG_BIN_HOME:-$HOME/.local/bin}" ;; esac # MatoLoop CLI'
+user_path() (
+    bin_dir=$(dirname "$WRAPPER")
+    if [ "$1" = add ]; then
+        case ":$USER_PATH:" in *":$bin_dir:"*) return 0 ;; esac
+        login_shell=${SHELL:-sh}
+        case "${login_shell##*/}" in
+            bash) set -- add .bashrc
+                if [ -f "$HOME/.bash_profile" ]; then set -- "$@" .bash_profile
+                elif [ -f "$HOME/.bash_login" ]; then set -- "$@" .bash_login
+                else set -- "$@" .profile; fi ;;
+            zsh) set -- add .zshrc ;;
+            sh|dash|'') set -- add .profile ;;
+            *) return 1 ;;
+        esac
+    else
+        set -- remove .bashrc .bash_profile .bash_login .profile .zshrc
+    fi
+    operation=$1; shift
+    for name in "$@"; do
+        file="$HOME/$name"
+        if [ -L "$file" ] || { [ -e "$file" ] && { [ ! -f "$file" ] || [ ! -O "$file" ] || [ ! -w "$file" ]; }; }; then
+            if [ "$operation" = add ]; then return 1; fi
+            continue
+        fi
+        if [ -f "$file" ] && grep -Fqx "$profile_line" "$file"; then
+            [ "$operation" = remove ] || continue
+            # Only remove the exact, unchanged installer line.
+            tmp=$(mktemp "$HOME/.matoloop-path.XXXXXX") || return 1
+            cp -p "$file" "$tmp" && awk -v line="$profile_line" '$0 != line' "$file" > "$tmp" &&
+                mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+        elif [ "$operation" = add ]; then
+            if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then printf '\n' >> "$file" || return 1; fi
+            printf '%s\n' "$profile_line" >> "$file" || return 1
+        fi
+    done
+    if [ "$operation" = add ]; then printf 'Open a new terminal or run %s directly.\n' "$WRAPPER"; fi
+)
+
 setup_cli() {
     mkdir -p "$BASE/bin"
     if [ "$RESOLVED_SCRIPT" != "$CLI" ]; then
@@ -387,11 +456,9 @@ setup_cli() {
         chmod 700 "$STAGE/matoloop"
         mv -f "$STAGE/matoloop" "$CLI"
     fi
-    if [ ! -e "$LINK" ] && [ ! -L "$LINK" ]; then
-        mkdir -p "$(dirname "$LINK")"
-        ln -s "$CLI" "$LINK"
-    fi
-    if [ -z "$INPUT" ]; then printf 'MatoLoop CLI: %s\n' "$CLI"; fi
+    link_command "$LINK"
+    if [ ! -f "$INSTALL_ROOT/install.json" ]; then link_command "$WRAPPER"; fi
+    if [ -z "$INPUT" ]; then printf 'MatoLoop CLI: %s\n' "$WRAPPER"; fi
 }
 
 check_desktop() {
@@ -601,6 +668,23 @@ agent_version() {
     sed -nE '1s/^([a-f0-9]{40}|[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-f0-9]{8})$/\1/p;1q' "$stamp" 2>/dev/null || :
 }
 
+agent_status_lines() {
+    service=Unknown
+    if [ "$PLATFORM" = Linux ]; then
+        case "$(systemctl is-active matoloop-agent.service 2>/dev/null || :)" in
+            active) service=Running ;; inactive|failed) service=Stopped ;;
+        esac
+    elif job=$(launchctl print "gui/$(id -u)/com.matoloop.agent" 2>/dev/null); then
+        service=Stopped
+        if printf '%s\n' "$job" | grep -Eq '^[[:space:]]*state = running$'; then service=Running; fi
+    fi
+    credential="$INSTALL_ROOT/data/agent-state/credential.json"
+    pairing='Not paired'
+    if [ -L "$credential" ]; then pairing=Unknown
+    elif [ -f "$credential" ]; then pairing=Paired; fi
+    printf 'Service: %s\nPairing: %s\n' "$service" "$pairing"
+}
+
 show_components() {
     if [ "$component" != agent ]; then
         if [ "$action" = source ]; then printf 'Desktop: %s\n' "${desktop_mode:-–}"
@@ -610,11 +694,9 @@ show_components() {
     if [ "$component" != desktop ]; then
         if [ "$action" = source ] || ! $agent_present; then printf 'Agent: %s\n' "${agent_mode:-–}"
         else
-            service=–
             version=$(agent_version)
-            if [ "$PLATFORM" = Linux ]; then service=$(systemctl is-active matoloop-agent.service 2>/dev/null || :)
-            elif launchctl print "gui/$(id -u)/com.matoloop.agent" >/dev/null 2>&1; then service=loaded; fi
-            printf 'Agent: %s (%s, %s) · %s · %s · %s\n' "${version:-–}" "$agent_mode" "$agent_kind" "$agent_origin" "$INSTALL_ROOT" "${service:-–}"
+            printf 'Agent: %s (%s, %s) · %s · %s\n' "${version:-–}" "$agent_mode" "$agent_kind" "$agent_origin" "$INSTALL_ROOT"
+            agent_status_lines
             if $agent_legacy; then echo 'Agent: use adopt --agent to manage this installation.'; fi
         fi
     fi
@@ -650,7 +732,7 @@ component_summary() (
             label=${dated:-$label}
         fi
     fi
-    if [ "${#label}" = 40 ]; then label=$(printf 'Build %.8s' "$label"); fi
+    if [ "${#label}" = 40 ]; then label=; fi
     printf '  %-9s %-20s %s%s%s\n' "$1" "$label" "$color" "$state" "$reset" >&2
 )
 
@@ -685,12 +767,39 @@ setup_menu() {
     if [ "$component" != agent ]; then component_summary Desktop "$installed_revision" "$desktop_status"; fi
     component_summary Agent "$agent_build" "$agent_status"
     set -- 'What would you like to do?'
+    if $agent_present; then
+        agent_status_lines >&2
+        if ! $agent_legacy && [ "$pairing" = 'Not paired' ]; then set -- "$@" 'pair:Pair agent'; fi
+    fi
     available=" $desktop_actions $agent_actions status "
     for item in 'adopt:Adopt an existing installation' update:Update install:Install 'status:Installation details' uninstall:Uninstall; do
         case "$available" in *" ${item%%:*} "*) set -- "$@" "$item" ;; esac
     done
-    choose "$@"
-    action=$choice
+    while :; do
+        choose "$@"
+        action=$choice
+        if [ "$action" != pair ] || pair_agent; then return 0; fi
+    done
+}
+
+pair_agent() {
+    [ "$(id -u)" -ne 0 ] || fail 'Run setup as a regular user.'
+    $agent_present || fail 'Install the Agent before pairing.'
+    if $agent_legacy && ! $INSTALLED; then fail 'Use adopt --agent to take over the existing installation first.'; fi
+    check_launcher
+    printf 'Server:   %s\n' "$agent_origin"
+    origin=${agent_origin%/}
+    websocket="ws${origin#http}/api/execution-agents/connect"
+    while :; do
+        if "$launcher" pair --backend-url "$websocket"; then return 0; else result=$?; fi
+        [ -t 0 ] && confirm 'Pairing failed. Retry?' || return "$result"
+    done
+}
+
+check_launcher() {
+    if [ "$agent_kind" = package ]; then
+        cmp -s "$launcher" "$INSTALL_ROOT/venv/scripts/install-matoloop-agent.sh" || fail 'Agent launcher does not match the installed release.'
+    fi
 }
 
 set_source() {
@@ -711,7 +820,10 @@ set_source() {
 setup() {
     umask 077
     action= component= source_mode= INSTANCE_URL= HOME_DIRECTORY= yes=false purge=false desktop_path= desktop_revision= saved_app=
-    case "${1:-}" in install|update|status|uninstall|source|adopt) action=$1; shift ;; esac
+    case "${1:-}" in install|update|status|uninstall|source|adopt|pair) action=$1; shift ;; esac
+    if [ "$action" = pair ]; then
+        case "$#:${1:-}" in 0:|1:--agent) component=agent; set -- ;; *) fail 'Use matoloop-agent pair.' ;; esac
+    fi
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --instance-url|--desktop-path|--desktop-revision|--home)
@@ -730,7 +842,7 @@ setup() {
             --home) HOME_DIRECTORY=$2; shift ;;
             --yes) yes=true ;;
             --purge) purge=true ;;
-            -h|--help) printf '%s\n' 'Usage: matoloop [install|update|status|uninstall] [--agent|--desktop|--all] [--from-github|--build-local|--from-source] [--instance-url URL] [--home PATH] [--yes] [--purge]' '       matoloop source [auto|github|local] [--agent|--desktop|--all]' '       matoloop adopt [--agent|--desktop|--all] [--instance-url URL] [--desktop-path PATH] [--desktop-revision SHA]'; return 0 ;;
+            -h|--help) printf '%s\n' 'Usage: matoloop-agent [install|update|status|uninstall] [--agent|--desktop|--all] [--from-github|--build-local|--from-source] [--instance-url URL] [--home PATH] [--yes] [--purge]' '       matoloop-agent pair' '       matoloop-agent source [auto|github|local] [--agent|--desktop|--all]' '       matoloop-agent adopt [--agent|--desktop|--all] [--instance-url URL] [--desktop-path PATH] [--desktop-revision SHA]'; return 0 ;;
             *) fail "Unknown setup option: $1" ;;
         esac
         shift
@@ -795,12 +907,14 @@ EOF
     if $agent_legacy; then agent_actions=adopt
     elif [ "$agent_mode" = checkout ]; then agent_actions=uninstall
     elif $agent_present; then agent_actions='update uninstall'; fi
+    if [ "$action" = pair ]; then pair_agent; return; fi
     if $choose_action; then setup_menu; fi
     action=${action:-install}
     if [ "$action" = status ] || { [ "$action" = source ] && [ -z "$source_mode" ]; }; then
         show_components
         return 0
     fi
+    if [ "$action" = pair ]; then return 0; fi
     [ "$(id -u)" -ne 0 ] || fail 'Run setup as a regular user.'
     if [ -z "$component" ] && [ "$action" != source ]; then
         set --
@@ -808,12 +922,11 @@ EOF
         case " $agent_actions " in *" $action "*) set -- "$@" 'agent:Agent (Headless)' ;; esac
         [ "$#" -gt 0 ] || fail 'No matching components. Check installation details.'
         if [ "$#" = 2 ]; then set -- 'all:Desktop + Agent' "$@"; fi
+        case "$action" in install|update) set -- "$@" 'advanced:Advanced options' ;; esac
+        if [ "$#" = 1 ]; then component=${1%%:*}; fi
         while [ -z "$component" ]; do
-            choose 'Choose components:' "$@" 'advanced:Advanced options'
+            choose 'Choose components:' "$@"
             if [ "$choice" != advanced ]; then component=$choice
-            elif [ "$action" = uninstall ]; then
-                ask 'Also delete managed data and credentials? [y/N] '
-                case "$answer" in j|ja|y|yes|J|Y) purge=true ;; *) purge=false ;; esac
             else
                 choose 'Choose a source:' auto:Automatic 'github:GitHub package' 'local:Local build'
                 source_mode=$choice
@@ -837,9 +950,7 @@ EOF
         printf 'Backup: %s.before-matoloop\n' "$external"
     fi
     if $agent && $agent_legacy && [ "$action" != adopt ]; then fail 'Use adopt --agent to take over the existing installation first.'; fi
-    if $agent && $agent_present && [ "$agent_kind" = package ] && [ "$action" != adopt ]; then
-        cmp -s "$launcher" "$INSTALL_ROOT/venv/scripts/install-matoloop-agent.sh" || fail 'Agent launcher does not match the installed release.'
-    fi
+    if $agent && $agent_present && [ "$action" != adopt ]; then check_launcher; fi
     if $desktop && [ -n "$desktop_mode" ]; then INSTANCE_URL=${INSTANCE_URL:-$installed_origin}; fi
     if $agent && $agent_present; then
         INSTANCE_URL=${INSTANCE_URL:-$agent_origin}
@@ -856,6 +967,10 @@ EOF
     if $purge && [ "$action" != uninstall ]; then fail 'Use --purge only with uninstall.'; fi
     if $desktop && [ "$action" != source ]; then check_desktop; fi
     if [ -e "$CLI" ]; then grep -qx '# MatoLoop native setup and Agent launcher' "$CLI" || fail 'Unmanaged CLI.'; fi
+    if $desktop && [ "$action" != uninstall ] && [ -z "$app_target" ] && [ ! -f "$INSTALL_ROOT/install.json" ] &&
+        { [ -L "$WRAPPER" ] || [ -e "$WRAPPER" ]; } && [ "$(readlink "$WRAPPER" 2>/dev/null || :)" != "$CLI" ]; then
+        fail "Command path is occupied: $WRAPPER"
+    fi
     mac_link=
     if $desktop && [ "$PLATFORM" = Darwin ] && [ "$action" != source ] && [ -z "$app_target" ]; then
         mac_link="$HOME/Applications/MatoLoop.app"
@@ -891,14 +1006,15 @@ EOF
                 if [ -n "$HOME_DIRECTORY" ]; then printf 'Workspace: %s\n' "$HOME_DIRECTORY"; fi
             fi
             printf '\n'
-            ask 'Proceed? [y/N] '
-            case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
+            confirm 'Proceed?' || return 0
         fi
     elif [ "$action" = uninstall ] && ! $yes; then
+        if $choose_action && $agent && ! $purge && confirm 'Remove local Agent data and pairing?'; then
+            purge=true
+        fi
         detail='keep data'
         if $purge; then detail='including managed data and credentials'; fi
-        ask "Uninstall MatoLoop ($component) - $detail? [y/N] "
-        case "$answer" in j|ja|y|yes|J|Y) ;; *) return 0 ;; esac
+        confirm "Uninstall MatoLoop ($component) - $detail?" || return 0
     fi
     mkdir -p "$BASE"
     update_phase=lock
@@ -910,7 +1026,7 @@ EOF
         if $agent; then
             set -- uninstall --yes
             if $purge; then set -- "$@" --purge; fi
-            "$INSTALL_ROOT/bin/matoloop-agent" "$@"
+            "$launcher" "$@"
         fi
         if $desktop; then
             if [ "$PLATFORM" = Darwin ]; then
@@ -920,11 +1036,16 @@ EOF
                 if [ -f "$entry" ] && [ ! -L "$entry" ] && printf '[Desktop Entry]\nType=Application\nName=MatoLoop\nExec="%s"\n' "$DESKTOP/MatoLoop.AppImage" | cmp -s - "$entry"; then rm "$entry"; fi
             fi
             rm -rf "$DESKTOP"
-            if $purge && [ -f "$PROFILE/.matoloop-profile" ]; then rm -rf "$PROFILE"; fi
+            if $purge && ! $choose_action && [ -f "$PROFILE/.matoloop-profile" ]; then rm -rf "$PROFILE"; fi
         fi
         if [ ! -f "$INSTALL_ROOT/install.json" ] && [ ! -f "$record" ]; then
-            if [ "$(readlink "$LINK" 2>/dev/null || :)" = "$CLI" ]; then rm "$LINK"; fi
+            for link in "$LINK" "$WRAPPER"; do
+                if [ "$(readlink "$link" 2>/dev/null || :)" = "$CLI" ]; then rm "$link"; fi
+            done
+            user_path remove || printf 'Check your shell profile for the MatoLoop CLI line.\n' >&2
             rm -f "$CLI"
+        elif [ -f "$record" ]; then
+            link_command "$WRAPPER"
         fi
         return 0
     fi
@@ -999,6 +1120,10 @@ EOF
         else echo "$DESKTOP/MatoLoop.AppImage"; fi
     fi
     if [ -n "$mac_link" ]; then finish_mac_setup; fi
+    if [ -z "$app_pid" ]; then
+        user_path add || printf 'Add %s to PATH or run %s directly.\n' "$(dirname "$WRAPPER")" "$WRAPPER" >&2
+        progress "Run 'matoloop-agent' to manage this installation."
+    fi
 }
 
 if $SETUP; then
@@ -1016,6 +1141,7 @@ if [ -f "$INSTALL_ROOT/venv/revision.txt" ] || { [ -x "$PYTHON" ] && [ -f "$MANA
             if $frozen; then exec "$AGENT" __installer "$@"; fi
             exec "$PYTHON" "$MANAGER" "$@" ;;
         true:-h|true:--help)
+            printf '%s\n' 'matoloop-agent opens setup. Use pair, status, install, update or uninstall.' 'Components: --agent | --desktop | --all'
             "$AGENT" --help
             if $frozen; then exec "$AGENT" __installer --help; fi
             printf '%s\n' 'native installation commands:' '  install [--home PATH] [--instance-url URL]' \
@@ -1084,8 +1210,10 @@ case "${1:-}" in
         exit 0
         ;;
 esac
+occupied=false
+if { [ -e "$WRAPPER" ] || [ -L "$WRAPPER" ]; } && [ "$(readlink "$WRAPPER" 2>/dev/null || :)" != "$BASE/bin/matoloop" ]; then occupied=true; fi
 if [ ! -f "$INSTALL_ROOT/.managed-by-matoloop-agent" ] &&
-    { [ -e "$WRAPPER" ] || [ -L "$WRAPPER" ] || [ -e "$SERVICE" ] || [ -L "$SERVICE" ] ||
+    { $occupied || [ -e "$SERVICE" ] || [ -L "$SERVICE" ] ||
       [ -e "$LEGACY_SERVICE" ] || [ -L "$LEGACY_SERVICE" ]; }; then
     fail "An unmanaged MatoLoop Agent command or service already exists."
 fi

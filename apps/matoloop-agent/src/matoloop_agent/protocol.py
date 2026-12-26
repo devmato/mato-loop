@@ -47,6 +47,32 @@ PROTECTED_ENVIRONMENT_NAMES = {
     "ZDOTDIR",
     "_JAVA_OPTIONS",
 }
+# Windows shell processes inherit only these host values. Requests cannot replace them.
+WINDOWS_SHELL_ENVIRONMENT = {
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMPUTERNAME",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "PSMODULEANALYSISCACHEPATH",
+    "PUBLIC",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "WINDIR",
+}
 EnvironmentName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 EnvironmentValue = Annotated[str, Field(max_length=65_536)]
 
@@ -63,18 +89,8 @@ def _bounded_unprotected_environment(
             for name in value
             if name.upper() in PROTECTED_ENVIRONMENT_NAMES
             or name.upper().startswith(("DYLD_", "GIT_CONFIG_"))
-            or name.upper()
-            in {
-                "PSMODULEPATH",
-                "COMSPEC",
-                "PATHEXT",
-                "SYSTEMROOT",
-                "TEMP",
-                "TMP",
-                "USERPROFILE",
-                "APPDATA",
-                "LOCALAPPDATA",
-            }
+            or name.upper() in WINDOWS_SHELL_ENVIRONMENT
+            or name.upper() == "PSMODULEPATH"
         )
     protected.update(name for name in value if name.startswith(("DYLD_", "GIT_CONFIG_")))
     if protected:

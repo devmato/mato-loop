@@ -16,6 +16,7 @@ from .config import AgentConfig
 from .errors import AgentError
 from .filesystem_windows import WindowsFilesystem
 from .process import ProcessOutput, ProcessRunner, _command_categories
+from .protocol import WINDOWS_SHELL_ENVIRONMENT
 from .windows_paths import absolute, native
 
 # Parse with the same installed PowerShell engine that executes the command.
@@ -394,24 +395,7 @@ class WindowsProcess:
         env = {
             name: value
             for name, value in os.environ.items()
-            if name.upper()
-            in {
-                "SYSTEMROOT",
-                "WINDIR",
-                "COMSPEC",
-                "PATH",
-                "PATHEXT",
-                "TEMP",
-                "TMP",
-                "USERPROFILE",
-                "APPDATA",
-                "LOCALAPPDATA",
-                "HOMEDRIVE",
-                "HOMEPATH",
-                "PROGRAMFILES",
-                "PROGRAMFILES(X86)",
-                "PSMODULEANALYSISCACHEPATH",
-            }
+            if name.upper() in WINDOWS_SHELL_ENVIRONMENT
         }
         env.update(environment or {})
         if temporary_session_id is not None:

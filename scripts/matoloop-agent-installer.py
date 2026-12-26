@@ -75,6 +75,7 @@ def paths() -> dict[str, Path]:
     except (OSError, ValueError):
         stored = {}
     return {
+        "base": base,
         "requested_root": requested_root,
         "root": root,
         "state": state_path,
@@ -728,6 +729,25 @@ def desktop_pair(origin: str) -> None:
     run(layout["root"] / "bin/matoloop-agent", "pair", "--backend-url", websocket, env=env)
 
 
+def desktop_command(layout: dict[str, Path]) -> Path | None:
+    # A Desktop-only installation lends the public command to the native Agent.
+    base = layout["base"]
+    controller = base / "bin/matoloop"
+    if (
+        layout["root"] == base / "agent"
+        and (base / "desktop/install.json").is_file()
+        and controller.is_file()
+        and controller.resolve() == controller
+        and controller.stat().st_uid == os.getuid()
+    ):
+        with controller.open("rb") as script:
+            if script.read(128).startswith(
+                b"#!/usr/bin/env sh\n# MatoLoop native setup and Agent launcher\n"
+            ):
+                return controller
+    return None
+
+
 def install(arguments: argparse.Namespace) -> None:
     check_linux()
     layout = paths()
@@ -752,13 +772,12 @@ def install(arguments: argparse.Namespace) -> None:
     if layout["root"].is_dir() and not layout["marker"].is_file():
         if any(layout["root"].iterdir()):
             fail("the installation root is not empty and is not managed by MatoLoop")
+    wrapper = layout["wrapper"]
+    occupied = os.path.lexists(wrapper) and not (
+        wrapper.is_symlink() and wrapper.readlink() == desktop_command(layout)
+    )
     if not layout["marker"].exists() and (
-        layout["wrapper"].exists()
-        or layout["wrapper"].is_symlink()
-        or layout["service"].exists()
-        or layout["service"].is_symlink()
-        or layout["legacy_service"].exists()
-        or layout["legacy_service"].is_symlink()
+        occupied or os.path.lexists(layout["service"]) or os.path.lexists(layout["legacy_service"])
     ):
         fail("an unmanaged MatoLoop Agent wrapper or service already exists")
     if layout["marker"].is_symlink():
@@ -779,7 +798,7 @@ def install(arguments: argparse.Namespace) -> None:
     if state:
         # A service or launcher can be replaced after the original adoption.
         check_registration(layout)
-    elif layout["service"].exists() or os.path.lexists(layout["wrapper"]):
+    elif layout["service"].exists() or occupied:
         fail("an unmanaged MatoLoop Agent wrapper or service already exists")
     adopting = os.environ.get("MATOLOOP_ADOPT_AGENT") == "1"
     unified = os.environ.get("MATOLOOP_UNIFIED_SETUP") == "1"
@@ -1022,7 +1041,10 @@ def install(arguments: argparse.Namespace) -> None:
         and not os.getenv("MATOLOOP_DESKTOP_NONINTERACTIVE")
     ):
         print("Create a computer under Einstellungen > Computer, then enter its values.")
-        run(layout["wrapper"], "pair", "--backend-url", websocket)
+        while run(layout["wrapper"], "pair", "--backend-url", websocket, check=False).returncode:
+            if not confirm("Pairing failed. Retry?", default=False):
+                print("Agent installed without pairing. Run 'matoloop-agent pair' to retry.")
+                break
     print(f"MatoLoop Agent installed. Status: {layout['wrapper']} status")
 
 
@@ -1813,6 +1835,8 @@ def uninstall(purge: bool, yes: bool, *, defer_tools: bool = False) -> None:
     remove_service(layout)
     service_reload()
     layout["wrapper"].unlink(missing_ok=True)
+    if controller := desktop_command(layout):
+        layout["wrapper"].symlink_to(controller)
     if purge:
         shutil.rmtree(layout["root"])
     else:

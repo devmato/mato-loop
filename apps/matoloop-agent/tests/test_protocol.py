@@ -1,6 +1,7 @@
 import base64
 import json
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -55,6 +56,30 @@ class ProtocolTests(unittest.TestCase):
                         arguments={"action": "update", "jobId": REQUEST_ID, "revision": revision},
                     )
                 )
+
+    @patch("sys.platform", "win32")
+    def test_windows_shell_rejects_host_environment_overrides(self) -> None:
+        request = Request(
+            type="request",
+            id=REQUEST_ID,
+            operation="shell.run",
+            arguments={"currentDirectory": "C:/workspace", "command": "Get-Location"},
+        )
+        for name in (
+            "SystemDrive",
+            "programdata",
+            "Public",
+            "ProgramW6432",
+            "CommonProgramFiles",
+            "processor_architecture",
+            "ComputerName",
+        ):
+            request.arguments["environment"] = {name: "replacement"}
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValidationError, "Protected environment variable"),
+            ):
+                validate_arguments(request)
 
     def test_shell_environment_is_strict_bounded_and_protects_clean_values(self) -> None:
         request = Request(

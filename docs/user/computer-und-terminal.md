@@ -40,7 +40,7 @@ Der kopierte Installationsbefehl aus **Computer hinzufügen** öffnet unter Linu
 3. Prüfe Instanz, Komponenten und Quelle. Bestätige **Proceed? [y/N]** mit `y`. Die Eingabetaste allein bricht ab.
 4. Auf dem Mac findest du die eingerichtete App in deinen Benutzerprogrammen. Öffne im Finder mit **⇧⌘G** den Ordner `~/Applications`. Das Setup bietet dir auch an, MatoLoop direkt zu starten.
 
-**Up to date** bedeutet, dass die Version zur Instanz passt. **Differs from server** weist auf einen anderen Stand hin, nicht zwingend auf eine neuere Version. Fehlt das Versionsdatum, siehst du eine kurze Build-Kennung. Unter **Installation details** findest du die vollständigen Versionsangaben und Pfade auch ohne Serververbindung.
+**Up to date** bedeutet, dass die Version zur Instanz passt. **Differs from server** weist auf einen anderen Stand hin, nicht zwingend auf eine neuere Version. Unter **Installation details** findest du Versionsangaben und Pfade auch ohne Serververbindung.
 
 Wenn du das Skript vor dem Start prüfen möchtest, lade es separat herunter. Unter Windows findest du es unter `/api/execution-agents/setup.ps1` auf deiner Instanz. Unter Linux und macOS ersetzt du im folgenden Beispiel die Adresse:
 
@@ -51,7 +51,7 @@ sh install.sh
 
 Aus einem offiziellen MatoLoop-Checkout startest du `./scripts/install.sh` oder unter Windows `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`. Bestehende Agents bleiben im bisherigen Verzeichnis. Deinstalliere sie nicht vor dem Wechsel.
 
-**Automatic** bevorzugt bei einer Neuinstallation das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. Die Quelle wählst du dort unter **Advanced options**, unter Windows bei **Choose a source**. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
+**Automatic** bevorzugt bei einer Neuinstallation das zum Serverstand passende GitHub-Paket. Fehlt es unter macOS oder Linux, kannst du dem lokalen Build für diese Komponente und spätere Updates zustimmen. Eine andere Quelle wählst du bei der Komponentenauswahl unter **Advanced options**. Bei fehlgeschlagener Prüfung bricht das Setup ab. Prüfsummen und die lokale Ad-hoc-Signatur auf dem Mac bestätigen nicht die Identität des Herausgebers.
 
 Ein lokaler Build benötigt Git, auf dem Mac die Xcode Command Line Tools und für Desktop zusätzlich Node.js 22 mit npm, Corepack und Node-Headern. Unter Linux braucht der Agent-Build `objdump` aus `binutils`. Fehlendes `uv` wird unter Linux und macOS temporär bereitgestellt. Unter Windows baut das Setup nur den Agent lokal; dafür muss `uv` verfügbar sein. Der Windows-Desktop verwendet ein fertiges GitHub-Paket.
 
@@ -81,22 +81,27 @@ Unter Linux und macOS bleibt die bisherige App mit der Endung `.before-matoloop`
 
 #### Quelle wählen und Komponenten verwalten
 
-Unter Linux und macOS erreichst du das Setup über `~/.local/bin/matoloop`, unter Windows über `%LOCALAPPDATA%\MatoLoop\bin\matoloop.cmd`. Beispiele, wenn der Befehl im Suchpfad liegt:
+Öffne nach dem Setup ein neues Terminal und gib **`matoloop-agent`** ein. Das Menü funktioniert auch in der Windows-Eingabeaufforderung (CMD) und in PowerShell. `matoloop` bleibt als Kurzform verfügbar.
+
+**Service** zeigt, ob der Dienst läuft. **Pairing** zeigt, ob lokal Zugangsdaten vorliegen, nicht ob der Server gerade erreichbar ist. Wähle **Pair agent** oder gib `matoloop-agent pair` ein. Die Serveradresse ist schon hinterlegt. Bei einem Fehler kannst du es erneut versuchen, ohne neu zu installieren.
+
+Falls die Shell den Befehl noch nicht findet, verwende `~/.local/bin/matoloop-agent` unter Linux oder macOS, `"%LOCALAPPDATA%\MatoLoop\bin\matoloop-agent.cmd"` in CMD oder `& "$env:LOCALAPPDATA\MatoLoop\bin\matoloop-agent.cmd"` in PowerShell. Das Setup ergänzt bei Bedarf den Benutzer-Suchpfad, unter Linux und macOS über eine mit `# MatoLoop CLI` markierte Zeile im Shellprofil. Bei älteren Installationen verwende zuerst das [aktuelle Setup](#bestehende-installation-ubernehmen).
 
 ```sh
-matoloop status
-matoloop source
-matoloop source local --agent
-matoloop source github --desktop
-matoloop source auto --all
-matoloop update --desktop
-matoloop uninstall --agent
-matoloop uninstall --all
+matoloop-agent status
+matoloop-agent pair
+matoloop-agent source
+matoloop-agent source local --agent
+matoloop-agent source github --desktop
+matoloop-agent source auto --all
+matoloop-agent update --desktop
+matoloop-agent uninstall --agent
+matoloop-agent uninstall --all
 ```
 
 `source` zeigt die Einstellung an oder ändert sie offline für das nächste Update. Es startet weder einen Download noch einen Build oder Neustart. Ohne Komponentenauswahl gilt die Änderung für beide verwalteten Komponenten. Verwende unter Windows `local` nur mit `--agent`. Die Quelle schaltet automatische Updates weder ein noch aus. Beende die Desktop-App vor einem Update oder einer Deinstallation über die CLI.
 
-Die Deinstallation erhält deine Einstellungen und Zugangsdaten. `--purge` löscht diese für die gewählten Komponenten, beim Desktop nur ein vom Setup angelegtes Profil unter Linux oder macOS. Vorhandene Profile und das Windows-Desktop-Profil bleiben bestehen. Bewahre eigene Dateien und Workspaces außerhalb der Installationsverzeichnisse auf. Die Deinstallation löscht keine externen Workspaces. Entferne eine heruntergeladene Skriptdatei nach Gebrauch selbst.
+Die Deinstallation erhält standardmäßig deine Einstellungen und Zugangsdaten. Im Menü kannst du die lokalen Agent-Daten einschließlich Kopplung ausdrücklich löschen. Auf der Kommandozeile löscht `--purge` die Daten der gewählten Komponenten, beim Desktop nur ein vom Setup angelegtes Profil unter Linux oder macOS. Vorhandene Profile und das Windows-Desktop-Profil bleiben bestehen. Bewahre eigene Dateien und Workspaces außerhalb der Installationsverzeichnisse auf. Die Deinstallation löscht keine externen Workspaces. Entferne eine heruntergeladene Skriptdatei nach Gebrauch selbst.
 
 ### Ohne Desktop-App installieren
 
@@ -109,7 +114,7 @@ Für einen einzelnen Agent nutze den Befehl aus den Computereinstellungen. Wähl
 3. Bestätige nur die benötigten Systempakete und die Dienstverwaltung per sudo.
 4. Schließe die Kopplung mit den Daten aus MatoLoop ab.
 
-Die Installation verwaltet private Werkzeuge unter `~/.local/share/matoloop/agent`, ohne Shellprofile zu ändern. Der systemd-Dienst startet beim Booten mit den Rechten des installierenden Benutzers. Browser-Setup ist optional; Terminal und OpenSCAD benötigen ihre jeweiligen Hostvoraussetzungen.
+Die Installation verwaltet private Werkzeuge unter `~/.local/share/matoloop/agent`. Der systemd-Dienst startet beim Booten mit den Rechten des installierenden Benutzers. Browser-Setup ist optional; Terminal und OpenSCAD benötigen ihre jeweiligen Hostvoraussetzungen.
 
 `matoloop-agent status` prüft den Dienst. `matoloop-agent pair` wiederholt eine fehlgeschlagene Kopplung, ohne neu zu installieren. `uninstall` erhält die Zugangsdaten; `uninstall --purge` entfernt die verwaltete Installation einschließlich Zugang. Workspaces bleiben in beiden Fällen erhalten.
 
@@ -119,7 +124,7 @@ Die Installation verwaltet private Werkzeuge unter `~/.local/share/matoloop/agen
 2. Führe den Befehl im Terminal als normalen Benutzer aus, ohne sudo. Der Installer erkennt macOS automatisch; Intel-Macs und Rosetta werden nicht unterstützt. Homebrew ist nicht erforderlich.
 3. Schließe die Kopplung mit Computer-ID und Token ab. Der Agent hat ein eigenes App-Paket, aber noch keine bestätigte Entwickleridentität. Nach Updates kann macOS erneut nach Berechtigungen fragen.
 
-Die Installation verwaltet eigene Werkzeuge unter `~/Library/Application Support/MatoLoop/agent`, ohne Shellprofile zu ändern. Verwende `~/.local/bin/matoloop-agent`, falls der Befehl nicht im `PATH` liegt. `status`, `pair`, `update`, `install`, `uninstall` und `uninstall --purge` verwenden dieselbe CLI wie unter Linux. Updates folgen dem exakten Commit des laufenden Backends. Die Deinstallation erhält Workspaces; ohne `--purge` bleiben auch Zugangsdaten erhalten.
+Die Installation verwaltet eigene Werkzeuge unter `~/Library/Application Support/MatoLoop/agent`. Updates folgen dem exakten Commit des laufenden Backends. Die Deinstallation erhält Workspaces; ohne `--purge` bleiben auch Zugangsdaten erhalten.
 
 !!! warning "Nur während deiner Anmeldung aktiv"
     Der Benutzer-LaunchAgent startet bei der Anmeldung und endet bei der Abmeldung. Er ist kein Systemdienst für den Betrieb ohne angemeldeten Benutzer. Eine eigene App oder ein Tray-Symbol ist nicht erforderlich.
@@ -139,9 +144,9 @@ Mit sudo kannst du einzelne Shell-Befehle und unterstützte Dateiaktionen mit Ad
 4. Gib das Kontopasswort, nicht die Windows-Hello-PIN, verdeckt im Terminal ein. Es wird dem Aufgabenplaner übergeben.
 5. Kopple mit Computer-ID und Token.
 
-Die Installation liegt unter `%LOCALAPPDATA%\MatoLoop\agent`, der Standardworkspace unter `%USERPROFILE%\mato-loop-agent\workspace`. Das Setup ändert den `PATH` nicht. Verwende in PowerShell `& "$env:LOCALAPPDATA\MatoLoop\agent\bin\matoloop-agent.cmd" status`. Der Starttask läuft unter dem Installationskonto ohne Anmeldung und ohne Administratorrechte.
+Die Installation liegt unter `%LOCALAPPDATA%\MatoLoop\agent`, der Standardworkspace unter `%USERPROFILE%\mato-loop-agent\workspace`. Prüfe den Status mit `matoloop-agent status`. Der Starttask läuft unter dem Installationskonto ohne Anmeldung und ohne Administratorrechte.
 
-PowerShell-Shellzugriff ist verfügbar. Die optionale [Browserfunktion](browser.md) richtest du anschließend über die Browser-Integration ein; OpenSCAD und interaktive Terminals werden unter Windows nicht angeboten. Eine fehlgeschlagene Kopplung lässt die Installation bestehen und kann mit `matoloop-agent pair` wiederholt werden. `matoloop-agent uninstall` beziehungsweise `uninstall -Purge` erhalten den Workspace. Zugangsdaten sind an den Windows-Benutzerkontext gebunden; beachte die [Datensicherung](betrieb-und-datensicherung.md#zu-sichernde-daten).
+PowerShell-Shellzugriff ist verfügbar. Die optionale [Browserfunktion](browser.md) richtest du anschließend über die Browser-Integration ein; OpenSCAD und interaktive Terminals werden unter Windows nicht angeboten. Zugangsdaten sind an den Windows-Benutzerkontext gebunden; beachte die [Datensicherung](betrieb-und-datensicherung.md#zu-sichernde-daten).
 
 ## Dateizugriff begrenzen
 

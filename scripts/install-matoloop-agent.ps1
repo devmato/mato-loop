@@ -27,6 +27,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 function Fail([string] $Message) { throw "MatoLoop Agent: $Message" }
+trap {
+    if ($_.Exception.Message.StartsWith('MatoLoop Agent: ')) {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
+    }
+    break
+}
 
 if ($Source) { $FromSource = $true }
 if ((($BuildLocal -or $FromGitHub) -and ($Build -or $FromSource -or $FromPackage -or $Desktop -or
@@ -170,17 +177,30 @@ $commandDirectory = Join-Path $root 'bin'
 
 # Managed state and executable paths must never traverse directory junctions.
 function Assert-PlainPath([string] $Path) {
-    if ((Test-Path -LiteralPath $path) -and
-        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Fail 'The installation path contains a reparse point.'
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return }
+    if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Fail "The installation path contains a reparse point: $Path"
     }
 }
-for ($dir = [IO.DirectoryInfo]$root; $dir; $dir = $dir.Parent) { Assert-PlainPath $dir.FullName }
+function Assert-PlainParents([IO.DirectoryInfo] $Directory) {
+    if ($Directory.Parent) { Assert-PlainParents $Directory.Parent }
+    Assert-PlainPath $Directory.FullName
+}
+Assert-PlainParents $root
 foreach ($path in @($data, $stateFile, "$stateFile.new", $marker, $commandDirectory, "$root\venvs", "$root\installer.ps1",
         "$root\sources", "$root\tools", "$root\cache", "$data\config.json", "$data\agent-state")) { Assert-PlainPath $path }
-function State {
-    if (-not (Test-Path -LiteralPath $stateFile -PathType Leaf)) { return $null }
-    return (Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json)
+function State($Path = $stateFile) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+}
+function Assert-ExternalWorkspace([string] $Path) {
+    if (-not $Path) { return }
+    $workspace = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($workspace -eq $root -or $workspace.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        Fail "Workspace overlaps the Agent: $workspace"
+    }
 }
 function Save-State($Value) {
     $temporary = "$stateFile.new"
@@ -205,10 +225,37 @@ function Assert-AgentTasks {
         }
     }
 }
+function Assert-UvPythonJunction([string] $Path) {
+    $python = Join-Path $root 'tools\python'
+    if (-not $Path.Equals("$python\cpython-3.13-windows-x86_64-none", [StringComparison]::Ordinal)) {
+        Fail "Refusing to remove a linked directory: $Path"
+    }
+    Assert-PlainParents $python
+    $link = Get-Item -LiteralPath $Path -Force
+    # Compare the direct target, not a resolved path through another junction.
+    if ($link.LinkType -cne 'Junction') { Fail "Refusing to remove a reparse point: $Path" }
+    $targets = @($link.Target)
+    $pattern = '\A' + [regex]::Escape("$python\") + 'cpython-3\.13\.(?:0|[1-9][0-9]*)-windows-x86_64-none\z'
+    if ($targets.Count -ne 1 -or $targets[0] -cnotmatch $pattern) {
+        Fail "Refusing to remove a linked directory: $Path"
+    }
+    $destination = [IO.DirectoryInfo]::new($targets[0])
+    if (-not $destination.Exists -or ($destination.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Fail "Invalid Python junction target for ${Path}: $($destination.FullName)"
+    }
+}
 function Assert-NoJunctions([IO.DirectoryInfo] $Directory) {
-    if ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail 'Refusing to remove a linked directory.' }
-    if ([IO.File]::Exists("$Directory\.git") -or [IO.Directory]::Exists("$Directory\.git")) { Fail 'Refusing to modify a checkout.' }
-    foreach ($child in $Directory.EnumerateDirectories()) { Assert-NoJunctions $child }
+    Assert-PlainPath $Directory.FullName
+    foreach ($child in $Directory.EnumerateFileSystemInfos()) {
+        if ($child.Name -eq '.git') { Fail "Refusing to modify a checkout: $($Directory.FullName)" }
+        if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($Command -ne 'uninstall' -or $child -isnot [IO.DirectoryInfo]) {
+                Fail "Refusing to remove a reparse point: $($child.FullName)"
+            }
+            Assert-UvPythonJunction $child.FullName
+            $child.FullName
+        } elseif ($child -is [IO.DirectoryInfo]) { Assert-NoJunctions $child }
+    }
 }
 function Runtime($Value) {
     if (-not $Value) { Fail 'The agent is not installed.' }
@@ -551,12 +598,11 @@ if ($Command -in @('source','adopt')) {
         if ($version -cnotmatch '\A\d{4}-\d{2}-\d{2}-[a-f0-9]{8}\z') { Fail 'Unverified source snapshot.' }
         $state | Add-Member -NotePropertyName version -NotePropertyValue $version -Force
     }
-    if ($Command -eq 'source' -and (-not $state.setupManaged -or -not $Preference)) { Fail 'Run matoloop adopt --agent first.' }
+    if ($Command -eq 'source' -and (-not $state.setupManaged -or -not $Preference)) { Fail 'Run matoloop-agent adopt --agent first.' }
     if (-not $Preference) { $Preference = if ($state.buildLocal) { 'local' } elseif ($state.sourceMode) { $state.sourceMode } else { 'auto' } }
     if ($Command -eq 'adopt') {
         if ((Test-Path -LiteralPath "$root\.git") -or -not [IO.Path]::IsPathRooted($state.homeDirectory)) { Fail 'Unexpected Agent directory.' }
-        $workspace = [IO.Path]::GetFullPath($state.homeDirectory).TrimEnd('\')
-        if ($workspace -eq $root -or $workspace.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase)) { Fail 'Workspace overlaps the Agent.' }
+        Assert-ExternalWorkspace $state.homeDirectory
         # The existing tasks and CLI must use the current controller, not an old source updater.
         $staged = Join-Path $root ([Guid]::NewGuid().ToString('N'))
         try {
@@ -577,11 +623,20 @@ if ($Command -eq 'uninstall') {
     if (-not $Yes -and (Read-Host "$prompt [y/N]") -notin @('y', 'Y', 'yes', 'ja')) { exit }
     $names = @('venvs', 'source', 'sources', 'tools', 'cache', 'bin', 'install.json', 'installer.ps1')
     if ($Purge) { $names += 'data' }
-    foreach ($name in $names) {
+    if (Test-Path -LiteralPath "$root\.git") { Fail "Refusing to modify a checkout: $root" }
+    Assert-ExternalWorkspace $state.homeDirectory
+    Assert-ExternalWorkspace (State "$data\config.json").homeDirectory
+    $aliases = foreach ($name in $names) {
         $path = Join-Path $root $name
+        Assert-PlainPath $path
         if (Test-Path -LiteralPath $path -PathType Container) { Assert-NoJunctions $path }
     }
     Stop-Agent
+    # Windows PowerShell can recurse through junctions. Unlink only the validated alias first.
+    foreach ($alias in $aliases) {
+        Assert-UvPythonJunction $alias
+        [IO.Directory]::Delete($alias)
+    }
     foreach ($name in @($taskName, $maintenanceTask)) {
         if (Task $name) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $name -Confirm:$false
@@ -604,7 +659,7 @@ if ($Command -eq 'update' -and -not (State)) { Fail 'The agent is not installed.
 if ($Desktop -and (Test-Path -LiteralPath $root)) { Fail 'An Agent installation already exists.' }
 $existing = State
 if ($existing -and -not (Test-Path -LiteralPath $marker -PathType Leaf)) { Fail 'Installation marker is missing.' }
-if ($Unified -and $existing -and -not $existing.setupManaged) { Fail 'Run matoloop adopt --agent first.' }
+if ($Unified -and $existing -and -not $existing.setupManaged) { Fail 'Run matoloop-agent adopt --agent first.' }
 if ($existing -and $existing.source -and (Test-Path -LiteralPath (Join-Path $existing.source '.git'))) {
     Fail 'Refusing to replace an Agent checkout.'
 }
@@ -662,9 +717,8 @@ if ($FromSource) {
     $Revision = $target.revision
 }
 $configFile = Join-Path $data 'config.json'
-$config = if (Test-Path -LiteralPath $configFile) {
-    Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
-} else { [pscustomobject] @{} }
+$config = State $configFile
+if (-not $config) { $config = [pscustomobject] @{} }
 if (-not $HomeDirectory) { $HomeDirectory = if ($config.homeDirectory) { $config.homeDirectory } elseif ($existing) { $existing.homeDirectory } else {
     Join-Path $env:USERPROFILE 'mato-loop-agent\workspace'
 } }
@@ -990,17 +1044,25 @@ try {
     throw $failure
 }
 Write-Host "MatoLoop Agent installed. Workspace: $HomeDirectory"
-$pairCommand = "& '" + $installer.Replace("'", "''") + "' pair"
-if (Test-Path -LiteralPath (Join-Path $commandDirectory 'matoloop-agent.cmd') -PathType Leaf) {
-    $pairCommand = "& '" + (Join-Path $commandDirectory 'matoloop-agent.cmd').Replace("'", "''") + "' pair"
+$pairCommand = 'matoloop-agent pair'
+if (-not $Unified) {
+    $entry = Join-Path $commandDirectory 'matoloop-agent.cmd'
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { $entry = $installer }
+    $pairCommand = "& '" + $entry.Replace("'", "''") + "' pair"
+    Write-Host "Pair with: $pairCommand"
 }
-Write-Host "Pair with: $pairCommand"
 if ($Command -eq 'install' -and -not $desktopNonInteractive -and -not $Yes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
     -not (Test-Path -LiteralPath (Join-Path $data 'agent-state\credential.dat'))) {
     Write-Host 'Create a computer under Einstellungen > Computer, then enter its values.'
     $env:MATOLOOP_AGENT_CONFIG = Join-Path $data 'config.json'
-    & $executable pair --backend-url $websocket
-    if ($LASTEXITCODE) { Fail "Pairing failed. Retry with $pairCommand; the Agent remains installed." }
+    while ($true) {
+        & $executable pair --backend-url $websocket
+        if ($LASTEXITCODE -eq 0) { break }
+        if ((Read-Host 'Pairing failed. Retry? [y/N]') -notin @('y', 'yes', 'j', 'ja')) {
+            Write-Host "The Agent remains installed. Pair later with: $pairCommand"
+            exit 0
+        }
+    }
 }
 } finally {
     if ($installerMutex) {
