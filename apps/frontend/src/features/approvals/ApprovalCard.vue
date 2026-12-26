@@ -198,7 +198,7 @@
     <q-card-section v-if="!isMemoryApproval && (hasDecision('allow_once') || hasDecision('allow_session'))" class="q-px-md q-py-none">
       <div class="approval-grant row items-center q-mb-sm">
         <app-select
-          v-if="grantOptions.length > 1 && !argumentEditDirty"
+          v-if="grantOptions.length > 1 && !singleCall"
           v-model="grantOption"
           outlined
           emit-value
@@ -237,13 +237,6 @@
       </div>
     </q-card-section>
     <q-card-actions class="q-px-md q-pt-sm q-pb-md">
-      <q-checkbox dense
-        v-if="!isMemoryApproval && hasBothAllowDecisions && !argumentEditDirty"
-        v-model="rememberForSession"
-        color="primary"
-        label="Für diese Session merken"
-        :disable="Boolean(loadingDecision) || matchingDraftDirty"
-      />
       <q-space />
       <q-btn
         v-if="hasDecision('deny')"
@@ -265,32 +258,34 @@
         :disable="Boolean(loadingDecision) || invalidMemoryApproval"
         @click="decide('approve')"
       />
-      <q-btn
-        v-if="hasDecision('allow_once') && !hasBothAllowDecisions"
-        outline
-        no-caps
-        color="primary"
-        label="Für diesen Lauf erlauben"
-        :loading="loadingDecision === 'allow_once'"
-        :disable="Boolean(loadingDecision) || matchingDraftDirty"
-        @click="decide('allow_once')"
-      />
-      <q-btn
-        v-if="hasDecision('allow_session') && !hasBothAllowDecisions"
+      <q-btn-dropdown
+        v-if="canChooseLifetime"
+        split auto-close
+        toggle-aria-label="Gültigkeit der Freigabe wählen"
         unelevated
         no-caps
         color="primary"
-        label="Für Session erlauben"
-        :loading="loadingDecision === 'allow_session'"
+        :label="allowLabels[allowDecision]"
+        :loading="loadingDecision === allowDecision"
         :disable="Boolean(loadingDecision) || matchingDraftDirty"
-        @click="decide('allow_session')"
-      />
+        @click="decide(allowDecision)"
+      >
+        <q-list>
+          <q-item
+            v-for="(label, decision) in allowLabels" :key="decision"
+            clickable :active="decision === allowDecision"
+            @click="selectedDecision = decision"
+          >
+            <q-item-section>{{ label }}</q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
       <q-btn
-        v-if="hasBothAllowDecisions"
+        v-else-if="hasDecision('allow_once') || permissionsOnly"
         unelevated
         no-caps
         color="primary"
-        :label="rememberForSession && !argumentEditDirty ? 'Für Session erlauben' : 'Für diesen Lauf erlauben'"
+        :label="allowLabels[allowDecision]"
         :loading="loadingDecision === allowDecision"
         :disable="Boolean(loadingDecision) || matchingDraftDirty"
         @click="decide(allowDecision)"
@@ -301,7 +296,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ToolPresentation from 'src/features/chat/components/ToolPresentation.vue'
 import { useConfirm } from 'src/composables/confirm'
 import {
@@ -345,13 +340,18 @@ const memoryCategoryOptions = ['context', 'fact', 'goal', 'identity', 'preferenc
   .map((value) => ({ value, label: memoryCategoryLabel(value) }))
 const memoryAudienceOptions = ['private_only', 'public_only', 'both']
   .map((value) => ({ value, label: memoryAudienceLabel(value) }))
-const rememberForSession = ref(false)
+const allowLabels = {
+  allow_call: 'Einmal erlauben',
+  allow_once: 'Für diesen Lauf erlauben',
+  allow_session: 'Für Session erlauben'
+}
+const selectedDecision = ref(null)
 const grantOption = ref('requested')
 const grantOptions = computed(() => approvalGrantOptions(props.approval))
-const actionDisplay = computed(() => approvalActionDisplay(props.approval))
+const actionDisplay = computed(() => approvalActionDisplay(props.approval, !singleCall.value))
 const grantDisplay = computed(() => {
-  if (argumentEditDirty.value || props.approval.payload?.runActionOnly) return { label: 'diese Aktion mit den angezeigten Werten' }
   if (props.approval.resourceType === 'execution_agent') return { label: resource.value.value }
+  if (singleCall.value) return { label: 'diese Aktion mit den angezeigten Werten' }
   return grantOptions.value.find((option) => option.id === grantOption.value) || {
     label: (props.approval.details?.displayItems || props.approval.payload?.displayItems || [])
       .find((item) => ['Freigegebener Bereich', 'Für diese Session'].includes(item.label))?.value?.join(' · ') || ''
@@ -420,7 +420,7 @@ const presentation = computed(() => {
   const result = toolPresentation(approvalTool.value, displayItems.value)
   const resourceLabels = [resource.value.label, 'Pfad', 'Datei', 'Ordner', 'Adresse', 'Arbeitsverzeichnis', 'Terminal-Ordner']
   const fileAccess = ['filesystem.write', 'session.files.write'].includes(props.approval.capability)
-    && hasDecision('allow_session') && !props.approval.payload?.runActionOnly
+    && !singleCall.value
   const fileContentLabels = ['Änderungen', 'Vorher', 'Nachher', 'Dateiinhalt', 'Inhalt', 'Text', 'Patch']
   return {
     ...result,
@@ -446,12 +446,28 @@ const matchingDraftDirty = computed(() => Boolean(
 const draftRevision = computed(() => draftFile.value
   ? skills.draftReviews[props.approval.id]?.revision ?? draftFile.value.initialRevision
   : undefined)
-const hasBothAllowDecisions = computed(() => (
+const canChooseLifetime = computed(() => (
   hasDecision('allow_once') && hasDecision('allow_session')
+  && !props.approval.payload?.runActionOnly && !argumentEditDirty.value
 ))
-const allowDecision = computed(() => (
-  argumentEditDirty.value ? 'allow_once' : rememberForSession.value ? 'allow_session' : 'allow_once'
-))
+const allowDecision = computed(() => {
+  if (permissionsOnly.value) return 'allow_session'
+  if (!canChooseLifetime.value) return 'allow_call'
+  if (selectedDecision.value) return selectedDecision.value
+  const { sessionGrants, sensitiveAccess } = props.approval.payload || {}
+  return !sensitiveAccess && sessionGrants?.length && sessionGrants.every((grant) => grant.category === 'read')
+    ? 'allow_once' : 'allow_call'
+})
+const singleCall = computed(() => allowDecision.value === 'allow_call')
+
+watch(() => props.approval.id, () => {
+  selectedDecision.value = null
+  grantOption.value = 'requested'
+  argumentEdit.value = null
+})
+watch(singleCall, (single) => {
+  if (single) grantOption.value = 'requested'
+})
 
 function hasDecision(decision) {
   return Array.isArray(props.approval.availableDecisions)
@@ -503,7 +519,7 @@ function startArgumentEdit() {
     const value = inputValue(field)
     return { ...field, originalValue: field.value, initialValue: value, value }
   })
-  rememberForSession.value = false
+  selectedDecision.value = null
 }
 
 function argumentRules(field) {
@@ -541,7 +557,7 @@ async function decide(decision) {
         if (!accepted) return
       }
     }
-    const toolEdit = decision === 'allow_once' && argumentEditDirty.value
+    const toolEdit = decision === 'allow_call' && argumentEditDirty.value
       ? {
           revision: argumentEditPayload.value.revision,
           edits: argumentEdit.value.map((field) => ({
@@ -550,7 +566,7 @@ async function decide(decision) {
           }))
         }
       : undefined
-    const selectedGrant = decision.startsWith('allow') && !argumentEditDirty.value && grantOptions.value.length > 1
+    const selectedGrant = decision.startsWith('allow') && !singleCall.value && grantOptions.value.length > 1
       ? grantOption.value : undefined
     await approvals.decide(props.approval.id, decision, draftRevision.value, edit, toolEdit, selectedGrant)
   } catch {

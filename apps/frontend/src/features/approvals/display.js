@@ -205,7 +205,7 @@ export function approvalResource(approval, sessions = [], computers = []) {
   }
 }
 
-export function approvalActionDisplay(approval) {
+export function approvalActionDisplay(approval, includeImpliedRead = true) {
   const payload = approval?.payload || approval?.details || {}
   const chips = {
     read: { label: 'Lesen', color: '#547457', darkColor: '#a4bca8' },
@@ -222,7 +222,7 @@ export function approvalActionDisplay(approval) {
       ? shellCategories
       : ['read', 'write'].includes(payload.shellClassification) ? [payload.shellClassification] : []
   if (!categories.length || categories.some((category) => !Object.hasOwn(chips, category))) return null
-  const unique = [...new Set(categories.flatMap((category) => category === 'write' ? ['read', 'write'] : [category]))]
+  const unique = [...new Set(categories.flatMap((category) => includeImpliedRead && category === 'write' ? ['read', 'write'] : [category]))]
   return {
     chips: unique.map((category) => chips[category]),
     incomplete: payload.shellAnalysisComplete === false

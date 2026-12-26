@@ -1,6 +1,6 @@
 import {
   ClosePopup, Ripple, QAvatar, QBadge, QBanner, QBreadcrumbs, QBreadcrumbsEl,
-  QBtn, QBtnToggle, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog,
+  QBtn, QBtnDropdown, QBtnToggle, QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog,
   QExpansionItem, QFile, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel,
   QItemSection, QLayout, QLinearProgress, QList, QMenu, QPage, QPageContainer,
   QPagination, QPopupProxy, QRadio, QResizeObserver, QRouteTab, QScrollArea, QSelect, QSeparator,
@@ -10,7 +10,7 @@ import {
 
 export const quasarOptions = {
   components: {
-    QAvatar, QBadge, QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QBtnToggle,
+    QAvatar, QBadge, QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QBtnDropdown, QBtnToggle,
     QCard, QCardActions, QCardSection, QCheckbox, QChip, QDialog, QExpansionItem,
     QFile, QForm, QIcon, QInnerLoading, QInput, QItem, QItemLabel, QItemSection,
     QLayout, QLinearProgress, QList, QMenu, QPage, QPageContainer, QPagination,

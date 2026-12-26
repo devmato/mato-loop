@@ -166,12 +166,19 @@ async def _decide_agent_action(
         raise ApprovalDecisionError(409, "approval.alreadyDecided")
     if approval.action_kind == "terminal_command":
         raise ApprovalDecisionError(404, "approval.notFound")
-    if decision not in approval.available_decisions:
+    # The legacy allow_once means run consent. A narrower choice may only
+    # resume that same waiter, never create a reusable permission.
+    resume_decision = "allow_once" if decision == "allow_call" else decision
+    if resume_decision not in approval.available_decisions:
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
     if approval.request_type != "agent_action":
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
+    if decision == "allow_call" and not argument_edits:
+        single_call_scope = (approval.payload or {}).get("runActionScope")
+        if not isinstance(single_call_scope, str):
+            raise ApprovalDecisionError(409, "approval.requestChanged")
     if single_call_scope is not None and (
-        decision != "allow_once" or argument_edits or grant_option is not None
+        resume_decision != "allow_once" or argument_edits or grant_option is not None
         or not re.fullmatch(r"[a-f0-9]{64}", single_call_scope)
         or single_call_scope != (approval.payload or {}).get("runActionScope")
     ):
@@ -179,7 +186,7 @@ async def _decide_agent_action(
     if grant_option is not None and (decision not in {"allow_once", "allow_session"} or argument_edits):
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
     if argument_edits:
-        if decision != "allow_once" or expected_revision is not None:
+        if resume_decision != "allow_once" or expected_revision is not None:
             raise ApprovalDecisionError(400, "approval.decisionUnavailable")
         edits = _validated_argument_edits(
             approval, argument_edits, argument_revision
@@ -203,7 +210,7 @@ async def _decide_agent_action(
         except (Exception, asyncio.CancelledError):
             AgentRuntime.release_approval_resolution(approval.id)
             raise
-        resolution = ApprovalResolution(decision, argument_edits=edits)
+        resolution = ApprovalResolution(resume_decision, argument_edits=edits)
         if not AgentRuntime.resolve_approval(approval.id, resolution):
             approval.status = "expired"
             approval.decision = None
@@ -241,10 +248,10 @@ async def _decide_agent_action(
     if not skill_draft_approval and expected_revision is not None:
         raise ApprovalDecisionError(400, "validation.invalid", field="expected_revision")
     scopes = (approval.payload or {}).get("sessionGrants")
-    if decision == "allow_once" and approval.run_id is None:
+    if resume_decision == "allow_once" and approval.run_id is None:
         raise ApprovalDecisionError(409, "approval.runInactive")
     reusable = decision == "allow_session" or (
-        decision == "allow_once" and "allow_session" in approval.available_decisions
+        resume_decision == "allow_once" and "allow_session" in approval.available_decisions
         and bool(scopes) and not approval.payload.get("runActionOnly")
     )
     if grant_option is not None and not reusable:
@@ -352,7 +359,7 @@ async def _decide_agent_action(
         AgentRuntime.release_approval_resolution(approval.id)
         raise
 
-    resolution = ApprovalResolution(decision, expected_revision, single_call_scope=single_call_scope)
+    resolution = ApprovalResolution(resume_decision, expected_revision, single_call_scope=single_call_scope)
     if not AgentRuntime.resolve_approval(approval.id, resolution):
         approval.status = "expired"
         approval.decision = None

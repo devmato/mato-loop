@@ -130,6 +130,15 @@ async function setContent(card, value) {
   await nextTick()
 }
 
+async function selectLifetime(card, label) {
+  card.querySelector('[aria-label="Gültigkeit der Freigabe wählen"]').click()
+  const option = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')]
+    .find((item) => item.textContent === label))
+  option.click()
+  await vi.waitFor(() => expect(button(card, label)).toBeTruthy())
+  expect(api.post).not.toHaveBeenCalled()
+}
+
 async function selectOption(card, label, option) {
   const field = [...card.querySelectorAll('label')].find((item) => item.textContent.includes(label))
   field.querySelector('[role="combobox"]').click()
@@ -237,6 +246,7 @@ describe('approval card', () => {
       ] }
     })
     const card = root.querySelector('.approval-card')
+    await selectLifetime(card, 'Für diesen Lauf erlauben')
     await selectOption(card, 'Freigabe für', label)
     expect(card.textContent).toContain(label)
     button(card, 'Für diesen Lauf erlauben').click()
@@ -358,8 +368,7 @@ describe('approval card', () => {
     await mountApproval()
     const card = root.querySelector('.approval-card')
     expect(card.querySelector('input[type="password"]')).toBeNull()
-    card.querySelector('.q-checkbox').click()
-    await nextTick()
+    await selectLifetime(card, 'Für Session erlauben')
     button(card, 'Für Session erlauben').click()
     await vi.waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/approvals/approval/decisions', {
       decision: 'allow_session'
@@ -375,6 +384,7 @@ describe('approval card', () => {
       capability: `shell.${classification}`, resourceType: 'shell_command', resourceDisplay: currentDirectory,
       availableDecisions: ['allow_once', 'allow_session', 'deny'],
       payload: {
+        sessionGrants: [{ category: classification }],
         shellClassification: classification, shellAnalysisComplete: true, shellPrefixes: [['ls', '-l']],
         displayItems: [
           { label: 'Shell-Befehl', value: command, format: 'code' },
@@ -397,15 +407,15 @@ describe('approval card', () => {
     expect(root.textContent).toContain('Der Befehl prüft die Projektdateien.')
     expect(root.querySelector('textarea, [contenteditable="true"]')).toBeNull()
     expect([...root.querySelectorAll('[aria-label="Angefragte Rechte"] .q-chip')].map((chip) => chip.textContent))
-      .toEqual(classification === 'read' ? ['Lesen'] : ['Lesen', 'Schreiben'])
+      .toEqual(classification === 'read' ? ['Lesen'] : ['Schreiben'])
     expect(root.textContent).not.toContain('Hohes Risiko')
     expect(root.textContent).not.toContain('Analyse unvollständig')
     expect(root.textContent).not.toContain('Erkannte Befehlspräfixe')
     expect(root.textContent).not.toContain('Technische Details')
     expect(root.querySelector('.q-expansion-item')).toBeNull()
     expect(api.post).not.toHaveBeenCalled()
-    root.querySelector('.q-checkbox').click()
-    await nextTick()
+    expect(button(root, classification === 'read' ? 'Für diesen Lauf erlauben' : 'Einmal erlauben')).toBeTruthy()
+    await selectLifetime(root, 'Für Session erlauben')
     expect(root.textContent).toContain('Freigabe für: Diesen Befehl')
     expect(root.textContent).not.toContain('Gilt bis zum Widerruf.')
     const allow = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Für Session erlauben')
@@ -432,9 +442,22 @@ describe('approval card', () => {
         }]
       }
     })
+    await selectLifetime(root, 'Für diesen Lauf erlauben')
     expect(root.textContent).toMatch(/Zahnarzt.*Mittwoch, 14:00.*Freigabe für: Kalender „Persönlich“ · Konto „Privat“.*Lesen.*Schreiben/s)
     expect(root.textContent.split('Kalender „Persönlich“ · Konto „Privat“')).toHaveLength(2)
     expect(root.querySelector('.tool-presentation li')?.textContent).toBe('Dienstag, 10:00 → Mittwoch, 14:00')
+  })
+
+  it.each(['write', 'delete', 'read_sensitive'])('defaults %s to just the pending call', async (category) => {
+    await mountApproval({
+      ...responses['/approvals/pending'][0], availableDecisions: ['allow_once', 'allow_session', 'deny'],
+      payload: { sessionGrants: [{ category }], grantOptions: [{ id: 'requested' }, { id: 'parent' }] }
+    })
+    expect(root.querySelector('[role="combobox"]')).toBeNull()
+    button(root, 'Einmal erlauben').click()
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith('/approvals/approval/decisions', {
+      decision: 'allow_call'
+    }))
   })
 
   it('shows long memory content in tool details', async () => {
@@ -453,7 +476,11 @@ describe('approval card', () => {
       availableDecisions: runActionOnly ? ['allow_once', 'deny'] : ['allow_once', 'allow_session', 'deny'],
       payload: { runActionOnly, displayItems: [{ label: 'Änderungen', value: '8080 → 8090', format: 'text' }] }
     })
-    expect(root.textContent.includes('8080 → 8090')).toBe(runActionOnly)
+    expect(root.textContent).toContain('8080 → 8090')
+    if (!runActionOnly) {
+      await selectLifetime(root, 'Für diesen Lauf erlauben')
+      expect(root.textContent).not.toContain('8080 → 8090')
+    }
   })
 
   it('edits a shell command and approves the final value in one action', async () => {
@@ -479,11 +506,11 @@ describe('approval card', () => {
     command.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     expect(root.querySelector('[aria-label="Angefragte Rechte"]')).toBeNull()
-    expect(root.querySelector('.q-checkbox')).toBeNull()
-    button(root, 'Für diesen Lauf erlauben').click()
+    expect(root.querySelector('[aria-label="Gültigkeit der Freigabe wählen"]')).toBeNull()
+    button(root, 'Einmal erlauben').click()
     await vi.waitFor(() => expect(api.post).toHaveBeenCalled())
     expect(api.post).toHaveBeenCalledWith('/approvals/editable/decisions', {
-      decision: 'allow_once', argument_revision: 'a'.repeat(64),
+      decision: 'allow_call', argument_revision: 'a'.repeat(64),
       argument_edits: [{ path: ['command'], value: 'pwd' }]
     })
   })

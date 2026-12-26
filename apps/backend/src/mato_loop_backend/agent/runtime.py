@@ -2240,8 +2240,7 @@ class AgentRuntime:
             approval_resolution.pop("argument_edit_approved", None)
             if decision == PermissionDecision.DENY:
                 return PermissionDecision.DENY
-            db.add(PermissionGrant(**action_grant))
-            await db.commit()
+            approval_resolution[single_call_key] = "allow_once"
             if browser_approval_key is not None:
                 approval_resolution[browser_approval_key] = "allow_once"
             return PermissionDecision.ALLOW

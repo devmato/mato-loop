@@ -183,9 +183,9 @@ describe('child skill draft previews', () => {
     expect(workspace.editorDirty).toBe(true)
     click('Entwurfsvorschau schließen', dialog)
     await nextTick()
-    click('Für diesen Lauf erlauben')
+    click('Einmal erlauben')
     await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/approvals/skill-approval/decisions', {
-      decision: 'allow_once', expected_revision: initialRevision
+      decision: 'allow_call', expected_revision: initialRevision
     }))
   })
 
@@ -199,9 +199,9 @@ describe('child skill draft previews', () => {
 
   it('can approve the initial inline skill preview without opening the draft file', async () => {
     const { preview } = await mountPage()
-    click('Für diesen Lauf erlauben')
+    click('Einmal erlauben')
     await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/approvals/skill-approval/decisions', {
-      decision: 'allow_once', expected_revision: initialRevision
+      decision: 'allow_call', expected_revision: initialRevision
     }))
     expect(preview).not.toHaveBeenCalled()
   })

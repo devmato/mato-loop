@@ -30,7 +30,7 @@ Die Unterhaltung wird gespeichert und die Antwort erscheint im Chat. Du findest 
 
 ## 4. Bei Bedarf eine Aktion freigeben
 
-Benötigt ein Tool deine Zustimmung, zeigt MatoLoop die Aktion und ihren Geltungsbereich. Prüfe beides vor **Für diesen Lauf erlauben**, **Für Session erlauben** oder **Ablehnen**. Eine Freigabe kann weitere passende Aktionen abdecken; siehe [Freigaben prüfen](freigaben-und-datenfreigabe.md).
+Benötigt ein Tool deine Zustimmung, prüfe die Aktion und ihren Geltungsbereich. **Einmal erlauben** gilt nur für den aktuellen Aufruf. Über den Pfeil am Button kannst du die Gültigkeit ändern. Lauf- und Session-Freigaben können weitere passende Aktionen abdecken; siehe [Freigaben prüfen](freigaben-und-datenfreigabe.md).
 
 ## Danach
 

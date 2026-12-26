@@ -243,21 +243,26 @@ async def test_administrator_decision_creates_scoped_grants(monkeypatch, decisio
     )
 
 
-async def test_mcp_allow_session_persists_tool_grant(monkeypatch) -> None:
+@pytest.mark.parametrize("decision", ["allow_call", "allow_once", "allow_session"])
+@pytest.mark.parametrize("tool", ["paperless_upload", "lookup"])
+async def test_integration_write_grant_lifetime(monkeypatch, decision, tool) -> None:
     approval = _approval()
+    upload = tool == "paperless_upload"
     request = integration_operation_permission(
-        capability="mcp.call",
+        capability="documents.write" if upload else "mcp.call",
         integration_id=uuid4(),
         binding_revision="{}",
-        operation_key="call:lookup",
-        resource_key="tool:lookup",
-        title="MCP-Tool aufrufen?",
-        summary="Tool aufrufen.",
+        operation_key="upload" if upload else "call:lookup",
+        resource_key=None if upload else "tool:lookup",
+        grant_resource_key="documents" if upload else None,
+        title="Aktion erlauben?",
+        summary="Aktion ausführen.",
     )
     approval.capability = request.capability
     approval.resource_type = request.resource_type
     approval.resource_scope = request.resource_scope
-    approval.payload = {"sessionGrants": session_grants_payload(request)}
+    scope = _run_action_scope(request, ToolCall("first", tool, {"file": "invoice.pdf"} if upload else {}))
+    approval.payload = {"sessionGrants": session_grants_payload(request), "runActionScope": scope}
     _fingerprint(approval)
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = approval
@@ -268,13 +273,20 @@ async def test_mcp_allow_session_persists_tool_grant(monkeypatch) -> None:
 
     result = await decide_approval(
         approval.id,
-        ApprovalDecisionRequest(decision="allow_session"),
+        ApprovalDecisionRequest(decision=decision),
         UserAccount(id=approval.user_id, username="test", password_hash="hash"),
         db,
     )
 
-    assert result == {"status": "approved", "decision": "allow_session"}
+    assert result == {"status": "approved", "decision": decision}
+    if decision == "allow_call":
+        db.add.assert_not_called()
+        AgentRuntime.resolve_approval.assert_called_once_with(
+            approval.id, ApprovalResolution("allow_once", single_call_scope=scope),
+        )
+        return
     grant = db.add.call_args.args[0]
+    assert grant.run_id == (approval.run_id if decision == "allow_once" else None)
     assert grant.capability == "category.write"
     assert grant.resource_type == "integration_resource"
     assert grant.resource_scope == request.effective_session_grants[0].resource_scope

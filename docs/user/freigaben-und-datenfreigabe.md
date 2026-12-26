@@ -13,10 +13,15 @@ Benötigt eine zulässige Aktion Zustimmung, pausiert der ausführende Agent. Di
 | Entscheidung | Wirkung |
 | --- | --- |
 | Ablehnen | Die angefragte Aktion wird nicht ausgeführt. |
+| Einmal erlauben | Nur der angezeigte Aufruf mit den bestätigten Werten ist erlaubt, keine Wiederholung. |
 | Für diesen Lauf erlauben | Passender angezeigter Zugriff gilt bis zum Ende des ausführenden Laufs. |
 | Für Session erlauben | Passender Zugriff gilt auch für spätere Läufe derselben Session bis zum Widerruf. |
 
-Der Haken **Für diese Session merken** ändert den Hauptbutton zur Session-Freigabe. Er ist bei neuen Anfragen ausgeschaltet. Wenn **Vertrauliche Pfade und mögliche Secret-Ausgabe** auf **Nachfragen** steht, bieten betroffene Aktionen keine Session-Freigabe; ihre Zustimmung bleibt an exakte Werte und geprüfte Revisionen gebunden. Dasselbe gilt für technisch nicht wiederverwendbare Aktionen.
+Bei normalem Lesen ist **Für diesen Lauf erlauben** vorausgewählt, sofern der Zugriff wiederverwendbar ist. Bei Schreiben, Löschen und vertraulichem Lesen ist **Einmal erlauben** vorausgewählt. Über den Pfeil am Button wählst du eine andere Gültigkeit. Prüfe danach **Freigabe für** und die angezeigten Rechte. Erst der Klick auf den Hauptbutton bestätigt die Auswahl.
+
+Beispiel: Mit **Einmal erlauben** gibst du nur den angezeigten Paperless-Upload frei. Eine Schreibfreigabe für den Lauf kann dagegen auch weitere Uploads und Änderungen an anderen Dokumenten desselben Kontos erlauben.
+
+Wenn du Argumente änderst, gilt die Freigabe nur für den geänderten Aufruf. Auch bei technisch nicht wiederverwendbaren Aktionen und bei **Vertrauliche Pfade und mögliche Secret-Ausgabe** auf **Nachfragen** steht für betroffene Aktionen nur die Einzelfreigabe zur Verfügung.
 
 Reine Rechteanfragen heißen **Zugriff freigeben** beziehungsweise **Shell-Zugriff freigeben**. Sie erteilen die angezeigten Rechte für spätere Aktionen und führen jetzt keine Aktion aus.
 
@@ -44,7 +49,7 @@ Administrator-Dateizugriffe bleiben gesondert markiert und an den exakten Pfad g
 
 Agentenbefehle laufen in frischen Prozessen im Sessionordner. Eine Shell-Freigabe prüfst du an der Anfrage; die persönliche Terminalzeile ist kein Freigabemechanismus. **Strg+C** im persönlichen Terminal betrifft dessen Prozess, der Stoppknopf im Chat den Agentenlauf. Einzelheiten zur Bedienung stehen unter [Computer und Terminal](computer-und-terminal.md#terminal-offnen).
 
-Normale Shell-Anfragen verwenden unter **Freigabe für** standardmäßig **Diesen Befehl**: Die Freigabe bindet den exakten Befehl an Computer, Arbeitsverzeichnis und Umgebung. Wiederholungen im gleichen Kontext sind innerhalb der gewählten Laufzeit abgedeckt; andere Befehle können erneut fragen. Für längere Aufgaben kannst du ausdrücklich **Shell auf diesem Computer** auswählen. Dann deckt die Freigabe weitere passende Befehle unabhängig vom Arbeitsordner ab. **Lesen und Schreiben** umfasst normale Lese- und Schreibbefehle; Löschen bleibt separat. Der Workspace ist der Startordner und keine Shell-Zugriffsgrenze. Die Profilregeln für Shell-Lesen, Shell-Schreiben und erkannte Shell-Löschaktionen bestimmen, ob automatisch ausgeführt, nachgefragt oder blockiert wird. Plan und Sysadmin fragen bei erkannten Schreib- und Löschaktionen nach; Build erlaubt alle drei Kategorien. Computerweite Sperren und die Prüfung vertraulicher Daten gelten weiterhin.
+Bei einer Lauf- oder Session-Freigabe für die Shell steht unter **Freigabe für** standardmäßig **Diesen Befehl**: Die Freigabe bindet den exakten Befehl an Computer, Arbeitsverzeichnis und Umgebung. Wiederholungen im gleichen Kontext sind innerhalb der gewählten Laufzeit abgedeckt; andere Befehle können erneut fragen. Für längere Aufgaben kannst du ausdrücklich **Shell auf diesem Computer** auswählen. Dann deckt die Freigabe weitere passende Befehle unabhängig vom Arbeitsordner ab. **Lesen und Schreiben** umfasst normale Lese- und Schreibbefehle; Löschen bleibt separat. Der Workspace ist der Startordner und keine Shell-Zugriffsgrenze. Die Profilregeln für Shell-Lesen, Shell-Schreiben und erkannte Shell-Löschaktionen bestimmen, ob automatisch ausgeführt, nachgefragt oder blockiert wird. Plan und Sysadmin fragen bei erkannten Schreib- und Löschaktionen nach; Build erlaubt alle drei Kategorien. Computerweite Sperren und die Prüfung vertraulicher Daten gelten weiterhin.
 
 Gemischte Befehle benötigen alle betroffenen Kategorien: `touch neu.txt; rm alt.txt` benötigt Schreiben und Löschen. Erkannte Lösch- und Leerungsbefehle werden separat eingestuft; normales Schreiben oder Überschreiben bleibt Schreiben. Administratorbefehle und Befehle mit expliziten Umgebungswerten behalten ihre exakte Befehls-/Kontextbindung. Vorhandene optionale Präfixregeln ersetzen keine Löschfreigabe.
 

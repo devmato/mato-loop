@@ -18,7 +18,7 @@ Unter **Automatischer Zugriff** legst du für jede Variable und jedes Secret fes
 - **Nur private Modelle**: Private Modelle greifen ohne Rückfrage zu; öffentliche Modelle brauchen eine Freigabe.
 - **Alle Modelle**: Private und öffentliche Modelle greifen ohne Rückfrage zu. Wähle das nur, wenn beide den Eintrag verwenden dürfen.
 
-Du kannst die angezeigten Einträge gemeinsam **Für diesen Lauf erlauben** oder **Für Session erlauben**. Die Session-Freigabe gilt nur für diese Einträge, den aktuellen Modell-Vertrauensstatus und das Agentenprofil. Andere Einträge sind nicht mit freigegeben. Eine Zugriffsfreigabe ersetzt keine Freigabe für die eigentliche Aktion und hebt keine Toolsperren auf.
+Mit **Einmal erlauben** gibst du die angezeigten Einträge nur für diesen Aufruf frei. Über den Pfeil kannst du **Für diesen Lauf erlauben** oder **Für Session erlauben** wählen. Die Session-Freigabe gilt nur für diese Einträge, den aktuellen Modell-Vertrauensstatus und das Agentenprofil. Andere Einträge sind nicht mit freigegeben. Eine Zugriffsfreigabe ersetzt keine Freigabe für die eigentliche Aktion und hebt keine Toolsperren auf.
 
 ## Mehrere Zugangsdaten für Skills verwenden
 

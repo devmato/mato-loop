@@ -914,7 +914,7 @@ Permission matching uses validated typed identities, never labels or free-form s
 
 Verified ordinary files use exact scopes; directories/unknown types explicitly include descendants. A direct parent may be offered as a broader file scope. Sensitive, elevated and exact-action restrictions cannot be widened this way. Write includes ordinary read on the same scope/lifetime; delete and sensitive read are independent. Disabled policy wins over grants. File, shell and navigation grants do not substitute for one another.
 
-`allow_once` is run-bound consent, shown as **Für diesen Lauf erlauben**. `allow_session` reuses the same scope across runs until revocation. Non-reusable sensitive actions bind exact arguments and reviewed revisions. Consent with edited arguments uses their final validated values. Display names do not participate in matching.
+The approval card offers `allow_call` (**Einmal erlauben**) as a narrower alternative wherever `allow_once` is available. It resumes only the pending invocation, including its policy rechecks, and never creates a grant. Edited arguments bind only the final validated call. `allow_once` remains run-bound consent (**Für diesen Lauf erlauben**) for existing clients. `allow_session` reuses the same scope across runs until revocation. Sensitive actions retain their exact argument and revision restrictions. Display names do not participate in matching.
 
 ### Managed files
 

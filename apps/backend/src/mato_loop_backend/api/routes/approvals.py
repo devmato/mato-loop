@@ -57,7 +57,7 @@ class ApprovalArgumentEdit(BaseModel):
 
 
 class ApprovalDecisionRequest(BaseModel):
-    decision: Literal["allow_once", "allow_session", "approve", "deny"]
+    decision: Literal["allow_call", "allow_once", "allow_session", "approve", "deny"]
     grant_option: str | None = Field(default=None, min_length=1, max_length=80)
     memory_edit: MemoryApprovalEdit | None = None
     argument_edits: list[ApprovalArgumentEdit] | None = Field(
@@ -230,7 +230,7 @@ async def decide_approval(
     if (payload.argument_edits is None) != (payload.argument_revision is None):
         raise ApiError(400, "validation.invalid", field="argument_edits")
     if payload.argument_edits is not None and (
-        payload.decision != "allow_once" or payload.memory_edit is not None
+        payload.decision not in {"allow_call", "allow_once"} or payload.memory_edit is not None
     ):
         raise ApiError(400, "approval.decisionUnavailable")
     if approval.request_type == "memory_change":
