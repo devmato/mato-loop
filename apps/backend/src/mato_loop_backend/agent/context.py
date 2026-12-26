@@ -66,10 +66,13 @@ from mato_loop_backend.models import ChatSession, ContextSummary, Message, Messa
 from mato_loop_backend.providers.base import (
     CONFIGURATION_MARKER,
     HOST_RUNTIME_CONTEXT,
+    MAX_CHAT_VISUAL_BYTES,
+    MAX_PROVIDER_IMAGES,
     PARALLEL_USER_TURN,
     PROJECTED_CONTEXT_UPDATE,
     TOOL_DIAGNOSTIC,
     ProviderMediaSelection,
+    chat_media_limit,
     eligible_modality,
     reasoning_items,
     select_provider_media,
@@ -1046,7 +1049,10 @@ class ContextManager:
     async def upload_documents(db, user: Message, model: ModelConfig, settings: AgentRuntimeSettings, modalities):
         """Price the current upload before optional PDF analysis, using the same media selection as chat."""
         await load_context_bodies(db, [user])
-        batch = select_provider_media([agent_projection.message_dict(user)], modalities=modalities)
+        batch = select_provider_media(
+            [agent_projection.message_dict(user)], modalities=modalities,
+            max_items=chat_media_limit(model), max_visual_bytes=MAX_CHAT_VISUAL_BYTES,
+        )
         costs = {
             ref["id"]: document_input_tokens(
                 ref["page_count"] if ref["mime_type"] == "application/pdf" else 0,
@@ -1111,11 +1117,12 @@ class ContextManager:
     @staticmethod
     def provider_inputs(
         messages: list[dict[str, Any]], *, modalities: frozenset[str], evicted: set[str],
-        active_run_id: str | None = None,
+        active_run_id: str | None = None, max_items: int = MAX_PROVIDER_IMAGES,
     ) -> tuple[list[dict[str, Any]], list[ProviderMediaSelection]]:
         messages = agent_projection.model_browser_observations(messages)
         selected = select_provider_media(
             messages, modalities=modalities, evicted=evicted, active_run_id=active_run_id,
+            max_items=max_items, max_visual_bytes=MAX_CHAT_VISUAL_BYTES,
         ) if modalities else []
         # Do not backfill a budget rejection with an unpriced document from the same batch.
         evicted.update(item.attachment["id"] for item in selected if item.attachment.get("over_budget"))

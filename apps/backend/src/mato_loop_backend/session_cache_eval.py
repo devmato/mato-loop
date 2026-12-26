@@ -29,6 +29,7 @@ from mato_loop_backend.models import (
     TokenUsage,
     UserAccount,
 )
+from mato_loop_backend.providers.base import chat_media_limit
 from mato_loop_backend.providers.responses_socket import IDLE_TIMEOUT_SECONDS
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
 from mato_loop_backend.settings import (
@@ -147,6 +148,9 @@ class SessionCacheEvaluator:
             model, provider = candidates[0]
             if self.args.media_rotation and not model.supports_image_input:
                 raise RuntimeError('--media-rotation requires an image-input model.')
+            self.media_limit = chat_media_limit(model)
+            if self.args.media_rotation and self.args.history_turns < self.media_limit // 8 + 2:
+                raise RuntimeError(f'Use at least --history-turns {self.media_limit // 8 + 2} for this media window.')
             if self.args.follow_up_transport:
                 _, self.trigger = input_limits(model, await SettingsStore.load(db, AgentRuntimeSettings))
                 if self.trigger < 50_000:
@@ -262,11 +266,11 @@ class SessionCacheEvaluator:
             files = []
             for index in images:
                 image = io.BytesIO()
-                if index == 9:
+                if index == self.media_limit + 1:
                     probe = Image.new('RGB', (128, 96), _IMAGE_HALVES[0])
                     probe.paste(_IMAGE_HALVES[1], (64, 0, 128, 96))
                 else:
-                    probe = Image.new('RGB', (128, 96), (index * 25, 64, 128))
+                    probe = Image.new('RGB', (128, 96), (index * 25 % 256, 64, 128))
                 probe.save(image, format='PNG')
                 files.append(('attachments', (f'probe-{index}.png', image.getvalue(), 'image/png')))
             upload = await self.client.post(f'sessions/{session_id}/messages/with-attachments',
@@ -463,8 +467,10 @@ class SessionCacheEvaluator:
         turns = [('long_history', range(0))] * self.args.history_turns
         growth = min(2, len(turns) - 1)
         if self.args.media_rotation:
-            turns[-3:] = [('media_fill', range(1, 9)), ('media_rotation', range(9, 10)), ('media_follow_up', range(0))]
-            growth = min(1, len(turns) - 3)  # Apply pressure before rotation, not on the ninth image.
+            probe = self.media_limit + 1
+            fill = [('media_fill', range(i, i + 8)) for i in range(1, probe, 8)]
+            turns[-len(fill) - 2:] = [*fill, ('media_rotation', range(probe, probe + 1)), ('media_follow_up', range(0))]
+            growth = min(1, len(turns) - 3)  # Apply pressure before rotation.
         for i, (phase, images) in enumerate(turns):
             extra = 'inventory checks passed.\n' * 1600 if i == growth else ''
             prompt, expected = 'Reply with only OK. Do not call tools.', 'OK'
@@ -489,7 +495,7 @@ class SessionCacheEvaluator:
                     row['phase'] = 'first_post_checkpoint' if len(summaries) > previous_checkpoints else 'warm_post_checkpoint'
                 if phase == 'media_rotation':
                     comparison = row['cacheComparison'] or {}
-                    row['passed'] &= (comparison.get('mediaEvictedCount') == 4 or
+                    row['passed'] &= (comparison.get('mediaEvictedCount') == self.media_limit // 2 or
                                       (comparison.get('reason') == 'media-rotation' and len(summaries) > previous_checkpoints))
                 if phase == 'media_follow_up':
                     row['recallScope'] = 'post-checkpoint' if summaries else 'rotation-only'
@@ -742,13 +748,13 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument('--marker', help='Expected contents of cache-marker.txt on the second test computer')
     value.add_argument('--long-history', action='store_true', help='Measure repeated turns near the compaction boundary')
     value.add_argument('--media-rotation', action='store_true',
-                       help='End --long-history with eight images, a ninth image and a text follow-up')
+                       help='Fill the chat media window in batches of eight, then send one more image and a text follow-up')
     value.add_argument('--tool-rounds', type=int, default=0, choices=range(16), help='Use a single long-history run with sequential synthetic result reads instead of checkpoint turns')
     value.add_argument('--follow-up-transport', choices=('delta', 'reconnect', 'http'),
                        help='Verify one follow-up after tool rounds; use http for Chat Completions')
     value.add_argument('--history-batches', type=int, help='Synthetic exchanges (default: model-relative for transport checks, otherwise 34)')
-    value.add_argument('--history-turns', type=int, default=5, choices=range(2, 6),
-                       help='Measured --long-history turns (at least three for --media-rotation)')
+    value.add_argument('--history-turns', type=int, default=5, choices=range(2, 11),
+                       help='Measured --long-history turns (media rotation needs one per batch plus two)')
     return value
 
 

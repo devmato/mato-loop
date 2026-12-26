@@ -72,6 +72,7 @@ from mato_loop_backend.providers.base import (
     ProviderTurnState,
     ReasoningDeltaCallback,
     ReportedUsage,
+    chat_media_limit,
     eligible_modality,
     ends_with_user_turn,
     reasoning_items,
@@ -382,6 +383,7 @@ async def _provider_projection(
     messages: list[dict[str, Any]],
     *,
     modalities: frozenset[str],
+    max_items: int = MAX_PROVIDER_IMAGES,
     media_inputs: list[ProviderMediaInput] | None = None,
     selected_media: list[ProviderMediaSelection] | None = None,
     document_tokens: dict[str, int] | None = None,
@@ -425,14 +427,14 @@ async def _provider_projection(
     image_count = sum(part.modality == "image" for part, _ in pending) + sum(
         item.modality == "image" for item in direct
     )
-    if image_count > MAX_PROVIDER_IMAGES:
+    if image_count > max_items:
         raise ProviderError(
             "Too many combined image inputs",
             code="provider.imageLimitExceeded",
-            params={"maxImages": MAX_PROVIDER_IMAGES},
+            params={"maxImages": max_items},
         )
     count = len(pending) + len(direct)
-    if count > MAX_PROVIDER_IMAGES or count - image_count > MAX_PROVIDER_MEDIA_INPUTS:
+    if count > max_items or count - image_count > MAX_PROVIDER_MEDIA_INPUTS:
         raise ProviderError("Too many media inputs", code="provider.modelCapabilityUnavailable")
     direct_media = []
     if direct:
@@ -1046,6 +1048,7 @@ class ProviderService:
         document_tokens: dict[str, int] = {}
         modalities = native_modalities(provider, model)
         evicted = set()
+        max_items = chat_media_limit(model) if chat else MAX_PROVIDER_IMAGES
         if chat:
             from mato_loop_backend.agent.context import ContextManager
 
@@ -1054,10 +1057,12 @@ class ProviderService:
             messages, selected_media = await asyncio.to_thread(
                 ContextManager.provider_inputs,
                 messages, modalities=modalities, evicted=evicted, active_run_id=str(run_id) if run_id else None,
+                max_items=max_items,
             )
         provider_messages, media = await _provider_projection(
             messages,
             modalities=modalities,
+            max_items=max_items,
             media_inputs=media_inputs,
             selected_media=selected_media,
             document_tokens=document_tokens, characters_per_token=model.characters_per_token,

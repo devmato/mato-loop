@@ -27,6 +27,7 @@ from mato_loop_backend.providers.base import (
 from mato_loop_backend.providers.minimax.models import MINIMAX_URLS, is_minimax
 from mato_loop_backend.providers.openai_compatible import (
     DiscoveredModel,
+    _check_media_request_size,
     _ensure_success,
     _media_by_message,
     _media_marker,
@@ -496,6 +497,8 @@ def messages_operation(
         diagnostic = request.begin_http_diagnostic()
         async with httpx.AsyncClient(timeout=request.timeout, headers=headers, follow_redirects=False) as client:
             url = f"{base_url}/messages"
+            if request.media:
+                client.event_hooks["request"].append(_check_media_request_size)
             if request.stream:
                 async with client.stream("POST", url, json=body) as response:
                     await _ensure_success(response, redact_errors=True, diagnostic=diagnostic)

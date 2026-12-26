@@ -65,6 +65,15 @@ _SENSITIVE_PROVIDER_TEXT = re.compile(
 )
 _URL_QUERY = re.compile(r"(https?://[^\s?#]+)\?[^\s#]+", re.IGNORECASE)
 _MAX_MULTILINE_SSE_EVENT_CHARS = 8 * 1024 * 1024
+_MEDIA_REQUEST_BYTES = {"api.anthropic.com": 128_000_000, "api.openai.com": 512_000_000}
+
+
+async def _check_media_request_size(request: httpx.Request) -> None:
+    # Check the final JSON including base64 once. Do not infer proxy or Codex limits from the public APIs.
+    limit = _MEDIA_REQUEST_BYTES.get(request.url.host)
+    if limit is not None and len(request.content) > limit:
+        raise ProviderError("Media request exceeds provider limit", code="provider.responseTooLarge")
+
 
 def _reasoning_metadata(value: dict[str, Any], flags: dict, defaults: dict) -> dict[str, Any]:
     # A thinking switch alone does not advertise any particular effort levels.
@@ -1343,6 +1352,8 @@ async def chat_completions(
         await request.observe_body(body)
     diagnostic = request.begin_http_diagnostic()
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
+        if request.media:
+            client.event_hooks["request"].append(_check_media_request_size)
         if not request.stream:
             response = await client.post(url, headers=headers, json=body)
             await _ensure_success(response, redact_errors=redact_errors, diagnostic=diagnostic)
@@ -1469,6 +1480,8 @@ async def responses_api(
     if request.observe_body:
         await request.observe_body(body)
     async with httpx.AsyncClient(timeout=request.timeout, headers={"User-Agent": f"MatoLoop/{__version__}"}) as client:
+        if request.media:
+            client.event_hooks["request"].append(_check_media_request_size)
         if not request.stream:
             diagnostic = request.begin_http_diagnostic()
             response = await client.post(url, headers=headers, json=body)

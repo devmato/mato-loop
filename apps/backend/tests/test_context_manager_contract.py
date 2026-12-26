@@ -3695,6 +3695,31 @@ def test_general_system_prompt_contains_local_datetime(
     assert "prior knowledge remains stale" in prompt
 
 
+@pytest.mark.parametrize("capacity, prompt_cap, limit", [
+    (32_000, None, 8), (32_001, None, 16), (128_000, None, 16), (128_001, None, 32),
+    (256_000, None, 32), (256_001, None, 64), (500_000, 128_000, 16),
+])
+async def test_chat_media_prefix_grows_until_effective_window(monkeypatch, capacity, prompt_cap, limit):
+    provider = _prefix_provider("responses")
+    model = _model(context_window_tokens=capacity, supports_image_input=True)
+    model.provider_id, model.discovered_max_prompt_tokens = provider.id, prompt_cap
+    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    turns = [{"role": "user", "content": str(i), "attachments": [{
+        "id": str(i), "kind": "image", "mime_type": "image/png", "size_bytes": 100, "file_revision": 1,
+    }]} for i in range(limit + 1)]
+
+    async def prepare(count):
+        return await ProviderService.prepare_request(
+            provider=provider, model=model, messages=turns[:count], tools=[], chat=True,
+        )
+
+    before, full, rotated = [await prepare(count) for count in (limit - 1, limit, limit + 1)]
+    _assert_wire_append(service_module._responses_body(before.request), service_module._responses_body(full.request), "input")
+    assert (full.image_count, rotated.image_count, rotated.evicted) == (
+        limit, limit // 2 + 1, {str(i) for i in range(limit // 2)},
+    )
+
+
 def test_ninth_upload_retires_the_oldest_half():
     turns = [{"role": "user", "content": "screenshot", "attachments": [{
         "id": str(i), "kind": "image", "trust_level": "public", "category": "user_upload",
@@ -5379,6 +5404,8 @@ async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monk
         for i, record in enumerate([records[-3]] * 8 + [records[-1]]):
             prior = list(record.attachments)
             image = _attach_image(record, f"attachments/{i}.png")
+            # Eight images fill the 40 MiB source budget before this model's count limit.
+            image.size_bytes = 5 * 1024**2
             image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
             record.attachments = [*prior, image]
         projected, _, _ = await build_turn_context(

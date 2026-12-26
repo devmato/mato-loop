@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from mato_loop_backend.privacy import RequestPseudonymizer
-from mato_loop_backend.providers import anthropic
+from mato_loop_backend.providers import anthropic, openai_compatible
 from mato_loop_backend.providers.base import ProviderError, ProviderMedia, ProviderRequest
 from mato_loop_backend.providers.reasoning import reasoning_profile
 from mato_loop_backend.settings.models import ReasoningEffort
@@ -99,6 +99,9 @@ async def test_anthropic_messages_round_trip(monkeypatch, stream):
                                                                   "cache_control": {"type": "ephemeral"}}]}
     request.messages[1]["content"] = "Changed protected input"
     assert anthropic.messages_body(request)["messages"][1]["content"] == blocks[1:]
+    monkeypatch.setitem(openai_compatible._MEDIA_REQUEST_BYTES, "api.anthropic.com", 64)
+    with pytest.raises(ProviderError, match="Media request exceeds provider limit"):
+        await execute()
 
 
 @pytest.mark.parametrize("value", [False, 0, []])

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from mato_loop_backend.error_contract import safe_provider_error_code
 from mato_loop_backend.media.processing import claimed_document_format
-from mato_loop_backend.settings.models import ReasoningEffort
+from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort
 
 if TYPE_CHECKING:
     from mato_loop_backend.providers.token_counting import ChatUsageSample
@@ -19,6 +19,7 @@ ReasoningDeltaCallback = Callable[[str, str], Awaitable[None]]
 
 MAX_PROVIDER_IMAGES = 8
 MAX_PROVIDER_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_CHAT_VISUAL_BYTES = 40 * 1024 * 1024
 MAX_PROVIDER_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_PROVIDER_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_PROVIDER_MEDIA_INPUTS = 4
@@ -256,6 +257,18 @@ def eligible_modality(item: dict, modalities: frozenset[str]) -> MediaKind | Non
     return kind if kind in modalities else None
 
 
+def chat_media_limit(model: ModelConfig) -> int:
+    """Use stable capacity, not the remaining space in a growing conversation."""
+    capacity = min(model.context_window_tokens, model.discovered_max_prompt_tokens or model.context_window_tokens)
+    if capacity <= 32_000:
+        return 8
+    if capacity <= 128_000:
+        return 16
+    if capacity <= 256_000:
+        return 32
+    return 64
+
+
 def select_provider_media(
     messages: list[dict[str, Any]],
     *,
@@ -263,6 +276,7 @@ def select_provider_media(
     allowed_categories: frozenset[str] | None = None,
     max_items: int = MAX_PROVIDER_IMAGES,
     max_bytes: int = MAX_PROVIDER_VIDEO_BYTES,
+    max_visual_bytes: int = MAX_PROVIDER_IMAGE_BYTES,
     evicted: set[str] | None = None,
     active_run_id: str | None = None,
 ) -> list[ProviderMediaSelection]:
@@ -298,7 +312,7 @@ def select_provider_media(
         return (
             len(items) <= max_items
             and sum(i.attachment["size_bytes"] for i in items) <= max_bytes
-            and sum(i["size_bytes"] for i in visual) <= MAX_PROVIDER_IMAGE_BYTES
+            and sum(i["size_bytes"] for i in visual) <= max_visual_bytes
             and sum(i.get("page_count", 1) for i in visual) <= MAX_PROVIDER_PDF_PAGES
             and sum(i.attachment["kind"] != "image" for i in items) <= MAX_PROVIDER_MEDIA_INPUTS
         )

@@ -117,6 +117,7 @@ async def test_media_rotation_checks_recall_and_background_cost(monkeypatch, tmp
     monkeypatch.setattr(session_cache_eval, 'engine', AsyncMock())
     evaluator.prepare = AsyncMock()
     evaluator.cleanup = AsyncMock(return_value=[])
+    evaluator.media_limit = 8
     runs = [uuid4() for _ in range(3)]
     evaluator._json = AsyncMock(side_effect=[{'preferredExecutionAgentId': None}, {'session': {'id': str(uuid4())}},
                                              {}, {'runId': str(runs[2])}])

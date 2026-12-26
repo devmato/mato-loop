@@ -8,7 +8,18 @@ Uploads und Dokumentableitungen gehören zur jeweiligen Session. Das Original bl
 
 Unterstützen Chatmodell und Provider das Format, erhält das Modell Bilder, Audio, Video, PDF oder Office-Dokumente direkt im Gespräch. So kannst du zum Beispiel nach einem bestimmten Akkord fragen, ohne den Titel erneut anzuhängen. Auch ein später gewähltes kompatibles Modell kann die Medien erhalten. Sprachnachrichten gehen standardmäßig als Transkript in den Chat. **Binärdaten werden nicht pseudonymisiert.** Wenn du nur einen Ausschnitt eines vertraulichen Dokuments teilen möchtest, sende nur diesen Ausschnitt.
 
-Im Modellkontext bleiben bis zu acht Medien mit zusammen höchstens 50 MiB, davon höchstens vier Dateien, die keine Bilder sind. Bilder und Dokumente teilen sich bis zu 20 MiB und 100 Seiten oder Bilder. Ist der Platz ausgeschöpft, fällt zunächst die ältere Hälfte aus dem Modellkontext, bei Bedarf mehr. Passt ein hochgeladenes Dokument nicht vollständig in den Kontext, erhält das Modell nach Möglichkeit einen Textauszug. Die Originaldateien bleiben erhalten. Der Agent kann sie erneut lesen; der Dateiname allein lädt sie nicht nach.
+Wie viele Medien das Chatmodell über mehrere Nachrichten hinweg sehen kann, hängt von seiner Kontextgröße ab. Meldet der Anbieter ein kleineres Eingabelimit, zählt dieses. Das Limit für Anhänge pro Nachricht bleibt davon unabhängig.
+
+| Kontextgröße in Tokens | Medien im Chatkontext |
+| --- | ---: |
+| bis 32.000 | 8 |
+| 32.001 bis 128.000 | 16 |
+| 128.001 bis 256.000 | 32 |
+| ab 256.001 | 64 |
+
+Alle Medien zusammen dürfen höchstens 50 MiB belegen. Bis zu vier davon können andere Dateien als Bilder sein. Bilder und Dokumente teilen sich 40 MiB und 100 Seiten oder Bilder. Pro Bild oder Dokument zählen höchstens 20 MiB Originalgröße für die direkte Übergabe. Anbieter können engere Grenzen setzen.
+
+Überschreiten neue Medien ein Limit, fällt zunächst die ältere Hälfte aus dem Modellkontext, bei Bedarf mehr. Passt ein hochgeladenes Dokument nicht vollständig in den Kontext, erhält das Modell nach Möglichkeit einen Textauszug. Die Originaldateien bleiben erhalten. Der Agent kann sie erneut lesen; der Dateiname allein lädt sie nicht nach.
 
 ## Bildverarbeitung
 
