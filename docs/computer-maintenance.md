@@ -209,8 +209,13 @@ after a WebUI update. Protocol compatibility remains independent of version equa
 Run `./scripts/install.sh` or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1`
 from a trusted checkout. On Linux and macOS, the instance's `/api/execution-agents/install.sh`
 also supports the same selection when saved as `install.sh` or run from a file with `--setup`.
-The copied Linux and macOS commands pass `--setup --instance-url`. The Windows command downloads
-`scripts/install.ps1` from `/api/execution-agents/setup.ps1` and passes `-InstanceUrl`.
+The copied commands use `/install.sh` (Linux and macOS) or `/install.ps1` (Windows) on a trusted
+instance. These small scripts download the full setup to a temporary file, pass the instance's
+public URL as `--instance-url` or `-InstanceUrl`, and remove the file on exit. The saved URL
+wins over `MATO_LOOP_PUBLIC_BASE_URL`, then the trusted request origin. Behind a reverse proxy,
+verify the public URL and scheme before distributing the commands.
+The shell bootstrap uses `/dev/tty` for the menu because the pipe carries the script.
+Setup reads an inherited terminal directly, including after `su`.
 None preselects a component. Terminal prompts are in English on all three platforms.
 The interactive menu checks the instance version when an installation and server are known.
 It compares local revisions without executing discovered applications. A mismatch does not

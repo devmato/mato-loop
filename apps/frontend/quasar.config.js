@@ -30,6 +30,8 @@ export default configure(() => ({
         ws: true
       },
       '/manifest.webmanifest': { target: apiProxyTarget },
+      '/install.sh': { target: apiProxyTarget },
+      '/install.ps1': { target: apiProxyTarget },
       '/docs': {
         target: apiProxyTarget,
         changeOrigin: true

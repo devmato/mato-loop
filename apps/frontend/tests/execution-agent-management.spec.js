@@ -165,22 +165,23 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   expect(document.querySelector('input[aria-label="Alias (optional)"]').value).toBe('')
   expect(document.querySelector('.q-tabs')).toBeNull()
   const command = () => document.querySelector('textarea[aria-label="Installationsbefehl"]').value
-  expect(command()).toContain('/api/execution-agents/install.sh')
+  const shellCommand = `curl -fsSL ${window.location.origin}/install.sh | sh`
+  expect(command()).toBe(shellCommand)
   document.querySelector('button[aria-label="Installationsbefehl kopieren"]').click()
   await vi.waitFor(() => expect(copyToClipboard).toHaveBeenLastCalledWith(command()))
   const newAlias = document.querySelector('input[aria-label="Alias (optional)"]')
   newAlias.value = 'Neuer Computer'
   newAlias.dispatchEvent(new Event('input', { bubbles: true }))
   click('Windows')
-  await vi.waitFor(() => expect(command()).toContain('/api/execution-agents/setup.ps1'))
+  await vi.waitFor(() => expect(command()).toBe(`irm ${window.location.origin}/install.ps1 | iex`))
   click('Windows')
   expect(document.querySelectorAll('.q-chip[aria-pressed="true"]')).toHaveLength(1)
-  expect(command()).not.toContain('/api/execution-agents/install.sh')
+  expect(command()).not.toBe(shellCommand)
   expect(document.querySelector('input[aria-label="Alias (optional)"]').value).toBe('Neuer Computer')
   document.querySelector('button[aria-label="Installationsbefehl kopieren"]').click()
   await vi.waitFor(() => expect(copyToClipboard).toHaveBeenLastCalledWith(command()))
   click('macOS (Apple Silicon)')
-  await vi.waitFor(() => expect(command()).toContain('sh "$f" --setup --instance-url'))
+  await vi.waitFor(() => expect(command()).toBe(shellCommand))
   newAlias.value = ''
   newAlias.dispatchEvent(new Event('input', { bubbles: true }))
   const created = { id: '12345678-0000-4000-8000-000000000000', alias: '', displayName: 'Computer 12345678', pairingState: 'pending' }

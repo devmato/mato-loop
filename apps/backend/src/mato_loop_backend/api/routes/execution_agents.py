@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -12,6 +13,7 @@ from fastapi import (
     Body,
     Depends,
     Header,
+    Request,
     Response,
     WebSocket,
     WebSocketDisconnect,
@@ -51,12 +53,65 @@ from mato_loop_backend.execution.maintenance import (
 from mato_loop_backend.execution.protocol import MAX_MESSAGE_BYTES, SUPPORTED_OPERATIONS
 from mato_loop_backend.models import ExecutionAgent, UserAccount
 from mato_loop_backend.personal_variables import get_personal_variable
+from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import hash_token, require_user
 from mato_loop_backend.settings import GeneralSettings, SettingsStore, UserPreferences
 
 router = APIRouter(prefix="/execution-agents")
+installer_router = APIRouter(include_in_schema=False)
 PAIRING_DURATION_DEFAULT_SECONDS = 1800
 PAIRING_DURATION_MAXIMUM_SECONDS = 86400
+
+
+async def _installer_origin(request: Request, db: Annotated[AsyncSession, Depends(get_db_session)]) -> str:
+    settings = await SettingsStore.load(db, GeneralSettings)
+    try:
+        origin, _ = resolve_public_base_url(settings.public_base_url, request)
+    except ValueError as exc:
+        raise ApiError(422, "settings.publicUrlInvalid") from exc
+    # The origin becomes executable script text. Accept only literal host/port characters.
+    if not re.fullmatch(r"https?://[a-zA-Z0-9._:\[\]-]+", origin):
+        raise ApiError(422, "settings.publicUrlInvalid")
+    return origin
+
+
+@installer_router.get("/install.sh")
+async def shell_setup(origin: Annotated[str, Depends(_installer_origin)]) -> Response:
+    # The shell must parse the complete group before running any part of the pipe.
+    return Response(
+        f"""#!/bin/sh
+(
+    set -eu
+    url='{origin}'
+    file=$(mktemp)
+    trap 'rm -f "$file"' EXIT
+    curl -q -fsS "$url/api/execution-agents/install.sh" -o "$file"
+    sh "$file" --setup --instance-url "$url" </dev/tty
+)
+""",
+        media_type="text/x-shellscript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@installer_router.get("/install.ps1")
+async def powershell_setup(origin: Annotated[str, Depends(_installer_origin)]) -> Response:
+    return Response(
+        f"""& {{
+    $url = '{origin}'
+    $file = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1')
+    try {{
+        Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri "$url/api/execution-agents/setup.ps1" -OutFile $file
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file -InstanceUrl $url
+        if ($LASTEXITCODE -ne 0) {{ throw "MatoLoop setup failed ($LASTEXITCODE)." }}
+    }} finally {{
+        Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+    }}
+}}
+""",
+        media_type="text/plain",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/install.sh", include_in_schema=False)

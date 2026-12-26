@@ -86,10 +86,10 @@ From a MatoLoop checkout, run the [shared installer](../../docs/computer-mainten
 ./scripts/install.sh install --agent
 ```
 
-Or copy the instance-specific command from **Einstellungen > Computer**:
+Or copy the setup command from **Einstellungen > Computer** on a trusted instance:
 
 ```bash
-curl -fsSL https://mato.example/api/execution-agents/install.sh | sh -s -- --instance-url https://mato.example
+curl -fsSL https://mato.example/install.sh | sh
 ```
 
 Standalone setup uses a native archive under `~/.local/share/matoloop/agent`,

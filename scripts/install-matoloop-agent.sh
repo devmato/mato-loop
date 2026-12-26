@@ -90,7 +90,8 @@ if [ -f "$RESOLVED_SCRIPT" ]; then
 fi
 INPUT=
 if [ -t 0 ]; then
-    INPUT=/dev/stdin
+    # After su the inherited terminal is readable but its device may belong to root.
+    INPUT=stdin
 elif [ "${MATOLOOP_AGENT_MAINTENANCE:-}" != 1 ] && (: </dev/tty) 2>/dev/null; then
     INPUT=/dev/tty
 fi
@@ -161,7 +162,18 @@ AGENT="$INSTALL_ROOT/venv/$RUNTIME"
 ask() {
     [ -n "$INPUT" ] || fail 'Interactive selection requires a terminal.'
     printf '%s' "$1" >&2
-    read -r answer < "$INPUT" || exit 1
+    if [ "$INPUT" = stdin ]; then
+        read -r answer
+    else
+        read -r answer < "$INPUT"
+    fi || exit 1
+}
+
+prepare_installer_input() {
+    case "$INPUT" in
+        stdin|'') ;;
+        *) exec < "$INPUT" ;;
+    esac
 }
 
 confirm() {
@@ -1252,7 +1264,7 @@ if [ ! -f "$ROOT/apps/matoloop-agent/pyproject.toml" ] || [ -z "$ROOT" ]; then
     if [ "${MATOLOOP_DESKTOP_NONINTERACTIVE:-}" = 1 ]; then
         if [ -n "$DESKTOP_REVISION" ] && [ -t 0 ]; then set -- "$@" --home "$HOME/mato-loop-agent/workspace"; else INPUT=/dev/null; fi
     fi
-    [ -z "$INPUT" ] || exec < "$INPUT"
+    prepare_installer_input
     "$STAGE/package/$RUNTIME" "$@"
     exit 0
 fi
@@ -1306,5 +1318,5 @@ export UV_MANAGED_PYTHON=1
 "$UV" python install 3.13
 BOOTSTRAP_PYTHON=$("$UV" python find 3.13)
 
-[ -z "$INPUT" ] || exec < "$INPUT"
+prepare_installer_input
 exec "$BOOTSTRAP_PYTHON" "$ROOT/scripts/matoloop-agent-installer.py" install --source "$ROOT" "$@"

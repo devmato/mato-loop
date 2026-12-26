@@ -204,8 +204,8 @@ const installationPlatforms = [
   { label: 'macOS (Apple Silicon)', value: 'darwin', icon: fabApple }
 ]
 const installationCommand = computed(() => installationPlatform.value === 'windows'
-  ? `$installer = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri '${serverOrigin()}/api/execution-agents/setup.ps1' -OutFile $installer; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -InstanceUrl '${serverOrigin()}' } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }`
-  : `(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; curl -fsS '${serverOrigin()}/api/execution-agents/install.sh' -o "$f" && sh "$f" --setup --instance-url '${serverOrigin()}')`)
+  ? `irm ${serverOrigin()}/install.ps1 | iex`
+  : `curl -fsSL ${serverOrigin()}/install.sh | sh`)
 const alias = ref('')
 const autoUpdateEnabled = ref(null)
 const sudoCredentialId = ref(null)

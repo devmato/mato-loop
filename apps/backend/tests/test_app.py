@@ -3,12 +3,14 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from mato_loop_backend.app import _mount_documentation, _static_headers, _static_path, app
+from mato_loop_backend.settings import GeneralSettings, SettingsStore
 
 
 def test_browser_latency_logging_under_default_uvicorn_configuration() -> None:
@@ -51,6 +53,35 @@ def test_agent_installer_is_publicly_available() -> None:
     assert response.headers["cache-control"] == "no-cache"
     assert response.text.startswith("#!/usr/bin/env sh\n")
     assert "matoloop-agent install|adopt|update|status|uninstall" in windows.text
+
+
+def test_setup_pipe_keeps_the_terminal_for_the_menu(monkeypatch, tmp_path: Path) -> None:
+    settings = GeneralSettings(publicBaseUrl="https://mato.example")
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+    with closing(TestClient(app)) as client:
+        shell = client.get("/install.sh")
+        windows = client.get("/install.ps1")
+        installer = client.get("/api/execution-agents/install.sh")
+    assert shell.status_code == windows.status_code == 200
+    assert "$url = 'https://mato.example'" in windows.text
+    assert '"$url/api/execution-agents/setup.ps1"' in windows.text
+
+    # Serve the real setup locally; only the menu should consume the terminal input.
+    (tmp_path / "bootstrap").write_bytes(shell.content)
+    (tmp_path / "setup").write_bytes(installer.content)
+    curl = tmp_path / "curl"
+    curl.write_text(
+        '#!/bin/sh\n[ "$3" = https://mato.example/api/execution-agents/install.sh ] || exit 1\n'
+        'cp setup "$5"\n'
+    )
+    curl.chmod(0o700)
+    result = subprocess.run(
+        ["script", "-qec", "cat bootstrap | sh", "/dev/null"],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin"},
+        input="2\n", text=True, capture_output=True, timeout=10, check=True,
+    )
+    assert "2) Installation details" in result.stdout
 
 
 def test_validation_errors_use_stable_codes() -> None:

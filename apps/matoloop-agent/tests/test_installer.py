@@ -244,10 +244,16 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             master, slave = os.openpty()
             with os.fdopen(master, "wb", buffering=0) as terminal, os.fdopen(slave, "rb") as stdin:
+                # Simulate su: the user inherits stdin but cannot reopen the terminal device.
+                os.fchmod(slave, 0)
+                user = 65534 if os.geteuid() == 0 else None
+                if user is not None:
+                    os.chown(home, user, user)
                 terminal.write(b"2\n")  # Installation details on a new headless host
                 result = subprocess.run(
                     ["sh", INSTALLER_PATH.with_name("install-matoloop-agent.sh"), "--setup"],
                     env={"HOME": home, "SSH_TTY": os.ttyname(slave), "DISPLAY": ":10"},
+                    user=user,
                     stdin=stdin,
                     capture_output=True,
                     text=True,

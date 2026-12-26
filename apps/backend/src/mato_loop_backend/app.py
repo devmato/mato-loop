@@ -18,6 +18,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.request_body_limit import MediaRequestBodyLimitMiddleware
 from mato_loop_backend.api.router import api_router
+from mato_loop_backend.api.routes.execution_agents import installer_router
 from mato_loop_backend.automations import AutomationService
 from mato_loop_backend.background import BackgroundProcessing
 from mato_loop_backend.changelog import record_installed_build
@@ -274,6 +275,7 @@ app.add_middleware(
 app.add_middleware(MediaRequestBodyLimitMiddleware)
 
 app.include_router(api_router, prefix="/api")
+app.include_router(installer_router)
 app.mount("/api/debug", debug_mcp_mount)
 register_error_handlers(app)
 
