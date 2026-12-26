@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import logging
 import struct
 import time
 import wave
@@ -14,10 +13,8 @@ from uuid import UUID, uuid4
 
 import webrtcvad
 
-from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import ChatSession
-from mato_loop_backend.privacy import PseudonymizationError
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import (
     _protected_text,
@@ -33,12 +30,7 @@ from mato_loop_backend.settings import (
     load_effective_ai,
 )
 from mato_loop_backend.settings.language import preferred_language
-from mato_loop_backend.voice import (
-    context,
-    controller,
-    questions,
-    steering,
-)
+from mato_loop_backend.voice import context, controller, steering
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -46,7 +38,6 @@ if TYPE_CHECKING:
     from mato_loop_backend.voice.approvals import SpokenApproval
     from mato_loop_backend.voice.service import LiveConnection, SpeechTurn, VoiceCoordinator
 
-logger = logging.getLogger(__name__)
 MIC_FRAME_BYTES = 640  # 20 ms of 16 kHz mono PCM16 LE.
 MAX_TURN_FRAMES = 1_000
 _QUIET_FRAMES = 30
@@ -257,7 +248,7 @@ class InternalVoice:
             if (asr.provider.adapter_type == 'lemonade' and 'whisper' in asr.model.model_id.lower()
                     and not (live.active_voice_approval or live.repeat_approval or live.confirmation)):
                 if live.question:
-                    current = questions.active(live).questions[getattr(live.question, "current_index", 0)]
+                    current = live.question.questions[getattr(live.question, "current_index", 0)]
                     prompt = ', '.join(filter(None, (context.clean(o.label, 48) for o in current.options)))[:300] or None
                 else:
                     session = await db.get(ChatSession, live.session_id)
@@ -301,12 +292,12 @@ class InternalVoice:
                     playback.text = reading.parts[0] = reading.text = text
                     if not summary or summary == controller._UNSPEAKABLE:
                         reading.message_id = reading.progress = None
-                choice = origin == 'confirmation'
+                choice = origin in {'confirmation', 'question'}
                 if (approval is not None or choice) and await _protected_text(
                     tts.provider, tts.model, text, force=live.pseudonymize,
                 ) != text:
                     if choice:
-                        live.confirmation = None
+                        live.confirmation = live.question = None
                         text = 'Bitte prüfe die Aktion im Chat.'
                     else:
                         text, approval = "Bitte prüfe die Freigabe im Chat.", None
@@ -336,19 +327,15 @@ class InternalVoice:
                 playback.drained = True
             if approval is None and len(text) <= 200 and text.rstrip().endswith("?"):
                 self._last_question = text.strip()
-            if (approval is not None or origin == 'confirmation') and live.audio_buffer_pending:
+            if (approval is not None or choice) and live.audio_buffer_pending:
                 # Speech may have started before VAD has enough frames to start a turn.
                 if self._frames or any(s for _, s, _ in self._preroll):
                     live.replay_prompt()
                     return
                 self._preroll.clear()
                 live.prompt_played(origin, approval)
-        except (SessionServiceError, AgentRunError, ProviderError, PseudonymizationError) as exc:
-            code = exc.public_code if isinstance(exc, ProviderError) else str(exc) if isinstance(exc, PseudonymizationError) else exc.code
-            await self.coordinator.stop(live.id, error_code=code)
         except Exception as exc:
-            logger.warning("Internal voice turn failed: exception=%s", type(exc).__name__)
-            await self.coordinator.stop(live.id, error_code="voice.connectionLost")
+            await self.coordinator.worker_failed(live, exc)
         finally:
             self._finish(playback)
 

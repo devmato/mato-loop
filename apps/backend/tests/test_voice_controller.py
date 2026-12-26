@@ -8,7 +8,7 @@ from mato_loop_backend.providers.base import ProviderError, ProviderResult, Tool
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig, ReasoningEffort
-from mato_loop_backend.voice import controller
+from mato_loop_backend.voice import controller, outcome
 from mato_loop_backend.voice.controller import converse, plain_answer, summarize
 
 
@@ -22,10 +22,9 @@ def target(monkeypatch):
                           reasoning_effort=None, pseudonymize=True)
 
 
-async def ask(config):
-    return await converse(
-        None, **config, history=[("old", "X" * 4_000), ("Hallo", "Hi!")], text="Und du?",
-    )
+async def ask(config, text='Und du?', *, history=(), context=None):
+    snapshot = controller.conversation_input(history, context, text)
+    return await converse(None, **config, snapshot=snapshot, text=text)
 
 
 @pytest.mark.parametrize("advertised", [False, True])
@@ -34,7 +33,7 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     if advertised:
         config["model"].discovery_metadata = {"reasoning_efforts": ["high"], "default_reasoning_effort": "high"}
     complete.return_value = ProviderResult(content=' Ich habe das nicht gelöscht. ')
-    assert await ask(config) == controller.Respond(action='reply', reply='Ich habe das nicht gelöscht.')
+    assert await ask(config, history=[('old', 'X' * 4_000), ('Hallo', 'Hi!')]) == 'Ich habe das nicht gelöscht.'
     request = complete.call_args.kwargs
     assert request["usage_context"] == UsageContext(config["user_id"], "voice_controller", config["session_id"])
     assert request["pseudonymization_enabled"]
@@ -65,8 +64,9 @@ def test_condensed_dialogue_keeps_originals_only_for_explicit_handoff():
     assert snapshot.resolve(switch, 'Öffne einen Chat.') is None
     switch.start_work = True
     assert snapshot.resolve(switch, 'Übergib den Auftrag.')._dialogue == (first, correction)
-    inherited = controller.conversation_input([tuple(first), *history[1:]], None)
-    assert 'Nicht veröffentlichen!' in json.loads(inherited.text)['history'][0][0]
+    inherited = controller.conversation_input([controller.Inherited(*first), ('Wo?', 'Alter Chat'), *history[1:]], None)
+    entries = json.loads(inherited.text)['history']
+    assert 'Nicht veröffentlichen!' in entries[0][0] and ['Wo?', 'Alter Chat'] not in entries
     assert inherited.resolve(switch, 'Übergib den Auftrag.') is None
 
 
@@ -89,7 +89,7 @@ async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
     args = {'target': 'current', 'turns': [2, 1, 2]}
     complete.return_value = ProviderResult(tool_calls=[ToolCall('a', 'session_send', args)])
     words = 'Mach daraus eine PDF.'
-    decision = await converse(None, **config, history=history, text=words)
+    decision = await ask(config, words, history=history)
     assert decision._dialogue == tuple(history[-2:])
     send = next(tool for tool in complete.call_args.kwargs['tools'] if tool['name'] == 'session_send')
     assert 'turns' in send['parameters']['required']
@@ -97,7 +97,7 @@ async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
     assert [entry['turn'] for entry in visible if isinstance(entry, dict)] == [1, 2]
     for update in ({'turns': [3]}, {'turns': [1], 'target': 'referenced'}):
         args.update(update)
-        assert await converse(None, **config, history=history, text=words) == controller._CLARIFY
+        assert isinstance(await ask(config, words, history=history), controller.Rejected)
 
 
 @pytest.mark.parametrize('address,title,words', [
@@ -107,12 +107,12 @@ async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
 async def test_echoed_chat_label_keeps_the_bound_target(target, address, title, words):
     complete, config = target
     complete.return_value = ProviderResult(content="Schon erledigt.", finish_reason="tool_calls", tool_calls=[
-        ToolCall(str(i), 'session_send', {'target': address, 'title': title, 'cue': 'Ich sehe kurz nach.'}) for i in range(2)
+        ToolCall(str(i), 'session_send', {'target': address, 'title': title, 'cue': 'Ich sehe kurz nach'}) for i in range(2)
     ])
     context = {'session': 'Alltag', 'notices': 1, 'reference': {'kind': 'notice', 'title': 'Coding'},
                'activeTask': {'request': 'Prüfe CI.'}, 'interruptedSpeech': True}
-    decision = await converse(None, **config, history=[], context=context, text=words)
-    assert decision == controller.Send(target=address, cue='Ich sehe kurz nach.')
+    decision = await ask(config, words, context=context)
+    assert decision == controller.Send(target=address, cue='Ich sehe kurz nach')
     assert complete.call_args.kwargs['messages'][0]['content'] == controller.CONVERSE
     assert json.loads(complete.call_args.kwargs['messages'][-1]['content'])['session'] == context
     complete.assert_awaited_once()
@@ -124,8 +124,11 @@ async def test_project_echo_requires_one_bound_project(target):
         'target': 'current', 'project': 'Mondgarten', 'create': True,
     })])
     for names in ([], ['Mondgarten', 'Reisen'], ['Mondgarten']):
-        route = await converse(None, **config, history=[], context={'projects': names}, text='Mach dort einen neuen Chat auf.')
-        assert route == (controller.Switch(target='current', create=True, project='Mondgarten') if len(names) == 1 else controller._CLARIFY)
+        route = await ask(config, 'Mach dort einen neuen Chat auf.', context={'projects': names})
+        if len(names) == 1:
+            assert route == controller.Switch(target='current', create=True, project='Mondgarten')
+        else:
+            assert isinstance(route, controller.Rejected)
 
 
 @pytest.mark.parametrize('action', ['ignore', 'request_stop'])
@@ -161,7 +164,40 @@ async def test_invalid_decisions_never_trigger_actions_or_speak_model_text(targe
     complete, config = target
     complete.return_value = result
     decision = await ask(config)
-    assert decision.action == "reply" and decision.reply and decision.reply != result.content
+    assert isinstance(decision, controller.Rejected) and decision.reply and decision.reply != result.content
+
+
+async def test_conversation_keeps_long_formatted_speech(target):
+    complete, config = target
+    words = 'Wir könnten einen Garten anlegen. ' * 18
+    complete.return_value = ProviderResult(content=f'**Mein Vorschlag:** {words}')
+    assert await ask(config) == 'Mein Vorschlag: ' + words.strip()
+
+
+def test_fresh_call_id_cannot_repeat_an_effect_or_start_work_twice():
+    snapshot = controller.conversation_input([], None)
+
+    def propose(key, name, **args):
+        return snapshot.proposal(ProviderResult(tool_calls=[ToolCall(key, name, args)]), 'Fokus an und Tests einreihen.')
+
+    focus = propose('1', 'notifications', action='focus_on')
+    assert snapshot.output(focus, outcome('focus_changed', trusted=True, enabled=True))
+    assert isinstance(propose('2', 'notifications', action='focus_on'), controller.Rejected)
+    queued = propose('3', 'session_send', target='current', relation='queue')
+    assert snapshot.output(queued, outcome('queued', trusted=True))
+    assert isinstance(propose('4', 'session_send', target='current'), controller.Rejected)
+    assert isinstance(propose('5', 'session_switch', target='current', create=True, start_work=True), controller.Rejected)
+    assert isinstance(propose('6', 'session_read', target='current'), controller.Read)
+
+
+async def test_invalid_call_cannot_authorize_a_second_action(target):
+    complete, config = target
+    complete.side_effect = [
+        ProviderResult(tool_calls=[ToolCall('bad', 'session_send', {'target': 'unknown'})]),
+        ProviderResult(tool_calls=[ToolCall('retry', 'session_send', {'target': 'current'})]),
+    ]
+    assert isinstance(await ask(config), controller.Rejected)
+    complete.assert_awaited_once()
 
 
 async def test_summary_is_bounded_protected_and_never_uses_tools(target):

@@ -22,6 +22,7 @@ from mato_loop_backend.settings.effective import (
 )
 from mato_loop_backend.settings.models import ChatModelOverride, ModelCapability, ReasoningEffort
 from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
+from mato_loop_backend.voice import outcome
 
 
 class Preferences(BaseModel):
@@ -45,8 +46,7 @@ class Pending:
     selection: UUID
 
 
-_CHANGED = 'Die Auswahl hat sich geändert. Ich habe nichts gespeichert.'
-_FIELDS = {'profile': 'das Agentenprofil', 'model': 'das Arbeitsmodell', 'reasoning': 'die Denkstufe'}
+_FIELDS = {'profile': 'Agentenprofil', 'model': 'Arbeitsmodell', 'reasoning': 'Denkstufe'}
 _EFFORTS = {
     'none': 'Aus', 'minimal': 'Minimal', 'low': 'Niedrig', 'medium': 'Mittel',
     'high': 'Hoch', 'xhigh': 'Sehr hoch', 'max': 'Maximum', 'ultra': 'Ultra',
@@ -90,12 +90,11 @@ async def _options(db, session: ChatSession, action: str) -> list[tuple[str, UUI
 async def _settings(db, session: ChatSession) -> str:
     ai = apply_session_ai(await load_effective_ai(db, session.user_id), session)
     profiles = await _options(db, session, 'profiles')
-    profile = next((name for name, key in profiles if key == session.agent_profile_id), 'nicht abrufbar')
+    profile = next((name for name, key in profiles if key == session.agent_profile_id), None)
     model = available_model(ai, ai.default_model_id, ModelCapability.CHAT)
     name = (model.name or model.model_id) if model and model.supports_tools else ''
-    name = name if _label(name) else 'nicht abrufbar'
     effort = _EFFORTS.get(ai.reasoning_effort, 'Providerstandard')
-    return f'Ich sehe für diesen Chat: Agentenprofil: {profile}. Arbeitsmodell: {name}. Denkstufe: {effort}.'
+    return outcome('settings', model=name if _label(name) else None, profile=profile, effort=effort)
 
 
 async def _selection(db, session: ChatSession, tool: Preferences) -> UUID | None:
@@ -107,28 +106,26 @@ async def _selection(db, session: ChatSession, tool: Preferences) -> UUID | None
 
 async def execute(db, live, session, tool: Preferences, text: str) -> str:
     """Called after the coordinator has locked and validated the active chat."""
-    from .navigation import Reply
-
     if session.id != live.session_id or session.user_id != live.user_id or session.parent_session_id:
-        return 'Ich kann diese Einstellungen hier nicht aufrufen.'
+        return outcome('settings_unavailable')
     action = tool.action
     if ((action in {'profile', 'model'}) != bool(tool.value) or (action == 'reasoning') != bool(tool.effort)
             or (tool.value and not _spoken(tool.value, text))):
-        return 'Ich brauche die genaue Bezeichnung. Bitte nenne sie noch einmal.'
+        return outcome('exact_setting_name_required', field=action)
     if action == 'settings':
-        return Reply(await _settings(db, session), origin='notification')
+        return await _settings(db, session)
     if action in {'profiles', 'models', 'efforts'}:
         names = [name for name, _ in await _options(db, session, action)]
-        if not names:
-            return 'Ich finde dafür keine verfügbaren Optionen.'
-        listing = ', '.join(names[:10]) + ('. Es gibt noch weitere.' if len(names) > 10 else '.')
-        return Reply(f'Ich kann Folgendes auswählen: {listing}', origin='notification')
+        return outcome('options', category=action, labels=names[:10], more=len(names) > 10)
     selected = await _selection(db, session, tool)
     if selected is None:
-        return 'Ich kann diese Auswahl nicht eindeutig zuordnen. Bitte prüfe sie im Chat.'
+        return outcome('setting_not_unique', field=action, check_in_chat=True)
     live.confirmation, live.confirm_until = ('preferences', Pending(_binding(session), tool, selected)), 0
     label = tool.value or _EFFORTS[tool.effort]
-    return f'Soll ich für den nächsten Auftrag {_FIELDS[action]} auf „{label}“ setzen?'
+    scope = f'{_FIELDS[action]} im aktuellen Chat ab dem nächsten Auftrag auf „{label}“ setzen'
+    if action == 'model':
+        scope += ', einschließlich Zurücksetzen einer eigenen Denkstufe für das aktive Profil'
+    return outcome('confirm', scope=scope)
 
 
 async def confirm(db, live, pending: Pending) -> str:
@@ -137,11 +134,10 @@ async def confirm(db, live, pending: Pending) -> str:
 
     session = await db.get(ChatSession, live.session_id)
     if (not isinstance(pending, Pending) or not session or session.parent_session_id
-            or session.user_id != live.user_id or pending.binding != _binding(session)):
-        return _CHANGED
+            or session.user_id != live.user_id or pending.binding != _binding(session)
+            or await _selection(db, session, pending.tool) != pending.selection):
+        return outcome('selection_changed', saved=False)
     tool = pending.tool
-    if await _selection(db, session, tool) != pending.selection:
-        return _CHANGED
     if tool.action == 'profile':
         patch = SessionUpdateRequest(agent_profile_id=pending.selection)
     else:
@@ -165,4 +161,4 @@ async def confirm(db, live, pending: Pending) -> str:
     except service.SessionServiceError as exc:
         return steering.failure(exc.code)
     live.events.append({'type': 'preferences.changed', 'sessionId': str(session.id)})
-    return 'Ich habe die Einstellung für den nächsten Auftrag gespeichert.'
+    return outcome('setting_saved', field=tool.action, value=tool.value or _EFFORTS[tool.effort], effective='next_task')

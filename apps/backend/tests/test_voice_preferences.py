@@ -27,12 +27,13 @@ async def test_spoken_settings_require_a_played_confirmation_and_change_only_sel
     await submit(live, 'too-early', 'Ja', hint=Confirmation(action='approve'))
     async with voice_db.factory() as db:
         assert (await db.get(ChatSession, live.session_id)).agent_profile_id != PLAN_PROFILE_ID
-    for words, tool in [
-        ('Profil Plan', profile),
-        ('Modell Analyse', Preferences(action='model', value='Analyse')),
-        ('Denkstufe hoch', Preferences(action='reasoning', effort='high')),
+    for words, tool, field, value in [
+        ('Profil Plan', profile, 'Agentenprofil', 'Plan'),
+        ('Modell Analyse', Preferences(action='model', value='Analyse'), 'Arbeitsmodell', 'Analyse'),
+        ('Denkstufe hoch', Preferences(action='reasoning', effort='high'), 'Denkstufe', 'Hoch'),
     ]:
-        await submit(live, tool.action, words, hint=tool)
+        prompt = await submit(live, tool.action, words, hint=tool)
+        assert prompt.facts['event'] == 'confirm' and all(part in prompt.facts['scope'] for part in (field, value))
         live.prompt_played('confirmation')
         await submit(live, f'confirm-{tool.action}', 'Ja', hint=Confirmation(action='approve'))
     async with voice_db.factory() as db:
@@ -42,6 +43,6 @@ async def test_spoken_settings_require_a_played_confirmation_and_change_only_sel
             'model_id': str(worker.id), 'reasoning_effort': 'high',
         }}
     levels = await submit(live, 'levels', 'Welche Denkstufen gibt es?', hint=Preferences(action='efforts'))
-    assert 'Niedrig, Hoch' in levels
+    assert levels.facts == {'event': 'options', 'category': 'efforts', 'labels': ['Niedrig', 'Hoch'], 'more': False}
     settings = await submit(live, 'read', 'Was ist eingestellt?', hint=Preferences(action='settings'))
-    assert all(label in settings for label in ('Plan', 'Analyse', 'Hoch'))
+    assert settings.facts == {'event': 'settings', 'profile': 'Plan', 'model': 'Analyse', 'effort': 'Hoch'}

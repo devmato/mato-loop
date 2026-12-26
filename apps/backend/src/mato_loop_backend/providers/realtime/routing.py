@@ -39,7 +39,7 @@ class RouteResponse:
             'conversation': 'auto' if self.audio else 'none', 'metadata': self.metadata,
             'output_modalities': ['audio' if self.audio else 'text'], 'instructions': instructions,
             'max_output_tokens': 1024, 'tools': [{'type': 'function', **tool} for tool in self.tools],
-            'tool_choice': 'auto' if self.audio else 'required',
+            'tool_choice': ('auto' if self.audio else 'required') if self.tools else 'none',
         }
         if context is not None:
             response['input'] = [message(context), {'type': 'item_reference', 'id': item_id}]
@@ -99,6 +99,12 @@ class RouteResponse:
         item = output[0]
         if self.audio and (speech := audio_transcript(response)):
             self.result = ProviderResult(content=speech)
+            return True
+        if not self.tools and not self.audio:
+            match item:
+                case {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': str(text)}]}:
+                    if item.get('status', 'completed') == 'completed':
+                        self.result = ProviderResult(content=text)
             return True
         if not self._offered(item) or item.get("status", "completed") != "completed":
             return True

@@ -71,12 +71,12 @@ async def test_long_call_reuses_compaction_but_delegates_only_originals(voice_db
     if native:
         await test_voice.say(tree, live, 'work', words)
         snapshot = tree.socket.send_json.await_args_list[-2].args[0]['item']['content'][0]['text']
-        tool = live.native._snapshot.resolve(controller.Send(**args), words)
+        tool = live.native.snapshot.resolve(controller.Send(**args), words)
     else:
         complete.return_value = ProviderResult(tool_calls=[ToolCall('send', 'session_send', args)])
         async with tree.factory() as db:
-            tool = await converse(db, **await steering.conversation_target(db, live),
-                                  history=list(live.history), checkpoint=state.checkpoint, text=words)
+            snapshot = controller.conversation_input(list(live.history), None, words, checkpoint=state.checkpoint)
+            tool = await converse(db, **await steering.conversation_target(db, live), snapshot=snapshot, text=words)
         snapshot = complete.await_args.kwargs['messages'][-1]['content']
     assert 'Planung im Mai' in json.loads(snapshot)['earlierDiscussion']
     assert tool._dialogue == (first, correction)

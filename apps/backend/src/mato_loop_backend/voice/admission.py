@@ -29,10 +29,6 @@ class InteractionTask:
     notice_since: datetime | None = None
     visible_requests: frozenset[UUID] = frozenset()
 
-    @property
-    def prefix(self) -> str:
-        return f'In „{self.session_title}“: ' if self.session_title else ''
-
 
 def _visible(model, user_id, since, visible_requests):
     # Presence suppresses only the exact request's notification. Never infer
@@ -83,35 +79,36 @@ def _local_task(task, live) -> InteractionTask | None:
     return None
 
 
-async def interaction_task(db, live, active_task) -> InteractionTask | None:
+async def pending_interaction(db, live, active_task):
     """Keep the floor for a bound prompt, then prefer this chat to unread background requests."""
     from mato_loop_backend.messaging.questions import MessagingQuestionEnvelope
     from mato_loop_backend.voice.questions import bound_question
 
-    local = _local_task(active_task, live)
     spoken = live.active_voice_approval or (live.repeat_approval and live.repeat_approval[0])
     if spoken and (live.repeat_approval or live.spoken_approval_id):
         task = await bound_task(db, live, spoken.session_id)
-        if task and task.id == spoken.task_id and await pending(db, task, ApprovalRequest, request_id=spoken.approval_id):
-            return task
+        request = await pending(db, task, ApprovalRequest, request_id=spoken.approval_id, lock=bool(live.repeat_approval))
+        if request and task.id == spoken.task_id:
+            return (task, request) if live.repeat_approval else None
         live.active_voice_approval = live.repeat_approval = None
     if isinstance(state := live.question, MessagingQuestionEnvelope):
         task, _ = await bound_question(db, live, state)
         if task:
-            return task
+            return None
         if live.pending_reply and live.pending_reply.origin in {'question', 'confirmation'}:
             live.pending_reply = None
         live.question = live.confirmation = None
         live.confirm_until = 0
 
     async def waiting(task):
-        if task and (await pending(db, task, ApprovalRequest, exclude=live.notified_approvals) or await pending(
-                db, task, QuestionRequest, exclude=live.notified_questions)):
+        request = await pending(db, task, ApprovalRequest, exclude=live.notified_approvals)
+        if not request:
+            request = await pending(db, task, QuestionRequest, exclude=live.notified_questions)
+        if request:
             live.active_voice_approval = None  # An expired binding must not shadow a new prompt.
-            return True
-        return False
+            return task, request
 
-    if await waiting(local):
+    if local := await waiting(_local_task(active_task, live)):
         return local
     if not live.notices_pending or live.focus or live.question or live.confirmation or live.pending_reply:
         return None
@@ -129,10 +126,8 @@ async def interaction_task(db, live, active_task) -> InteractionTask | None:
             sessions[session_id] = None
     live.visible_requests.difference_update(ids)
     for session_id in sessions:
-        task = await bound_task(db, live, session_id)
-        if await waiting(task):
-            return task
-    return None
+        if found := await waiting(await bound_task(db, live, session_id)):
+            return found
 
 
 async def pending(db, task, model: type[ApprovalRequest] | type[QuestionRequest], *, request_id=None, exclude=None, lock=False):

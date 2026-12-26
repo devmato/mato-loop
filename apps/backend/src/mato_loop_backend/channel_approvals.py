@@ -26,7 +26,7 @@ def approval_revision(request: ApprovalRequest) -> str:
     ], sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _management_details(request: ApprovalRequest, *, voice: bool) -> list[str] | None:
+def _management_details(request: ApprovalRequest, items: list, *, voice: bool) -> list[str] | None:
     # Only use the complete, scope-bound fields produced by the host tool.
     from mato_loop_backend.agent.run_support import _run_action_scope
     from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
@@ -42,7 +42,7 @@ def _management_details(request: ApprovalRequest, *, voice: bool) -> list[str] |
         or request.available_decisions != ["allow_once", "deny"] or data.get("runActionOnly") is not True
         or data.get("subagentSessionId") or data.get("grantOptions") or request.risk_level != "medium"
         or not all(isinstance(value, UUID) for value in (request.id, request.run_id, request.session_id, request.user_id))
-        or not isinstance(call_id, str) or not call_id or not isinstance(args, dict) or not target
+        or not isinstance(call_id, str) or not call_id or not isinstance(args, dict) or not target or not items
     ):
         return None
     flags = {key: data[key] for key in ("privateRelease", "destinationApproval") if key in data}
@@ -51,9 +51,6 @@ def _management_details(request: ApprovalRequest, *, voice: bool) -> list[str] |
     ):
         return None
     if tool == "project_create" and flags:
-        return None
-    items = data.get("displayItems")
-    if not isinstance(items, list) or not items or len(items) > 12:
         return None
     permission = PermissionRequest(
         capability=request.capability, resource_type=tool, resource_scope=request.resource_scope,
@@ -85,40 +82,35 @@ def _management_details(request: ApprovalRequest, *, voice: bool) -> list[str] |
                 "Ziellink", "Öffentliche Session", "Ursprungs-Session"
             } else value):
                 return None
-        else:
-            details.append(f"{label}: {value}")
+            if label not in {"Rechte im Ziel", "Zielmodell (öffentlich)", "Zielmodell"}:
+                continue
+        details.append(f"{label}: {value}")
     if not voice:
         return details
     if tool == "project_create":
-        return [f"Soll ich das leere Projekt „{target}“ anlegen?"]
+        return ["Aktion: Leeres Projekt anlegen", f"Projektname: {target}"]
     fields = dict(expected)
-    project = fields["Projekt"]
-    where = "ohne Projekt" if project == "Ohne Projekt" else f"im Projekt „{project}“"
-    kind = "neue Session" if "Neue Session" in fields else "öffentliche Session" if "Öffentliche Session" in fields else "Session"
-    destination = f"die {kind} „{target}“ {where}"
+    kind = "Neue Session" if "Neue Session" in fields else (
+        "Öffentliche Session" if "Öffentliche Session" in fields else "Ziel-Session"
+    )
+    session = [f"{kind}: {target}", f"Projekt: {fields['Projekt']}"]
     if args["mode"] == "create" and "Übergabetext" not in fields:
-        return [f"Soll ich {destination} anlegen?"]
-    lines = [f"Es geht um {destination}."]
-    if rights := fields.get("Rechte im Ziel"):
-        lines.append("Dort gelten andere Rechte. " + ". ".join(rights) + ".")
-    if model := fields.get("Zielmodell (öffentlich)"):
-        lines.append(f"Der Auftrag geht an das öffentliche Modell {model}.")
-    elif model := fields.get("Zielmodell"):
-        lines.append(f"Dort arbeitet {model}.")
-    action = {"note": "das dort nur als Notiz ablegen", "start": "den Auftrag dort starten",
-              "implement": "dort mit der Umsetzung beginnen"}[args["mode"]]
-    return [*lines, f"Der Text lautet: „{fields['Übergabetext']}“", f"Soll ich {action}?"]
+        return [*session, "Aktion: Nur anlegen", *details]
+    action = {
+        "note": "Nur als Notiz ablegen", "start": "Auftrag starten", "implement": "Umsetzung starten",
+    }[args["mode"]]
+    return [*session, f"Aktion: {action}", *details, f"Übergabetext: „{fields['Übergabetext']}“"]
 
 
-def _ordinary_details(request: ApprovalRequest, *, voice: bool, session_title: str | None = None) -> list[str] | None:
+def _ordinary_details(request: ApprovalRequest, items: list, *, voice: bool) -> list[str] | None:
     data = request.payload
-    items = data.get("displayItems", [])
-    if not isinstance(items, list) or len(items) > 12:
-        return None
     details = []
     target = data.get("resourceDisplay")
-    if target and not (voice and target in request.summary):
-        details.append(f"Es geht um „{target}“." if voice else f"Ziel: {target}")
+    action = request.summary
+    if voice and action.startswith('Der Agent möchte '):
+        action = action.removeprefix('Der Agent möchte ').removesuffix('.')
+    if target and not (voice and target in action):
+        details.append(f"Ziel: {target}")
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not item["label"].strip():
             return None
@@ -130,7 +122,7 @@ def _ordinary_details(request: ApprovalRequest, *, voice: bool, session_title: s
         # A spoken yes never grants reusable session access.
         if voice and item['label'] == 'Freigegebener Bereich' and 'allow_session' in request.available_decisions:
             continue
-        details.append(f"{item['label']} „{value}“." if voice else f"{item['label']}: {value}")
+        details.append(f"{item['label']}: {value}")
     if request.resource_type == "shell_command" or request.capability.startswith("shell.") or data.get("tool") == "shell_run":
         # A spoken command cannot reliably convey flags, quotes or shell syntax.
         if (voice or request.action_kind != "shell_run" or request.resource_type != "shell_command"
@@ -147,27 +139,17 @@ def _ordinary_details(request: ApprovalRequest, *, voice: bool, session_title: s
                 return None
             if voice:
                 pin = ' und immer berücksichtigen' if args.get('pin') else ''
-                origin = [f'In der Session „{session_title}“:'] if session_title else []
-                return [*origin, f'„{content}“ Soll ich mir das für künftige Gespräche merken{pin}?']
+                return [f'Aktion: Für künftige Gespräche merken{pin}', f'Inhalt: „{content}“']
             details.append(f'Inhalt: „{content}“')
     if not voice:
         return details
-    where = f' in der Session „{session_title}“' if session_title else ''
-    intro = f'Ich benötige{where} einmalig'
     if request.reason and request.reason != 'Keine Begründung angegeben':
-        details.insert(0, request.reason)
-    if not request.summary.startswith('Der Agent möchte '):
-        return [f'{intro} deine Freigabe.', *details, request.summary, 'Gibst du das frei?']
-    action = request.summary.removeprefix('Der Agent möchte ').removesuffix('.')
-    if request.action_kind == 'select_execution_agent' and target and action == f'für diese Session den Computer {target} übernehmen':
-        return [f'{intro} Zugriff auf den Computer „{target}“.', *details,
-                'Gibst du die Übernahme für diese Session frei?']
+        details.append(f'Grund: {request.reason}')
     if action.startswith('auf ') and action.endswith(' zugreifen') or target and action == f'{target} verwenden':
-        access = f'auf „{target}“' if action.endswith(' verwenden') else action.removesuffix(' zugreifen')
-        operation = request.title.removesuffix(' erlauben?').removesuffix('?')
-        return [f'{intro} Zugriff {access}.', f'Aktion: {operation}.', *details, 'Gibst du das frei?']
-    origin = [f'{intro} deine Freigabe.'] if session_title else []
-    return [*origin, *details, f'Darf ich {action}?']
+        access = target if action.endswith(' verwenden') else action.removeprefix('auf ').removesuffix(' zugreifen')
+        details.insert(0, f'Zugriff: {access}')
+        action = request.title.removesuffix(' erlauben?').removesuffix('?')
+    return [f'Aktion: {action}', *details]
 
 
 def approval_presentation(request: ApprovalRequest, *, voice: bool = False, session_title: str | None = None) -> str | None:
@@ -194,8 +176,10 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False, sess
         return None
     grants = data.get("sessionGrants", [])
     args = data.get("arguments", {})
+    items = data.get("displayItems", [])
     if (
         not isinstance(grants, list) or any(not isinstance(g, dict) or g.get("category") == "read_sensitive" for g in grants)
+        or not isinstance(items, list) or len(items) > 12
         or not isinstance(args, dict) or args.get("elevated") or args.get("sudo_password_ref") or args.get("environment")
         or any(value is not None and key.startswith("protected_") for key, value in args.items())
         or not isinstance(data.get("shellCategories", []), list)
@@ -204,18 +188,18 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False, sess
         return None
     management = (request.capability in MANAGEMENT or request.action_kind in MANAGEMENT.values()
                   or request.resource_type in MANAGEMENT.values() or data.get("tool") in MANAGEMENT.values())
+    render = _management_details if management else _ordinary_details
     try:
-        details = (_management_details(request, voice=voice) if management else
-                   _ordinary_details(request, voice=voice, session_title=session_title))
+        details = render(request, items, voice=voice)
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if details is None:
         return None
     reason = request.reason if request.reason != "Keine Begründung angegeben" else None
     if voice:
-        lines = details
-        if management and session_title:
-            lines = [f'In der Session „{session_title}“:', *lines]
+        lines = ["Umfang: einmalig", *details]
+        if session_title:
+            lines.insert(0, f"Session: {session_title}")
         # Omitting UI-only material must never turn a protected request into a speakable one.
         omitted = ' '.join((request.title, request.summary, reason or '', data.get('resourceDisplay') or ''))
         if _PROTECTED.search(omitted) or contains_secret(omitted):
@@ -224,7 +208,7 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False, sess
         lines = [request.title, *([f"Grund: {reason}"] if reason else []), *details, request.summary]
     if not all(line.isprintable() for line in lines):
         return None
-    text = " ".join(lines) if voice else "Freigabe erforderlich\n" + "\n".join(lines)
+    text = "; ".join(lines) if voice else "Freigabe erforderlich\n" + "\n".join(lines)
     if len(text.encode("utf-16-le")) > 2 * (800 if voice else MAX_APPROVAL_PROMPT_TEXT):
         return None
     return None if _PROTECTED.search(text) or contains_secret(text) else text

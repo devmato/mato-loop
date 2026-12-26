@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from mato_loop_backend.settings.models import (
     ModelConfig,
     ModelInputModality,
 )
-from mato_loop_backend.voice import controller, native, questions
+from mato_loop_backend.voice import controller, native, outcome, questions
 
 
 def test_native_sdp_keeps_the_browser_media_only():
@@ -24,7 +25,7 @@ def test_native_sdp_keeps_the_browser_media_only():
 
 async def start_route(text='Hallo', **kwargs):
     router, send = native.RealtimeRouter(), AsyncMock()
-    await router.request(send, "vad", text, history=[], pseudonymize=False, **kwargs)
+    await router.request(send, "vad", text, snapshot=controller.conversation_input([], None), pseudonymize=False, **kwargs)
     request = send.await_args.args[0]
     response = {"id": "route", "metadata": request["response"]["metadata"]}
     assert router.consume({"type": "response.created", "response": response})
@@ -42,14 +43,14 @@ async def test_native_reply_uses_the_audio_item_and_only_its_matching_final_tran
     assert 'input' not in body and body['conversation'] == 'auto' and body['output_modalities'] == ['audio']
     assert body['tool_choice'] == 'auto'
     assert [tool["name"] for tool in body["tools"]] == list(controller.VOICE_TOOLS)
-    event = done(response, 'respond', json.dumps({"action": "reply", "reply": "Wie geht's dir?"}))
+    event = done(response, 'respond', json.dumps({'action': 'pause'}))
     item = {"type": "response.output_item.done", "item": event["response"]["output"][0]}
     assert not router.consume({**item, "response_id": "playback"})
     assert router.consume({**item, "response_id": "route"})
     assert router.take("vad", "Hallo") is None
     assert router.consume(event)
     assert router.take("vad", "Andere Worte") is None
-    assert router.take("vad", "Hallo") == controller.Respond(action='reply', reply="Wie geht's dir?")
+    assert router.take("vad", "Hallo") == controller.Respond(action='pause')
     assert router.take("vad", "Hallo") is None
 
 
@@ -75,23 +76,30 @@ async def test_realtime_survey_offers_only_the_supplied_response_schema():
 
 async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
     session, turn = uuid4(), uuid4()
-    text = 'Was ist das Ergebnis?'
+    text = 'Was ist der Status?'
     router, _, response = await start_route(text, turn_id=turn)
-    assert router.consume(done(response, 'session_read', '{"target":"current","view":"result"}'))
+    router.session_id = session
+    assert router.consume(done(response, 'session_read', '{"target":"current"}'))
     assert router.take('vad', text, session_id=session, turn_id=uuid4()) is None
-    assert router.take('vad', text, session_id=session, turn_id=turn) == controller.Read(target='current', view='result')
-    assert router.followup(uuid4(), turn, 'Private Antwort') is None
-    assert router.followup(session, uuid4(), 'Andere Antwort') is None
-    event = router.followup(session, turn, 'Es ist fertig.')
+    tool = router.take('vad', text, session_id=session, turn_id=turn)
+    assert tool == controller.Read(target='current', view='status')
+    assert router.snapshot.output(tool, outcome('status', result={'status': 'completed'}))
+    live = SimpleNamespace(session_id=uuid4(), turn=SimpleNamespace(id=turn), turns={'vad': text},
+                           user_speaking=False, pseudonymize=False, send=AsyncMock(), begin_playback=lambda *_: SimpleNamespace())
+    assert not await router.resume(live, 'vad', live.turn, text)
+    live.session_id = session
+    assert not await router.resume(live, 'vad', SimpleNamespace(id=uuid4()), text)
+    assert await router.resume(live, 'vad', live.turn, text)
+    event = live.send.await_args_list[0].args[0]
     assert event['type'] == 'conversation.item.create' and event['item']['call_id'] == 'call_1'
-    assert router.followup(session, turn, 'Erneut') is None
+    assert not await router.resume(live, 'vad', live.turn, text)
 
 
 async def test_send_discards_sensitive_cue_and_does_not_restart_the_turn():
     router, _, response = await start_route()
     assert router.consume(done(response, 'session_send', '{"target":"current","cue":"Dein Passwort ist privat."}'))
     duplicate = AsyncMock()
-    await router.request(duplicate, "vad", "Hallo", history=[], pseudonymize=False)
+    await router.request(duplicate, "vad", "Hallo", snapshot=router.snapshot, pseudonymize=False)
     duplicate.assert_not_awaited()
     assert router.take("vad", "Hallo") == controller.Send(target='current')
 
@@ -101,13 +109,13 @@ async def test_send_discards_sensitive_cue_and_does_not_restart_the_turn():
     ('session_send', '{"target":"referenced","target":"current"}'),
     ('respond', '{"action":"approve","reply":""}'),
     ('session_switch', '{"target":"current","sessionId":"other"}'),
-    ('respond', '{"action":"reply","reply":"Wie lautet dein Passwort?"}'),
+    ('respond', '{"action":"reply","reply":"Wie geht es dir?"}'),
 ])
 async def test_unsafe_route_never_speaks_or_dispatches_model_text(name, arguments):
     router, _, response = await start_route()
     assert router.consume(done(response, name, arguments))
     decision = router.take("vad", "Hallo")
-    assert decision.action == "reply" and decision.reply not in arguments
+    assert isinstance(decision, controller.Rejected) and decision.reply not in arguments
 
 
 @pytest.mark.parametrize('second', ['{"target":"referenced"}', 'invalid'])
@@ -117,7 +125,7 @@ async def test_realtime_never_dispatches_a_partial_or_conflicting_batch(second):
     output = event['response']['output']
     output.append({**output[0], 'arguments': second})
     assert router.consume(event)
-    assert router.take('vad', 'Hallo').action == 'reply'
+    assert isinstance(router.take('vad', 'Hallo'), controller.Rejected)
 
 
 @pytest.mark.parametrize("timeout", [True, False])
@@ -128,17 +136,17 @@ async def test_unsupported_sideband_blocks_current_late_and_subsequent_work(time
     else:
         assert router.consume({"type": "error", "error": {"event_id": request["event_id"]}})
     assert router.consume(done(response, 'session_send', '{"target":"current"}'))
-    assert router.take("vad", "Hallo").action == "reply"
-    assert router.take("next", "Hallo").action == "reply"
+    assert isinstance(router.take("vad", "Hallo"), controller.Rejected)
+    assert isinstance(router.take("next", "Hallo"), controller.Rejected)
     following = AsyncMock()
-    await router.request(following, "next", "Hallo", history=[], pseudonymize=False)
+    await router.request(following, "next", "Hallo", snapshot=router.snapshot, pseudonymize=False)
     following.assert_not_awaited()
 
 
 async def test_internal_audio_enriches_one_conversation_call_with_original_asr(monkeypatch):
     provider = LlmProviderConfig(name="Voice", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="chat")
-    target = dict(wav=b"test", history=[], model=model, provider=provider, pseudonymize=False,
+    target = dict(wav=b"test", snapshot=controller.conversation_input([], None, 'Moin!'), model=model, provider=provider, pseudonymize=False,
                   reasoning_effort=None, session_id=uuid4(), user_id=uuid4())
     complete = AsyncMock(return_value=ProviderResult(content='Hallo!'))
     monkeypatch.setattr(ProviderService, "complete", complete)
@@ -147,7 +155,7 @@ async def test_internal_audio_enriches_one_conversation_call_with_original_asr(m
     complete.reset_mock()
     model.input_modalities.add(ModelInputModality.AUDIO)
     reply = await controller.converse(None, text='Moin!', **target)
-    assert reply == controller.Respond(action='reply', reply='Hallo!')
+    assert reply == 'Hallo!'
     complete.assert_awaited_once()
     request = complete.await_args.kwargs
     send = next(tool for tool in request['tools'] if tool['name'] == 'session_send')

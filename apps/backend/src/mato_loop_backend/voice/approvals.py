@@ -111,21 +111,20 @@ async def perform_approval(
     db: AsyncSession, live, current: VoiceConnection, operation: VoiceOperation, spoken: SpokenApproval,
     action: Literal["approve", "deny"],
 ) -> dict:
-    task_id, approval_id, scope = spoken.task_id, spoken.approval_id, spoken.scope
     task = await bound_task(db, live, spoken.session_id, lock=True)
-    approval = await pending(db, task, ApprovalRequest, request_id=approval_id, lock=True)
-    if not approval or task.id != task_id or current.status != "active":
+    approval = await pending(db, task, ApprovalRequest, request_id=spoken.approval_id, lock=True)
+    if not approval or task.id != spoken.task_id or current.status != "active":
         result = {"error": {"code": "approval.alreadyDecided"}}
     elif (time.monotonic() >= live.approval_deadline or not voice_approval_prompt(approval)
-          or spoken != SpokenApproval.for_request(task_id, approval)):
+          or spoken != SpokenApproval.for_request(task.id, approval)):
         result = {"error": {"code": "approval.decisionUnavailable"}}
     else:
-        decision = "allow_once" if action == "approve" else "deny"
+        decision, scope = ("allow_once", spoken.scope) if action == "approve" else ("deny", None)
         try:
-            result = await decide_agent_action(db, approval, decision, single_call_scope=scope if action == "approve" else None)
+            result = await decide_agent_action(db, approval, decision, single_call_scope=scope)
         except ApprovalDecisionError as exc:
             result = {"error": {"code": exc.code}}
     operation.name = f'approval.{action}'
-    operation.result = {"approvalId": str(approval_id), **result}
+    operation.result = {"approvalId": str(spoken.approval_id), **result}
     await db.commit()
     return result

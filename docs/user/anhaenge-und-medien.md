@@ -114,6 +114,8 @@ Ein „Danke“ hebt den letzten Sessionbezug nicht auf. Beim Wechsel bleiben ei
 
 Mit einem Gesprächsmodell kannst du dich direkt unterhalten, kurze Szenen spielen oder ein Gespräch üben. Sag zum Beispiel: „Wir üben ein Vorstellungsgespräch. Stell mir immer nur eine Frage.“ Dafür braucht es keinen Arbeitsauftrag. Wenn du aus der Übung zu einer echten Aufgabe wechselst, sag das ausdrücklich.
 
+Du kannst eine Abfrage mit einem Auftrag verbinden: „Prüfe, ob in diesem Chat etwas läuft. Falls nicht, recherchiere die Preise für Sonnensegel.“ Das Gesprächsmodell formuliert auch Rückfragen und Statusmeldungen. Bei einer Bestätigung bleiben die Aktion, das Ziel und die Auswahlmöglichkeiten verbindlich. Wenn MatoLoop die Freigabe nicht sicher vorlesen kann, prüfe sie im Chat.
+
 Im Verlauf erkennst du gesprochene Aufträge an **Sprachchat** neben der Uhrzeit. Der Agent erhält den erkannten Wortlaut. Er soll unzusammenhängende Gesprächsreste übergehen, aber Korrekturen und Einschränkungen wie „nur entwerfen, nicht senden“ beachten.
 
 Bezieht sich ein Auftrag auf das Gespräch, etwa „Mach daraus eine Einkaufsliste“, kann das Gesprächsmodell passende Stellen aus dem kurzen Verlauf dieses Chats auswählen. Diese Textstellen werden mit dem Auftrag gespeichert und an den Arbeitsagenten übergeben. Klappe **Gesprächskontext** unter deiner Nachricht auf, um die Auswahl zu prüfen. Das gilt auch für Ergänzungen während der Arbeit und für Realtime Voice.
@@ -150,7 +152,7 @@ Mit „Bitte keine Zwischenmeldungen mehr“ schaltest du Wartehinweise bis zum 
 
 Zum Abbrechen wähle nach dem Auflegen **Agent-Anfrage stoppen** im Chat oder sage zum Beispiel „Stoppe den Auftrag in Coding“. Hör die Rückfrage vollständig an und bestätige nur, wenn der Sessiontitel stimmt. Die Bestätigung gilt nur für diesen laufenden Auftrag. **Sprache stoppen** unterbricht nur die Wiedergabe. Bereits ausgeführte Aktionen werden nicht rückgängig gemacht.
 
-MatoLoop fragt dich direkt nach der Aktion. Bei einer neuen Erinnerung hörst du den Text, den es speichern möchte. Mit „Warum brauchst du das?“ oder „Was genau willst du speichern?“ kannst du nachfragen. Das erlaubt noch nichts. Nach der Erklärung hörst du die Freigabefrage erneut.
+Bei einer Bestätigung hörst du die konkrete Aktion als Frage. Bei einer Werkzeugfreigabe hörst du zusätzlich die Auswahl „Einmal erlauben“ oder „Ablehnen“. Bei einer neuen Erinnerung liest MatoLoop den zu speichernden Text vor. Mit „Warum brauchst du das?“ oder „Was genau willst du speichern?“ kannst du nachfragen. Das erlaubt noch nichts. Nach der Erklärung hörst du die Freigabe erneut.
 
 Lass die Frage vollständig abspielen. Antworte innerhalb von 20 Sekunden direkt auf die angesagte Aktion, etwa mit „Einmal erlauben“ oder „Ablehnen“. MatoLoop prüft sowohl die Ansprache als auch den erkannten Wortlaut. **Ein einfaches „Ja“ erteilt keine Werkzeugfreigabe.** Nach einer Unterbrechung oder einem Themenwechsel musst du die Anfrage erneut prüfen.
 

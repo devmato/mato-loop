@@ -24,14 +24,15 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.notifications import NOTICE_BODY_KINDS, NotificationService, SessionNotice
 from mato_loop_backend.search import GlobalSearchService, ProjectSearchResult
-from mato_loop_backend.sessions import controls, service
+from mato_loop_backend.sessions import controls, message_queue, service
 from mato_loop_backend.sessions.contracts import ContinueRunRequest, SendMessageRequest
 from mato_loop_backend.sessions.serialization import message_payload
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.sessions.templates import load_template
 from mato_loop_backend.settings import load_effective_agent_profiles
-from mato_loop_backend.tools.arguments import QuestionArguments
-from mato_loop_backend.voice import context, controller, delegation, questions, steering
+from mato_loop_backend.tools.arguments import QuestionItem
+from mato_loop_backend.voice import Reply, context, controller, delegation, outcome, questions
+from mato_loop_backend.voice.steering import failure
 
 
 def result_events(live, batch) -> None:
@@ -58,7 +59,7 @@ def focus(live, enabled: bool) -> str:
     live.pending_results.clear()
     live.milestones.intersection_update({live.session_id})
     live.events.append({'type': 'focus', 'enabled': enabled})
-    return 'Ich habe den Fokusmodus aktiviert.' if enabled else 'Ich habe den Fokusmodus deaktiviert.'
+    return outcome('focus_changed', enabled=enabled, trusted=True)
 
 
 def changed(live, target: ChatSession) -> None:
@@ -94,8 +95,8 @@ async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expec
     live.references = (SessionNotice(None, 'previous', context.clean(previous.title, 80), live.session_id, None),)
     live.session_id = session_id
     # Keep complete conversation, not playback or transferable originals.
-    live.history = type(live.history)((controller.Inherited(u, a) for u, a in live.history if u and a),
-                                     maxlen=live.history.maxlen)
+    live.history = type(live.history)((controller.Inherited(*p) for p in live.history
+                                      if isinstance(p, (controller.Dialogue, controller.Inherited)) and all(p)), maxlen=live.history.maxlen)
     live.turns.clear()
     live.user_speaking = False
     live.confirm_until = 0
@@ -176,7 +177,7 @@ async def notices(db, live, *, requested: bool = False) -> str:
             updates.append({'session': title, 'kind': 'progress', 'step': facts['step'],
                             'completedSteps': facts['completedSteps'], 'changes': facts.get('changedSinceQuery')})
     if not updates:
-        return await lookup_reply(live, 'Ich habe keine weiteren Rückmeldungen aus anderen Sessions.') if requested else ''
+        return outcome('notifications', updates=[], trusted=True) if requested else ''
     if not requested and live.focus and any(r.session_id != live.session_id for r in refs):
         return ''
     if requested:
@@ -199,7 +200,7 @@ async def notice_content(db, live, ref):
             Message.id == ref.message_id, Message.session_id == ref.session_id, Message.role == 'assistant',
         ))
         if message and message.error_code:
-            return steering.failure(message.error_code)
+            return failure(message.error_code)
         source = message.content if message and message.generation_status == 'completed' else None
     else:
         source = await db.scalar(select(Notification.body).where(
@@ -214,11 +215,11 @@ async def notice_content(db, live, ref):
 
 async def confirm_stop(db, live, target, run):
     if not run:
-        return 'Eine Automation kann ich nicht stoppen.' if await delegation.automation_active(db, target.id) else 'Im Moment läuft kein Auftrag.'
+        return outcome('cannot_stop', reason='automation' if await delegation.automation_active(db, target.id) else 'idle')
     if not target.title or context.clean(target.title, 160) != target.title or controller.plain_answer(target.title) != target.title:
-        return 'Bitte stoppe den Auftrag direkt im Chat.'
+        return outcome('stop_requires_chat')
     live.confirmation, live.confirm_until = ('stop', str(run.id)), 0
-    return f'Soll ich den laufenden Auftrag in „{target.title}“ abbrechen?'
+    return outcome('confirm', scope=f'Laufenden Auftrag in „{target.title}“ abbrechen')
 
 
 async def stop(db, live, stop_id):
@@ -232,149 +233,107 @@ async def stop(db, live, stop_id):
             if not target.parent_session_id and await delegation.current_run(db, target.id) is run:
                 await db.commit()
                 if await AgentRuntime.cancel_and_wait(run.id):
-                    return 'Ich habe den Auftrag gestoppt.'
+                    return outcome('stopped')
         except SessionServiceError:
             pass
     return 'Der Auftrag hat sich geändert. Ich habe nichts gestoppt.'
 
 
 async def enqueue(db, live, target, operation_id, text, tool):
-    from mato_loop_backend.sessions.message_queue import enqueue as add_to_queue
-    from mato_loop_backend.sessions.message_queue import schedule_delivery
-
     if text.lstrip().startswith('/') or controller.protected(text):
         return 'Ich kann das nicht per Sprache einreihen. Bitte sende es direkt im Chat.'
-    await add_to_queue(db, target, operation_id, {
+    await message_queue.enqueue(db, target, operation_id, {
         'content': text, '_voice': True, 'agent_profile_id': str(target.agent_profile_id),
         '_voice_context': [pair._asdict() for pair in tool._dialogue],
     })
     await db.commit()
-    schedule_delivery(target.id)
-    return 'Ich habe den Auftrag eingereiht.'
+    message_queue.schedule_delivery(target.id)
+    return outcome('queued', trusted=True)
 
 
 async def send(db, live, target, text, operation_id, run, tool):
     if text.lstrip().startswith('/') or controller.protected(text):
         return 'Ich kann das nicht per Sprache senden. Bitte sende es direkt im Chat.'
-    label = context.clean(target.title, 80) or 'der anderen Session'
+    label = context.clean(target.title, 80)
     if run and tool.relation in {'refine', 'replace'}:
         receipt = await service.continue_run(
             target.id, run.id, ContinueRunRequest(content=text, message_id=operation_id),
             await db.get(UserAccount, live.user_id), db, attachments=None, owned_session_query=service.get_owned_session,
             message_serializer=message_payload, voice=True,
         )
-        if receipt.get('requiresUi'):
-            return f'Ich brauche in „{label}“ noch deine Entscheidung.'
-        return f'Ich habe deine Nachricht an den laufenden Auftrag in „{label}“ übermittelt.'
+        return outcome('decision_needed' if receipt.get('requiresUi') else 'continued', chat=label)
     receipt = await service.send_message(
         target.id, SendMessageRequest(content=text, run_id=operation_id, enqueue=run is not None or tool.relation == 'queue'),
         await db.get(UserAccount, live.user_id), db, attachments=None, owned_session_query=service.get_owned_session, voice=True,
         duplicate_submission=controls.duplicate_submission, message_serializer=message_payload,
     )
     live.references = (SessionNotice(None, 'sent', label, target.id, None),)
-    action = 'eingereiht' if receipt.get('queued') else 'gestartet'
-    return f'Ich habe den Auftrag in „{label}“ {action}.'
+    return outcome('queued' if receipt.get('queued') else 'started', chat=label)
 
 
-def status_line(facts):
-    status = facts['status']
-    if facts.get('automation'):
-        label = 'Automation: ' + controls.RUN_LABELS.get(status, 'Kein laufender Auftrag')
-    else:
-        label = {
-            'waiting_approval': 'Ich warte auf deine Freigabe', 'waiting_input': 'Ich warte auf deine Antwort',
-            'queued': 'Ich habe die Nachricht in der Warteschlange', 'running': 'Ich arbeite gerade daran',
-            'completed': 'Ich bin damit fertig', 'failed': 'Ich konnte die Arbeit nicht abschließen',
-        }.get(status, 'Im Moment läuft kein Auftrag')
-    step = facts.get('step') or facts.get('activity')
-    return f'{label}. Aktueller Schritt: {step}.' if step else label + '.'
+def status(facts, name, spoken_title=''):
+    result = {k: facts[k] for k in ('status', 'step', 'activity', 'automation') if k in facts}
+    idle = result['status'] not in service.ACTIVE_RUN_STATUSES
+    return outcome('status', chat=name, result=result, idle=idle, newWorkScheduled=False,
+                   trusted=(not name or name == spoken_title) and result.keys() <= {'status', 'automation'})
 
 
 async def read(db, live, target, ref, tool):
     facts, result, previous = await context.work(db, live, target.id, record=live.observed)
     name = context.clean(target.title, 80) if target.id != live.session_id else ''
     if tool.view == 'status' or (facts['status'] in service.ACTIVE_RUN_STATUSES and tool.view != 'previous'):
-        return await lookup_reply(live, status_line(facts), name=name)
+        return status(facts, name, tool.title)
     if tool.view == 'previous':
         result = previous
     elif ref.message_id or ref.kind in NOTICE_BODY_KINDS:
         result = ref.message_id  # A notice identifies one exact answer, not the newest one.
     if not result and (tool.view == 'previous' or ref.kind not in NOTICE_BODY_KINDS):
-        return await lookup_reply(live, 'Es liegt noch kein Ergebnis vor.', name=name)
+        return outcome('no_result', chat=name)
     answer = await notice_content(db, live, replace(ref, message_id=result))
     if answer and tool.view == 'summary' and answer != controller._UNSPEAKABLE:
         return Reply(answer, 'notification', result, summarize=True)
-    return answer or 'Bitte prüfe die Rückmeldung in der zugehörigen Session.'
+    return answer or outcome('result_requires_chat')
 
 
-async def menu_prompt(db, live, refs, tool, text, *, project_question=''):
+def _name(item: ProjectSearchResult | SessionNotice | ChatSession) -> str:
+    return item.name if isinstance(item, ProjectSearchResult) else item.title
+
+
+def menu_prompt(live, refs, tool, text):
     if live.question:
-        return 'Bitte nenne beim Abbrechen den genauen Sessiontitel. Deine Auswahl bleibt offen.'
-    if project_question:
-        prompt = project_question
-        labels = [ref.name for ref in refs]
-    else:
-        prompt = 'Welche Rückmeldung soll ich vorlesen?' if isinstance(tool, controller.Read) and tool.view == 'result' else 'Welche Session meinst du?'
-        labels = [ref.title or 'Ohne Titel' for ref in refs]
+        return outcome('missing_chat_for_stop', selectionPending=True)
+    labels = [_name(ref) or 'Ohne Titel' for ref in refs]
     if len(labels) == 1:
         labels.append('Abbrechen')
     if len(set(map(questions.phrase, labels))) != len(labels):
         labels = [f'{label}, Treffer {i}' for i, label in enumerate(labels, 1)]
-    # Interpret follow-ups against the question the caller actually heard.
-    spoken = controller.plain_answer(f'Meinst du „{labels[0]}“?' if len(refs) == 1 else f'{prompt} ' + ', '.join(labels))
-    if spoken == controller._UNSPEAKABLE:
-        return spoken
-    question = QuestionArguments.model_validate({'questions': [{
-        'id': 'navigation', 'header': 'Auswahl', 'question': spoken,
-        'type': 'single_choice', 'allow_custom': False, 'options': [{'label': label} for label in labels],
-    }]})
-    live.question = questions.Menu(question, refs, tool, text)
-    return spoken
+    project = isinstance(refs[0], ProjectSearchResult)
+    kind = 'project' if project else 'result' if isinstance(tool, controller.Read) else 'chat'
+    question = QuestionItem(id='navigation', header='Auswahl', question=kind, type='single_choice',
+                            allow_custom=False, options=[{'label': label} for label in labels])
+    live.question = questions.Menu([question], refs, tool, text)
+    return outcome('choose', kind=kind, labels=labels)
 
 
 def selection(live, turn):
     menu = live.question
-    q = menu.question.questions[0]
-    if turn == 'cancel' or isinstance(turn, questions.Turn) and turn.action == 'cancel':
-        live.question = None
-        return 'Abgebrochen.'
-    if (not isinstance(turn, questions.Turn) or turn.action != 'answer' or turn.question != 1 or turn.custom
-            or len(turn.options) != 1 or not 1 <= turn.options[0] <= len(q.options)):
-        return q.question
+    q, = menu.questions
+    match turn:
+        case questions.Turn(action='cancel'):
+            choice = None
+        case questions.Turn(action='answer', question=1, custom='', options=[n]) if 1 <= n <= len(q.options):
+            choice = listed(menu.choices, n)  # A single suggestion has an extra cancel option.
+        case _:
+            return outcome('choose', kind=q.question, labels=[o.label for o in q.options])
     live.question = None
-    if turn.options[0] > len(menu.choices):
-        return 'Abgebrochen.'
-    return menu.tool, menu.text, menu.choices[turn.options[0] - 1]
+    return (menu.tool, menu.text, choice) if choice else outcome('cancelled')
 
 
-class Reply(str):
-    """Keep the delivery receipt and privacy boundary with the exact text to speak."""
-
-    def __new__(cls, text: str, origin: str = 'conversation', message_id: UUID | None = None, *,
-                summarize=False, progress=None, exact=False, sources=()):
-        reply = super().__new__(cls, text)
-        reply.origin = origin
-        reply.message_id = message_id
-        reply.summarize = summarize
-        reply.progress = progress
-        reply.exact = exact
-        reply.sources = sources
-        return reply
-
-
-async def lookup_reply(live, facts, *, name='', labels=(), full=False):
-    """Exact labels and positions are data. Never pay for a rewrite and parse it back."""
-    if isinstance(facts, list):
-        answer = ' '.join(f"{row['title']}: {row['status']}." for row in facts)
-    elif labels and len(labels) > 3 and not full:
-        answer = live.list_offer = f'{facts}: {len(labels)} Treffer. Soll ich dir alle vorlesen?'
-    elif labels:
-        answer = facts + ': ' + ' '.join(s if s.endswith(('.', '!', '?', '…')) else s + '.' for s in labels)
-    else:
-        answer = f'„{name}“: {facts}' if name and name not in facts else facts
-    answer = controller.plain_answer(answer)
-    await live.trace_lookup_result('answer', facts=facts, answer=answer)
-    return Reply(answer, 'navigation', exact=bool(labels) or isinstance(facts, list))
+def list_outcome(refs, *, full=False, **data):
+    kind = 'projects' if isinstance(refs[0], ProjectSearchResult) else 'sessions'
+    if len(refs) > 3 and not full:
+        return outcome('offer_list', kind=kind, count=len(refs), exact=True, **data)
+    return outcome('list', kind=kind, count=len(refs), labels=[_name(ref) or 'Ohne Titel' for ref in refs], exact=full, **data)
 
 
 async def listed_reply(db, live):
@@ -388,31 +347,29 @@ async def listed_reply(db, live):
         except SessionServiceError:
             live.references = ()
             return 'Die Liste hat sich geändert. Bitte frag noch einmal danach.'
-        return await lookup_reply(live, 'Weitere Sessions', labels=[r.title or 'Ohne Titel' for r in live.references], full=True)
+        return list_outcome(live.references, full=True)
     if live.projects and not live.references:
         rows = await db.execute(select(Project.id, Project.name).where(
             Project.user_id == live.user_id, Project.id.in_([p.id for p in live.projects]),
             Project.archived_at.is_(None), Project.delete_at.is_(None),
         ))
         if dict(rows.all()) == {p.id: p.name for p in live.projects}:
-            return await lookup_reply(live, 'Projekte', labels=[p.name for p in live.projects], full=True)
-    return 'Bitte frag noch einmal nach der Liste.'
+            return list_outcome(live.projects, full=True)
+    return outcome('list_unavailable')
 
 
-def similar_names(query, names):
-    candidates = {name.casefold(): name for name in names if name and context.clean(name, 240) == name}
-    return [candidates[key] for key in get_close_matches(query.casefold(), candidates, n=3, cutoff=.75)]
+def similar(query, candidates):
+    names = {n.casefold(): n for n in map(_name, candidates) if n and context.clean(n, 240) == n}
+    matches = get_close_matches(query.casefold(), names, n=3, cutoff=.75)
+    return [item for key in matches for item in candidates if _name(item) == names[key]]
 
 
-def listed(refs, number, name):
+def listed(refs, number, name=''):
     """Use the spoken list, not a fresh search or a newly sorted result."""
     if number is not None:
         return refs[number - 1] if not name and 1 <= number <= len(refs) else None
-    if name:
-        matches = [r for r in refs if (r.name if isinstance(r, ProjectSearchResult) else r.title).casefold() == name.casefold()]
-        if len(matches) == 1:
-            return matches[0]
-    return None
+    matches = [ref for ref in refs if name and _name(ref).casefold() == name.casefold()]
+    return matches[0] if len(matches) == 1 else None
 
 
 async def found_chat(db, live, ref):
@@ -422,12 +379,12 @@ async def found_chat(db, live, ref):
     if (target.title != ref.title or controller.plain_answer(ref.title) != ref.title
             or (len(live.projects) == 1 and live.projects[0].id != target.project_id)):
         live.references = ()
-        return 'Bitte prüfe den Sessiontitel im Chat.'
+        return outcome('verify_title_in_chat')
     if target.id == live.session_id:
-        return await lookup_reply(live, 'Bereits geöffnet', name=ref.title)
+        return outcome('already_open', chat=ref.title)
     # This is an offer, not an instruction to the conversation model to open a chat.
     live.confirmation, live.confirm_until = ('open', str(target.id)), 0
-    return f'Ja, die Session „{ref.title}“ gibt es. Soll ich sie öffnen?'
+    return outcome('confirm', scope=f'Session „{ref.title}“ öffnen')
 
 
 async def project_target(db, live, tool, text, selected=None, *, fallback='') -> ProjectSearchResult | str | None:
@@ -441,31 +398,27 @@ async def project_target(db, live, tool, text, selected=None, *, fallback='') ->
     if selected and (len(exact) != 1 or exact[0].id != selected.id):
         return 'Das Projekt hat sich geändert. Bitte nenne es erneut.'
     if len(exact) > 1:
-        return f'Es gibt mehrere Projekte mit dem Namen „{name}“. Bitte wähle es am Bildschirm aus.'
+        return outcome('ambiguous_project', name=name, requiresUi=True)
     creating = isinstance(tool, controller.Switch) and tool.create
     if not exact and (name or creating) and not live.question:
         if name and not rows:
             candidates = await GlobalSearchService.projects(db, owner_id=live.user_id, query='', limit=100, active_only=True)
-            names = similar_names(name, (p.name for p in candidates))
-            rows = tuple(p for n in names for p in candidates if p.name == n)
+            rows = similar(name, candidates)
         choices = tuple(p for p in (rows[:3] if name else rows) if len(p.name) <= 180)
         if choices:
             await live.trace_lookup_result('projects', suggestions=[p.name for p in choices])
-            prompt = 'Welches Projekt meinst du?' if name else 'In welchem Projekt möchtest du einen neuen Chat anlegen?'
-            return await menu_prompt(db, live, choices, tool, text, project_question=prompt)
+            return menu_prompt(live, choices, tool, text)
         if rows:
-            return 'Bitte nenne den vollständigen Projektnamen zusammen mit deiner Anfrage.'
+            return outcome('need_project_name')
     live.projects = exact if name else rows
     await live.trace_lookup_result('projects', matches=[{'name': p.name, 'chats': p.session_count} for p in live.projects])
     if not live.projects:
-        return await lookup_reply(live, 'Kein passendes Projekt gefunden.')
-    if not name and len(rows) > 1:
-        return await lookup_reply(live, 'Projekte', labels=[p.name for p in rows])
+        return outcome('no_project_match')
+    if len(live.projects) > 1:
+        return list_outcome(live.projects)
     project, = live.projects
     if isinstance(tool, controller.Sessions) and tool.view == 'projects':
-        count = project.session_count
-        chats = 'noch keine Chats' if not count else 'einen Chat' if count == 1 else f'{count} Chats'
-        return await lookup_reply(live, f'Das Projekt „{project.name}“ gibt es. Es hat {chats}.')
+        return outcome('project', project=project.name, chats=project.session_count)
     if isinstance(tool, controller.Switch) and (creating or (not project.session_count and (fallback or not tool.title))):
         return await confirm_create(db, live, tool, text, project)
     return project
@@ -481,10 +434,6 @@ class CreateRequest:
     profile_name: str
     text: str = field(repr=False)
     dialogue: tuple[controller.Dialogue, ...] = field(repr=False)
-
-    @property
-    def destination(self) -> str:
-        return f'im Projekt „{self.project_name}“' if self.project_id else 'ohne Projekt'
 
 
 async def _creation_request(db, live, project_id, profile_name, text, dialogue, *, lock=False) -> CreateRequest:
@@ -512,9 +461,9 @@ async def _creation_request(db, live, project_id, profile_name, text, dialogue, 
 
 async def confirm_create(db, live, tool, text, project=None):
     if tool.start_work and (not text or text.startswith('/') or controller.protected(text)):
-        return 'Bitte öffne den neuen Chat am Bildschirm.'
+        return outcome('create_requires_ui')
     if len(set(tool.turns)) != len(tool._dialogue) or (tool._dialogue and not tool.start_work):
-        return controller._CLARIFY.reply
+        return 'Ich konnte die ausgewählten Gesprächsteile nicht zuordnen. Der Chat wurde nicht angelegt.'
     try:
         request = await _creation_request(
             db, live, project.id if project else None, tool.profile, text if tool.start_work else '', tool._dialogue,
@@ -526,20 +475,20 @@ async def confirm_create(db, live, tool, text, project=None):
     if project and request.project_name != project.name:
         return 'Das Projekt hat sich geändert. Bitte nenne es erneut.'
     if any(controller.plain_answer(name) != name for name in (request.project_name, request.profile_name) if name):
-        return 'Bitte öffne den neuen Chat am Bildschirm.'
+        return outcome('create_requires_ui')
     live.confirmation, live.confirm_until = ('create', request), 0
-    prefix = 'Dort gibt es noch keinen Chat. ' if project and not project.session_count else ''
-    profile = f' mit dem Profil „{request.profile_name}“' if request.text or tool.profile else ''
-    action = 'anlegen und öffnen'
+    destination = f'im Projekt „{request.project_name}“' if request.project_id else 'ohne Projekt'
+    scope = f'Neuen Chat {destination} mit Profil „{request.profile_name}“ anlegen und öffnen'
+    if request.dialogue:
+        scope += ', ausgewählte Teile des Gesprächs dorthin übertragen'
     if request.text:
-        share = ', die ausgewählten Teile unseres Gesprächs dorthin übertragen' if request.dialogue else ''
-        action = f'anlegen, öffnen{share} und dort deinen gesprochenen Auftrag starten'
-    return prefix + f'Soll ich {request.destination} einen neuen Chat{profile} {action}?'
+        scope += ' und den gesprochenen Auftrag starten'
+    return outcome('confirm', scope=scope)
 
 
 async def create_chat(coordinator, db, live, request: CreateRequest, operation_id):
     if not isinstance(request, CreateRequest) or live.session_id != request.source_id:
-        return 'Nicht bestätigt. Bitte nenne die Aktion erneut.'
+        return outcome('not_confirmed')
     try:
         current = await _creation_request(
             db, live, request.project_id, request.profile_name, request.text, request.dialogue, lock=True,
@@ -561,9 +510,8 @@ async def create_chat(coordinator, db, live, request: CreateRequest, operation_i
         if exc.code in {'session.queueContextChanged', 'project.notFound', 'agentProfile.selectedUnavailable'}:
             return 'Das Projekt oder Profil hat sich geändert. Ich habe keinen Chat angelegt.'
         return 'Ich konnte den neuen Chat nicht öffnen.'
-    reply = f'Du bist jetzt in einem neuen Chat {request.destination}.'
     if not request.text:
-        return reply
+        return outcome('created', project=request.project_name)
 
     # The switch and the voice reservation each commit. Recheck the new chat
     # after both boundaries; never continue work that appeared in the meantime.
@@ -581,20 +529,17 @@ async def create_chat(coordinator, db, live, request: CreateRequest, operation_i
         )
     except (SessionServiceError, AgentRunError) as exc:
         live.diagnostic('voice.navigation', reason=exc.code, turnId=str(live.turn_id))
-        return f'{reply} {steering.failure(exc.code)}'
-    if error := receipt.get('error'):
-        return f"{reply} {steering.failure(error['code'])}"
-    if not receipt.get('runId') or receipt.get('requiresUi'):
-        return f'{reply} Ich konnte den Auftrag nicht starten.'
+        receipt = {}
+    if receipt.get('error') or not receipt.get('runId') or receipt.get('requiresUi'):
+        return outcome('created', project=request.project_name, workStarted=False)
     live.turn.request = context.clean(request.text, 350)
     live.bind_request(UUID(receipt['runId']), live.turn, controller.Send(target='current'))
     live.remember((request.text, ''))
-    return f'{reply} Ich habe mit der Arbeit begonnen.'
+    return outcome('created', project=request.project_name, workStarted=True)
 
 
 def _work_binding(chat):
-    return (chat.project_id, chat.agent_profile_id, chat.model_config_id, chat.trust_level, chat.preferred_execution_agent_id,
-            chat.current_directory, chat.workspace_mode)
+    return message_queue.handoff_binding(chat), message_queue.workspace_binding(chat), chat.trust_level, chat.workspace_mode
 
 
 async def chat_target(db, live, tool, text, project, title):
@@ -613,85 +558,78 @@ async def chat_target(db, live, tool, text, project, title):
             items = await controls.find_sessions(db, live.user_id, project_id=project.id)
     if title and not items:
         candidates = await controls.find_sessions(db, live.user_id, project_id=project_id, limit=100)
-        names = similar_names(title, (item.title for item in candidates))
-        items = [item for name in names for item in candidates if item.title == name][:10]
+        items = similar(title, candidates)[:10]
     kind = 'listed' if listing and not recent else 'addressed'
     refs = tuple(SessionNotice(None, kind, context.clean(item.title, 80), item.id, None) for item in items)
     # Reverse substring and similarity hits are suggestions, never authorized destinations.
     suggestion = bool(title and refs and title.casefold() not in items[0].title.casefold())
-    if live.turn.trace_lookup:
-        await live.trace_lookup_result('sessions', matches=[r.title for r in refs], suggestion=suggestion)
+    await live.trace_lookup_result('sessions', matches=[r.title for r in refs], suggestion=suggestion)
     if listing:
         live.references = refs
-        if refs and recent:
-            live.discussed = refs[0]
-            facts, _, _ = await context.work(db, live, refs[0].session_id, record=live.observed)
-            return await lookup_reply(live, 'Zuletzt aktiv. ' + status_line(facts), name=refs[0].title)
-        if refs:
-            label = f'Chats in „{project.name}“' if project else 'Weitere Sessions'
-            if title:
-                exact = questions.phrase(items[0].title) == questions.phrase(title)
-                if exact and len(refs) == 1:
-                    return await found_chat(db, live, refs[0])
-                label = 'Passende Sessions' if exact else 'Ähnliche Titel, kein exakter Treffer'
-            return await lookup_reply(live, label, labels=[r.title or 'Ohne Titel' for r in refs])
-    if refs:
-        return refs[0] if title and not suggestion and len(refs) == 1 else await menu_prompt(db, live, refs, tool, text)
-    if project:
-        return await lookup_reply(live, f'In „{project.name}“ gibt es keinen passenden Chat.')
-    if listing:
-        return await lookup_reply(live, 'Ich habe keine weitere passende Session gefunden.')
-    return await lookup_reply(live, 'Keine eindeutige Session gefunden. Wie heißt der Chat oder das Projekt?')
+    if not refs:
+        return outcome('no_chat_match', project=project.name if project else '', askForName=not listing)
+    if not listing:
+        return refs[0] if title and not suggestion and len(refs) == 1 else menu_prompt(live, refs, tool, text)
+    if recent:
+        live.discussed = refs[0]
+        facts, _, _ = await context.work(db, live, refs[0].session_id, record=live.observed)
+        return status(facts, refs[0].title)
+    exact = title and questions.phrase(items[0].title) == questions.phrase(title)
+    if exact and len(refs) == 1:
+        return await found_chat(db, live, refs[0])
+    return list_outcome(refs, project=project.name if project else '', similarOnly=bool(title and not exact))
 
 
 async def destination(db, live, tool, text, *, selected: SessionNotice | ProjectSearchResult | None = None) -> SessionNotice | str:
-    if isinstance(tool, controller.Switch) and tool.create and tool.standalone:
+    switching = isinstance(tool, controller.Switch)
+    create = switching and tool.create
+    if create and tool.standalone:
         if selected or tool.project or tool.project_number or tool.number:
-            return controller._CLARIFY.reply
+            return 'Ein einzelner Chat kann keinem Projekt zugeordnet werden. Ich habe nichts angelegt.'
         live.projects = live.references = ()
         return await confirm_create(db, live, tool, text)
     if isinstance(selected, SessionNotice):
         return selected
     view = tool.view if isinstance(tool, controller.Sessions) else None
+    target = getattr(tool, 'target', None)
+    title = tool.title
+    if target == 'discussed' and not (selected or create or title or tool.project):
+        return live.discussed or outcome('need_chat_name')
     if view == 'current':
         chat = await db.get(ChatSession, live.session_id)
-        name = context.clean(chat.title, 80) or 'Ohne Titel'
-        return await lookup_reply(live, 'Aktuelle Session', name=name)
+        return outcome('current_chat', chat=context.clean(chat.title, 80) or 'Ohne Titel')
     if view == 'listed':
         return await listed_reply(db, live)
     if view == 'work':
         rows = await controls.work_rows(db, live.user_id, ChatSession.parent_session_id.is_(None), limit=10)
-        facts = [{'title': context.clean(row.title, 120) or 'Ohne Titel', 'status': controls.RUN_LABELS[row.status]} for row in rows]
-        return await lookup_reply(live, facts or 'Keine offenen Aufgaben oder Ergebnisse aus den letzten 24 Stunden.')
+        return outcome('work' if rows else 'no_active_or_recent_tasks', lastHours=24, trusted=not rows,
+                       tasks=[{'chat': context.clean(row.title, 120), 'status': row.status} for row in rows])
 
-    title = tool.title
     number = getattr(tool, 'project_number', None)
-    selected = selected or listed(live.projects, number, tool.project)
-    if number and not selected:
-        return 'Welches Projekt meinst du? Bitte nenne den Namen.'
-    switching = isinstance(tool, controller.Switch)
-    create = switching and tool.create
-    if ((switching or (view == 'sessions' and title)) and not (create or selected or tool.project)
+    project = selected or listed(live.projects, number, tool.project)
+    if number and not project:
+        return outcome('need_project_name')
+    if ((switching or (view == 'sessions' and title)) and not (create or project or tool.project)
             and live.references and live.references[0].kind == 'listed'):
         if chat := listed(live.references, getattr(tool, 'number', None), title):
-            if not switching:
-                await live.trace_lookup_result('sessions', matches=[chat.title], retained=True)
-                return await found_chat(db, live, chat)
-            return chat
+            if switching:
+                return chat
+            await live.trace_lookup_result('sessions', matches=[chat.title], retained=True)
+            return await found_chat(db, live, chat)
         if title and len(live.projects) == 1:
-            selected, = live.projects
+            project, = live.projects
     if switching and tool.number:
-        return 'Bitte nenne die Session noch einmal beim Namen.'
-    if selected or tool.project or view == 'projects' or create:
-        project = await project_target(db, live, tool, text, selected)
+        return outcome('need_chat_name')
+    if project or tool.project or view == 'projects' or create:
+        project = await project_target(db, live, tool, text, project)
         if isinstance(project, str):
             return project
-        return await chat_target(db, live, tool, text, project, title)
-    if view or title or (switching and tool.target == 'current'):
+    elif view or title or (switching and target == 'current'):
         live.projects = ()
-        return await chat_target(db, live, tool, text, None, title)
-    if tool.target == 'current':
+    elif target == 'current':
         return SessionNotice(None, 'current', '', live.session_id, None)
-    if not live.references:
-        return await lookup_reply(live, 'Keine eindeutige Session gefunden. Wie heißt der Chat oder das Projekt?')
-    return live.references[0] if len(live.references) == 1 else await menu_prompt(db, live, live.references, tool, text)
+    elif not live.references:
+        return outcome('need_chat_name')
+    else:
+        return live.references[0] if len(live.references) == 1 else menu_prompt(live, live.references, tool, text)
+    return await chat_target(db, live, tool, text, project, title)

@@ -278,7 +278,7 @@ async def test_resolution_authorizes_relations_and_delegates_idempotently(
             "runActionOnly": True, "runActionScope": _run_action_scope(permission, call),
             "displayItems": [{"label": "Projektname", "value": "Büro", "format": "text"}],
         })
-        assert voice_approval_prompt(approval) == 'Soll ich das leere Projekt „Büro“ anlegen?'
+        assert voice_approval_prompt(approval) == 'Umfang: einmalig; Aktion: Leeres Projekt anlegen; Projektname: Büro'
         assert [a.label for a in build_approval_payload(approval).actions] == ["Einmal erlauben", "Ablehnen"]
     endpoint, message, run, inbox = _provenance(approval)
     outbox = MessagingOutbox(

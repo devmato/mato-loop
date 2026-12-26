@@ -37,15 +37,25 @@ def summary(session: ChatSession) -> dict:
     return value
 
 
-async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, *, connected_at, references=()) -> dict:
+async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, live) -> dict:
     data = {'session': clean(session.title, 160), 'status': run.status if run else 'idle'}
+    references, connected_at = live.references, live.connected_at
+    discussed = live.discussed
     if references and references[0].kind == 'listed':
         data['listed'] = [ref.title for ref in references]
     elif references:
         data['notices'] = sum(r.id is not None for r in references)
         if len(references) == 1:
             ref, = references
-            data['reference'] = {'title': ref.title, 'kind': ref.kind}
+            facts, _, _ = await work(db, live, ref.session_id)
+            # A notice alone authorizes its preview, not unrelated work details.
+            data['reference'] = {'title': ref.title, 'kind': ref.kind, 'status': facts['status']}
+            if discussed and discussed.session_id == ref.session_id:
+                data['reference'].update(facts)
+                discussed = None
+    if discussed:
+        facts, _, _ = await work(db, live, discussed.session_id)
+        data['discussed'] = {'title': discussed.title, **facts}
     agent = await load_agent_profile(db, session.user_id, session.agent_profile_id)
     ai = apply_session_ai(await load_effective_ai(db, session.user_id), session)
     model = next((item for item in ai.models if item.id == ai.default_model_id), None)

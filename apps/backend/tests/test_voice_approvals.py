@@ -66,8 +66,8 @@ def test_spoken_access_names_origin_operation_and_computer_without_rewriting_det
                  'displayItems': [{'label': 'Computer', 'value': 'Büro'}, {'label': 'Zeile', 'value': '12'}]},
     )
     assert voice_approval_prompt(request, session_title='Planung') == (
-        'Ich benötige in der Session „Planung“ einmalig Zugriff auf „/docs/Plan.md“. Aktion: Datei bearbeiten. '
-        'Ich möchte den Termin ergänzen. Computer „Büro“. Zeile „12“. Gibst du das frei?'
+        'Session: Planung; Umfang: einmalig; Aktion: Datei bearbeiten; Zugriff: /docs/Plan.md; '
+        'Computer: Büro; Zeile: 12; Grund: Ich möchte den Termin ergänzen.'
     )
     assert voice_approval_prompt(request, session_title='Mein Passwort') is None
 
@@ -84,8 +84,10 @@ def test_memory_prompt_speaks_actual_content_not_session_grant_metadata():
                  'arguments': {'action': 'create', 'content': 'Du trinkst lieber Tee.'}},
     )
     prompt = voice_approval_prompt(request)
-    assert prompt == '„Du trinkst lieber Tee.“ Soll ich mir das für künftige Gespräche merken?'
+    assert prompt == 'Umfang: einmalig; Aktion: Für künftige Gespräche merken; Inhalt: „Du trinkst lieber Tee.“'
     assert '„Du trinkst lieber Tee.“' in build_approval_payload(request).text
+    request.payload['arguments']['pin'] = True
+    assert 'Für künftige Gespräche merken und immer berücksichtigen' in voice_approval_prompt(request)
     request.payload['arguments']['content'] = 'Deine Zugangsdaten sind privat.'
     assert voice_approval_prompt(request) is None
     payload = build_approval_payload(request)
@@ -98,7 +100,10 @@ async def test_handoff_approval_first_prompt_and_cards_show_the_exact_destinatio
     payload = build_approval_payload(approval)
     assert [action.decision for action in payload.actions] == ["allow_once", "deny"]
     prompt = voice_approval_prompt(approval)
-    assert all(field in prompt for field in ('Planung', 'Lokal', brief, 'Auftrag dort starten'))
+    assert prompt == (
+        'Umfang: einmalig; Ziel-Session: Planung; Projekt: Ohne Projekt; Aktion: Auftrag starten; '
+        f'Zielmodell: Lokal; Übergabetext: „{brief}“'
+    )
     assert approval.payload['arguments']['session_id'] not in prompt
     assert all(field in payload.text for field in (
         "Planung", approval.payload["arguments"]["session_id"], "Dort weiterarbeiten", "Zielmodell: Lokal", brief,
@@ -117,8 +122,8 @@ async def test_new_session_approval_distinguishes_creating_saving_and_starting(m
     card = build_approval_payload(approval).text
     assert 'Neue Session: Planung' in card and f'Aktion: {action}' in card
     prompt = voice_approval_prompt(approval)
-    assert 'neue Session „Planung“' in prompt
-    assert {'create': 'anlegen?', 'note': 'Notiz ablegen?', 'implement': 'Umsetzung beginnen?'}[mode] in prompt
+    assert 'Umfang: einmalig; Neue Session: Planung; Projekt: Ohne Projekt' in prompt
+    assert f"Aktion: {'Nur als Notiz ablegen' if mode == 'note' else action}" in prompt
     for text in (prompt, card):
         assert ('Plane den nächsten Schritt.' in text) == (mode != 'create')
         assert ('Anderes Profil' in text and 'Lokal' in text) == (mode == 'implement')

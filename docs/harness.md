@@ -199,7 +199,9 @@ Also include the current turn, working settings, actual run status, the
 request behind active work or an unspoken answer, the latest request revision,
 interrupted speech and its confirmed segments, a revision-checked session
 summary and up to five user or final assistant excerpts from before connection.
-Include acknowledged playback of waiting remarks as conversation context, not
+Keep the spoken query with its played lookup answer in the recent window only.
+It is not a transferable instruction or a source for compaction. Include
+acknowledged playback of waiting remarks as conversation context, not
 as task results or repeatable readings. Do not treat newly written answers as played speech.
 Speech detection starts capture, not cancellation. Wait for an accepted turn
 before clearing output. A decision must start after playback completes, even
@@ -209,14 +211,17 @@ Whole non-speech annotations and `respond(action=ignore)` do not replace
 the accepted turn, consume queued replies or pause a reading. Retry only the
 unconfirmed segment. Keep the interrupted dialogue's question distinct from
 the last work request while it remains in the current conversation history.
-Answer ordinary conversation directly; use `respond` to control playback,
-ignore unrelated speech or change waiting behavior. Delegate real actions, lookups, complex
+Use direct model text or native audio for ordinary conversation, never a tool
+call. Use `respond` to control playback, ignore unrelated speech or change
+waiting behavior. Normalize Markdown and split longer replies
+for speech rather than rejecting them based on presentation or length. Never
+read credentials, privacy markers or raw function payloads. Delegate real actions, external lookups, complex
 reasoning and long written work. Style feedback remains in the bounded
 conversation, never in the agent instructions. `respond(action=replace)`
 replaces the preceding task's automatic reading, not the work itself. The
 independent `waiting` preference expires on chat switch or disconnect.
-Suppressing waiting remarks never suppresses a question or approval. The controller has no
-agent loop, arbitrary file access, Memory, workspace or separate chat. Only the conversation model receives `sessions`,
+Suppressing waiting remarks never suppresses a question or approval. The conversation
+loop has no arbitrary file access, Memory, workspace or separate chat. Only the conversation model receives `sessions`,
 `session_read`, `session_send`, `session_switch`, `notifications`, `preferences` and `respond`.
 Pending questions constrain the response to one `respond` schema. None of
 these declarations change the session agent's tool prefix or channel adapters.
@@ -246,7 +251,17 @@ Reuse a unique retained match after checking ownership and title. Otherwise use
 the ordinary scoped search. A single exact match can prompt an offer to open
 that chat. Only a timely affirmative reply after playback can accept the offer;
 check the ID and title again under lock before switching.
-Read exact choices and lookup facts without a separate rewrite call. For longer
+Both transports use one snapshot per utterance and the same executor. Return ordinary tool facts
+to the model on the original call ID. The model chooses the next call or the
+spoken answer without planning the sequence up front. Use one deadline for the
+turn, not a fixed call count. Reject repeated calls and reused IDs. A focus
+change or queue entry does not prevent other calls. Bind work to one operation,
+the original utterance and the original numbered exchanges. Recheck destinations
+and admission at execution. After new untrusted text, allow only session lookups,
+status and confirmation-bound preferences for the rest of the turn.
+Isolate exact readings, pending decisions and asynchronous
+work from the tool loop. Invalid calls cannot run. Do not turn model failures into requests for
+the caller to repeat themselves. Read exact choices unchanged. For longer
 lists offer a full reading in the original order. The conversation model can
 accept a played offer with `sessions(view=listed)` or ignore unrelated speech.
 Any other accepted request consumes the offer. Readback rechecks access and uses the
@@ -314,7 +329,7 @@ During native playback, check overlapping audio with a silent, action-free
 addressing request. A timeout is not evidence that the speaker meant to interrupt.
 Native conversation uses the provider's default conversation, VAD audio items,
 a transient state snapshot and voice-only schemas. Keep confirmed dialogue and
-prune discarded turns and expired context. Allow direct audio or one validated function call. Match
+prune discarded turns and expired context. Allow direct audio or one validated function call per response. Match
 metadata and response ID, and record a direct reply only after playback drains.
 Return conversational results as `function_call_output` on the original call ID.
 Isolate protected interactions, overlap checks and exact readings from the
@@ -359,7 +374,8 @@ no speech text. With debug access active, `voice.decision` records the recognize
 transcript and validated voice tool arguments, not raw provider output. Ignored
 background input does not produce a transcript-bearing decision event. The
 input transcript comes from the configured transcription service. A decision
-is not evidence that an action ran. `voice.lookup` records
+is not evidence that an action ran. `voice.rejected` identifies the turn and
+the rejection reason without copying provider output. `voice.lookup` records
 project and session candidates, notification counts, or lookup facts and wording.
 Only `get_diagnostic_event` exposes these pseudonymized `details`. Correlate by
 connection and `turnId`. Exclude detected credentials, pending agent questions,
@@ -407,8 +423,11 @@ the existing policy checks still run, but no run or session grant is stored.
 There is no separate confirmation phrase for deletion. Administrator access,
 credentials, protected reads, private data release and changes requiring a
 reviewed draft stay in the UI. Voice and messaging share eligibility checks, not
-wording. The host asks about the specific action and target without reading card
-headings or reusable session grant options. A new memory is quoted directly.
+wording. Read the bound action itself as the confirmation question. For tool
+approvals read the one-time scope and the two available decisions. Never ask
+the model to rephrase or append a question to this presentation. Reject a
+changed or incomplete presentation rather than enabling a spoken decision.
+A new memory is quoted directly.
 Allow or deny only when the model identifies a direct response to the exact
 action and the independent transcript check agrees. Neither is sufficient alone.
 The internal model can use the same transient audio when supported. Otherwise the
@@ -419,7 +438,8 @@ Recheck the request after the model returns and
 again on decision. A changed request or incomplete playback cannot authorize an action.
 
 For ordinary questions, including labels and numbers, the same conversation
-model proposes a typed edit, clarification or pause. The host
+model proposes a typed edit, clarification or pause. ASR punctuation does not
+decide whether an utterance is an answer. The host
 checks question and option indices, binds custom text to the transcript and
 validates the draft against the original questions. Changes stay on the connection
 until confirmation after a fully played review. For all confirmations, including
@@ -432,8 +452,10 @@ via normal continuation. Draft answers are not consent or final answers.
 Even public voice targets may receive private information needed for their
 selected purpose. Transcription is not speaker authentication.
 
-`session_send` classifies the request relative to the preceding local voice
-request as `new`, `refine`, `replace` or `queue`. A new delegation supersedes speech only
+`session_send` classifies the request as `new`, `refine`, `replace` or `queue`.
+For local work, reject `new` while a run is pending rather than implicitly
+adding it to that run. Report queued work as busy; an idle check never schedules
+future work. A new delegation supersedes speech only
 after admission. A direct reply can also replace the last requested reading
 when the caller abandons that request. This never cancels work, authorizes
 actions, hides results in the chat or marks unplayed content as delivered.
@@ -443,8 +465,8 @@ clears the current request and any prepared or paused speech.
 Run local admission separately from input processing. A subsequent send or
 switch waits for the handoff; ordinary conversation can continue. The model
 can leave `session_send.cue` empty. Start the acknowledgement deadline only
-for a valid cue on a new local handoff with waiting remarks enabled. Before
-acceptance only a neutral reply is allowed. After acceptance use the cue only
+for a safe, prospective model cue on a new local handoff with waiting remarks enabled.
+Normalize it like other speech without requiring punctuation. After acceptance use it only
 for queued or running work. Never fill silence with a substitute for an empty
 or unsafe cue. Skip repeated, superseded or already acknowledged cues.
 Committed messages and run changes wake the same result worker for both audio
@@ -505,7 +527,9 @@ Speech providers receive the protected text without host-side number expansion,
 including when generating audio files. Split only after destination protection.
 Internal synthesis streams consecutive segments into one playback; external
 playback waits for each segment to drain. Interrupting
-discards the rest. The host supplies approval wording and error notices. Unknown
+discards the rest. The conversation model phrases navigation, settings, questions
+and task updates from facts. Preserve ordered labels, exact
+readings and consent scopes. Only host errors use fixed messages. Unknown
 dispatch outcomes are matched only to their reserved run and are never replayed.
 Known admission rejections close the reservation immediately and persist the
 operation's error when no reserved run was committed; already committed runs
