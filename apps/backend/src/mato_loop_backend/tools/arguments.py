@@ -16,7 +16,11 @@ from pydantic_core import PydanticCustomError
 
 from mato_loop_backend.automations import AutomationError, next_run_at
 from mato_loop_backend.models import MemoryCategory
-from mato_loop_backend.models.automation import AutomationNotificationMode
+from mato_loop_backend.models.automation import (
+    AutomationAction,
+    AutomationNotificationMode,
+    AutomationOverlap,
+)
 from mato_loop_backend.personal_variables import (
     PERSONAL_VARIABLE_DESCRIPTION_MAX_LENGTH,
     PERSONAL_VARIABLE_NAME_PATTERN,
@@ -1374,7 +1378,7 @@ class AutomationDefinitionArguments(ToolArguments):
     task: str = Field(
         min_length=1, max_length=40_000,
         description=(
-            "What to do in one run. Put start times and recurrence only in schedules. "
+            "Instructions for one agent run or literal notification text. Put start times and recurrence only in schedules. "
             "Keep time constraints that affect the work itself, such as checking the last 24 hours."
         ),
     )
@@ -1383,10 +1387,24 @@ class AutomationDefinitionArguments(ToolArguments):
         max_length=50,
         description="When to start runs. Empty when no time-based starts are needed.",
     )
+    run_action: AutomationAction = Field(
+        default="agent",
+        description=(
+            "One action for all triggers. notify sends name and up to 4000 characters of task without AI. "
+            "A webhook may supply the message text."
+        ),
+    )
+    overlap: AutomationOverlap = Field(
+        default="skip",
+        description=(
+            "When busy, skip or queue automatic agent runs (including webhooks). merge combines queued events "
+            "with the same trigger and revision in bounded batches. Manual agent starts fail when busy."
+        ),
+    )
     notification_mode: AutomationNotificationMode = Field(
         default="agent",
         description=(
-            "Successful runs: always notifies even after silence; agent lets the agent decide; "
+            "Successful agent runs only: always notifies even after silence; agent lets the agent decide; "
             "errors_only suppresses even explicit notices. Errors and requests are unaffected."
         ),
     )

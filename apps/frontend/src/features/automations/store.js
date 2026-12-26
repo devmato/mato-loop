@@ -103,6 +103,12 @@ export const useAutomationStore = defineStore('automations', {
         this.pendingRemovals.delete(id)
       }
     },
+    async fetchRuns(id, page) {
+      const { data } = await api.get(`/automations/${id}/runs`, {
+        params: { summary: true, page }, suppressErrorToast: true
+      })
+      return data
+    },
     async fetchRun(automationId, runId, { suppressErrorToast = false } = {}) {
       const url = `/automations/${automationId}/runs/${runId}`
       const { data } = await (suppressErrorToast
@@ -114,10 +120,14 @@ export const useAutomationStore = defineStore('automations', {
       const { data } = await api.post(`/automations/${id}/runs`, { expectedRevision })
       this.listRevision += 1
       this.loading = false
-      const update = (automation) => automation?.id === id
-        ? { ...automation, effectiveState: { ...automation.effectiveState, activeRunStatus: data.status } }
-        : automation
+      const { status, startedAt, messageId } = data
+      const update = (automation) => {
+        if (automation.id !== id || automation.revision !== expectedRevision) return automation
+        if (status === 'completed') return { ...automation, lastRun: { status, startedAt, messageId } }
+        return { ...automation, effectiveState: { ...automation.effectiveState, activeRunStatus: status, startBlocked: true } }
+      }
       this.items = this.items.map(update)
+      this.sessionItems = this.sessionItems.map(update)
       return data
     }
   }

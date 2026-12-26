@@ -199,7 +199,9 @@ def test_status_and_list_summary_are_compact_and_batch_active_statuses(automatio
                    execution_session_id=uuid4(), enabled=False, revision=2, schedules=[AutomationSchedule(enabled=True, next_run_at=now)]),
     ]
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=items))
-    active_rows = MagicMock(all=MagicMock(return_value=[(items[0].id, "queued")]))
+    active_rows = MagicMock(all=MagicMock(return_value=[
+        (items[0].id, "queued", True), (items[1].id, "waiting_approval", False),
+    ]))
     db.execute.side_effect = [
         active_rows,
         MagicMock(all=MagicMock(return_value=[(item.execution_session_id, now) for item in items])),
@@ -215,10 +217,10 @@ def test_status_and_list_summary_are_compact_and_batch_active_statuses(automatio
     assert payload[0]["taskExcerpt"] == "x" * 240
     assert payload[0]["scheduleCount"] == 0
     assert payload[0]["effectiveState"] == {
-        "enabled": False, "activeRunStatus": "queued", "nextRunAt": None,
+        "enabled": False, "activeRunStatus": "queued", "startBlocked": True, "nextRunAt": None,
     }
     assert payload[1]["effectiveState"] == {
-        "enabled": False, "activeRunStatus": None, "nextRunAt": None,
+        "enabled": False, "activeRunStatus": "waiting_approval", "startBlocked": False, "nextRunAt": None,
     }
     assert db.execute.await_count == 3
     db.scalars.assert_awaited_once()
@@ -276,7 +278,7 @@ def test_detail_history_is_opt_out_and_default_list_stays_full(automation_api):
     )
     db.get.return_value = ChatSession(id=item.execution_session_id)
     db.execute.return_value = MagicMock(all=MagicMock(return_value=[]))
-    db.scalar.side_effect = [item, None, item, None, None]
+    db.scalar.return_value = item
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=[]))
     light = client.get(f"/automations/{item.id}?includeHistory=false")
     assert light.status_code == 200
@@ -303,6 +305,9 @@ def test_run_summary_skips_snapshots_and_result_lookups_but_full_reads_keep_them
     )
     db.scalar.return_value = Automation(id=automation_id, user_id=user.id)
     db.scalars.return_value = MagicMock(all=MagicMock(return_value=[run, run]))
+    row = SimpleNamespace(**vars(run), created_at=None, started_at=None, completed_at=None, scheduled_for=None,
+                          message_id=None, direct_notification=False, merged=False)
+    db.execute.return_value = MagicMock(all=MagicMock(return_value=[row, row]))
     db.get.side_effect = AssertionError("Summary must not look up results")
     response = client.get(f"/automations/{automation_id}/runs?summary=true&page=2&pageSize=1")
     assert response.status_code == 200
@@ -311,12 +316,12 @@ def test_run_summary_skips_snapshots_and_result_lookups_but_full_reads_keep_them
     assert len(data["items"]) == 1
     assert set(data["items"][0]) == {
         "id", "automationId", "status", "trigger", "automationRevision", "scheduledFor",
-        "createdAt", "startedAt", "completedAt",
+        "createdAt", "startedAt", "completedAt", "messageId", "directNotification", "merged",
     }
     db.get.assert_not_awaited()
-    db.scalars.assert_awaited_once()
-    query = db.scalars.await_args.args[0].compile()
-    assert "definition_snapshot" not in str(query)
+    db.execute.assert_awaited_once()
+    query = db.execute.await_args.args[0].compile()
+    assert "automation_runs.definition_snapshot," not in str(query)
     assert "schedule_snapshots" not in str(query)
     assert query.params["param_1"] == 2 and query.params["param_2"] == 1
     message = Message(id=uuid4(), content="Result", role="assistant")
@@ -693,6 +698,10 @@ async def test_due_one_time_schedule_is_enqueued_once_and_disabled() -> None:
         }
     ]
     db.add.assert_called_once()
+
+    with pytest.raises(AutomationError, match="automation.scheduleInvalid"):
+        AutomationService.set_schedules(automation, [{"run_at": now, "enabled": True}], now=now)
+    AutomationService.set_schedules(automation, [{"run_at": now, "enabled": False}], now=now)
 
 
 async def test_recovery_disables_missed_one_time_schedule() -> None:

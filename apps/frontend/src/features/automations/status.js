@@ -13,6 +13,17 @@ export function automationRunStatus(run) {
   })[run?.status] || { label: 'Unbekannt', icon: 'help_outline', color: 'grey-7' }
 }
 
+const triggers = {
+  manual: 'Manuell', scheduled: 'Zeitplan', webhook: 'Webhook',
+  agent_response: 'Agentenantwort', agent_error: 'Agentenfehler'
+}
+
+export function automationRunLabel(run) {
+  const trigger = triggers[run.trigger] || 'Unbekannter Auslöser'
+  const status = run.merged ? 'Zusammengefasst' : automationRunStatus(run).label
+  return [trigger, run.directNotification && 'Direktbenachrichtigung', status].filter(Boolean).join(' · ')
+}
+
 export function automationLastRunLabel(automation) {
   const run = automation?.lastRun
   return run ? `Letzter Lauf: ${formatAbsoluteDateTime(run.startedAt)} · ${automationRunStatus(run).label}` : 'Noch nicht ausgeführt'

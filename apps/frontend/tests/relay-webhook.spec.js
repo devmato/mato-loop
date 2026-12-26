@@ -15,7 +15,7 @@ import AutomationWebhookDialog from '../src/features/automations/AutomationWebho
 let app, root
 const relay = { paired: true, publicUrl: 'https://relay.example.org', version: '1', teams: null, oauthEnabled: false, webhooksEnabled: false }
 const endpoint = '/automations/automation/webhook'
-const options = { source: 'local', auth: 'hmac', action: 'notify', match: { event: 'push' } }
+const options = { source: 'local', auth: 'hmac', match: { event: 'push' } }
 const hook = { ...options, url: 'https://example.org/api/webhooks/first' }
 
 async function mount(component, data, props = {}) {
@@ -108,14 +108,14 @@ it('confirms queue deletion and Teams setup before saving only the Microsoft cre
 })
 
 it('validates string filters separately from test objects and shows the generated key only once', async () => {
-  await mount(AutomationWebhookDialog, { hook: null, history: [] }, { automationId: 'automation' })
+  await mount(AutomationWebhookDialog, { hook: null }, { automationId: 'automation' })
   const filter = document.querySelector('form textarea')
   input(filter, '{"event":true}')
   submit()
   await vi.waitFor(() => expect(document.body.textContent).toContain('Nur ein JSON-Objekt'))
   expect(api.put).not.toHaveBeenCalled()
   input(filter, JSON.stringify(options.match))
-  api.put.mockResolvedValueOnce({ data: { hook, history: [], secret: 'example' } })
+  api.put.mockResolvedValueOnce({ data: { hook, secret: 'example' } })
   submit()
   await vi.waitFor(() => expect(button('Schlüssel gesichert')).toBeTruthy())
   expect(api.put).toHaveBeenCalledWith(endpoint, options)
@@ -129,16 +129,16 @@ it('validates string filters separately from test objects and shows the generate
   const payload = { event: 'other', nested: { ids: [1, 2] } }
   input(testInput, JSON.stringify(payload))
   await vi.waitFor(() => expect(button('Filter testen').disabled).toBe(false))
-  api.post.mockResolvedValueOnce({ data: { hook, history: [], test: { matched: false } } })
+  api.post.mockResolvedValueOnce({ data: { hook, test: { matched: false } } })
   button('Filter testen').click()
   expect(api.post).toHaveBeenCalledWith(endpoint + '/test', { payload })
   await vi.waitFor(() => expect(app.config.globalProperties.$q.notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Filter passt nicht') })))
 })
 
 it('replaces the displayed webhook URL on confirmed rotation', async () => {
-  await mount(AutomationWebhookDialog, { hook, history: [] }, { automationId: 'automation' })
+  await mount(AutomationWebhookDialog, { hook }, { automationId: 'automation' })
   const url = 'https://example.org/api/webhooks/next'
-  api.put.mockResolvedValueOnce({ data: { hook: { ...hook, url }, history: [], secret: 'rotated' } })
+  api.put.mockResolvedValueOnce({ data: { hook: { ...hook, url }, secret: 'rotated' } })
   button('Schlüssel erneuern').click()
   await vi.waitFor(() => expect(document.querySelector('.q-dialog textarea').value).toBe(url))
   expect(confirm).toHaveBeenCalledOnce()

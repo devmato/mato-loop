@@ -239,7 +239,9 @@ const messages = {
   'automation.runNotFound': () => 'Der Automationslauf wurde nicht gefunden.',
   'automation.runtimeActive': () => 'Die Laufzeit kann während eines aktiven Laufs nicht ersetzt werden.',
   'automation.scheduleDuplicate': () => 'Dieser Zeitplan ist mehrfach vorhanden.',
-  'automation.scheduleInvalid': () => 'Der Zeitplan ist ungültig.',
+  'automation.scheduleInvalid': ({ field }) => field === 'runAt'
+    ? 'Wähle für den Einmaltermin einen Zeitpunkt in der Zukunft oder deaktiviere den Termin.'
+    : 'Der Zeitplan ist ungültig.',
   'automation.sessionNotFound': () => 'Die ausgewählte Session wurde nicht gefunden.',
   'session.controlCenterFull': () => 'In dieser Session sind bereits zu viele Apps und Dateien geöffnet. Schließe einen Tab und versuche es erneut.',
   'automation.snapshotInvalid': () => 'Der gespeicherte Stand der Automation ist ungültig.',

@@ -8,14 +8,16 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only, selectinload
+from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.automations import (
     ACTIVE_STATUSES,
     AutomationError,
     AutomationService,
+    automation_definition,
     automation_next_run_at,
+    blocks_start,
     runtime_snapshot,
 )
 from mato_loop_backend.db.session import get_db_session
@@ -29,7 +31,11 @@ from mato_loop_backend.models import (
     Message,
     UserAccount,
 )
-from mato_loop_backend.models.automation import AutomationNotificationMode
+from mato_loop_backend.models.automation import (
+    AutomationAction,
+    AutomationNotificationMode,
+    AutomationOverlap,
+)
 from mato_loop_backend.relay import webhook_state
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.archive import active_session_clause, is_session_archived
@@ -85,6 +91,8 @@ class AutomationRequest(BaseModel):
     model_id: UUID | None = Field(default=None, alias="modelId", strict=False)
     enabled: bool = True
     notification_mode: AutomationNotificationMode = Field(default="agent", alias="notificationMode")
+    action: AutomationAction = "agent"
+    overlap: AutomationOverlap = "skip"
     schedules: list[ScheduleRequest] = Field(max_length=50)
     expected_revision: int | None = Field(default=None, alias="expectedRevision", ge=1)
 
@@ -92,6 +100,14 @@ class AutomationRequest(BaseModel):
     @classmethod
     def normalize(cls, value: str) -> str:
         return value.strip()
+
+    def definition(self, current: Automation | None = None) -> dict[str, Any]:
+        fields = self.model_dump(exclude={"session_id", "expected_revision"})
+        if current is not None:
+            for key in {"action", "overlap", "notification_mode"} - self.model_fields_set:
+                fields[key] = getattr(current, key) or fields[key]
+        return fields
+
 
 class AutomationRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
@@ -101,6 +117,7 @@ class AutomationRunRequest(BaseModel):
 
 class AutomationEffectiveState(BaseModel):
     enabled: bool
+    start_blocked: bool = Field(alias="startBlocked")
     active_run_status: str | None = Field(alias="activeRunStatus")
     next_run_at: datetime | None = Field(alias="nextRunAt")
 
@@ -133,6 +150,10 @@ class AutomationSummaryListResponse(BaseModel):
 
 
 class AutomationRunSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+    message_id: UUID | None = Field(alias="messageId")
+    direct_notification: bool = Field(alias="directNotification")
+    merged: bool
     id: UUID
     automation_id: UUID = Field(alias="automationId")
     status: str
@@ -166,18 +187,20 @@ async def _session_activity_times(
 
 async def _active_run_statuses(
     db: AsyncSession, automation_ids: list[UUID]
-) -> dict[UUID, str]:
+) -> dict[UUID, tuple[str, bool]]:
     if not automation_ids:
         return {}
+    blocking = blocks_start()
     rows = await db.execute(
-        select(AutomationRun.automation_id, AutomationRun.status)
+        select(AutomationRun.automation_id, AutomationRun.status, blocking)
         .where(
             AutomationRun.automation_id.in_(automation_ids),
             AutomationRun.status.in_(ACTIVE_STATUSES),
         )
-        .order_by(AutomationRun.created_at, AutomationRun.id)
+        .distinct(AutomationRun.automation_id)
+        .order_by(AutomationRun.automation_id, blocking.desc(), AutomationRun.created_at, AutomationRun.id)
     )
-    return dict(rows.all())
+    return {key: (status, blocked) for key, status, blocked in rows.all()}
 
 
 async def _last_runs(
@@ -185,16 +208,18 @@ async def _last_runs(
 ) -> dict[UUID, AutomationLastRunResponse]:
     if not automation_ids:
         return {}
+    started = func.coalesce(AutomationRun.started_at, AgentRun.created_at, AutomationRun.created_at)
     rows = await db.execute(
         select(
-            AutomationRun.automation_id, AgentRun.status,
-            func.coalesce(AutomationRun.started_at, AgentRun.created_at).label("started_at"),
+            AutomationRun.automation_id, func.coalesce(AgentRun.status, AutomationRun.status).label("status"),
+            started.label("started_at"),
             func.coalesce(AgentRun.result_message_id, AgentRun.input_message_id).label("message_id"),
         )
-        .join(AgentRun, AgentRun.id == AutomationRun.agent_run_id)
-        .where(AutomationRun.automation_id.in_(automation_ids))
+        .outerjoin(AgentRun, AgentRun.id == AutomationRun.agent_run_id)
+        .where(AutomationRun.automation_id.in_(automation_ids),
+               AgentRun.id.is_not(None) | (AutomationRun.delivery_status == "delivered"))
         .distinct(AutomationRun.automation_id)
-        .order_by(AutomationRun.automation_id, AgentRun.created_at.desc(), AutomationRun.id.desc())
+        .order_by(AutomationRun.automation_id, started.desc(), AutomationRun.id.desc())
     )
     return {
         row.automation_id: AutomationLastRunResponse(
@@ -205,7 +230,7 @@ async def _last_runs(
 
 
 def _automation_status(
-    item: Automation, active_run_status: str | None, *, archived: bool = False,
+    item: Automation, active: tuple[str, bool] | None, *, archived: bool = False,
     last_run: AutomationLastRunResponse | None = None,
 ) -> AutomationStatusResponse:
     next_at = automation_next_run_at(item, archived=archived)
@@ -217,7 +242,8 @@ def _automation_status(
         scheduleCount=len(item.schedules),
         effectiveState=AutomationEffectiveState(
             enabled=bool(item.enabled and not archived and (next_at is not None or item.webhook_enabled)),
-            activeRunStatus=active_run_status,
+            activeRunStatus=active[0] if active else None,
+            startBlocked=bool(active and active[1] and item.action != "notify"),
             nextRunAt=next_at,
         ),
         lastRun=last_run,
@@ -249,57 +275,24 @@ def _raise(exc: AutomationError) -> None:
     ) from exc
 
 
-def _schedule_payload(item) -> dict[str, Any]:
-    return {
-        "id": str(item.id),
-        "cron": item.cron_expression,
-        "timezone": item.timezone,
-        "runAt": item.next_run_at.isoformat() if item.cron_expression is None else None,
-        "validUntil": item.valid_until.isoformat() if item.valid_until else None,
-        "enabled": item.enabled,
-        "nextRunAt": item.next_run_at.isoformat(),
-    }
-
-
 async def _automation_payload(
     db: AsyncSession, item: Automation, *, detail: bool = False
 ) -> dict[str, Any]:
     execution_session = await db.get(ChatSession, item.execution_session_id)
     if execution_session is None:
         raise AutomationError("automation.executionSessionMissing")
-    active = await db.scalar(
-        select(AutomationRun)
-        .where(
-            AutomationRun.automation_id == item.id,
-            AutomationRun.status.in_(ACTIVE_STATUSES),
-        )
-        .order_by(AutomationRun.created_at.desc(), AutomationRun.id.desc())
-    )
-    schedules = [_schedule_payload(schedule) for schedule in item.schedules]
     state = _automation_status(
-        item, active.status if active else None,
+        item, (await _active_run_statuses(db, [item.id])).get(item.id),
         archived=await is_session_archived(db, execution_session),
     ).effective_state
     payload = {
-        "id": str(item.id),
-        "name": item.name,
-        "task": item.task,
-        "modelId": str(item.model_id) if item.model_id else None,
-        "modelSelectionRequired": bool(item.model_reselection_required),
-        "enabled": item.enabled,
-        "notificationMode": item.notification_mode or "agent",
-        "revision": item.revision,
-        "executionSessionId": str(item.execution_session_id),
+        **automation_definition(item),
+        "modelSelectionRequired": bool(item.model_reselection_required and item.action != "notify"),
         "lastActivityAt": (await _session_activity_times(db, [item.execution_session_id])).get(item.execution_session_id),
         "runtime": runtime_snapshot(execution_session),
-        "schedules": schedules,
         "lastRun": last_run.model_dump(mode="json", by_alias=True)
         if (last_run := (await _last_runs(db, [item.id])).get(item.id)) else None,
-        "effectiveState": {
-            "enabled": state.enabled,
-            "activeRunStatus": state.active_run_status,
-            "nextRunAt": state.next_run_at.isoformat() if state.next_run_at else None,
-        },
+        "effectiveState": state.model_dump(mode="json", by_alias=True),
         "createdAt": item.created_at.isoformat() if item.created_at else None,
         "updatedAt": item.updated_at.isoformat() if item.updated_at else None,
     }
@@ -379,10 +372,6 @@ async def _run_payload(db: AsyncSession, run: AutomationRun) -> dict[str, Any]:
     }
 
 
-def _schedule_drafts(payload: AutomationRequest) -> list[dict[str, Any]]:
-    return [item.model_dump() for item in payload.schedules]
-
-
 @router.get("")
 async def list_automations(
     user: Annotated[UserAccount, Depends(require_user)],
@@ -437,17 +426,7 @@ async def create_automation(
     if payload.session_id is None:
         raise ApiError(422, "validation.required", field="sessionId")
     try:
-        item = await AutomationService.create(
-            db,
-            user_id=user.id,
-            session_id=payload.session_id,
-            name=payload.name,
-            task=payload.task,
-            enabled=payload.enabled,
-            schedules=_schedule_drafts(payload),
-            notification_mode=payload.notification_mode,
-            model_id=payload.model_id,
-        )
+        item = await AutomationService.create(db, user_id=user.id, session_id=payload.session_id, **payload.definition())
     except AutomationError as exc:
         _raise(exc)
     await db.commit()
@@ -501,18 +480,7 @@ async def replace_automation(
         item = await AutomationService.owned(db, automation_id, user.id, for_update=True)
         if payload.session_id is not None and payload.session_id != item.execution_session_id:
             raise ApiError(422, "validation.invalid", field="sessionId")
-        item = await AutomationService.replace(
-            db,
-            item,
-            expected_revision=payload.expected_revision,
-            name=payload.name,
-            task=payload.task,
-            enabled=payload.enabled,
-            schedules=_schedule_drafts(payload),
-            notification_mode=(payload.notification_mode if "notification_mode" in payload.model_fields_set
-                               else item.notification_mode or "agent"),
-            model_id=payload.model_id,
-        )
+        item = await AutomationService.replace(db, item, expected_revision=payload.expected_revision, **payload.definition(item))
         await db.commit()
         return await _automation_payload(db, item)
     except AutomationError as exc:
@@ -561,33 +529,22 @@ async def list_automation_runs(
         .limit(page_size + 1)
     )
     if summary:
-        statement = statement.options(load_only(
+        statement = statement.with_only_columns(
             AutomationRun.id, AutomationRun.automation_id, AutomationRun.status,
             AutomationRun.trigger, AutomationRun.automation_revision,
             AutomationRun.scheduled_for, AutomationRun.created_at,
             AutomationRun.started_at, AutomationRun.completed_at,
-            raiseload=True,
-        ))
-    rows = list((await db.scalars(statement)).all())
-    if summary:
+            func.coalesce(AgentRun.result_message_id, AgentRun.input_message_id).label("message_id"),
+            (AutomationRun.agent_run_id.is_(None) & (AutomationRun.delivery_status == "delivered")).label("direct_notification"),
+            AutomationRun.definition_snapshot["mergedInto"].as_string().is_not(None).label("merged"),
+        ).outerjoin(AgentRun, AgentRun.id == AutomationRun.agent_run_id)
+        rows = (await db.execute(statement)).all()
         return AutomationRunSummaryListResponse(
-            items=[
-                AutomationRunSummaryResponse(
-                    id=run.id,
-                    automationId=run.automation_id,
-                    status=run.status,
-                    trigger=run.trigger,
-                    automationRevision=run.automation_revision,
-                    scheduledFor=run.scheduled_for,
-                    createdAt=run.created_at,
-                    startedAt=run.started_at,
-                    completedAt=run.completed_at,
-                )
-                for run in rows[:page_size]
-            ],
+            items=rows[:page_size],
             page=page,
             hasMore=len(rows) > page_size,
         )
+    rows = (await db.scalars(statement)).all()
     return {
         "items": [await _run_payload(db, run) for run in rows[:page_size]],
         "page": page,

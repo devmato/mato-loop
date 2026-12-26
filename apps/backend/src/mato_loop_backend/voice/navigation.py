@@ -204,7 +204,7 @@ async def notice_content(db, live, ref):
     else:
         source = await db.scalar(select(Notification.body).where(
             Notification.id == ref.id, Notification.user_id == live.user_id, Notification.session_id == ref.session_id,
-            Notification.kind.in_(('agent.notice', 'automation.webhook')),
+            Notification.kind.in_(('agent.notice', 'automation.webhook', 'automation.notice')),
         ))
     if not source or len(source) > 128_000:
         return ''

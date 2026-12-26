@@ -30,7 +30,6 @@
             <q-form class="q-gutter-y-md" @submit.prevent="save(false)">
               <AppSelect v-model="form.source" outlined emit-value map-options label="Empfang" :options="sources" :disable="busy" />
               <AppSelect v-model="form.auth" outlined emit-value map-options label="Authentifizierung" :options="authMethods" :disable="busy" />
-              <AppSelect v-model="form.action" outlined emit-value map-options label="Aktion" :options="actions" :disable="busy" />
               <q-input v-model="form.match" outlined dense type="textarea" autogrow label="Filter (optional)" :disable="busy"
                 hint='JSON-Objekt mit Textwerten, z. B. {"event":"push"}' :rules="[matchRule]" lazy-rules />
               <div v-if="changesRoute" class="text-body2 app-muted">Der Wechsel ersetzt URL und Schlüssel.</div>
@@ -52,17 +51,6 @@
               <q-btn outline no-caps color="primary" label="Filter testen" :loading="pending === 'test'" :disable="busy || dirty || !testPayload" @click="test" />
               <div v-if="dirty" class="text-caption app-muted">Speichere die Änderungen vor dem Test.</div>
             </template>
-            <template v-if="hook || history.length">
-              <q-separator />
-              <div class="row items-center justify-between">
-                <h3 class="text-subtitle2 text-weight-bold q-my-none">Verlauf</h3>
-                <q-btn flat round dense icon="refresh" aria-label="Verlauf aktualisieren" :loading="pending === 'load'" :disable="busy || dirty" @click="load" />
-              </div>
-              <div v-if="!history.length" class="text-body2 app-muted">Noch keine Ereignisse.</div>
-              <div v-else class="text-body2">
-                <div v-for="entry in history" :key="entry.id">{{ formatAbsoluteDateTime(entry.createdAt) }} · {{ automationRunStatus(entry).label }}</div>
-              </div>
-            </template>
           </template>
         </template>
       </q-card-section>
@@ -75,10 +63,8 @@ import { computed, onMounted, ref } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useConfirm } from 'src/composables/confirm'
-import { formatAbsoluteDateTime } from 'src/utils/date-time'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useAutomationStore } from 'stores/automations'
-import { automationRunStatus } from './status'
 
 const props = defineProps({ automationId: { type: String, required: true } })
 const emit = defineEmits(['close'])
@@ -87,11 +73,9 @@ const { confirm } = useConfirm()
 const automations = useAutomationStore()
 const sources = [{ label: 'Lokal', value: 'local' }, { label: 'Über Relay', value: 'relay' }]
 const authMethods = [{ label: 'HMAC-Signatur', value: 'hmac' }, { label: 'Bearer-Token', value: 'bearer' }]
-const actions = [{ label: 'Nur benachrichtigen', value: 'notify' }, { label: 'Agent starten', value: 'agent' }]
 const pending = ref('')
 const busy = computed(() => Boolean(pending.value))
 const hook = ref(null)
-const history = ref([])
 const secret = ref('')
 const form = ref(null)
 const changesRoute = computed(() => hook.value && (form.value.source !== hook.value.source || form.value.auth !== hook.value.auth))
@@ -99,7 +83,7 @@ const dirty = computed(() => Boolean(form.value) && JSON.stringify(form.value) !
 
 function draft(saved) {
   return {
-    source: saved?.source || 'local', auth: saved?.auth || 'hmac', action: saved?.action || 'notify',
+    source: saved?.source || 'local', auth: saved?.auth || 'hmac',
     match: saved && Object.keys(saved.match).length ? JSON.stringify(saved.match, null, 2) : ''
   }
 }
@@ -126,7 +110,6 @@ async function update(action, request) {
   try {
     const data = await request()
     hook.value = data.hook
-    history.value = data.history
     form.value = draft(data.hook)
     if (!data.hook) testInput.value = null
     else if (testInput.value === null) testInput.value = '{}'

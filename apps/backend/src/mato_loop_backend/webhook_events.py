@@ -3,7 +3,6 @@
 import hashlib
 import hmac
 import json
-from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
@@ -19,11 +18,9 @@ from matoloop_relay_protocol.webhooks import (
 from sqlalchemy import select
 
 from mato_loop_backend import relay
-from mato_loop_backend.agent.session_execution import parked_runs
-from mato_loop_backend.automations import ACTIVE_STATUSES, AutomationError, AutomationService
+from mato_loop_backend.automations import AutomationService
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import Automation, AutomationRun, ChatSession, Credential, UserAccount
-from mato_loop_backend.notifications import NotificationDraft, NotificationService
 from mato_loop_backend.security import read_credential
 from mato_loop_backend.sessions.archive import active_session_clause
 
@@ -55,8 +52,7 @@ async def admit(route: str, identifier: str, payload: dict, *, pair: UUID | None
             if not current or current.id != pair or not current.metadata_json["webhooksEnabled"]:
                 return 404
         automation_id = UUID(hook.label)
-        filters, action = data["match"], data["action"]
-        if not matches(payload, filters):
+        if not matches(payload, data["match"]):
             return 202
         item = await db.scalar(
             select(Automation)
@@ -76,43 +72,15 @@ async def admit(route: str, identifier: str, payload: dict, *, pair: UUID | None
         ).with_for_update(read=True))
         if current_id is None:
             return 404
-        run_id = uuid5(NAMESPACE_URL, f"matoloop:webhook:{item.id}:{route}:{identifier}")
+        scope = data.get("deliveryScope", item.id)
+        run_id = uuid5(NAMESPACE_URL, f"matoloop:webhook:{scope}:{route}:{identifier}")
         if await db.get(AutomationRun, run_id) is not None:
             return 202
-        if action == "notify":
-            db.add(AutomationRun(
-                id=run_id, automation_id=item.id, automation_revision=item.revision, trigger="webhook",
-                definition_snapshot={"name": item.name, "task": item.task, "event": {"type": "webhook"}},
-                status="completed", completed_at=datetime.now(UTC), delivery_status="delivered",
-            ))
-            await db.flush()
-            message = payload.get("message")
-            notification_id = await NotificationService.create(db, NotificationDraft(
-                user_id=item.user_id, session_id=item.execution_session_id, automation_run_id=run_id,
-                kind="automation.webhook", title=item.name, deduplication_key=f"webhook:{run_id}",
-                body=message[:4000] if isinstance(message, str) else "Webhook empfangen.",
-            ))
-            await db.commit()
-            if notification_id:
-                await NotificationService.deliver_after_commit(notification_id)
-            return 202
-        pending = await db.scalar(select(AutomationRun.id).where(
-            AutomationRun.automation_id == item.id,
-            AutomationRun.status.in_(ACTIVE_STATUSES),
-            AutomationRun.agent_run_id.is_(None) | AutomationRun.agent_run_id.not_in(parked_runs()),
-        ).limit(1))
-        try:
-            snapshot = await AutomationService._snapshot(db, item)
-        except AutomationError as exc:
-            snapshot = {"name": item.name, "task": item.task, "errorCode": exc.code}
-        db.add(AutomationRun(
-            id=run_id, automation_id=item.id, automation_revision=item.revision, trigger="webhook",
-            definition_snapshot={**snapshot, "event": {"type": "webhook", "route": route, "payload": payload}},
-            status="skipped" if pending else "queued", delivery_status="not_requested",
-            error_code="automation.alreadyRunning" if pending else None,
-            completed_at=datetime.now(UTC) if pending else None,
-        ))
-        await db.commit()
+        _, notice = await AutomationService.admit(
+            db, item, "webhook", run_id=run_id,
+            event={"type": "webhook", "route": route, "payload": payload},
+        )
+        await AutomationService.commit_runs(db, notice)
         return 202
 
 

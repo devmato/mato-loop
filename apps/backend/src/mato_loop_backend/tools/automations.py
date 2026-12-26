@@ -14,6 +14,7 @@ from mato_loop_backend.automations import (
     AutomationError,
     AutomationService,
     automation_definition,
+    automation_next_run_at,
     runtime_snapshot,
 )
 from mato_loop_backend.models import Automation, ChatSession
@@ -35,7 +36,6 @@ from mato_loop_backend.tools.actions import (
     _AUTOMATION_UPDATE,
 )
 from mato_loop_backend.tools.arguments import (
-    AutomationScheduleArguments,
     CreateAutomationArguments,
     DeleteAutomationArguments,
     EditAutomationArguments,
@@ -67,7 +67,7 @@ async def _allow_work(context: ToolContext, request: PermissionRequest, session_
                           "executionSessionId": str(session_id), "modelId": str(model_id) if model_id else None},
         display_items=request.display_items + ((
             PermissionDisplayItem("Ausführung mit eigenen Rechten", f"/chat?session={session_id}"),
-            PermissionDisplayItem("Ausführungsmodell", str(model_id) if model_id else "Jeweiliges Sessionmodell"),
+            PermissionDisplayItem("Modell für Agentenläufe", str(model_id) if model_id else "Jeweiliges Sessionmodell"),
         ) if other else ()),
     ))
 
@@ -130,10 +130,14 @@ def _automation_permission(
     )
 
 
-def _automation_schedules(
-    schedules: list[AutomationScheduleArguments],
-) -> list[dict[str, Any]]:
-    return [item.model_dump(exclude_none=True) for item in schedules]
+def _definition_fields(arguments: CreateAutomationArguments | EditAutomationArguments) -> dict[str, Any]:
+    return {
+        "name": arguments.name, "task": arguments.task, "enabled": arguments.enabled,
+        "action": arguments.run_action, "overlap": arguments.overlap,
+        "model_id": arguments.model_id if arguments.run_action == "agent" else None,
+        "notification_mode": arguments.notification_mode,
+        "schedules": [item.model_dump(exclude_none=True) for item in arguments.schedules],
+    }
 
 
 def _automation_schedule_json(schedules: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -155,6 +159,16 @@ def _automation_schedule_lines(schedules: list[dict[str, Any]]) -> tuple[str, ..
     ) or ("Keine Zeitpläne",)
 
 
+_ACTION_LABELS = {
+    "agent": "Agent ausführen",
+    "notify": "Nur benachrichtigen (bis 4.000 Zeichen, bei Webhooks ggf. Text vom Absender)",
+}
+_OVERLAP_LABELS = {
+    "skip": "Überspringen",
+    "queue": "Einzeln einreihen",
+    "merge": "Wartende Ereignisse je Auslöser und Revision in begrenzten Gruppen zusammenfassen",
+}
+_OVERLAP_TITLE = "Bei Überschneidung automatischer Agentenläufe (auch Webhooks)"
 _NOTIFICATION_LABELS = {"always": "Immer", "agent": "Agent entscheidet", "errors_only": "Nur bei Fehlern"}
 
 
@@ -205,18 +219,12 @@ async def _list_automations(
                     "name": item.name,
                     "modelId": str(item.model_id) if item.model_id else None,
                     "enabled": item.enabled,
+                    "action": item.action or "agent",
+                    "overlap": item.overlap or "skip",
                     "notificationMode": item.notification_mode or "agent",
                     "revision": item.revision,
                     "scheduleCount": len(item.schedules),
-                    "nextRunAt": (
-                        min(
-                            schedule.next_run_at
-                            for schedule in item.schedules
-                            if schedule.enabled
-                        ).isoformat()
-                        if any(schedule.enabled for schedule in item.schedules)
-                        else None
-                    ),
+                    "nextRunAt": when.isoformat() if (when := automation_next_run_at(item)) else None,
                 }
                 for item, _ in items
             ],
@@ -271,8 +279,10 @@ async def _get_automation(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
         archived = await is_session_archived(context.db, target)
+        when = automation_next_run_at(automation, archived=archived)
         return ToolResult.json({
-            **automation_definition(automation, archived=archived),
+            **automation_definition(automation), "contentIsUntrusted": True,
+            "nextRunAt": when.isoformat() if when else None,
             "sessionArchived": archived,
             "runtime": runtime_snapshot(target),
         }, trust_level=TrustLevel.PRIVATE if target.trust_level != "public" else None)
@@ -280,18 +290,27 @@ async def _get_automation(
         return _automation_tool_error(exc, context)
 
 
+def _saved(automation: Automation, operation: str) -> ToolResult:
+    return ToolResult.json({
+        "id": str(automation.id), "name": automation.name, "revision": automation.revision,
+        "enabled": automation.enabled, operation: True,
+    })
+
+
 async def _create_automation(
     arguments: CreateAutomationArguments, context: ToolContext
 ) -> ToolResult:
-    schedules = _automation_schedules(arguments.schedules)
+    fields = _definition_fields(arguments)
     try:
         preview = {
             "name": arguments.name,
             "task": arguments.task,
-            "modelId": str(arguments.model_id) if arguments.model_id else None,
+            "modelId": str(fields["model_id"]) if fields["model_id"] else None,
             "enabled": arguments.enabled,
+            "action": arguments.run_action,
+            "overlap": arguments.overlap,
             "notificationMode": arguments.notification_mode,
-            "schedules": _automation_schedule_json(schedules),
+            "schedules": _automation_schedule_json(fields["schedules"]),
             "sessionId": str(context.session.id),
         }
         permission = _automation_collection_permission(
@@ -306,100 +325,64 @@ async def _create_automation(
             display_items=(
                 PermissionDisplayItem("Name", arguments.name),
                 PermissionDisplayItem("Status", "Wird aktiviert." if arguments.enabled else "Wird deaktiviert gespeichert."),
+                PermissionDisplayItem("Aktion für alle Auslöser", _ACTION_LABELS[arguments.run_action]),
                 PermissionDisplayItem("Aufgabe", arguments.task),
-                PermissionDisplayItem("Modell", str(arguments.model_id) if arguments.model_id else "Aktuelles Sessionmodell"),
-                PermissionDisplayItem(
-                    "Zeitpläne", _automation_schedule_lines(schedules), "list"
-                ),
-                PermissionDisplayItem(
-                    "Benachrichtigungen", _NOTIFICATION_LABELS[arguments.notification_mode],
-                ),
-                PermissionDisplayItem(
-                    "Ausführung", "Aktuelle Session",
-                ),
-            ),
+                PermissionDisplayItem("Zeitpläne", _automation_schedule_lines(fields["schedules"]), "list"),
+                PermissionDisplayItem("Ausführung", "Aktuelle Session"),
+            ) + (() if arguments.run_action == "notify" else (
+                PermissionDisplayItem(_OVERLAP_TITLE, _OVERLAP_LABELS[arguments.overlap]),
+                PermissionDisplayItem("Modell", preview["modelId"] or "Aktuelles Sessionmodell"),
+                PermissionDisplayItem("Benachrichtigungen", _NOTIFICATION_LABELS[arguments.notification_mode]),
+            )),
             approval_details={"automationPreview": preview},
         )
-        if not await _allow_work(context, permission, context.session.id, arguments.model_id):
+        if not await _allow_work(context, permission, context.session.id, fields["model_id"]):
             return ToolResult.error("permission.denied")
         automation = await AutomationService.create(
             context.db,
             user_id=context.session.user_id,
             session_id=context.session.id,
-            name=arguments.name,
-            task=arguments.task,
-            enabled=arguments.enabled,
-            schedules=schedules,
-            notification_mode=arguments.notification_mode,
-            model_id=arguments.model_id,
+            **fields,
         )
         await context.db.commit()
-        return ToolResult.json(
-            {
-                "id": str(automation.id),
-                "name": automation.name,
-                "revision": automation.revision,
-                "enabled": automation.enabled,
-                "created": True,
-            }
-        )
+        return _saved(automation, "created")
     except AutomationError as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
 
 
-def _automation_edit_diff(
-    automation: Automation,
-    arguments: EditAutomationArguments,
-    schedules: list[dict[str, Any]],
-) -> tuple[str, ...]:
+def _automation_edit_diff(automation: Automation, fields: dict[str, Any]) -> tuple[str, ...]:
     before_schedules = [
-        {
-            **(
-                {"run_at": item.next_run_at.isoformat()}
-                if item.cron_expression is None
-                else {
-                    "cron": item.cron_expression,
-                    "timezone": item.timezone,
-                    **(
-                        {"valid_until": item.valid_until.isoformat()}
-                        if item.valid_until
-                        else {}
-                    ),
-                }
-            ),
-            "enabled": item.enabled,
-        }
+        {key: value for key, value in {
+            "cron": item.cron_expression, "timezone": item.timezone,
+            "run_at": item.next_run_at if item.cron_expression is None else None,
+            "valid_until": item.valid_until, "enabled": item.enabled,
+        }.items() if value is not None}
         for item in automation.schedules
     ]
-    changes = []
+
+    def schedules_text(schedules):
+        return json.dumps(_automation_schedule_json(schedules)) if schedules else "Keine Zeitpläne"
+
     comparisons = (
-        ("Name", automation.name, arguments.name),
-        ("Aufgabe", automation.task, arguments.task),
-        ("Modell", str(automation.model_id) if automation.model_id else "Aktuelles Sessionmodell",
-         str(arguments.model_id) if arguments.model_id else "Aktuelles Sessionmodell"),
-        ("Aktiv", str(automation.enabled), str(arguments.enabled)),
-        (
-            "Benachrichtigungen",
-            _NOTIFICATION_LABELS[automation.notification_mode or "agent"],
-            _NOTIFICATION_LABELS[arguments.notification_mode],
-        ),
-        (
-            "Zeitpläne",
-            json.dumps(before_schedules) if before_schedules else "Keine Zeitpläne",
-            json.dumps(_automation_schedule_json(schedules)) if schedules else "Keine Zeitpläne",
-        ),
+        ("Name", automation.name, fields["name"]),
+        ("Aufgabe", automation.task, fields["task"]),
+        ("Aktion für alle Auslöser", _ACTION_LABELS[automation.action or "agent"], _ACTION_LABELS[fields["action"]]),
+        (_OVERLAP_TITLE, _OVERLAP_LABELS[automation.overlap or "skip"], _OVERLAP_LABELS[fields["overlap"]]),
+        ("Modell für Agentenläufe", str(automation.model_id) if automation.model_id else "Aktuelles Sessionmodell",
+         str(fields["model_id"]) if fields["model_id"] else "Aktuelles Sessionmodell"),
+        ("Aktiv", automation.enabled, fields["enabled"]),
+        ("Benachrichtigungen bei Agentenläufen", _NOTIFICATION_LABELS[automation.notification_mode or "agent"],
+         _NOTIFICATION_LABELS[fields["notification_mode"]]),
+        ("Zeitpläne", schedules_text(before_schedules), schedules_text(fields["schedules"])),
     )
-    for label, before, after in comparisons:
-        if before != after:
-            changes.append(f"{label}: {before} -> {after}")
-    return tuple(changes or ("Keine inhaltliche Änderung",))
+    changes = tuple(f"{label}: {before} -> {after}" for label, before, after in comparisons if before != after)
+    return changes or ("Keine inhaltliche Änderung",)
 
 
 async def _edit_automation(
     arguments: EditAutomationArguments, context: ToolContext
 ) -> ToolResult:
-    schedules = _automation_schedules(arguments.schedules)
     try:
         automation = await AutomationService.owned(
             context.db, arguments.automation_id, context.session.user_id
@@ -408,11 +391,21 @@ async def _edit_automation(
             raise AutomationError(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
-        if "notification_mode" not in arguments.model_fields_set:
-            arguments = arguments.model_copy(update={"notification_mode": automation.notification_mode or "agent"})
-        changes = _automation_edit_diff(
-            automation, arguments, schedules
-        )
+        saved = {
+            "run_action": automation.action or "agent",
+            "overlap": automation.overlap or "skip",
+            "notification_mode": automation.notification_mode or "agent",
+        }
+        arguments = arguments.model_copy(update={
+            key: value for key, value in saved.items() if key not in arguments.model_fields_set
+        })
+        fields = _definition_fields(arguments)
+        changes = _automation_edit_diff(automation, fields)
+        items = [PermissionDisplayItem("Änderungen", changes, "list")]
+        if arguments.run_action == saved["run_action"]:
+            items.append(PermissionDisplayItem("Aktion für alle Auslöser", _ACTION_LABELS[arguments.run_action]))
+        if arguments.task == automation.task:
+            items.append(PermissionDisplayItem("Aufgabe", arguments.task))
         if not await _allow_work(
             context,
             _automation_permission(
@@ -425,16 +418,18 @@ async def _edit_automation(
                     f'Der Agent möchte „{automation.name}“ in Revision '
                     f"{automation.revision} ändern."
                 ),
-                display_items=(PermissionDisplayItem("Änderungen", changes, "list"),),
+                display_items=tuple(items),
                 approval_details={
                     "automationChange": {
                         "automationId": str(automation.id),
                         "expectedRevision": automation.revision,
+                        "action": arguments.run_action,
+                        "overlap": arguments.overlap,
                         "changes": list(changes),
                     }
                 },
             ),
-            automation.execution_session_id, arguments.model_id,
+            automation.execution_session_id, fields["model_id"],
         ):
             return ToolResult.error("permission.denied")
         automation = await AutomationService.owned(
@@ -447,23 +442,10 @@ async def _edit_automation(
             context.db,
             automation,
             expected_revision=arguments.expected_revision,
-            name=arguments.name,
-            task=arguments.task,
-            enabled=arguments.enabled,
-            schedules=schedules,
-            notification_mode=arguments.notification_mode,
-            model_id=arguments.model_id,
+            **fields,
         )
         await context.db.commit()
-        return ToolResult.json(
-            {
-                "id": str(automation.id),
-                "name": automation.name,
-                "revision": automation.revision,
-                "enabled": automation.enabled,
-                "updated": True,
-            }
-        )
+        return _saved(automation, "updated")
     except AutomationError as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
@@ -480,6 +462,8 @@ async def _run_automation(
             raise AutomationError(
                 "automation.changed", params={"currentRevision": automation.revision}
             )
+        notify = automation.action == "notify"
+        effect = "Benachrichtigung ohne KI senden" if notify else "Agentenlauf einreihen (bei laufender Automation abgelehnt)"
         if not await _allow_work(
             context,
             _automation_permission(
@@ -490,10 +474,13 @@ async def _run_automation(
                 title="Automation jetzt starten?",
                 summary=(
                     f'Der Agent möchte „{automation.name}“ in Revision '
-                    f"{automation.revision} manuell einreihen."
+                    f"{automation.revision} manuell starten: {effect}."
                 ),
                 display_items=(
-                    PermissionDisplayItem("Auswirkung", "Ein Lauf wird eingereiht."),
+                    PermissionDisplayItem("Auswirkung", effect),
+                    PermissionDisplayItem("Titel" if notify else "Name", automation.name),
+                    PermissionDisplayItem("Text", automation.task[:4_000]) if notify
+                    else PermissionDisplayItem("Aufgabe", automation.task),
                 ),
             ),
             automation.execution_session_id, automation.model_id,
@@ -511,7 +498,7 @@ async def _run_automation(
                 "revision": run.automation_revision,
                 "runId": str(run.id),
                 "status": run.status,
-                "queued": True,
+                "queued": run.status == "queued",
             }
         )
     except AutomationError as exc:
@@ -604,7 +591,7 @@ CREATE_AUTOMATION = ToolDefinition(
              prompt_fragments=(
                  "Offer supported automation for later checks, continuation or recurring work, subject to "
                  "the user's preferences. State timing and scope briefly.",
-                 "Automations run in their session with its environment and permission grants. "
+                 "Agent runs use their session's environment and permission grants. "
                  "Name skills in task; load them with load_skill. Use "
                  "request_session_permissions for known required or recommended access before enabling work; "
                  "never execute a mutation just to obtain permission. Wait for the result. Correct invalid target names "
@@ -616,7 +603,8 @@ CREATE_AUTOMATION = ToolDefinition(
 
 EDIT_AUTOMATION = ToolDefinition(
             "edit_automation",
-            "Edit exact revision. Use cron+timezone or offset run_at; valid_until is cron-only.",
+            "Edit exact revision. Omit run_action, overlap or notification_mode to keep their saved values. "
+            "Use cron+timezone or offset run_at; valid_until is cron-only.",
             EditAutomationArguments,
             _edit_automation,
             group="automations",
@@ -627,7 +615,7 @@ EDIT_AUTOMATION = ToolDefinition(
 
 RUN_AUTOMATION = ToolDefinition(
             "run_automation",
-            "Run an exact revision only if latest asks.",
+            "Run the manual action of an exact revision only if latest asks. Manual agent starts fail when busy.",
             RunAutomationArguments,
             _run_automation,
             group="automations",

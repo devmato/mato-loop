@@ -1,12 +1,16 @@
 # Automationen
 
-Eine Automation ist ein gespeicherter Agentenauftrag in einer gewöhnlichen sichtbaren Session. Klapp **Automationen** in der Seitenleiste auf und wähle einen Eintrag, um die zugehörige Unterhaltung und die Automation im Control Center zu öffnen. Beim Wechsel der Session bleibt die Liste so, wie du sie eingestellt hast. Das Eintragsmenü bietet **Automation bearbeiten** und **Automation löschen**; Sessionaktionen findest du in der Projekt- oder Sessionliste.
+Eine Automation ist ein gespeicherter Agentenauftrag oder eine Erinnerung in einer gewöhnlichen sichtbaren Session. Klapp **Automationen** in der Seitenleiste auf und wähle einen Eintrag, um die zugehörige Unterhaltung und die Automation im Control Center zu öffnen. Beim Wechsel der Session bleibt die Liste so, wie du sie eingestellt hast. Das Eintragsmenü bietet **Automation bearbeiten** und **Automation löschen**; Sessionaktionen findest du in der Projekt- oder Sessionliste.
 
 ## Erstellen und bearbeiten
 
 Öffne **Control Center > App hinzufügen > Automationen** in einer Session. Für eine neue Unterhaltung verwende die Plusaktion bei Automationen. Das Öffnen der App legt bei Bedarf eine leere Session an.
 
-Wähle **Neu**, gib Name und Auftrag ein und speichere. Für automatische Starts füge einen einmaligen oder wiederkehrenden Zeitplan hinzu oder richte nach dem Speichern einen [Webhook](#webhook-fur-eine-gespeicherte-automation-einrichten) ein. Ohne beides startest du die Aufgabe manuell. Eine Session darf mehrere Aufgaben enthalten; das Schließen des App-Tabs stoppt oder löscht sie nicht.
+Wähle **Neu** und lege die **Aktion** fest. Sie gilt für alle Auslöser, auch für einen bereits eingerichteten Webhook. **Agent starten** führt den gespeicherten Auftrag aus. **Nur benachrichtigen** sendet dir den Titel und bis zu 4.000 Zeichen Nachrichtentext direkt, ohne Modellaufruf.
+
+Füge bei Bedarf einen einmaligen oder wiederkehrenden Zeitplan hinzu und speichere. Danach kannst du einen [Webhook](#webhook-fur-eine-gespeicherte-automation-einrichten) einrichten. Soll etwa der Zeitplan einen Bericht erstellen, der Webhook aber nur einen Hinweis senden, lege dafür zwei Automationen in derselben Session an.
+
+Ohne Zeitplan und Webhook startest du die Aufgabe manuell. Eine Session darf mehrere Aufgaben enthalten; das Schließen des App-Tabs stoppt oder löscht sie nicht.
 
 Zeitplanzeilen zeigen lesbare Beschreibungen; öffne eine Zeile zum Bearbeiten. Lange Aufträge können über **Vollständigen Auftrag anzeigen** und **Bearbeiten** geöffnet werden. **Zeitregel bearbeiten** erhält ungewöhnliche bestehende Regeln.
 
@@ -16,15 +20,20 @@ Agent, Computer, Arbeitsordner und Rechte stammen bei der Ausführung aus den ak
 
 ## Ausführen und interagieren
 
-- **Jetzt ausführen** reiht den gespeicherten Auftrag ein; speichere oder verwirf Änderungen zuerst.
+- **Jetzt ausführen** sendet den gespeicherten Hinweis oder reiht den Auftrag ein. Speichere oder verwirf Änderungen zuerst. Einen bereits eingereihten oder arbeitenden Auftrag kannst du nicht manuell doppelt starten.
 - **Deaktivieren** stoppt automatische Starts, nicht laufende Arbeit. Manuelle Starts bleiben möglich.
 - Der Chat-Stoppknopf beendet den aktuellen Agentenlauf.
 - Tools, Ergebnisse, Fehler, Freigaben und Fragen erscheinen im normalen Gespräch.
 - Ist ein Agent gerade tätig oder eingereiht, wartet die Automation. Wartet er dagegen auf eine Freigabe oder Rückfrage, können weitere Automationsläufe andere Arbeit erledigen; die Anfrage bleibt erhalten. Eine Zustimmung setzt den ursprünglichen Aufruf erst fort, wenn die laufende Arbeit die Ausführung freigibt. Läufe mit aktiven Subagenten bleiben blockierend.
 - Eine Automation kann auch während eines Sprachgesprächs in derselben Session starten. Läuft dort schon ein Auftrag, wartet sie auf ihn. Du musst dafür nicht auflegen.
-- Weitere Auslösungen einer bereits eingereihten oder tatsächlich arbeitenden Aufgabe werden als übersprungen protokolliert. Ein nur auf deine Entscheidung wartender Lauf verhindert keine neue Auslösung – das gilt für Zeitpläne, Webhooks mit Agentenauftrag und **Jetzt ausführen** gleichermaßen.
 
-**Letzter Lauf** zeigt die letzte tatsächliche Ausführung mit Beginn, Status und Verweis auf Ergebnis oder Fehler; übersprungene Auslösungen ersetzen ihn nicht. Während der Arbeit führt der Link gegebenenfalls zur Eingabenachricht. **Abgeschlossen** bedeutet normales Laufende, nicht den Nachweis einer erfüllten überwachten Bedingung. Der Chat ist das vollständige Ausführungsprotokoll; eine zweite Detailhistorie gibt es in der App nicht.
+Unter **Weitere Optionen > Bei Überschneidungen** entscheidest du, was mit weiteren automatischen Agentenaufträgen derselben Automation passiert:
+
+- **Überspringen** (Standard): Der neue Start entfällt. Das passt für regelmäßige Zustandsprüfungen.
+- **Einreihen**: Jedes Ereignis bekommt einen eigenen Lauf, etwa für einzelne Tickets. Bei vielen Ereignissen können Wartezeit und Modellkosten steigen.
+- **Zusammenfassen**: Wartende Starts desselben Auslösers und derselben Version werden gebündelt. Ein laufender Auftrag bleibt unverändert. In eine Gruppe passen bis zu acht Webhooks derselben URL (zusammen höchstens 64 KiB Ereigniskontext) oder 50 Zeitplaneinträge. Darüber hinaus beginnt eine neue Gruppe.
+
+**Letzter Lauf** zeigt die letzte tatsächliche Ausführung. Im Verlauf der Automation findest du auch übersprungene und zusammengefasste Starts. Öffne bei Agentenläufen die zugehörige Nachricht für Details. **Abgeschlossen** bedeutet normales Laufende, nicht den Nachweis einer erfüllten überwachten Bedingung.
 
 ### Hinweise und stille Prüfungen
 
@@ -34,7 +43,7 @@ Das Ergebnis bleibt in der ausführenden Session. Unter **Benachrichtigung** wä
 - **Nach Einschätzung des Agenten** (Standard): Der Agent kann mit `notify` einen gezielten Hinweis senden oder mit `silence` eine unauffällige Prüfung still abschließen, sofern das Agentenprofil die Tools erlaubt. Sonst gilt die normale Abschlussmeldung.
 - **Nur bei Fehlern**: Erfolgreiche Läufe bleiben still, auch wenn der Agent `notify` aufruft. Ein inhaltlicher Befund wie „Server fast voll“ ist **kein Ausführungsfehler**. Wähle für eine solche Überwachung die Einschätzung des Agenten und beschreibe im Auftrag, wann er dich informieren soll.
 
-Stille Antworten erzeugen keine neue Ungelesen-Markierung. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben und Rückfragen bleiben sichtbar. Die direkte Webhook-Aktion **Nur benachrichtigen** läuft ohne Agent und unabhängig von dieser Auswahl.
+Stille Antworten erzeugen keine neue Ungelesen-Markierung. Ältere ungelesene Antworten bleiben markiert. Fehler, Freigaben und Rückfragen bleiben sichtbar. Die Aktion **Nur benachrichtigen** läuft ohne Agent und unabhängig von dieser Auswahl.
 
 Wenn du den Chat aktiv vor dir hast, erzeugt MatoLoop keinen automatischen Antwort-Hinweis. Außerhalb des Chats gelten die gemeinsamen [Push-Regeln](anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
@@ -80,7 +89,7 @@ wie für andere Automationen.
 
 Vorlagen bieten täglich, werktags, wöchentlich und monatlich. **Eigener Rhythmus > Zeitregel bearbeiten** erlaubt fünfteilige Cron-Ausdrücke, etwa `0 8 * * 1-5` für werktags 08:00 in der gespeicherten Zeitzone. Neue Zeitpläne übernehmen die Browserzeitzone; ein Gerätewechsel ändert gespeicherte Regeln nicht.
 
-Einmalige Termine und optionale Endzeitpunkte werden in der lokalen Gerätezeitzone eingegeben. Das Ende eines wiederkehrenden Plans ist einschließlich. Während Serverstillstand verpasste Termine werden nicht nachgeholt; gleichzeitig fällige Pläne werden gebündelt. Fehlgeschlagene oder unterbrochene Arbeit wird nicht automatisch wiederholt.
+Einmalige Termine und optionale Endzeitpunkte werden in der lokalen Gerätezeitzone eingegeben. Aktive Einmaltermine müssen beim Speichern in der Zukunft liegen. Ist der Termin während der Bearbeitung verstrichen, deaktiviere die Zeitplanzeile oder wähle einen neuen Zeitpunkt. Das Ende eines wiederkehrenden Plans ist einschließlich. Während Serverstillstand verpasste Termine werden nicht nachgeholt; gleichzeitig fällige Pläne werden gebündelt. Fehlgeschlagene oder unterbrochene Arbeit wird nicht automatisch wiederholt.
 
 ## Archivieren und entfernen
 
@@ -95,9 +104,9 @@ Hinweise zu früheren Ausführungssessions und Ausgabekopien stehen im [Upgrade-
 ### Webhook für eine gespeicherte Automation einrichten
 
 1. Öffne die gespeicherte Automation und wähle den Webhook. Verwende für interne Absender die lokale URL oder für externe Dienste ein [gekoppeltes Relay](integrationen.md#ein-privates-matoloop-mit-dem-relay-verbinden) mit aktivierten Webhooks.
-2. Wähle HMAC-SHA256 oder Bearer und entscheide, ob die Automation ihren Auftrag ausführen oder dich ohne KI benachrichtigen soll. Für die Benachrichtigung dient der Name der Automation als Titel und das JSON-Feld `message` als Text. Ein optionaler Filter wie `{"action":"opened"}` verlangt genau diesen Zeichenkettenwert auf der obersten Ebene.
+2. Wähle HMAC-SHA256 oder Bearer. Bei **Nur benachrichtigen** kann der Absender mit dem JSON-Textfeld `message` den gespeicherten Nachrichtentext ersetzen, nicht die Aktion. Ein optionaler Filter wie `{"action":"opened"}` verlangt genau diesen Zeichenkettenwert auf der obersten Ebene.
 3. Speichere und übernimm URL und einmalig angezeigtes Geheimnis in den Absender. Bei Rotation oder Wechsel von Quelle oder Anmeldung musst du **beides** aktualisieren. Nutze HTTPS und sende ein JSON-Objekt per POST (maximal 64 KiB). Bei HMAC signierst du die unveränderten Bytes und sendest `X-Hub-Signature-256` mit `sha256=` und der hexadezimalen Signatur oder `X-Forgejo-Signature` nur mit der Hex-Signatur. Bei Bearer verwendest du den `Authorization`-Header.
-4. Gib unter **Testdaten (JSON-Objekt)** ein Beispiel ein und wähle **Filter testen**. Die Simulation prüft nur den gespeicherten Filter, nicht den Schlüssel oder die Zustellung. Teste danach die echte Zustellung im sendenden Dienst. Im Verlauf siehst du die letzten 20 Webhook-Läufe; abgewiesene oder herausgefilterte Anfragen erscheinen dort nicht.
+4. Gib unter **Testdaten (JSON-Objekt)** ein Beispiel ein und wähle **Filter testen**. Die Simulation prüft nur den gespeicherten Filter, nicht den Schlüssel oder die Zustellung. Teste danach die echte Zustellung im sendenden Dienst. Im gemeinsamen Verlauf der Automation siehst du die Webhook-Läufe; abgewiesene oder herausgefilterte Anfragen erscheinen dort nicht.
 
 Sende für jedes Ereignis eine eigene Zustell-ID im Header `Idempotency-Key`. Verwende bei Wiederholungen dieselbe ID. MatoLoop erkennt auch `X-GitHub-Delivery`, `X-Forgejo-Delivery` und `X-Gitea-Delivery`. Pro Webhook wird eine ID nur einmal verarbeitet, solange der Lauf gespeichert ist. Ohne ID zählt jede Anfrage als eigenes Ereignis, auch bei identischem JSON.
 

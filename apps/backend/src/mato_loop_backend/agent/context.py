@@ -1459,7 +1459,7 @@ class ContextManager:
                 return
         if automations is not None:
             entries = [{
-                **{key: item[key] for key in ("id", "name", "revision", "enabled", "notificationMode", "nextRunAt") if key in item},
+                **{key: item[key] for key in ("id", "name", "revision", "enabled", "action", "overlap", "notificationMode", "nextRunAt") if key in item},
                 "taskExcerpt": item.get("task", "")[:240], "scheduleCount": item.get("scheduleCount", 0),
             } for item in automations]
             while entries:

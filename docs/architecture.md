@@ -99,7 +99,7 @@ Integrations that require a publicly reachable endpoint must use [MatoLoop Relay
 
 The relay provides public Teams transport, MCP OAuth client metadata and signed automation webhook ingress. MatoLoop polls the relay outbound for Teams and webhook events. The relay cannot run models or tools, but is trusted with routed event content and sender assertions.
 
-One administrator-managed HTTPS relay accepts a replaceable snapshot of public callback metadata, Teams configuration and active webhook verifiers. Backend credentials are encrypted; webhook credentials belong to the automation owner. Managed routes are scoped to one pairing, never the static receiver. Only the backend binds an event to a saved task or a direct notification. A notification creates a completed webhook run and an owner-bound notification in one transaction without scheduling a model. Webhook deduplication uses the automation, route and raw body digest. The backend acknowledges queue items after transaction success or deliberate rejection; it does not promise exactly-once external effects.
+One administrator-managed HTTPS relay accepts a replaceable snapshot of public callback metadata, Teams configuration and active webhook verifiers. Backend credentials are encrypted; webhook credentials belong to the automation owner. Managed routes are scoped to one pairing, never the static receiver. Only the backend binds an event to a saved task or a direct notification. Webhook deduplication uses the automation, route and delivery ID, not the body digest. The backend acknowledges queue items after transaction success or deliberate rejection; it does not promise exactly-once external effects.
 
 Channel approvals/questions revalidate owner, destination, source message, active run and pending request. Skill publication still needs exact package review in MatoLoop; channels can only deny it. Voice input uses the same attachment/transcription pipeline as web input. See [channel usage](user/kanaele.md) and [command entry points](commands.md#shared-command-entry-points).
 
@@ -153,7 +153,9 @@ Focused-session presence and read watermarks govern acknowledgement. Run-local e
 
 ## Automations
 
-An automation is an owned saved task attached to an ordinary visible session. Manual starts, schedules and webhooks enqueue the normal AgentRuntime; a notification-only webhook skips the agent. Execution uses the session's current configuration and permissions. Creation does not preauthorize later effects. Simultaneous schedules are bundled; overlapping work is skipped, downtime occurrences are not replayed, and completed mutations are not retried.
+An automation owns one action in an ordinary visible session. After source validation, manual starts, schedules and webhooks share admission under the automation lock. Only the saved definition selects the action. Direct notifications persist with their completed run without a model call; agent jobs use the normal AgentRuntime with current session permissions. Creation does not preauthorize later effects.
+
+Simultaneous schedules are bundled. Automatic agent starts skip overlapping work by default, or queue individually or in bounded groups. Only queued jobs of the same trigger, revision and webhook route can absorb another event. Each merged delivery retains its own deduplication record. Downtime occurrences are not replayed and completed mutations are not retried.
 
 Results stay in the execution session. Notification policy controls delivery, not work status. Archiving blocks new starts and cancels queued automation work without deleting history. Removing an automation retains its session, files and running agent. [Automation instructions](user/automationen.md) describe configuration and safe advance permissions.
 

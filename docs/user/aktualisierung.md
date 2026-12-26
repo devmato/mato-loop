@@ -155,6 +155,8 @@ Führe bei alten Windows-Installationen den aktuellen Installationsbefehl aus **
 
 ### Automationen und Aufnahmen
 
+Ab Migration `5091955578b2` gilt eine Aktion für alle Auslöser. Hatte der Webhook eine andere Aktion als der manuelle Start, findest du ihn in einer zweiten, gleichnamigen Automation derselben Session. URL, Schlüssel und Filter bleiben gültig. Zeitpläne und bisherige Läufe bleiben beim Original. Prüfe bei Bedarf beide Einträge, bevor du sie umbenennst, pausierst oder löschst. Ein Downgrade führt sie nicht automatisch wieder zusammen. Vor einem Downgrade über `76795a92fb55` hinaus musst du **Nur benachrichtigen** und abweichende Überschneidungsregeln zurücksetzen. Prüfe dabei den Auftrag, damit kein Erinnerungstext als Agentenauftrag läuft.
+
 Die Migration `1f5af26a8d74` entfernt die Auslöser **Agent hat geantwortet** und **Agent-Auftrag fehlgeschlagen**. Sichere bei Bedarf vorher die Zuordnungen. Noch eingereihte Läufe dieser beiden Auslöser werden abgebrochen, der Verlauf bleibt erhalten. Zeitpläne und Webhooks bleiben bestehen. Ohne sie startest du die Aufgabe künftig nur manuell. Bestehende Aufgaben verwenden **Nach Einschätzung des Agenten**. Ein Downgrade stellt entfernte Zuordnungen nicht wieder her; stelle vorher alle Benachrichtigungen auf den Standard zurück.
 
 Früher verborgene Automationssessions bleiben mit IDs, Verlauf und Dateien als normale Chats erhalten. Alte Ausgabekopien bleiben historisch; neue Ergebnisse erscheinen nur in der Ausführungssession. Alte Konfigurations-/Lauflinks öffnen diese Session oder Nachricht. Ehemals archivierte Aufgaben werden deaktiviert; frühere Skillbindungen werden ausdrückliche Auftragsanweisungen.

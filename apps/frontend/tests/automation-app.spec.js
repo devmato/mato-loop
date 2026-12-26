@@ -33,6 +33,7 @@ async function mount(value = definition(), selected = value ? 'automation' : 'ne
     updateAutomation: vi.fn(async (id, payload) => { const item = { ...saved.find((item) => item.id === id), ...payload, revision: payload.expectedRevision + 1 }; saved = saved.map((value) => value.id === id ? item : value); store.items = saved; store.sessionItems = saved; return item }),
     deleteAutomation: vi.fn(async (id) => { saved = saved.filter((item) => item.id !== id); store.items = saved; store.sessionItems = saved; return true }),
     runNow: vi.fn(async () => ({ id: 'run', status: 'queued' })),
+    fetchRuns: vi.fn(),
     fetchRun: vi.fn(async () => ({ id: 'run', status: 'completed', trigger: 'manual', messageId: 'message', definition: {} }))
   })
   mocks.stores = {
@@ -61,6 +62,13 @@ async function mount(value = definition(), selected = value ? 'automation' : 'ne
 }
 
 afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); mocks.confirm.mockClear() })
+
+async function selectOption(label, text) {
+  root.querySelector(`[role="combobox"][aria-label="${label}"]`).click()
+  const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes(text)))
+  option.click()
+  await nextTick()
+}
 
 it('defers hidden overview reads until opening the app in the latest session', async () => {
   const { store } = await mount(null, null)
@@ -92,8 +100,25 @@ it('creates an automation in the current session with agent-decided notification
   await page.save()
   expect(store.createAutomation).toHaveBeenCalledWith({
     name: 'Meine Session', task: 'Prüfe die Aufgabe.', sessionId: 'session',
-    enabled: true, schedules: [], notificationMode: 'agent', modelId: null
+    enabled: true, schedules: [], action: 'agent', overlap: 'skip', notificationMode: 'agent', modelId: null
   })
+})
+
+it('uses a single action for all triggers and hides agent options for notifications', async () => {
+  const { page, store } = await mount()
+  page.optionsOpen = true
+  await nextTick()
+  await selectOption('Bei Überschneidungen', 'Zusammenfassen')
+  await selectOption('Aktion', 'Nur benachrichtigen')
+  expect(root.querySelector('textarea').maxLength).toBe(4000)
+  expect(root.textContent).not.toContain('Bei Überschneidungen')
+  expect(root.textContent).not.toContain('Ausführungsmodell')
+  page.form.name = 'Pause'
+  page.form.task = 'Zeit zum Aufstehen.'
+  await page.save()
+  expect(store.updateAutomation).toHaveBeenCalledWith('automation', expect.objectContaining({
+    name: 'Pause', task: 'Zeit zum Aufstehen.', action: 'notify', overlap: 'merge', modelId: null
+  }))
 })
 
 it('validates schedules and preserves existing one-time timestamps', async () => {
@@ -113,13 +138,14 @@ it('validates schedules and preserves existing one-time timestamps', async () =>
   }))
 })
 
-it('preserves the notification mode when pausing and changing the model override', async () => {
-  const { page, store } = await mount({ ...definition(), modelId: 'model', notificationMode: 'always' })
+it('preserves action, overlap and notification mode when pausing and changing the model override', async () => {
+  const settings = { action: 'agent', overlap: 'queue', notificationMode: 'always' }
+  const { page, store } = await mount({ ...definition(), modelId: 'model', ...settings })
   await page.toggleEnabled()
-  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model', notificationMode: 'always' }))
+  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model', ...settings }))
   page.form.modelId = null
   await page.save()
-  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: null, notificationMode: 'always' }))
+  expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: null, ...settings }))
   page.form.modelId = 'model'
   await page.save()
   expect(store.updateAutomation).toHaveBeenLastCalledWith('automation', expect.objectContaining({ modelId: 'model' }))
@@ -131,12 +157,22 @@ it('disables manual start until a replacement for the private model is selected'
   expect(start?.disabled).toBe(true)
 })
 
+it('uses the latest blocking flag rather than treating parked work as busy, with a legacy fallback', async () => {
+  const { page, store } = await mount({ ...definition(), effectiveState: { activeRunStatus: 'waiting_input' } })
+  const start = [...root.querySelectorAll('button')].find(button => button.textContent.includes('Jetzt ausführen'))
+  expect(start.disabled).toBe(true)
+  store.items = [{ ...definition(), effectiveState: { activeRunStatus: 'waiting_input', startBlocked: false } }]
+  await nextTick()
+  start.click()
+  await nextTick()
+  store.items = [{ ...definition(), effectiveState: { activeRunStatus: null, startBlocked: true } }]
+  await page.runNow()
+  expect(store.runNow.mock.calls).toEqual([['automation', 4]])
+})
+
 it('saves the selected notification mode through the automation form', async () => {
   const { page, store } = await mount()
-  root.querySelector('[role="combobox"]').click()
-  const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Nur bei Fehlern')))
-  option.click()
-  await nextTick()
+  await selectOption('Benachrichtigung', 'Nur bei Fehlern')
   await page.save()
   expect(store.updateAutomation).toHaveBeenCalledWith('automation', expect.objectContaining({ notificationMode: 'errors_only' }))
 })
@@ -261,6 +297,50 @@ it.each([['completed', false], ['failed', true]])('opens the last %s run at its 
   repeatedButton.click()
   await vi.waitFor(() => expect(reveal).toHaveBeenCalledTimes(2))
   expect(unused).not.toHaveBeenCalled()
+})
+
+it('loads one compact history on demand, pages, refreshes and opens messages without fetching run details', async () => {
+  const { store, router } = await mount()
+  const first = { page: 1, hasMore: true, items: [
+    { id: 'one', trigger: 'manual', status: 'completed', directNotification: true },
+    { id: 'two', trigger: 'webhook', status: 'skipped', merged: true },
+    { id: 'three', trigger: 'scheduled', status: 'completed', messageId: 'result' }
+  ] }
+  store.fetchRuns.mockResolvedValue(first).mockResolvedValueOnce(first).mockResolvedValueOnce({ page: 2, hasMore: false, items: [
+    { id: 'four', trigger: 'agent_response', status: 'completed' }, { id: 'five', trigger: 'agent_error', status: 'failed' }
+  ] })
+  expect(store.fetchRuns).not.toHaveBeenCalled()
+  const control = label => [...root.querySelectorAll('button, .q-expansion-item [aria-expanded]')].find(el => el.textContent.includes(label))
+  control('Verlauf').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Manuell · Direktbenachrichtigung · Abgeschlossen'))
+  expect(root.textContent).toContain('Webhook · Zusammengefasst')
+  expect(root.querySelectorAll('[aria-label="Im Chat öffnen"]')).toHaveLength(1)
+  control('Ältere').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Agentenfehler · Fehlgeschlagen'))
+  expect(root.textContent).toContain('Agentenantwort · Abgeschlossen')
+  expect(control('Ältere')).toBeUndefined()
+  control('Aktualisieren').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Zeitplan · Abgeschlossen'))
+  expect(store.fetchRuns.mock.calls).toEqual([['automation', 1], ['automation', 2], ['automation', 1]])
+  root.querySelector('[aria-label="Im Chat öffnen"]').click()
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'session', message: 'result' }))
+  expect(store.fetchRun).not.toHaveBeenCalled()
+})
+
+it('ignores a late history page after switching automations', async () => {
+  const { page, store } = await mount([definition(), { ...definition(), id: 'other' }])
+  let resolve
+  store.fetchRuns.mockReturnValueOnce(new Promise(done => { resolve = done })).mockResolvedValue({ page: 1, items: [] })
+  page.historyOpen = true
+  await vi.waitFor(() => expect(store.fetchRuns).toHaveBeenCalledOnce())
+  await page.select('other')
+  await vi.waitFor(() => expect(page.definition?.id).toBe('other'))
+  page.historyOpen = true
+  await vi.waitFor(() => expect(root.textContent).toContain('Noch keine Einträge.'))
+  resolve({ page: 1, items: [{ id: 'old', trigger: 'webhook', status: 'failed' }] })
+  await Promise.resolve()
+  await nextTick()
+  expect(root.textContent).toContain('Noch keine Einträge.')
 })
 
 it('resolves an old session-bound run link to its message', async () => {

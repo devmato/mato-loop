@@ -400,6 +400,7 @@ describe('API error messages', () => {
     expect(apiErrorMessage({ error: { code: 'automation.scheduleInvalid' } })).toBe(
       'Der Zeitplan ist ungültig.'
     )
+    expect(apiErrorMessage({ error: { code: 'automation.scheduleInvalid', field: 'runAt' } })).toContain('Zukunft')
     expect(apiErrorMessage({ error: { code: 'automation.alreadyRunning' } })).toBe(
       'Für diese Automation läuft bereits ein Auftrag.'
     )

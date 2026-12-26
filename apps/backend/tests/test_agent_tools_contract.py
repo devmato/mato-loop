@@ -124,6 +124,7 @@ from mato_loop_backend.skill_resources import read_draft
 from mato_loop_backend.skills import RunSkillState, SkillService
 from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction
 from mato_loop_backend.tools.arguments import (
+    AutomationScheduleArguments,
     CreateAutomationArguments,
     EditAutomationArguments,
     MemoryWriteArguments,
@@ -1942,7 +1943,7 @@ async def test_automation_argument_validation_rejects_invalid_schedule_and_outpu
 
 
 def test_automation_schedule_arguments_accept_one_time_schedule() -> None:
-    schedule = mock_tools_automations.AutomationScheduleArguments.model_validate(
+    schedule = AutomationScheduleArguments.model_validate(
         {
             "cron": None,
             "timezone": "Europe/Berlin",
@@ -1953,7 +1954,7 @@ def test_automation_schedule_arguments_accept_one_time_schedule() -> None:
     assert schedule.run_at == datetime(2026, 8, 21, 8, 30, tzinfo=UTC)
     assert schedule.timezone is None
     with pytest.raises(ValueError):
-        mock_tools_automations.AutomationScheduleArguments.model_validate(
+        AutomationScheduleArguments.model_validate(
             {
                 "cron": "0 8 * * *",
                 "run_at": "2026-08-21T10:30:00+02:00",
@@ -1979,7 +1980,7 @@ def test_automation_schedule_arguments_accept_one_time_schedule() -> None:
             }
         )
 
-    recurring = mock_tools_automations.AutomationScheduleArguments.model_validate(
+    recurring = AutomationScheduleArguments.model_validate(
         {
             "cron": "0 8 * * *",
             "timezone": "Europe/Berlin",
@@ -1988,7 +1989,7 @@ def test_automation_schedule_arguments_accept_one_time_schedule() -> None:
     )
     assert recurring.valid_until == datetime(2026, 8, 28, 6, tzinfo=UTC)
     with pytest.raises(ValueError):
-        mock_tools_automations.AutomationScheduleArguments.model_validate(
+        AutomationScheduleArguments.model_validate(
             {
                 "run_at": "2026-08-21T10:30:00+02:00",
                 "valid_until": "2026-08-28T10:30:00+02:00",
@@ -2035,6 +2036,7 @@ async def test_create_automation_approval_uses_current_session_boundaries(
             "task": "Erstelle den Bericht",
             "model_id": str(model_id) if model_id else None,
             "enabled": True,
+            **({} if manual else {"run_action": "notify", "overlap": "merge"}),
             "schedules": [] if manual else [
                 {
                     "cron": "0 8 * * *",
@@ -2082,6 +2084,9 @@ async def test_create_automation_approval_uses_current_session_boundaries(
             2026, 8, 28, 6, tzinfo=UTC
         )
     assert create.await_args.kwargs["session_id"] == context.session.id
+    preview = permission.approval_details["automationPreview"]
+    assert preview["action"] == create.await_args.kwargs["action"] == ("agent" if manual else "notify")
+    assert preview["overlap"] == create.await_args.kwargs["overlap"] == ("skip" if manual else "merge")
     assert create.await_args.kwargs["notification_mode"] == "agent"
     assert create.await_args.kwargs["model_id"] == model_id
 
@@ -2097,7 +2102,7 @@ async def test_edit_automation_approval_labels_removing_schedules_as_manual(tmp_
     context.db.get.return_value = AgentRun(id=context.run_id, session_id=context.session.id)
     automation = Automation(
         id=automation_id, user_id=context.session.user_id, revision=1, name="Manual", execution_session_id=context.session.id,
-        task="Do work", enabled=True, notification_mode="errors_only",
+        task="Do work", enabled=True, notification_mode="errors_only", action="notify", overlap="queue",
         model_id=uuid4(),
         schedules=[AutomationSchedule(
             cron_expression="0 8 * * *", timezone="UTC", enabled=True,
@@ -2114,13 +2119,15 @@ async def test_edit_automation_approval_labels_removing_schedules_as_manual(tmp_
     assert any(change.endswith(" -> Keine Zeitpläne") for change in changes)
     assert any(change.endswith(" -> Aktuelles Sessionmodell") for change in changes)
     assert replace.await_args.kwargs["schedules"] == []
+    assert (replace.await_args.kwargs["action"], replace.await_args.kwargs["overlap"]) == ("notify", "queue")
     assert replace.await_args.kwargs["notification_mode"] == "errors_only"
     assert replace.await_args.kwargs["expected_revision"] == 1
     assert replace.await_args.kwargs["model_id"] is None
 
 
-async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("action", ["agent", "notify"])
+async def test_run_automation_rechecks_revision_after_approval_and_reports_queue_status(
+    tmp_path, monkeypatch, action
 ) -> None:
     automation_id = uuid4()
     call = ToolCall(
@@ -2136,7 +2143,8 @@ async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
         user_id=context.session.user_id,
         execution_session_id=uuid4(),
         name="Bericht",
-        task="Bericht",
+        action=action,
+        task="x" * 4001,
         revision=3,
     )
     run = AutomationRun(
@@ -2144,7 +2152,7 @@ async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
         automation_id=automation.id,
         automation_revision=3,
         trigger="manual",
-        status="queued",
+        status="queued" if action == "agent" else "completed",
         definition_snapshot={},
     )
     monkeypatch.setattr(
@@ -2157,8 +2165,12 @@ async def test_run_automation_rechecks_revision_after_approval_and_queues_only(
     await asyncio.sleep(0)
 
     assert not result.is_error
-    assert context.ask_handler.await_args.args[0].resource_type == "automation"
-    assert context.ask_handler.await_args.args[0].approval_details["destinationApproval"]
+    permission = context.ask_handler.await_args.args[0]
+    assert permission.resource_type == "automation"
+    assert permission.approval_details["destinationApproval"]
+    assert json.loads(result.content)["queued"] == (action == "agent")
+    if action == "notify":
+        assert next(item.value for item in permission.display_items if item.label == "Text") == "x" * 4000
     assert enqueue.await_args.kwargs["expected_revision"] == 3
 
     context.db.get.return_value.automation_origin = True

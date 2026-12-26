@@ -113,7 +113,24 @@ describe('automation store', () => {
     await request
 
     expect(api.post).toHaveBeenCalledWith('/automations/automation-1/runs', { expectedRevision: 1 })
-    expect(store.items[0].effectiveState.activeRunStatus).toBe('queued')
+    expect(store.items[0].effectiveState).toMatchObject({ activeRunStatus: 'queued', startBlocked: true })
+  })
+
+  it('does not block a second manual start after an immediate notification', async () => {
+    const lastRun = { status: 'completed', startedAt: '2026-10-06T14:32:00Z', messageId: null }
+    api.post.mockResolvedValueOnce({ data: { ...run, ...lastRun } })
+    const store = useAutomationStore()
+    store.items = [{ ...automation, action: 'notify' }]
+    await store.runNow(automation.id, automation.revision)
+    expect(store.items[0]).toMatchObject({ effectiveState: automation.effectiveState, lastRun })
+  })
+
+  it('requests only paged run summaries for the automation history', async () => {
+    api.get.mockResolvedValueOnce({ data: { page: 2, items: [], hasMore: false } })
+    await useAutomationStore().fetchRuns(automation.id, 2)
+    expect(api.get).toHaveBeenCalledWith('/automations/automation-1/runs', {
+      params: { summary: true, page: 2 }, suppressErrorToast: true
+    })
   })
 
   it('loads a run for its session history', async () => {

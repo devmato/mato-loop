@@ -357,7 +357,7 @@ class NotificationService:
         query = select(Notification.id, Notification.kind, ChatSession.title, Notification.session_id,
                        Notification.deduplication_key, Notification.created_at).join(ChatSession, ChatSession.id == Notification.session_id).where(
             Notification.user_id == user_id, *owned, *scope,
-            Notification.kind.in_((*READ_ONCE_KINDS, 'agent.notice', 'automation.webhook')),
+            Notification.kind.in_((*READ_ONCE_KINDS, 'agent.notice', 'automation.webhook', 'automation.notice')),
             (Notification.kind != 'approval.requested') | approval,
             (Notification.kind != 'question.requested') | question,
             Notification.read_at.is_(None),

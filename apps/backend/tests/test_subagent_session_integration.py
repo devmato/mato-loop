@@ -1248,7 +1248,10 @@ async def managed_hooks(tree, client, monkeypatch, tmp_path):
 
 
 async def test_signed_webhook_only_enqueues_its_mapped_automation_once(client, managed_hooks):
-    saved = await client.put(managed_hooks, json={"source": "local", "auth": "hmac", "action": "agent"})
+    settings = {"source": "local", "auth": "hmac"}
+    assert (await client.put(managed_hooks, json={**settings, "action": "notify"})).status_code == 422
+    saved = await client.put(managed_hooks, json=settings)
+    assert "action" not in saved.json()["hook"] and "history" not in saved.json()
     url = saved.json()["hook"]["url"]
     body = b'{"action":"opened","automation_id":"ignored"}'
     signature = hmac.digest(saved.json()["secret"].encode(), body, "sha256").hex()
@@ -1256,8 +1259,88 @@ async def test_signed_webhook_only_enqueues_its_mapped_automation_once(client, m
     assert (await client.post(url, content=body)).status_code == 401
     for _ in range(2):
         assert (await client.post(url, content=body, headers=signed)).status_code == 202
-    row, = (await client.get(managed_hooks)).json()["history"]
+    row, = (await client.get(managed_hooks.removesuffix("/webhook") + "/runs?summary=true")).json()["items"]
     assert row["status"] == "queued"
+
+
+@pytest.mark.parametrize("policy, queued", [("skip", 1), ("queue", 3), ("merge", 1)])
+async def test_automation_overlaps_preserve_delivery_identity(client, managed_hooks, policy, queued):
+    base = managed_hooks.removesuffix("/webhook")
+    item = (await client.get(base)).json()
+    updated = await client.put(base, json={
+        "expectedRevision": item["revision"], "name": item["name"], "task": item["task"],
+        "overlap": policy, "schedules": [],
+    })
+    assert updated.json()["overlap"] == policy
+    hook = (await client.put(managed_hooks, json={"source": "local", "auth": "bearer"})).json()
+    for number in (1, 2, 2, 3):
+        headers = {"Authorization": "Bearer " + hook["secret"], "Idempotency-Key": f"delivery-{number}"}
+        assert (await client.post(hook["hook"]["url"], json={"n": number}, headers=headers)).status_code == 202
+    rows = (await client.get(base + "/runs?summary=true")).json()["items"]
+    assert len(rows) == 3 and sum(row["status"] == "queued" for row in rows) == queued
+    assert sum(row["merged"] for row in rows) == (2 if policy == "merge" else 0)
+    if policy == "merge":
+        target = next(row for row in rows if row["status"] == "queued")
+        event = (await client.get(base + "/runs/" + target["id"])).json()["definition"]["event"]
+        assert [event["payload"], *event["additionalPayloads"]] == [{"n": 1}, {"n": 2}, {"n": 3}]
+
+
+async def test_direct_reminders_have_history_without_agent(tree, client, managed_hooks, monkeypatch):
+    from mato_loop_backend.notifications import Notification, NotificationService
+
+    deliver = AsyncMock()
+    monkeypatch.setattr(NotificationService, "deliver_after_commit", deliver)
+    now = datetime.now(UTC)
+    saved = (await client.post("/api/automations", json={
+        "sessionId": str(tree.records[0][0].id), "name": "Pause", "task": "Erinnerung", "action": "notify",
+        "schedules": [{"runAt": (now + timedelta(minutes=5)).isoformat()}],
+    })).json()
+    base = "/api/automations/" + saved["id"]
+    hook = (await client.put(base + "/webhook", json={"source": "local", "auth": "bearer"})).json()
+    await client.post(hook["hook"]["url"], json={"action": "agent"}, headers={"Authorization": "Bearer " + hook["secret"]})
+    await client.post(base + "/runs", json={"expectedRevision": saved["revision"]})
+    await AutomationService.enqueue_due(tree.db, now=now + timedelta(minutes=6))
+    rows = (await client.get(base + "/runs?summary=true")).json()["items"]
+    assert {row["trigger"] for row in rows if row["directNotification"]} == {"manual", "scheduled", "webhook"}
+    assert deliver.await_count == 3
+    assert (await tree.db.get(Notification, deliver.await_args.args[0])).body == "Erinnerung"
+
+
+async def test_mixed_webhook_upgrade_preserves_route_and_retries(tree, client, managed_hooks, monkeypatch):
+    import runpy
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from mato_loop_backend import relay
+    from mato_loop_backend.notifications import NotificationService
+
+    def upgrade(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            runpy.run_path(Path(__file__).parents[1] / "alembic/versions/5091955578b2_unify_webhook_actions.py")["upgrade"]()
+
+    settings = {"source": "local", "auth": "bearer"}
+    saved = (await client.put(managed_hooks, json=settings)).json()
+    url = saved["hook"]["url"]
+    headers = {"Authorization": "Bearer " + saved["secret"], "Idempotency-Key": "old"}
+    original = managed_hooks.removesuffix("/webhook")
+    await client.post(url, json={}, headers=headers)
+    hook = await relay.hook_for(tree.db, tree.user.id, UUID(original.split("/")[-1]))
+    hook.metadata_json = {**hook.metadata_json, "action": "notify"}
+    await tree.db.flush()
+    await (await tree.db.connection()).run_sync(upgrade)
+    await tree.db.refresh(hook)
+    target = f"/api/automations/{hook.label}"
+    assert (await client.get(original)).json()["action"] == "agent"
+    assert (await client.get(target)).json()["action"] == "notify"
+    assert (await client.put(target + "/webhook", json=settings)).json()["hook"]["url"] == url
+    deliver = AsyncMock()
+    monkeypatch.setattr(NotificationService, "deliver_after_commit", deliver)
+    for key in ("old", "new"):
+        headers["Idempotency-Key"] = key
+        assert (await client.post(url, json={}, headers=headers)).status_code == 202
+    deliver.assert_awaited_once()
 
 
 async def test_local_webhook_owner_rotation_and_notification(tree, client, managed_hooks, monkeypatch):
@@ -1266,8 +1349,12 @@ async def test_local_webhook_owner_rotation_and_notification(tree, client, manag
     deliver = AsyncMock()
     monkeypatch.setattr(NotificationService, "deliver_after_commit", deliver)
     path = managed_hooks
-    payload = {"source": "local", "auth": "bearer", "action": "notify", "match": {"state": "down"}}
+    payload = {"source": "local", "auth": "bearer", "match": {"state": "down"}}
     saved = await client.put(path, json=payload)
+    base = path.removesuffix("/webhook")
+    item = (await client.get(base)).json()
+    await client.put(base, json={"expectedRevision": item["revision"], "name": "Hook", "task": "Info",
+                                 "action": "notify", "schedules": []})
     assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
     url = saved.json()["hook"]["url"]
     auth = {"Authorization": "Bearer " + saved.json()["secret"]}
@@ -1276,7 +1363,7 @@ async def test_local_webhook_owner_rotation_and_notification(tree, client, manag
     assert sample.json()["test"] == {"matched": False}
     assert (await client.post(url, json={})).status_code == 401
     assert (await client.post(url, json={"state": "up"}, headers=auth)).status_code == 202
-    assert not (await client.get(path)).json()["history"]
+    assert not (await client.get(base + "/runs?summary=true")).json()["items"]
     for _ in range(2):
         event = await client.post(url, json={"state": "down", "message": "offline"}, headers=auth)
         assert event.status_code == 202
@@ -1340,7 +1427,7 @@ async def test_managed_relay_pair_sync_and_revoke(tree, client, managed_hooks, m
     assert (await client.post("/api/relay/pair", json=pair)).status_code == 409
     assert exchange.await_args_list[2].kwargs["body"]["callbackUrl"] == callback
     assert await relay.managed_metadata_url(tree.db, callback) == origin + "/mcp/oauth/client-metadata"
-    saved = await client.put(path, json={"source": "relay", "auth": "hmac", "action": "agent"})
+    saved = await client.put(path, json={"source": "relay", "auth": "hmac"})
     route = saved.json()["hook"]["url"].split("/")[-1]
     assert exchange.await_args.kwargs["body"]["routes"][0]["route"] == route
     status_url = path.removesuffix("/webhook") + "/status"
@@ -1354,7 +1441,7 @@ async def test_managed_relay_pair_sync_and_revoke(tree, client, managed_hooks, m
     async def handle(request):
         if request.method == "GET":
             return httpx.Response(200, json=[delivery])
-        history = (await client.get(path)).json()["history"]
+        history = (await client.get(path.removesuffix("/webhook") + "/runs?summary=true")).json()["items"]
         assert [row["status"] for row in history] == ["queued"]
         acknowledgements.append(request.url.path)
         return httpx.Response(204)

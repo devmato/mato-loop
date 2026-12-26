@@ -23,12 +23,16 @@ from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 from mato_loop_backend.db.base import Base
 
 AutomationNotificationMode = Literal["always", "agent", "errors_only"]
+AutomationAction = Literal["agent", "notify"]
+AutomationOverlap = Literal["skip", "queue", "merge"]
 
 
 class Automation(Base):
     __tablename__ = "automations"
     __table_args__ = (
         CheckConstraint("revision >= 1", name="revision_positive"),
+        CheckConstraint("action IN ('agent', 'notify')", name="action_valid"),
+        CheckConstraint("overlap IN ('skip', 'queue', 'merge')", name="overlap_valid"),
         CheckConstraint(
             "notification_mode IN ('always', 'agent', 'errors_only')", name="notification_mode_valid"
         ),
@@ -51,6 +55,8 @@ class Automation(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
+    action: Mapped[AutomationAction] = mapped_column(String(10), default="agent", server_default="agent")
+    overlap: Mapped[AutomationOverlap] = mapped_column(String(10), default="skip", server_default="skip")
     notification_mode: Mapped[AutomationNotificationMode] = mapped_column(
         String(20), nullable=False, default="agent", server_default="agent"
     )

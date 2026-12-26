@@ -28,7 +28,7 @@ import { useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
 import { api } from 'src/boot/axios'
 import { useAutomationStore } from 'src/features/automations/store'
-import { scheduleDraft, schedulePayload } from 'src/features/automations/schedules'
+import { enabledPayload } from 'src/features/automations/definition'
 import { useChatStore } from 'src/features/chat/store'
 
 const $q = useQuasar(), router = useRouter(), chat = useChatStore(), automations = useAutomationStore()
@@ -49,11 +49,11 @@ async function setEnabled(enabled) {
   saving.value = true
   try {
     const saved = await automations.fetchAutomation(settings.value.automationId)
-    const updated = await automations.updateAutomation(saved.id, {
-      name: saved.name, task: saved.task, enabled, modelId: saved.modelId ?? null,
-      schedules: saved.schedules.map(schedule => schedulePayload(scheduleDraft(schedule))),
-      notificationMode: saved.notificationMode ?? 'agent', expectedRevision: saved.revision
-    })
+    if (saved.modelSelectionRequired) {
+      $q.notify({ type: 'warning', message: 'Wähle zuerst ein Ausführungsmodell in der Automation.' })
+      return
+    }
+    const updated = await automations.updateAutomation(saved.id, enabledPayload(saved, enabled))
     settings.value = { ...settings.value, enabled: updated.effectiveState?.enabled ?? updated.enabled }
     $q.notify({ type: 'positive', message: enabled ? 'Proaktive Assistenz aktiviert' : 'Proaktive Assistenz pausiert' })
   } catch { /* The central Axios interceptor displays the error; keep the saved state. */ }
