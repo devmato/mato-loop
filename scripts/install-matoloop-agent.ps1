@@ -226,7 +226,8 @@ function Assert-AgentTasks {
     }
 }
 function Assert-UvPythonJunction([string] $Path) {
-    $python = Join-Path $root 'tools\python'
+    # Match DirectoryInfo.FullName even when LOCALAPPDATA uses an 8.3 path.
+    $python = [IO.Path]::GetFullPath((Join-Path $root 'tools\python'))
     if (-not $Path.Equals("$python\cpython-3.13-windows-x86_64-none", [StringComparison]::Ordinal)) {
         Fail "Refusing to remove a linked directory: $Path"
     }

@@ -95,6 +95,8 @@ function attachWorker(socket, parent, proof, onClose) {
         if (current.view.webContents.isFocused()) parent.webContents.focus()
         current.view.setVisible(false)
         current.view.setBounds({ x: 0, y: 0, ...geometry })
+        // Resume hidden frames now: Playwright needs them for click stability before any capture.
+        current.view.webContents.backgroundThrottling = false
       }
       if (shield) parent.contentView.removeChildView(shield)
       if (process.platform === 'darwin') parent.webContents.send('mac-browser-focus', false)
