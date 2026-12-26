@@ -34,9 +34,11 @@
       <q-item-section>
         <q-item-label class="settings-list-name">{{ resource.label }}</q-item-label>
         <q-item-label v-if="resource.toolName && resource.toolName !== resource.label" caption class="settings-list-name">{{ resource.toolName }}</q-item-label>
+        <slot name="resource-caption" :resource="resource" />
       </q-item-section>
       <q-item-section v-if="$slots['resource-controls']" side @click.stop @keydown.stop><slot name="resource-controls" :resource="resource" /></q-item-section>
     </template>
+    <slot name="resource-settings" :resource="resource" />
     <q-card-section v-if="resource.description || resource.hints?.length" class="text-body2 app-muted">
       <div v-if="resource.description" class="settings-list-name">{{ resource.description }}</div>
       <div v-if="resource.hints?.length" class="text-caption">{{ resource.hints.join(' · ') }}</div>

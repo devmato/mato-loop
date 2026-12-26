@@ -76,6 +76,7 @@ from mato_loop_backend.tools.actions import (
     _SESSION_FILES_DELETE,
     _SESSION_FILES_READ,
     _SESSION_FILES_WRITE,
+    _SESSION_TOOL_RESULT_READ,
 )
 from mato_loop_backend.tools.arguments import (
     ApplyPatchArguments,
@@ -102,6 +103,7 @@ from mato_loop_backend.tools.media import (
     read_audio_video,
     read_media_info,
 )
+from mato_loop_backend.tools.result_data import resolve_result_data
 from mato_loop_backend.tools.secrets import resolve_protected_text
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.web.fetch import WebFetchError
@@ -775,11 +777,8 @@ async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> 
     ))
 
 
-async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    if isinstance(arguments.content, str) and _omitted_file_content(arguments.content):
-        return ToolResult.error("file.omittedContent", field="content")
+async def _authorized_write_path(arguments: WriteFileArguments | EditFileArguments, context: ToolContext) -> str | ToolResult:
+    """Authorize the exact destination before resolving any protected text."""
     path = (
         files_access.execution_path(context, arguments.path)
         if arguments.root == "workspace"
@@ -787,66 +786,76 @@ async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> To
     )
     if await files_access.active_file_is_dirty(context, arguments.root, path):
         return ToolResult.error("file.activeDirty", field="path")
-    capability = (
-        "session.files.write" if arguments.root == "session" else "filesystem.write"
-    )
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=path,
-        capability=capability,
-        action_kind="write_file",
-        action_label="Datei schreiben",
-    )
     if arguments.elevated:
         client = files_access.workspace_client(context)
         if not client.supports("administrator.run"):
             return ToolResult.error("executionAgent.operationUnavailable")
-        request = administrator_permission(client.agent_id, client.current_directory, capability=capability, path=path)
+        request = administrator_permission(client.agent_id, client.current_directory, capability="filesystem.write", path=path)
         allowed = await administrator.authorize(context, request, arguments.sudo_password_ref)
     else:
+        edit = isinstance(arguments, EditFileArguments)
+        request = files_access.filesystem_permission(
+            context, root=arguments.root, path=path,
+            capability="session.files.write" if arguments.root == "session" else "filesystem.write",
+            action_kind="edit_file" if edit else "write_file",
+            action_label="Datei bearbeiten" if edit else "Datei schreiben",
+        )
         allowed = await tools_access.allow(context, request)
-    if not allowed:
-        return ToolResult.error("permission.denied")
-    resolved = await resolve_protected_text(
-        context, arguments.content if arguments.content is not None else arguments.protected_content,
+    return path if allowed else ToolResult.error("permission.denied")
+
+
+async def _workspace_write(
+    arguments: WriteFileArguments | EditFileArguments, context: ToolContext, path: str, changes: dict,
+) -> ToolResult:
+    edit = isinstance(arguments, EditFileArguments)
+    result = await (administrator.invoke if arguments.elevated else files_access.workspace_request)(
+        context, "filesystem.edit" if edit else "filesystem.upsert", {**changes, "path": path},
+        WorkspaceWriteResult, **({"reference": arguments.sudo_password_ref} if arguments.elevated else {}),
     )
-    if isinstance(resolved, ToolResult):
-        return resolved
-    content, _protected = resolved
+    if isinstance(result, ToolResult):
+        return result
+    assert isinstance(result, WorkspaceWriteResult)
+    files_access.require_workspace_path(result.path, path)
+    return ToolResult.json(
+        {
+            "root": arguments.root,
+            "edited" if edit else "written": result.path,
+            "sizeBytes": result.size,
+            "sha256": result.sha256,
+        },
+        file_actions=files_access.workspace_file_action(context, "edit" if edit else "write", result.path, result.size),
+    )
+
+
+async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
+    if files_access.delegated_session_files(context, arguments.root):
+        return ToolResult.unavailable("main_session_required")
+    content = arguments.content
+    if arguments.data_ref is not None:
+        content = await resolve_result_data(context, arguments.data_ref, arguments.data_path)
+        if isinstance(content, ToolResult):
+            return content
+    if content is not None and _omitted_file_content(content):
+        return ToolResult.error("file.omittedContent", field="content")
+    path = await _authorized_write_path(arguments, context)
+    if isinstance(path, ToolResult):
+        return path
+    if arguments.protected_content is not None:
+        resolved = await resolve_protected_text(context, arguments.protected_content)
+        if isinstance(resolved, ToolResult):
+            return resolved
+        content, _protected = resolved
     try:
         WriteFileArguments.model_validate({
-            **arguments.model_dump(by_alias=True, exclude={"protected_content"}), "content": content,
+            **arguments.model_dump(by_alias=True, exclude={"protected_content", "data_ref", "data_path"}),
+            "content": content,
         })
     except ValidationError as exc:
         return argument_error(exc, {"content": content})
-    if _omitted_file_content(content):
+    if arguments.protected_content is not None and _omitted_file_content(content):
         return ToolResult.error("file.omittedContent", field="content")
     if arguments.root == "workspace":
-        result = await (administrator.invoke if arguments.elevated else files_access.workspace_request)(
-            context, "filesystem.upsert",
-            {
-                "path": path,
-                "content": content,
-            },
-            WorkspaceWriteResult,
-            **({"reference": arguments.sudo_password_ref} if arguments.elevated else {}),
-        )
-        if isinstance(result, ToolResult):
-            return result
-        assert isinstance(result, WorkspaceWriteResult)
-        files_access.require_workspace_path(result.path, path)
-        return ToolResult.json(
-            {
-                "root": arguments.root,
-                "written": result.path,
-                "sizeBytes": result.size,
-                "sha256": result.sha256,
-            },
-            file_actions=files_access.workspace_file_action(
-                context, "write", result.path, result.size
-            ),
-        )
+        return await _workspace_write(arguments, context, path, {"content": content})
     written = await asyncio.to_thread(
         context.root_files.upsert_text_file,
         arguments.root,
@@ -880,35 +889,9 @@ async def _edit_file(arguments: EditFileArguments, context: ToolContext) -> Tool
         return ToolResult.error("file.omittedContent", field="oldString")
     if isinstance(arguments.new_text, str) and _omitted_file_content(arguments.new_text):
         return ToolResult.error("file.omittedContent", field="newString")
-    path = (
-        files_access.execution_path(context, arguments.path)
-        if arguments.root == "workspace"
-        else context.root_files.normalize_relative_path(arguments.path)
-    )
-    if await files_access.active_file_is_dirty(context, arguments.root, path):
-        return ToolResult.error("file.activeDirty", field="path")
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=path,
-        capability=(
-            "session.files.write"
-            if arguments.root == "session"
-            else "filesystem.write"
-        ),
-        action_kind="edit_file",
-        action_label="Datei bearbeiten",
-    )
-    if arguments.elevated:
-        client = files_access.workspace_client(context)
-        if not client.supports("administrator.run"):
-            return ToolResult.error("executionAgent.operationUnavailable")
-        request = administrator_permission(client.agent_id, client.current_directory, capability="filesystem.write", path=path)
-        allowed = await administrator.authorize(context, request, arguments.sudo_password_ref)
-    else:
-        allowed = await tools_access.allow(context, request)
-    if not allowed:
-        return ToolResult.error("permission.denied")
+    path = await _authorized_write_path(arguments, context)
+    if isinstance(path, ToolResult):
+        return path
     old = await resolve_protected_text(
         context, arguments.old_text if arguments.old_text is not None else arguments.protected_old_text,
     )
@@ -930,32 +913,9 @@ async def _edit_file(arguments: EditFileArguments, context: ToolContext) -> Tool
     if _omitted_file_content(old_text) or _omitted_file_content(new_text):
         return ToolResult.error("file.omittedContent")
     if arguments.root == "workspace":
-        result = await (administrator.invoke if arguments.elevated else files_access.workspace_request)(
-            context, "filesystem.edit",
-            {
-                "path": path,
-                "oldText": old_text,
-                "newText": new_text,
-                "replaceAll": arguments.replace_all,
-            },
-            WorkspaceWriteResult,
-            **({"reference": arguments.sudo_password_ref} if arguments.elevated else {}),
-        )
-        if isinstance(result, ToolResult):
-            return result
-        assert isinstance(result, WorkspaceWriteResult)
-        files_access.require_workspace_path(result.path, path)
-        return ToolResult.json(
-            {
-                "root": arguments.root,
-                "edited": result.path,
-                "sizeBytes": result.size,
-                "sha256": result.sha256,
-            },
-            file_actions=files_access.workspace_file_action(
-                context, "edit", result.path, result.size
-            ),
-        )
+        return await _workspace_write(arguments, context, path, {
+            "oldText": old_text, "newText": new_text, "replaceAll": arguments.replace_all,
+        })
     edited = await asyncio.to_thread(
         context.root_files.edit_text_file,
         arguments.root,
@@ -1504,18 +1464,20 @@ RENDER_HTML = ToolDefinition(
 
 WRITE_FILE = ToolDefinition(
             "write_file",
-            "Write a UTF-8 file; parents must exist. Use edit_file for partial changes. "
-            "Set content or protected_content (value_ref parts), not both. "
-            "For computer admin writes use elevated=true; sudo_password_ref is optional.",
+            "Write UTF-8; parents must exist. Use edit_file for partial changes. "
+            "Set one of content, protected_content (value_ref parts) or data_ref. "
+            "elevated=true: computer only; optional sudo_password_ref.",
             WriteFileArguments,
             _write_file,
             tool_type="shared",
             group="filesystem",
             label="Datei schreiben",
             icon="edit_document",
-            actions=(_SESSION_FILES_WRITE, _FILESYSTEM_WRITE),
+            actions=(_SESSION_FILES_WRITE, _FILESYSTEM_WRITE, _SESSION_TOOL_RESULT_READ),
+            # Result reads are optional, but read access alone must never enable writes.
             alternative_action_groups=(
                 frozenset({"session.files.write", "filesystem.write"}),
+                frozenset({"session.files.write", "filesystem.write", "session.tool_result.read"}),
             ),
         )
 

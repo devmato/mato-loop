@@ -122,6 +122,7 @@ from mato_loop_backend.settings.effective import filter_agent_profile_integratio
 from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.settings.models import ReasoningEffort, TrustLevel
 from mato_loop_backend.skills import RunSkillState, SkillService
+from mato_loop_backend.tools.context import ResultSource
 from mato_loop_backend.tools.contracts import ToolResult
 from mato_loop_backend.tools.discovery import resolve_tool_call
 from mato_loop_backend.tools.secrets import available_secret_references
@@ -289,6 +290,7 @@ async def execute_loop_body(
     )
     pseudonymization_cache = ProtectionCache() if noninteractive else shared_protection_cache()
     session_read_cursors: dict[UUID, UUID | None] = {}
+    result_sources: dict[UUID, ResultSource] = {}
     repository_read_cache: RepositoryReadCache = {}
     preview_cache: ToolPreviewCache = {}
     pdf_context: dict[str, dict] = {}
@@ -1171,6 +1173,7 @@ async def execute_loop_body(
                 research_sources=research_sources, research_source_titles=research_source_titles,
                 openscad_pending_paths=openscad_pending_paths,
                 session_read_cursors=session_read_cursors,
+                result_sources=result_sources,
                 one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,
                 model_request=model_request, diagnostics_active=diagnostics_active,

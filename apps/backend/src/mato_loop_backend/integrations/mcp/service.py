@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.integrations.mcp.adapter import (
     MCP_CREDENTIAL_KIND,
     McpConfig,
+    McpToolAnnotations,
     mcp_resource_key,
 )
 from mato_loop_backend.integrations.mcp.client import McpClient, McpClientError
@@ -40,6 +41,18 @@ from mato_loop_backend.security import (
     store_credential,
 )
 from mato_loop_backend.settings import IntegrationInstance
+
+
+def local_catalog(tools: list[dict], previous: list[dict] | None = None) -> list[dict]:
+    """Only new names get a hint-derived category. Never import a remote default."""
+    defaults = {tool["name"]: tool.get("default_category", "write") for tool in previous or ()}
+    catalog = []
+    for tool in tools:
+        category = defaults.get(tool["name"])
+        if category is None:
+            category = McpToolAnnotations.model_validate(tool.get("annotations", {})).initial_category()
+        catalog.append({**tool, "default_category": category})
+    return catalog
 
 
 async def delete_connection(db, settings, instance: IntegrationInstance, owner_id: UUID | None) -> None:
@@ -87,6 +100,9 @@ class McpIntegrationService:
 
     @staticmethod
     def _prune_tool_state(tools, instance: IntegrationInstance, resource_keys: set[str]) -> bool:
+        instance.permissions.resource_categories = {
+            key: value for key, value in instance.permissions.resource_categories.items() if key in resource_keys
+        }
         for permissions in (instance.permissions, *instance.profile_permissions.values()):
             permissions.resource_availability = {
                 key: value for key, value in permissions.resource_availability.items() if key in resource_keys
@@ -159,7 +175,7 @@ class McpIntegrationService:
             integration_type=cls.integration_type,
             adapter_type=cls.adapter_type,
             enabled=enabled,
-            config={"endpoint": endpoint, "tools": tools},
+            config={"endpoint": endpoint, "tools": local_catalog(tools)},
         )
         instance.owner_id = owner_id
         validate_integration(instance)
@@ -281,7 +297,7 @@ class McpIntegrationService:
         instance = cls._find(settings, integration_id)
         if instance is None or instance.model_dump(mode="json") != revision:
             raise IntegrationSettingsError("integration.changed")
-        binding_changed = instance.config != config or client_secret is not None
+        binding_changed = current_config.model_dump(mode="json") != config or client_secret is not None
         instance.name = name
         instance.enabled = enabled
         instance.config = config
@@ -451,7 +467,7 @@ class McpIntegrationService:
         instance.config = {
             **instance.config,
             "endpoint": endpoint,
-            "tools": tools,
+            "tools": local_catalog(tools, None if endpoint_changed else instance.config.get("tools")),
         }
         if remove_oauth:
             instance.config.pop("oauth", None)
@@ -512,7 +528,7 @@ class McpIntegrationService:
             else:
                 await rebind_oauth_endpoint(db, instance, endpoint)
         instance.config["endpoint"] = endpoint
-        instance.config["tools"] = tools
+        instance.config["tools"] = local_catalog(tools, None if endpoint_changed else instance.config.get("tools"))
         validate_integration(instance)
         if endpoint_changed:
             await cls._clear_binding_policies(db, instance)
@@ -618,7 +634,7 @@ class McpIntegrationService:
                 instance.config = {
                     **instance.config,
                     "endpoint": attempt.draft["endpoint"],
-                    "tools": attempt.tools or [],
+                    "tools": local_catalog(attempt.tools or [], instance.config.get("tools")),
                 }
                 validate_integration(instance)
                 tool_settings = await _load_tools(db, None, for_update=True)
@@ -660,7 +676,10 @@ class McpIntegrationService:
             **instance.config,
             "endpoint": attempt.draft["endpoint"],
             "oauth": attempt.draft["oauth"],
-            "tools": attempt.tools,
+            "tools": local_catalog(
+                attempt.tools or [],
+                instance.config.get("tools") if instance.config.get("endpoint") == attempt.draft["endpoint"] else None,
+            ),
         }
         instance.credential_id = credential.id
         validate_integration(instance)

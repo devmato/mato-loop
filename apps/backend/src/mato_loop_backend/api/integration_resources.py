@@ -52,7 +52,7 @@ def _access_payload(
     if adapter is None:
         raise ApiError(409, "integration.resourcePoliciesUnsupported")
     resource_policies = tools.permissions.resource_policies.get(str(instance.id), {})
-    resource_actions = tool_registry.integration_resource_actions(instance)
+    resource_actions = tool_registry.integration_resource_actions(instance, policy_keys=True)
     if not resource_actions:
         raise ApiError(409, "integration.resourcePoliciesUnsupported")
     capabilities = {action.capability for action in resource_actions}
@@ -72,6 +72,14 @@ def _access_payload(
             else capabilities
         )
 
+    # One MCP policy key covers several preset defaults. Let the editor preview
+    # an unsaved category without duplicating preset rules in the client.
+    category_policies = {
+        action.category: resolve_tool_execution_policy(
+            tools, action.capability, action.default_policy(tools), integration_id=instance.id,
+        ).policy.value
+        for action in (*resource_actions, *adapter.resource_action_variants)
+    } if adapter.resource_action_variants else {}
     actions = [
         {
             "capability": action.capability,
@@ -92,12 +100,16 @@ def _access_payload(
     payload = {
         "integrationId": str(instance.id),
         "actions": actions,
+        **({"categoryPolicies": category_policies} if category_policies else {}),
         "resources": [
             {
                 "key": resource.key,
                 "groupKey": resource.group_key,
                 "label": resource.label.strip(),
                 **({"toolName": resource.tool_name, "description": resource.description, "hints": list(resource.hints)} if resource.tool_name is not None else {}),
+                **({"defaultCategory": resource.default_category,
+                    "category": instance.permissions.resource_categories.get(resource.key, resource.default_category)}
+                   if resource.default_category is not None else {}),
                 "available": tools.permissions.resource_availability.get(str(instance.id), {}).get(resource.key, True),
                 "hardUnavailableCapabilities": sorted(
                     resource.hard_unavailable_capabilities

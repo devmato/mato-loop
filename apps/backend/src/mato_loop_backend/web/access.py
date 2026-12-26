@@ -25,7 +25,7 @@ async def ensure_webfetch_capability_is_current(context: ToolContext) -> None:
 
 
 async def authorize_webfetch_target(
-    context: ToolContext, url: str
+    context: ToolContext, url: str, *, protected: bool = False
 ) -> None:
     await ensure_webfetch_capability_is_current(context)
     policy = permissions_resolution.tool_execution_policy(
@@ -33,7 +33,7 @@ async def authorize_webfetch_target(
         "network.fetch",
     )
     if policy == ToolExecutionPolicy.ASK and not await tools_access.allow(
-        context, webfetch_permission(url)
+        context, webfetch_permission(url, protected=protected)
     ):
         raise WebFetchError("permission.denied")
     await ensure_webfetch_capability_is_current(context)
@@ -41,7 +41,7 @@ async def authorize_webfetch_target(
         context.tool_settings,
         "network.fetch",
     ) == ToolExecutionPolicy.ASK:
-        if not await tools_access.allow(context, webfetch_permission(url)):
+        if not await tools_access.allow(context, webfetch_permission(url, protected=protected)):
             raise WebFetchError("permission.denied")
         await ensure_webfetch_capability_is_current(context)
 

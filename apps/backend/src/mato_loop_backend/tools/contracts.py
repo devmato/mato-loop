@@ -117,6 +117,7 @@ class ToolResult:
     attachments: tuple[ToolAttachment, ...] = ()
     file_actions: tuple[ToolFileAction, ...] = ()
     trust_level: TrustLevel | None = None
+    protected_fields: tuple[str, ...] = ()
 
     @classmethod
     def json(
@@ -126,12 +127,14 @@ class ToolResult:
         metadata: dict[str, Any] | None = None,
         file_actions: tuple[ToolFileAction, ...] = (),
         trust_level: TrustLevel | None = None,
+        protected_fields: tuple[str, ...] = (),
     ) -> ToolResult:
         return cls(
             json.dumps(model_file_roots(value), ensure_ascii=False),
             metadata or {},
             file_actions=file_actions,
             trust_level=trust_level,
+            protected_fields=protected_fields,
         )
 
     @classmethod
@@ -193,12 +196,34 @@ class ToolDefinition:
     parallel_read: bool = False
     discovery_hint: str | None = None
 
+    @property
+    def supports_result_protection(self) -> bool:
+        return self.arguments_schema is not None and self.name.startswith("mcp_")
+
+    def has_result_inputs(self, value: object) -> bool:
+        if not self.supports_result_protection or not isinstance(value, dict):
+            return False
+        from mato_loop_backend.integrations.mcp.result_inputs import reference_fields
+
+        return any(reference_fields(self.arguments_schema, value))
+
     def schema(self) -> dict[str, Any]:
-        if self.arguments_schema is not None:
+        if self.supports_result_protection:
+            from mato_loop_backend.integrations.mcp.result_inputs import input_schema
+
+            parameters = input_schema(self.arguments_schema, offer=True)
+        elif self.arguments_schema is not None:
             parameters = deepcopy(self.arguments_schema)
         else:
             parameters = self.arguments_model.model_json_schema()
             model_file_root_schema(parameters)
+            # Repeating the full admin reference regex on every file and shell tool
+            # costs more than the result handoff itself. Validation stays in Pydantic.
+            properties = parameters.get("properties", {})
+            if "sudo_password_ref" in properties:
+                properties["sudo_password_ref"] = {
+                    "type": "string", "description": "Admin credential UUID or protected input reference.",
+                }
         if self.actions or self.requires_permission_reason:
             parameters.setdefault("properties", {})[PERMISSION_REASON_ARGUMENT] = {
                 "type": "string",
@@ -206,11 +231,17 @@ class ToolDefinition:
                 "maxLength": 500,
                 **({"description": self.permission_reason_instruction} if self.permission_reason_instruction else {}),
             }
-        schema = parameters
-        _remove_schema_titles(schema)
-        return {"name": self.name, "description": self.description, "parameters": schema}
+        _remove_schema_titles(parameters)
+        return {"name": self.name, "description": self.description, "parameters": parameters}
 
     def validate_arguments(self, value: object) -> Any:
+        if self.supports_result_protection and isinstance(value, dict) and "_protect_fields" in value:
+            value = dict(value)
+            fields = value.pop("_protect_fields")
+            if not isinstance(fields, list) or not 1 <= len(fields) <= 16 or not all(
+                isinstance(item, str) and 1 <= len(item) <= 128 and item.strip() for item in fields
+            ):
+                raise DynamicToolArgumentsError("invalid result field names", field="_protect_fields")
         if (self.actions or self.requires_permission_reason) and isinstance(value, dict):
             value = dict(value)
             reason_supplied = PERMISSION_REASON_ARGUMENT in value
@@ -234,9 +265,12 @@ class ToolDefinition:
                 raise DynamicToolArgumentsError("dynamic arguments are not finite JSON", params={"reason": "invalid_json"}) from exc
             if size > MAX_DYNAMIC_ARGUMENT_BYTES:
                 raise DynamicToolArgumentsError("dynamic arguments exceed maximum size", params={"reason": "too_large", "maxBytes": MAX_DYNAMIC_ARGUMENT_BYTES})
-            validator_for(self.arguments_schema)(
-                self.arguments_schema, registry=Registry()
-            ).validate(value)
+            schema = self.arguments_schema
+            if self.has_result_inputs(value):
+                from mato_loop_backend.integrations.mcp.result_inputs import input_schema
+
+                schema = input_schema(schema)
+            validator_for(schema)(schema, registry=Registry()).validate(value)
             return value
         return self.arguments_model.model_validate(internal_file_roots(value))
 

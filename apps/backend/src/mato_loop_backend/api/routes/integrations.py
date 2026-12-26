@@ -2059,9 +2059,13 @@ async def _personal_rules_payload(db, user, instance: IntegrationInstance) -> di
 def _validate_permission_rules(
     instance: IntegrationInstance, payload: IntegrationPermissions, existing: IntegrationPermissions, resources: tuple,
 ) -> None:
-    actions = tool_registry.integration_resource_actions(instance)
+    actions = tool_registry.integration_resource_actions(instance, policy_keys=True)
     allowed = {action.capability: set(action.allowed_policies) for action in actions}
     resource_by_key = {item.key: item for item in resources}
+    for key in payload.resource_categories:
+        resource = resource_by_key.get(key)
+        if resource is None or resource.default_category is None:
+            raise ApiError(422, "validation.invalidChoice", field="resourceCategories")
     for key, value in payload.resource_availability.items():
         if key not in resource_by_key and existing.resource_availability.get(key) != value:
             raise ApiError(422, "validation.invalidChoice", field="resourceAvailability")
@@ -2082,7 +2086,7 @@ def _validate_permission_rules(
 
 
 async def _update_personal_rules(db, user, scope, instance: IntegrationInstance, payload: IntegrationPermissions) -> dict:
-    if payload.available is not None or payload.tool_loading is not None or payload.resource_availability:
+    if payload.available is not None or payload.tool_loading is not None or payload.resource_availability or payload.resource_categories:
         raise ApiError(422, "validation.invalidChoice", field="permissions")
     if not user.is_admin and not (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled:
         raise ApiError(409, "tools.personalDisabled")
@@ -2200,6 +2204,8 @@ async def update_integration_permissions(
             raise ApiError(404, "agentProfile.notFound") from exc
         return await _update_personal_rules(db, user, scope, shared, payload)
     adapter = integration_adapter(instance.integration_type, instance.adapter_type)
+    if payload.resource_categories and (profile_id is not None or adapter is None or not adapter.resource_action_variants):
+        raise ApiError(422, "validation.invalidChoice", field="resourceCategories")
     if adapter is not None and adapter.native_tool and (
         payload.available is not None or payload.tool_loading is not None or payload.resource_availability
         or any(branch.policies or branch.resource_policies for branch in (payload.private_permissions, payload.public_permissions))
@@ -2220,6 +2226,9 @@ async def update_integration_permissions(
     if current_owner != owner_id or current.model_dump(mode="json") != revision:
         raise ApiError(409, "integration.changed")
     if profile_id is None:
+        # Older clients omit the map. Only an explicit replacement can reset it.
+        if "resource_categories" not in payload.model_fields_set:
+            payload.resource_categories = current.permissions.resource_categories
         current.permissions = payload
     elif payload.available is not None or payload.tool_loading is not None or payload.resource_availability or any(branch.policies or branch.resource_policies for branch in (payload.private_permissions, payload.public_permissions)):
         current.profile_permissions[profile_id] = payload

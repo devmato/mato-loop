@@ -308,7 +308,7 @@ Suchen, Playlists, Likes und entfernte Imports folgen den SonoBin-Kontorechten. 
 
 Bitte im Chat um den Download einer Audiodatei aus SonoBin. MatoLoop ruft die Datei über die konfigurierte Verbindung ab und stellt sie als Session-Datei im Chat bereit. Dein Browser muss SonoBin dafür nicht erreichen. Der SonoBin-Zugang braucht Administratorrechte; in SonoBin muss `SONOBIN_MCP_PUBLIC_BASE_URL` gesetzt sein, damit der Server ein Download-Ticket ausstellt. Das Ticket bleibt in MatoLoop und erscheint nicht im Chat.
 
-SonoBin-Tools teilen derzeit die Kategorie **Schreiben**. Auch reine Leseaufrufe benötigen unter den ausgelieferten Grundstandards eine Freigabe, sofern keine eigene Regel sie erlaubt. Beim Download prüft MatoLoop zusätzlich die Berechtigungen zum Speichern und Bereitstellen der Session-Datei.
+Für SonoBin gelten die [Tool-Kategorien von MCP](#mcp-server-integrieren). Beim Download prüft MatoLoop zusätzlich die Berechtigungen zum Speichern und Bereitstellen der Session-Datei.
 
 ## Support mit tbs.Desk
 
@@ -339,7 +339,20 @@ Unter **Ablage** oder **Computer-Dateien** wechselst du bei `.scad` zwischen Que
 
 Generische Server richtest du unter **Einstellungen > MCP-Server** oder **Administration > MCP-Server** ein. Persönliche Server benötigen administrative Freigabe. Für entfernte Server wird Streamable HTTP ohne Anmeldung, mit Bearer-Token oder OAuth unterstützt; lokale Programme verbindest du über **Auf Computer (stdio)**. HTTP überträgt Zugangsdaten unverschlüsselt; verwende außerhalb eines vertrauenswürdigen Netzes HTTPS.
 
-Prüfe nach dem Speichern den erkannten Tool-Katalog und dessen Rechte. Ein fehlgeschlagener Refresh erhält den vorherigen Katalog. Namen und Beschreibungen sind durchsuchbar, aber unbestätigte Serverangaben: Sie gewähren keine Rechte. MCP-Tools teilen derzeit ebenfalls die Kategorie **Schreiben**. Produktadapter wie SonoBin richtest du im eigenen Produktbereich ein.
+MatoLoop übernimmt für neu erkannte Tools ohne Rückfrage die Serverhinweise: ausdrücklich nur lesende Tools erhalten **Lesen**, ausdrücklich nicht nur lesende und destruktive Tools **Löschen**, alle anderen **Schreiben**. Beim Aktualisieren bleiben die erstmalige Einstufung und deine Änderungen für gleichnamige Tools erhalten. Ein fehlgeschlagener Abruf erhält den vorherigen Katalog. Ältere Tools ohne gespeicherte Einstufung behalten **Schreiben**.
+
+!!! warning "Prüfe die Einstufung, bevor du den Server nutzt"
+    Ein Server kann eine Änderung fälschlich als reinen Lesezugriff ausweisen. Je nach Freigabevorgabe kann das Tool dann ohne Rückfrage laufen. Verbinde nur vertrauenswürdige Server. Wähle **Berechtigungen > Standard für diese Integration**, klappe das Tool auf und ändere **Tool-Kategorie** für alle Profile. **Vertrauliche Daten lesen** ist nur manuell wählbar. **Automatisch** stellt die erste Einstufung wieder her. Speichere die Verbindung. Eigene Freigaberegeln bleiben bestehen.
+
+### Tool-Ergebnisse weiterverwenden
+
+Bitte etwa darum, eine Datei über einen temporären Link direkt in der Session abzulegen oder ein großes JSON-Ergebnis in eine Datei zu schreiben. MatoLoop kann erkannte Zugangsdaten und signierte URLs innerhalb des laufenden Auftrags als geschützte Verweise weiterreichen. Du musst sie nicht in den Chat kopieren. Der direkte Download akzeptiert HTTPS ohne Weiterleitung und prüft das Netzwerkziel sowie die Schreibrechte. Produktadapter wie SonoBin richtest du im eigenen Produktbereich ein.
+
+Innerhalb derselben Verbindung gelten die normalen Tool-Rechte. Bei einer anderen Verbindung fragt MatoLoop standardmäßig nach und zeigt dir Quelle, Empfänger und Zielfeld. **Die Zielintegration erhält den echten Wert.** Eine passende Freigabe gilt nur für diesen Wert, diese Verbindungen und dieses Zielfeld des Tools. Ein neuer Wert oder ein anderer Empfänger braucht eine eigene Freigabe. Die Erlaubnis für den eigentlichen Tool-Aufruf bleibt erforderlich.
+
+Unter **Agent > Geschützte Tool-Ergebnisse an andere Integrationen weitergeben** kannst du das Verhalten ändern. **Automatisch** erlaubt auch neue Übergaben ohne Rückfrage. **Deaktiviert** sperrt sie auch bei vorhandener Freigabe. Ein abgelaufener Verweis erfordert einen neuen Abruf.
+
+Die Erkennung ist keine Garantie für unbekannte Formate. Die Kategorie bestimmt, ob ein Aufruf erlaubt ist, nicht, welche Felder vertraulich sind. Prüfe bei Shell-Freigaben besonders das Ziel: Der gestartete Prozess erhält den echten Wert und kann ihn weitergeben.
 
 ### Ein lokales Programm über stdio verbinden
 

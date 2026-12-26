@@ -208,6 +208,23 @@ def test_catalog_only_offered_for_selected_computer_and_supported_operations():
     assert offered(local.execution_agent_id, {"integration.mcp.call"}) == ()
 
 
+async def test_stdio_refresh_initializes_only_new_tool_categories(monkeypatch):
+    local = instance()
+    monkeypatch.setattr(service, "owned_agent", AsyncMock())
+    monkeypatch.setattr(service, "connected_client", Mock())
+    monkeypatch.setattr(service, "runtime_arguments", AsyncMock())
+    catalog = [
+        {**TOOL, "name": name, "annotations": {"readOnlyHint": True}, "default_category": "delete"}
+        for name in ("lookup", "new")
+    ]
+    monkeypatch.setattr(service, "runtime_json", AsyncMock(return_value=(catalog, None)))
+    monkeypatch.setattr(service, "_load_integrations", AsyncMock(return_value=IntegrationSettings(instances=[local])))
+    monkeypatch.setattr(service, "_load_tools", AsyncMock(return_value=ToolSettings()))
+    monkeypatch.setattr(service, "_save_settings", AsyncMock())
+    current = await service.refresh_stdio(AsyncMock(), local, uuid4())
+    assert [tool.actions[0].category for tool in runtime.stdio_contributions(current).tools] == ["write", "read"]
+
+
 async def test_catalog_transfer_uses_its_own_32_mib_read_bound(monkeypatch):
     data = b"[]"
     limit = 32 * 1024 * 1024

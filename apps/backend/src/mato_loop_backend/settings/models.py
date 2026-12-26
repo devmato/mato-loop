@@ -100,6 +100,7 @@ class TrustLevel(StrEnum):
     PRIVATE = "private"
 
 ToolPermissionPreset = Literal["ask_all", "balanced", "ask_changes", "ask_delete", "auto_all"]
+ToolActionCategory = Literal["read", "read_sensitive", "write", "delete"]
 
 
 class ToolExecutionPolicy(StrEnum):
@@ -1035,6 +1036,7 @@ class IntegrationPermissions(BaseModel):
     available: StrictBool | None = None
     tool_loading: Literal["on_demand", "all"] | None = None
     resource_availability: dict[str, StrictBool] = Field(default_factory=dict)
+    resource_categories: dict[str, ToolActionCategory] = Field(default_factory=dict)
 
 
 class IntegrationInstance(BaseModel):
@@ -1055,8 +1057,11 @@ class IntegrationInstance(BaseModel):
     _execution_operations: frozenset[str] | None = PrivateAttr(default=None)
 
     def binding_data(self) -> dict[str, Any]:
-        """Keep live permission changes separate from the connection revision fence."""
-        return self.model_dump(mode="json", exclude={"permissions", "profile_permissions"})
+        """Categories change the bound action itself; ordinary policies stay live."""
+        data = self.model_dump(mode="json", exclude={"permissions", "profile_permissions"})
+        if self.permissions.resource_categories:
+            data["resource_categories"] = dict(self.permissions.resource_categories)
+        return data
 
 
 class WebAccessSettings(BaseModel):

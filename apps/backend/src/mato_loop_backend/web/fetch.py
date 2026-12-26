@@ -32,6 +32,8 @@ from mato_loop_backend.media.pdf import (
 )
 from mato_loop_backend.media.processing import (
     AttachmentProcessingError,
+    audio_mime_type,
+    claimed_audio_format,
     extract_pdf_pages,
     format_pdf_pages,
 )
@@ -194,6 +196,7 @@ class _Target:
     port: int
     addresses: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
     browsing_url: URL | None = None
+    protected: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,21 +237,21 @@ def _canonical_host(host: str) -> str:
     return str(address.ipv4_mapped or address) if address.version == 6 else str(address)
 
 
-def _parse_url(value: str, *, origin: bool = False) -> tuple[URL, str, int]:
+def _parse_url(value: str, *, origin: bool = False, protected: bool = False) -> tuple[URL, str, int]:
     if not isinstance(value, str) or not value:
         raise _error("invalidOrigin" if origin else "invalidUrl")
+    if protected and ("#" in value or "\\" in value or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise _error("invalidUrl")
     try:
-        url = URL(value)
-    except (TypeError, ValueError) as exc:
-        raise _error("invalidOrigin" if origin else "invalidUrl") from exc
-    if url.scheme.lower() not in {"http", "https"}:
-        raise _error("invalidOrigin" if origin else "unsupportedScheme")
-    if url.user is not None or url.password is not None:
-        raise _error("invalidOrigin" if origin else "userinfoForbidden")
-    try:
+        # Requoting a signed path or query can invalidate the signature.
+        url = URL(value, encoded=protected)
+        if url.scheme.lower() not in {"http", "https"} or (protected and url.scheme != "https"):
+            raise _error("invalidOrigin" if origin else "unsupportedScheme")
+        if url.user is not None or url.password is not None:
+            raise _error("invalidOrigin" if origin else "userinfoForbidden")
         host_value = url.host
         port = url.port
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise _error("invalidOrigin" if origin else "invalidUrl") from exc
     if host_value is None or port is None:
         raise _error("invalidOrigin" if origin else "invalidUrl")
@@ -331,16 +334,20 @@ async def _resolve_addresses(
 async def _validate_target(
     value: str,
     public_addresses_only: bool,
+    *,
+    protected: bool = False,
 ) -> _Target:
-    url, host, port = _parse_url(value)
-    if url.path == "/":
+    url, host, port = _parse_url(value, protected=protected)
+    if protected and str(url) != value:
+        raise _error("invalidUrl")
+    if not protected and url.path == "/":
         url = url.with_path("/", keep_query=True)
     addresses = await _resolve_addresses(host, port)
     if public_addresses_only and any(
         not _address_is_public(address) for address in addresses
     ):
         raise _error("addressBlocked")
-    return _Target(url=url, host=host, port=port, addresses=addresses)
+    return _Target(url=url, host=host, port=port, addresses=addresses, protected=protected)
 
 
 async def _request_once(
@@ -409,6 +416,7 @@ async def _request_once(
             curl_options={
                 CurlOpt.RESOLVE: [f"{host}:{target.port}:{addresses}"],
                 CurlOpt.HEADERFUNCTION: receive_header,
+                CurlOpt.PATH_AS_IS: int(target.protected),
             },
         ) as session:
             await session.request(
@@ -418,7 +426,10 @@ async def _request_once(
     except (TimeoutError, CurlTimeout) as exc:
         raise _error("timeout") from exc
     except SSLError as exc:
-        logger.warning("Web fetch TLS verification failed for host %s", target.host)
+        if target.protected:
+            logger.warning("Protected download TLS verification failed")
+        else:
+            logger.warning("Web fetch TLS verification failed for host %s", target.host)
         raise _error("tlsFailed") from exc
     except RequestException as exc:
         if exc.code == CurlECode.WRITE_ERROR and (status in {101, 202} or status >= 300):
@@ -787,40 +798,51 @@ async def _follow_redirects(
     method: Literal["GET", "POST"] = "GET",
     body: bytes | None = None,
     request_content_type: str | None = None,
+    protected: bool = False,
 ) -> tuple[_Target, _Response, float]:
     loop = asyncio.get_running_loop()
     remaining = float(timeout)
     current_url = url
     for redirect_count in range(MAX_REDIRECTS + 1):
-        canonical_url = canonicalize_url(current_url)
+        canonical_url = current_url if protected else canonicalize_url(current_url)
         fragment = current_url.partition("#")[2] if "#" in current_url else None
-        browsing_url = URL(canonical_url + ("#" + fragment if fragment is not None else ""), encoded=True)
+        browsing_url = None if protected else URL(
+            canonical_url + ("#" + fragment if fragment is not None else ""), encoded=True
+        )
         current_url = canonical_url
         started = loop.time()
         async with asyncio.timeout(max(remaining, 0.001)):
-            target = await _validate_target(current_url, public_addresses_only)
+            target = await _validate_target(current_url, public_addresses_only, protected=protected)
         remaining -= loop.time() - started
         if authorize_url is not None:
             await authorize_url(current_url)
             started = loop.time()
             async with asyncio.timeout(max(remaining, 0.001)):
-                target = await _validate_target(current_url, public_addresses_only)
+                target = await _validate_target(current_url, public_addresses_only, protected=protected)
             remaining -= loop.time() - started
         started = loop.time()
-        async with asyncio.timeout(max(remaining, 0.001)):
-            response = await _request_once(
-                target,
-                remaining,
-                max_response_bytes,
-                user_agent,
-                accept,
-                method=method,
-                body=body,
-                request_content_type=request_content_type,
-            )
+        try:
+            async with asyncio.timeout(max(remaining, 0.001)):
+                response = await _request_once(
+                    target,
+                    remaining,
+                    max_response_bytes,
+                    user_agent,
+                    accept,
+                    method=method,
+                    body=body,
+                    request_content_type=request_content_type,
+                )
+        except (WebFetchError, TimeoutError):
+            raise
+        except Exception:
+            # Unexpected transport/header errors can include the full request URL.
+            if protected:
+                raise _error("connectionFailed") from None
+            raise
         remaining -= loop.time() - started
         if response.status in _REDIRECT_STATUSES:
-            if method == "POST":
+            if protected or method == "POST":
                 raise _error("requestFailed", statusCode=response.status)
             if not response.location:
                 raise _error("redirectInvalid")
@@ -934,7 +956,7 @@ def _download_filename(
 
 
 def _resolve_download_type(
-    content_type: str, url: URL, content_disposition: str | None
+    content_type: str, url: URL, content_disposition: str | None, *, protected: bool = False
 ) -> str:
     """Resolve the effective type of a download.
 
@@ -945,9 +967,19 @@ def _resolve_download_type(
     """
     if content_type in DOWNLOAD_TYPES:
         return content_type
+    if protected and (audio_format := claimed_audio_format(content_type, "")):
+        return audio_mime_type(audio_format)
     if content_type != _OPAQUE_DOWNLOAD_TYPE:
         raise _unsupported_content_type(content_type)
-    suffix = PurePosixPath(_raw_download_name(url, content_disposition)).suffix.lower()
+    try:
+        suffix = PurePosixPath(_raw_download_name(url, content_disposition)).suffix.lower()
+    except Exception:
+        # A malformed Content-Disposition may echo parts of the signed URL.
+        if protected:
+            raise _error("contentTypeUnsupported") from None
+        raise
+    if protected and (audio_format := claimed_audio_format("", suffix)):
+        return audio_mime_type(audio_format)
     resolved = _EXTENSION_TYPES.get(suffix)
     if resolved is None:
         raise _unsupported_content_type(content_type)
@@ -961,12 +993,10 @@ async def download_file(
     authorize_url: Callable[[str], Awaitable[None]] | None = None,
     max_response_bytes: int = MAX_RESPONSE_BYTES,
     user_agent: str = DEFAULT_WEB_ACCESS_USER_AGENT,
+    *,
+    protected: bool = False,
 ) -> DownloadedFile:
-    """Fetch a document by URL and return its raw bytes.
-
-    Applies the same SSRF, redirect, and size protections as fetch_web, but
-    keeps the payload untouched so it can be handed to another system.
-    """
+    """Fetch bounded original bytes. Protected URLs never redirect or supply file metadata."""
     _validate_fetch_limits(timeout, max_response_bytes)
     try:
         target, response, _remaining = await _follow_redirects(
@@ -976,15 +1006,22 @@ async def download_file(
             authorize_url,
             max_response_bytes,
             user_agent,
-            _DOWNLOAD_ACCEPT,
+            f"{_DOWNLOAD_ACCEPT}, audio/*" if protected else _DOWNLOAD_ACCEPT,
+            protected=protected,
         )
-    except WebFetchError:
+        content_type = _resolve_download_type(
+            response.content_type, target.url, response.content_disposition, protected=protected
+        )
+    except WebFetchError as exc:
+        if protected:
+            # Never forward a server-supplied media type or chain URL-bearing exceptions.
+            params = exc.params if exc.code in {"webfetch.requestFailed", "tool.unavailable"} else None
+            raise WebFetchError(exc.code, params=params) from None
         raise
     except TimeoutError as exc:
+        if protected:
+            raise _error("timeout") from None
         raise _error("timeout") from exc
-    content_type = _resolve_download_type(
-        response.content_type, target.url, response.content_disposition
-    )
     if content_type in _IMAGE_TYPES and not _valid_image_signature(
         content_type, response.body
     ):
@@ -992,9 +1029,9 @@ async def download_file(
     if not response.body:
         raise _error("contentTypeMismatch")
     return DownloadedFile(
-        final_url=str(target.url),
+        final_url="" if protected else str(target.url),
         content_type=content_type,
-        filename=_download_filename(
+        filename="" if protected else _download_filename(
             target.url, response.content_disposition, content_type
         ),
         data=response.body,

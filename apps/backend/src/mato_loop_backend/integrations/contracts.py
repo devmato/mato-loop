@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from mato_loop_backend.settings.models import AgentProfile, IntegrationInstance
-from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction
+from mato_loop_backend.tools.actions import ApprovalEditField, ToolAction, ToolActionCategory
 
 ToolHandler = Callable[[Any, Any], Awaitable[Any]]
 
@@ -36,6 +36,7 @@ class IntegrationResource:
     tool_name: str | None = None
     description: str = ""
     hints: tuple[str, ...] = ()
+    default_category: ToolActionCategory | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -128,6 +129,7 @@ class IntegrationAdapterDefinition:
     native_tool: str | None = None
     catalog_visible: bool = True
     dynamic_execution_tools: bool = False
+    resource_action_variants: tuple[ToolAction, ...] = ()
 
     def __post_init__(self) -> None:
         if self.execution_location == "backend":

@@ -30,6 +30,7 @@ from mato_loop_backend.integrations.mcp.adapter import (
     MCP_ACTION,
     McpCatalogTool,
     McpConfig,
+    mcp_action_variants,
     mcp_contributions,
     mcp_resources,
 )
@@ -284,6 +285,8 @@ def call_result(payload: Any, output_schema: dict | None) -> ToolResult:
 
 
 async def execute_stdio_tool(instance, item, arguments, context):
+    from mato_loop_backend.tools.result_refs import recheck_transfers
+
     try:
         instance, _revision = selected_integration_binding(
             context, instance.id, integration_type="mcp", adapter_type="mcp_stdio"
@@ -303,12 +306,15 @@ async def execute_stdio_tool(instance, item, arguments, context):
             context.db, instance, context.session.id, user_id=context.session.user_id, context=context,
         )
         # A linked variable or secret may have required an approval wait before dispatch.
+        settings = await context.current_integrations()
         if not any(
             candidate.id == instance.id and candidate.enabled
             and candidate.binding_data() == instance.binding_data()
-            for candidate in (await context.current_integrations()).instances
+            for candidate in settings.instances
         ):
             return ToolResult.error("tool.unavailable")
+        if blocked := await recheck_transfers(context, settings):
+            return blocked
         wire.update(name=item.name, arguments=arguments, outputSchema=item.output_schema)
         try:
             payload, session = await runtime_json(
@@ -355,6 +361,7 @@ MCP_STDIO_ADAPTER = IntegrationAdapterDefinition(
     config_model=McpStdioConfig,
     contribution_factory=stdio_contributions,
     resource_actions=(MCP_ACTION,),
+    resource_action_variants=mcp_action_variants(MCP_ACTION),
     resource_loader=mcp_resources,
     execution_location="agent",
     execution_kind="mcp",

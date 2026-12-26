@@ -17,6 +17,7 @@ from mato_loop_backend.integrations.contracts import (
 from mato_loop_backend.integrations.execution import selected_integration_binding
 from mato_loop_backend.integrations.mcp.adapter import (
     McpConfig,
+    mcp_action_variants,
     mcp_contributions,
     mcp_model_tool_name,
     mcp_resources,
@@ -28,7 +29,6 @@ from mato_loop_backend.permissions.policy import PermissionDecision, PermissionD
 from mato_loop_backend.tools.actions import _FILE_PROVIDE, _SESSION_FILES_WRITE, ToolAction
 from mato_loop_backend.tools.contracts import ToolFileAction, ToolResult
 
-# shortcut: remote operations share one write category; split them before per-tool category defaults.
 SONOBIN_ACTION = ToolAction(
     "sonobin.call", "SonoBin-Funktion ausführen", category="write"
 )
@@ -195,7 +195,7 @@ def _download_tool(tool: ToolContribution, instance, output_schema) -> ToolContr
                      "Download an original audio asset to a new session file and provide it in chat. "
                      "Use an asset ID, not a track ID. Requires SonoBin administrator rights."),
         arguments_model=DownloadArguments, arguments_schema=None, handler=download,
-        actions=(SONOBIN_ACTION, _SESSION_FILES_WRITE, _FILE_PROVIDE), authorization_factory=authorize,
+        actions=(*tool.actions, _SESSION_FILES_WRITE, _FILE_PROVIDE), authorization_factory=authorize,
     )
 
 
@@ -231,5 +231,6 @@ SONOBIN_ADAPTER = IntegrationAdapterDefinition(
     config_model=SonoBinConfig,
     contribution_factory=_contributions,
     resource_actions=(SONOBIN_ACTION,),
+    resource_action_variants=mcp_action_variants(SONOBIN_ACTION),
     resource_loader=_resources,
 )

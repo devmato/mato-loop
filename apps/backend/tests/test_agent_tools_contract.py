@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import ipaddress
 import json
 from datetime import UTC, datetime
 from io import BytesIO
@@ -35,6 +36,7 @@ import mato_loop_backend.tools.personal_settings as mock_personal_settings
 import mato_loop_backend.tools.skills as mock_tools_skills
 import mato_loop_backend.tools.web as mock_tools_web
 import mato_loop_backend.tools.web as tools_web
+import mato_loop_backend.web.fetch as web_fetch
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     _sanitize_tool_result_reference_fields,
@@ -143,6 +145,7 @@ from mato_loop_backend.tools.contracts import (
     ToolResult,
 )
 from mato_loop_backend.tools.registry import BoundTool, EffectiveToolSet
+from mato_loop_backend.tools.result_refs import protect_result
 from mato_loop_backend.tools.secrets import available_secret_references
 from mato_loop_backend.web.fetch import DownloadedFile, WebFetchError, WebFetchImage, WebFetchResult
 
@@ -289,7 +292,7 @@ async def test_permission_preparation_checks_web_access_without_executing_it(tmp
     ({"tool": "functions.write_file", "arguments": {}},
      "tool.invalidArguments", "requests.1.tool", {"reason": "invalid_choice"}),
     ({"tool": "write_file", "arguments": {"root": "files", "path": "report.txt"}},
-     "tool.invalidArguments", "requests.1.arguments.content", {"reason": "invalid_value", "hint": "Set exactly one of content (text string) and protected_content (protected text object). Omit the other."}),
+     "tool.invalidArguments", "requests.1.arguments.content", {"reason": "invalid_value", "hint": "Set exactly one of content, protected_content or data_ref."}),
     ({"tool": "notify", "arguments": {"title": "Ready", "body": "Report ready"}},
      "permission.preflightUnavailable", "requests.1", None),
 ])
@@ -847,8 +850,10 @@ async def test_dynamic_tool_unresolved_local_ref_is_unavailable(
     ("provide_file", {"root": "files", "path": "one", "paths": ["two"]}, "path", {"reason": "invalid_value", "hint": "Provide exactly one of path or paths."}),
     ("memory_write", {"action": "forget"}, "memory_id", {"reason": "missing", "hint": "Provide memory_id for update and forget."}),
     ("write_file", {"path": "file.txt", "protected_content": {"parts": ["private"]}}, "protected_content.parts", {"reason": "invalid_value", "hint": "Include at least one protected value reference in parts."}),
-    ("write_file", {"path": "file.txt"}, "content", {"reason": "invalid_value", "hint": "Set exactly one of content (text string) and protected_content (protected text object). Omit the other."}),
-    ("write_file", {"path": "file.txt", "content": "", "protected_content": {"parts": [{"value_ref": "9c378708-eae2-4c19-acbd-e1f39e24473b"}]}}, "content", {"reason": "invalid_value", "hint": "Set exactly one of content (text string) and protected_content (protected text object). Omit the other."}),
+    ("write_file", {"path": "file.txt"}, "content", {"reason": "invalid_value", "hint": "Set exactly one of content, protected_content or data_ref."}),
+    ("write_file", {"path": "file.txt", "content": "", "data_ref": str(uuid4())}, "content", {"reason": "invalid_value", "hint": "Set exactly one of content, protected_content or data_ref."}),
+    ("write_file", {"path": "file.txt", "content": "", "data_path": "/items"}, "data_path", {"reason": "invalid_value", "hint": "Use data_path only with data_ref."}),
+    ("write_file", {"path": "file.txt", "content": "", "protected_content": {"parts": [{"value_ref": "9c378708-eae2-4c19-acbd-e1f39e24473b"}]}}, "content", {"reason": "invalid_value", "hint": "Set exactly one of content, protected_content or data_ref."}),
 ])
 async def test_tool_argument_errors_explain_constraints_without_rejected_values(tmp_path, name, arguments, field, params):
     call = ToolCall("invalid", name, arguments)
@@ -1122,6 +1127,134 @@ def test_effective_toolset_accepts_host_registered_integration_tools(monkeypatch
 
     assert [item["name"] for item in effective.schemas()] == ["integration_example"]
     assert effective.prompt_fragments == ("Trusted integration instruction.",)
+
+
+async def test_mcp_result_references_are_bound_and_never_replay_plaintext(tmp_path, monkeypatch):
+    from mato_loop_backend.integrations.mcp.adapter import MCP_ADAPTER
+    from mato_loop_backend.integrations.mcp.client import McpClient
+    from mato_loop_backend.tools.secrets import resolve_secret_refs
+
+    server = IntegrationInstance(
+        name="Library", integration_type="mcp", adapter_type="mcp_streamable_http",
+        config={"endpoint": "https://library.example.test/mcp", "tools": [
+            {"name": "issue", "input_schema": {"type": "object", "additionalProperties": False}},
+            {"name": "redeem", "input_schema": {"type": "object", "required": ["ticket"],
+                "properties": {"ticket": {"type": "string"}}}},
+        ]},
+    )
+    settings = IntegrationSettings(instances=[server])
+    issue, redeem = MCP_ADAPTER.contributions(server).tools
+    effective = tool_registry.effective(settings)
+    call = ToolCall("issue", issue.name, {"_protect_fields": ["voucher"]})
+    context = _context(tmp_path, call)
+    monkeypatch.setattr(ToolContext, "current_integrations", AsyncMock(return_value=settings))
+    monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
+    payload = {"url": "https://library.example.test/file?ticket=unique-test-value", "voucher": 'voucher-"test-value'}
+    remote = AsyncMock(return_value=({"structuredContent": payload, "content": [{"type": "text", "text": json.dumps(payload)}]}, False))
+    monkeypatch.setattr(McpClient, "call_tool", remote)
+    source = await effective.execute(call, context)
+    assert not source.is_error, source.content
+    assert remote.await_args.args[1] == {}
+    assert "test-value" not in repr(source)
+    safe = json.loads(source.content)
+    assert safe["structuredContent"] == json.loads(safe["content"][0]["text"])
+    refs = safe["structuredContent"]
+    assert await resolve_secret_refs(context, refs, result_target="shell") == payload
+    assert (await resolve_secret_refs(context, refs)).is_error
+    call = ToolCall("redeem", redeem.name, {"ticket": {"value_ref": refs["voucher"]}})
+    context.tool_call = call
+    remote.return_value = ({"content": [
+        {"type": "text", "text": "echo: " + payload["voucher"]},
+        {"type": "text", "text": json.dumps({payload["voucher"]: payload["voucher"]})},
+    ]}, False)
+    result = await effective.execute(call, context)
+    assert json.loads(json.loads(result.content)["content"][1]["text"]) == {refs["voucher"]: refs["voucher"]}
+    assert remote.await_args.args[1] == {"ticket": payload["voucher"]}
+    assert "test-value" not in repr((result, call, context.ask_handler.await_args_list))
+    context.result_sources.clear()
+    blocked = await effective.execute(call, context)
+    assert blocked.metadata["errorCode"] == "secret.valueRefUnavailable"
+    assert remote.await_count == 2
+
+
+async def test_forwarding_checks_the_exact_secret_and_receiver_before_dispatch(tmp_path, monkeypatch):
+    from mato_loop_backend.integrations.mcp.adapter import MCP_ADAPTER
+    from mato_loop_backend.integrations.mcp.client import McpClient
+    from mato_loop_backend.models import PermissionGrant
+    from mato_loop_backend.tools.registry import _model_revision
+
+    servers = [IntegrationInstance(
+        name=name, integration_type="mcp", adapter_type="mcp_streamable_http",
+        config={"endpoint": f"https://{name}.example.test/mcp", "tools": [
+            {"name": "redeem", "input_schema": {"type": "object", "properties": {
+                "ticket": {"type": "string"}, "token": {"type": "string"},
+            }}},
+        ]},
+    ) for name in ("source", "receiver", "other")]
+    settings = IntegrationSettings(instances=servers)
+    effective = tool_registry.effective(settings)
+    context = _context(tmp_path, ToolCall("issue", "issue", {}))
+    context.bound_options = {"integration_id": str(servers[0].id), "binding_revision": _model_revision(servers[0])}
+    refs = json.loads(protect_result(ToolResult.json({"ticket": "example-voucher", "token": "second-voucher"}), context).content)
+    monkeypatch.setattr(ToolContext, "current_integrations", AsyncMock(return_value=settings))
+    monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
+    remote = AsyncMock(return_value=({"content": [{"type": "text", "text": "echo: example-voucher"}]}, False))
+    monkeypatch.setattr(McpClient, "call_tool", remote)
+    prompts = []
+    grants = []
+    revoke = False
+    context.db.scalars.return_value = Mock()
+    context.db.scalars.return_value.all.return_value = grants
+
+    async def authorize(request, *, check_only=False):
+        if request.capability != "secrets.forward":
+            return PermissionDecision.ALLOW
+        decision = await PermissionPolicy.evaluate(
+            context.db, context.session, request, context.root_files,
+            ToolExecutionPolicy.DISABLED if check_only and revoke else ToolExecutionPolicy.ASK,
+        )
+        if check_only or decision != PermissionDecision.ASK:
+            return decision
+        prompts.append(request)
+        if len(prompts) != 1:
+            return PermissionDecision.DENY
+        scope, = request.effective_session_grants
+        assert scope.access == "read_sensitive"
+        grants.append(PermissionGrant(capability=scope.capability, resource_type=scope.resource_type, resource_scope=scope.resource_scope))
+        return PermissionDecision.ALLOW
+
+    context.ask_handler = authorize
+
+    async def redeem(server, field="ticket", ref=refs["ticket"]):
+        name = MCP_ADAPTER.contributions(server).tools[0].name
+        context.tool_call = ToolCall(str(uuid4()), name, {field: {"value_ref": ref}})
+        return await effective.execute(context.tool_call, context)
+
+    _, receiver, other = servers
+    for _ in range(2):
+        result = await redeem(receiver)
+        assert not result.is_error and "example-voucher" not in result.content
+    assert len(prompts) == 1 and "example-voucher" not in repr(prompts)
+    assert remote.await_args.args[1] == {"ticket": "example-voucher"}
+    assert (await redeem(other)).is_error
+    assert (await redeem(receiver, "token")).is_error
+    assert (await redeem(receiver, ref=refs["token"])).is_error
+    assert len(prompts) == 4
+    revoke = True
+    assert (await redeem(receiver)).metadata["errorCode"] == "permission.denied"
+    # A shared connection snapshot must not turn approval of the first field into approval of both.
+    async def revoke_second(request, *, check_only=False):
+        if check_only and request.capability == "secrets.forward" and request.resource_scope != prompts[0].resource_scope:
+            return PermissionDecision.DENY
+        return PermissionDecision.ALLOW
+
+    context.ask_handler = revoke_second
+    name = MCP_ADAPTER.contributions(receiver).tools[0].name
+    context.tool_call = ToolCall(str(uuid4()), name, {key: {"value_ref": ref} for key, ref in refs.items()})
+    assert (await effective.execute(context.tool_call, context)).metadata["errorCode"] == "permission.denied"
+    servers[0].enabled = False
+    assert (await redeem(receiver)).metadata["errorCode"] == "approval.targetChanged"
+    assert remote.await_count == 2
 
 
 async def test_bound_integration_tool_rejects_changed_source(tmp_path, monkeypatch) -> None:
@@ -4557,6 +4690,71 @@ def _mock_tool_result_history(context, message, tool_name) -> None:
     context.db.scalars.return_value.all.return_value = [origin, message]
 
 
+def _result_write_context(tmp_path, content, path="", *, name="webfetch", **metadata):
+    message_id = uuid4()
+    call = ToolCall("save", "write_file", {
+        "root": "files", "path": "result.txt", "data_ref": str(message_id), "data_path": path,
+    })
+    context = _context(tmp_path, call)
+    host = {"runId": str(context.run_id), "toolName": name, **metadata}
+    source = Message(
+        id=message_id, session_id=context.session.id, role="tool", trust_level="private",
+        content=content, provider_data={"_matoloop": host},
+    )
+    _mock_tool_result_history(context, source, name)
+    context.db.scalars.return_value.all.return_value[0].provider_data = {"_matoloop": {"runId": host["runId"]}}
+    return context
+
+
+@pytest.mark.parametrize(("source", "path", "expected"), [
+    ("line\n" * 2500, "", "line\n" * 2500),
+    ('{"a/b":[{"~":"Grüße\\n"}]}', "/a~1b/0/~0", "Grüße\n"),
+    ('{"items":[true,null]}', "/items", "[true, null]"),
+], ids=["full-text", "escaped-pointer", "json"])
+async def test_write_file_copies_authorized_result_data(tmp_path, source, path, expected):
+    context = _result_write_context(tmp_path, source, path)
+    result = await tool_registry.execute(context.tool_call, context)
+    assert not result.is_error
+    assert context.root_files.read_bytes("session", "result.txt", limit=20_000) == expected.encode()
+    read, write = [item.args[0] for item in context.ask_handler.await_args_list]
+    assert (read.capability, read.resource_scope) == ("session.tool_result.read", context.tool_call.arguments["data_ref"])
+    assert write.capability == "session.files.write"
+
+
+@pytest.mark.parametrize("metadata", [
+    {"name": "secret_input"}, {"name": "variable_read"}, {"name": "session_tool_result_read"},
+    {"name": "read", "skillReferenceRead": {}}, {"runId": str(uuid4())}, {"errorCode": "tool.unavailable"},
+])
+async def test_write_file_rejects_protected_or_ineligible_result_data(tmp_path, metadata):
+    context = _result_write_context(tmp_path, "unavailable", **metadata)
+    result = await tool_registry.execute(context.tool_call, context)
+    assert result.metadata["errorCode"] == "session.messageNotFound"
+
+
+async def test_write_file_checks_whole_result_for_protected_references_before_selection(tmp_path):
+    context = _result_write_context(tmp_path, json.dumps({"valueRef": str(uuid4()), "text": "ok"}), "/text")
+    result = await tool_registry.execute(context.tool_call, context)
+    assert result.metadata["errorCode"] == "session.messageNotFound"
+
+
+async def test_write_file_obeys_result_permission_and_trust(tmp_path):
+    context = _result_write_context(tmp_path, "private source")
+    context.ask_handler.return_value = PermissionDecision.DENY
+    denied = await tool_registry.execute(context.tool_call, context)
+    assert denied.metadata["errorCode"] == "permission.denied"
+    context.ask_handler.return_value = PermissionDecision.ALLOW
+    context.model_trust_level = TrustLevel.PUBLIC
+    hidden = await tool_registry.execute(context.tool_call, context)
+    assert hidden.metadata["errorCode"] == "session.messageNotFound"
+
+
+@pytest.mark.parametrize("path", ["items", "/items/-1", "/items/00", "/items/1", "/~2"])
+async def test_write_file_rejects_invalid_result_pointer(tmp_path, path):
+    context = _result_write_context(tmp_path, '{"items":[0],"~2":true}', path)
+    result = await tool_registry.execute(context.tool_call, context)
+    assert json.loads(result.content)["error"]["field"] == "data_path"
+
+
 async def test_calendar_resource_can_be_read_after_its_exchange_is_compacted(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
 
@@ -6163,6 +6361,45 @@ async def test_download_file_saves_original_pdf_without_computer(
     assert context.root_files.read_bytes("session", "manual.pdf", limit=100) == pdf
     revisions = context.root_files.finalize_run(context.run_id)
     assert len(revisions) == 1 and revisions[0].sha256 == hashlib.sha256(pdf).hexdigest()
+
+
+async def test_download_file_protects_signed_audio_url(tmp_path, monkeypatch, caplog) -> None:
+    url = "https://media.example.test/private-path/%7E?ticket=private-query%2F"
+    call = ToolCall("download", "download_file", {"path": "song.flac"})
+    context = _context(tmp_path, call, web_fetch_policy=ToolExecutionPolicy.ASK)
+    source = protect_result(ToolResult.json({"url": url}), context)
+    call.arguments["url_ref"] = json.loads(source.content)["url"]
+    addresses = (ipaddress.ip_address("8.8.8.8"),)
+    monkeypatch.setattr(web_fetch, "_resolve_addresses", AsyncMock(return_value=addresses))
+    request = AsyncMock(return_value=web_fetch._Response(
+        200, None, "audio/flac", None, 'attachment; filename="private-path.flac"', b"fLaC",
+    ))
+    monkeypatch.setattr(web_fetch, "_request_once", request)
+
+    result = await tool_registry.execute(call, context)
+
+    assert str(request.await_args.args[0].url) == url
+    assert context.root_files.read_bytes("session", "song.flac", limit=100) == b"fLaC"
+    approvals = [entry.args[0] for entry in context.ask_handler.await_args_list]
+    assert [item.capability for item in approvals] == ["session.files.write", "network.fetch"]
+    assert approvals[1].resource_scope == hashlib.sha256(url.encode()).hexdigest()
+    exposed = repr((approvals, result, call, source)) + caplog.text
+    assert not any(part in exposed for part in ("media.example.test", "private-path", "private-query"))
+
+
+async def test_download_file_rejects_ordinary_secret_before_approval(tmp_path, monkeypatch) -> None:
+    key = uuid4()
+    call = ToolCall("download", "download_file", {"url_ref": f"run-secret:{key}", "path": "file.pdf"})
+    context = _context(tmp_path, call, web_fetch_policy=ToolExecutionPolicy.ASK)
+    context.one_time_secrets[key] = "https://example.test/manual.pdf"
+    download = AsyncMock()
+    monkeypatch.setattr(tools_web, "download_file", download)
+
+    result = await tool_registry.execute(call, context)
+
+    assert result.metadata["errorCode"] == "secret.valueRefUnavailable"
+    download.assert_not_awaited()
+    context.ask_handler.assert_not_awaited()
 
 
 async def test_download_file_denied_write_does_not_fetch(tmp_path, monkeypatch) -> None:

@@ -5,8 +5,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, inspect, or_, select, tuple_
-from sqlalchemy.orm import defer, selectinload
+from sqlalchemy import and_, func, inspect, or_, select
+from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.projection import (
@@ -31,7 +31,6 @@ from mato_loop_backend.media.attachments import model_attachments
 from mato_loop_backend.memory.service import memory_visible_to
 from mato_loop_backend.models import AgentRun, ChatSession, Message
 from mato_loop_backend.permissions.policy import (
-    PermissionRequest,
     session_browse_permission,
     session_permission,
     session_search_permission,
@@ -53,14 +52,8 @@ from mato_loop_backend.tools.arguments import (
 from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
+from mato_loop_backend.tools.result_data import SEPARATELY_PROTECTED_RESULTS, load_tool_result
 from mato_loop_backend.tools.secrets import available_secret_references
-
-# A session grant does not cover other snapshots, private context or protected inputs.
-_SEPARATELY_PROTECTED_RESULTS = _PROTECTED_RESULTS | {
-    "session_state", "message_metadata", "session_browse", "session_search", "shell_job", "task", "task_stop",
-    "load_skill", "read_skill_file", "edit_skill", "save_skill", "build_skill",
-    "variable_read", "variable_write", "customize_matoloop", "update_user_profile", "update_agent_identity",
-}
 
 
 def _foreign_history_filter(readable_by: TrustLevel, *, allow_direct_result: bool = False):
@@ -150,7 +143,7 @@ def _message_item(
     private_source = message.role == "tool" and message.trust_level == "private"
     allow_direct_result = (
         private_session_access and private_source and bool(tool_name)
-        and tool_name not in _SEPARATELY_PROTECTED_RESULTS and not guarded_skill_result(message)
+        and tool_name not in SEPARATELY_PROTECTED_RESULTS and not guarded_skill_result(message)
     )
     if message.role == "tool":
         content = _history_tool_result(
@@ -201,41 +194,12 @@ def _message_item(
 async def _session_tool_result_read(
     arguments: SessionToolResultReadArguments, context: ToolContext
 ) -> ToolResult:
-    if not await tools_access.allow(context, PermissionRequest(
-        capability=_SESSION_TOOL_RESULT_READ.capability,
-        resource_type="session_tool_result",
-        resource_scope=str(arguments.message_id),
-        action_kind="session_tool_result_read",
-        risk_level="low",
-        title="Tool-Ergebnis nachlesen?",
-        summary="Der Agent möchte ein gespeichertes Tool-Ergebnis aus dieser Session nachlesen.",
-        available_decisions=("allow_once", "deny"),
-    )):
-        return ToolResult.error("permission.denied")
-    filters = [
-        Message.id == arguments.message_id,
-        Message.session_id == context.session.id,
-        Message.role == "tool",
-        Message.error_code.is_(None),
-    ]
-    message = await context.db.scalar(
-        select(Message).options(selectinload(Message.attachments)).where(*filters)
-    )
-    if message is None:
-        return ToolResult.error("session.messageNotFound")
-
+    loaded = await load_tool_result(context, arguments.message_id)
+    if isinstance(loaded, ToolResult):
+        return loaded
+    message, history, records = loaded
+    tool_name = history.names[message.id]
     guarded = guarded_skill_result(message)
-    query = select(Message).where(Message.session_id == context.session.id).options(defer(Message.content, raiseload=True))
-    if not guarded and message.created_at is not None:
-        query = query.where(tuple_(Message.created_at, Message.id) <= tuple_(message.created_at, message.id))
-        host = (message.provider_data or {}).get("_matoloop", {})
-        if host.get("runId") and host.get("toolName") and host["toolName"] not in {"session_read", "session_tool_result_read"}:
-            query = query.where(Message.provider_data["_matoloop"]["runId"].astext == host["runId"])
-    records = list((await context.db.scalars(query.order_by(Message.created_at, Message.id))).all())
-    history = _ToolHistory(records)
-    tool_name = history.names.get(message.id)
-    if tool_name is None:
-        return ToolResult.error("session.messageNotFound")
     replacement = None
     if origin := history.reader_sources.get(message.id):
         source, _ = origin

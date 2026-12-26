@@ -3,7 +3,12 @@
     Verfügbarkeit und Berechtigungen werden über das Tool „{{ data.nativeTool === 'webfetch' ? 'Webseite abrufen' : 'Im Web suchen' }}“ gesteuert.
     <q-btn flat no-caps color="primary" label="Tool-Einstellungen öffnen" :to="{ name: 'admin-tools' }" />
   </div>
-  <div v-if="resources.some(resource => resource.toolName)" class="text-caption app-muted q-mb-md">Tool-Metadaten stammen vom Server und sind nicht verifiziert. Sie bestimmen keine Berechtigungen.</div>
+  <div v-if="!personalRules && resources.some(resource => resource.defaultCategory != null)" class="text-caption app-muted q-mb-md">
+    MatoLoop nutzt ungeprüfte Serverhinweise für die automatische Tool-Kategorie. Sie beeinflusst, wann du eine Ausführung bestätigen musst.
+    <template v-if="profileId">Die Kategorie gilt für alle Profile. Du kannst sie unter „Standard für diese Integration“ ändern.</template>
+    <template v-else>Klappe ein Tool auf, um seine Kategorie für alle Profile zu ändern. Eigene Berechtigungsregeln bleiben erhalten.</template>
+  </div>
+  <div v-else-if="resources.some(resource => resource.toolName)" class="text-caption app-muted q-mb-md">Tool-Metadaten stammen vom Server und sind nicht verifiziert.</div>
   <div class="row justify-end q-gutter-sm q-mb-md">
     <q-btn v-if="profileId" flat round dense icon="delete_outline" aria-label="Alle eigenen Regeln und Einstellungen entfernen" color="negative" :disable="disabled || !hasOverrides" @click="removeAll" />
     <q-btn v-if="profileId && permissions.available == null" flat no-caps icon="tune" color="primary" label="Verfügbarkeit anpassen" :disable="disabled || Boolean(data.nativeTool)" @click="edit('', 'availability')" />
@@ -39,6 +44,25 @@
           <q-btn flat round dense icon="add" :aria-label="`${resource?.label || 'Integration'}: ${action.label}, ${audience.label} hinzufügen`" :disable="disabled" @click="edit(resource?.key || '', action.capability, audience.value)" />
         </template>
       </div>
+    </template>
+    <template #resource-caption="{ resource }">
+      <q-item-label v-if="resource.defaultCategory" caption class="settings-list-name">
+        Kategorie: {{ categoryLabels[categoryOf(resource)] }}<template v-if="canSetCategory(resource)"> ({{ permissions.resourceCategories?.[resource.key] ? 'manuell' : 'automatisch' }})</template>
+      </q-item-label>
+    </template>
+    <template #resource-settings="{ resource }">
+      <AppSelect
+        v-if="canSetCategory(resource)"
+        class="q-mx-md q-mt-sm"
+        outlined emit-value map-options
+        label="Tool-Kategorie"
+        :aria-label="`${resource.label}: Tool-Kategorie`"
+        :model-value="permissions.resourceCategories?.[resource.key] ?? 'automatic'"
+        :options="categoryOptions"
+        :hint="`Automatische Kategorie: ${categoryLabels[resource.defaultCategory]}`"
+        :disable="disabled"
+        @update:model-value="setCategory(resource.key, $event)"
+      />
     </template>
     <template #resource-controls="{ resource }">
       <div class="row items-center no-wrap">
@@ -90,6 +114,20 @@ const props = defineProps({ data: { type: Object, required: true }, profileId: {
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const policyLabels = { auto: 'Automatisch', ask: 'Nachfragen', disabled: 'Deaktiviert' }
+const categoryLabels = { read: 'Lesen', read_sensitive: 'Vertrauliche Daten lesen', write: 'Schreiben', delete: 'Löschen' }
+const categoryOptions = [
+  { value: 'automatic', label: 'Automatisch' },
+  ...Object.entries(categoryLabels).map(([value, label]) => ({ value, label }))
+]
+const canSetCategory = resource => !props.profileId && !props.personalRules && resource.defaultCategory != null
+const categoryOf = resource => canSetCategory(resource)
+  ? permissions.value.resourceCategories?.[resource.key] ?? resource.defaultCategory
+  : resource.category ?? resource.defaultCategory
+function setCategory(key, value) {
+  permissions.value.resourceCategories ??= {}
+  if (value === 'automatic') delete permissions.value.resourceCategories[key]
+  else permissions.value.resourceCategories[key] = value
+}
 const loadingOptions = [{ label: 'Bei Bedarf', value: 'on_demand' }, { label: 'Sofort', value: 'all' }]
 const audiences = computed(() => props.modelTrustEnabled ? [{ value: 'private', label: 'Private Modelle' }, { value: 'public', label: 'Öffentliche Modelle' }] : [{ value: 'private', label: 'Alle Modelle' }])
 const branch = trust => permissions.value[`${trust}Permissions`]
@@ -97,7 +135,7 @@ const groups = computed(() => Object.fromEntries(['private', 'public'].map(trust
 const resources = computed(() => props.data.inherited.private?.resources || [])
 const inheritedResources = computed(() => Object.fromEntries(['private', 'public'].map(trust => [trust, props.data.inherited[trust]?.resources || []])))
 const hasOverrides = computed(() => permissions.value.toolLoading != null || permissions.value.available != null || Object.keys(permissions.value.resourceAvailability).length || ['private', 'public'].some(trust => Object.keys(branch(trust).policies).length || Object.keys(branch(trust).resourcePolicies).length))
-const resourceOverridden = key => permissions.value.resourceAvailability[key] != null || audiences.value.some(({ value }) => Object.keys(branch(value).resourcePolicies[key] || {}).length)
+const resourceOverridden = key => permissions.value.resourceAvailability[key] != null || permissions.value.resourceCategories?.[key] != null || audiences.value.some(({ value }) => Object.keys(branch(value).resourcePolicies[key] || {}).length)
 const visibleResources = computed(() => resources.value.filter(resource => !props.profileId || resourceOverridden(resource.key)).map(resource => ({ ...resource, available: permissions.value.resourceAvailability[resource.key] ?? resource.available ?? true })))
 const hasVisibleOverrides = computed(() => permissions.value.toolLoading != null || permissions.value.available != null || resources.value.some(resource => resourceOverridden(resource.key)) || audiences.value.some(({ value }) => Object.keys(branch(value).policies).length))
 const open = ref(false)
@@ -119,7 +157,10 @@ const policyOptions = computed(() => (groups.value[draft.value.trust]?.[0].actio
 function inheritedPolicy(trust) {
   const { resource, capability } = draft.value
   const action = groups.value[trust][0].actions.find(item => item.capability === capability)
-  return resource ? inheritedResources.value[trust].find(item => item.key === resource)?.policies?.[capability] || branch(trust).policies[capability] || action?.policy || 'ask' : action?.policy || 'ask'
+  if (!resource) return action?.policy || 'ask'
+  const item = inheritedResources.value[trust].find(entry => entry.key === resource)
+  const preset = item?.defaultCategory && props.data.inherited[trust]?.categoryPolicies?.[categoryOf(item)]
+  return item?.policies?.[capability] || branch(trust).policies[capability] || preset || action?.policy || 'ask'
 }
 function edit(resource = '', capability = null, trust = 'private') {
   search.value = ''

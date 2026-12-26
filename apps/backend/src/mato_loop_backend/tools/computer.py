@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -39,6 +40,7 @@ from mato_loop_backend.execution.terminals import ShellOutput, terminal_coordina
 from mato_loop_backend.models import AgentRun, ExecutionAgent, ShellJob, UserAccount
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
+    PermissionDisplayItem,
     administrator_permission,
     execution_agent_select_permission,
     execution_agents_list_permission,
@@ -391,6 +393,12 @@ async def _run_process(
     from mato_loop_backend.settings.models import UserPreferences
     from mato_loop_backend.settings.store import SettingsStore
 
+    if redacted_values:
+        from mato_loop_backend.tools.result_refs import signature_values
+
+        parts = {part for value in redacted_values if value.lower().startswith(("https://", "http://"))
+                 for part in signature_values(value) if len(part) >= 4}
+        redacted_values = (*redacted_values, *parts)
     eligible = operation == INTERACTIVE_SHELL_RUN_OPERATION
     if background and not eligible:
         return ToolResult.error("process.backgroundUnavailable")
@@ -478,7 +486,15 @@ async def _run_process(
         detached.cancel()
 
 
-async def _authorize_shell(context: ToolContext, requests, reference=None) -> bool:
+async def _authorize_shell(context: ToolContext, requests, arguments: ShellRunArguments | None = None) -> bool:
+    reference = arguments.sudo_password_ref if arguments else None
+    result_refs = {f"run-secret:{key}" for key in context.result_sources} if arguments else set()
+    names = tuple(name for name, ref in arguments.environment.items() if ref in result_refs) if arguments else ()
+    if names:
+        item = PermissionDisplayItem("Prozess erhält geschützte Tool-Ergebnisse", names, "list")
+        requests = tuple(replace(
+            request, sensitive_access=True, display_items=(*request.display_items, item),
+        ) for request in requests)
     edited_approval = context.approval_resolution.get("argument_edit_approved")
     try:
         if len(requests) > 1:
@@ -513,43 +529,55 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
     client = files_access.workspace_client(context)
     if client.current_directory is None:
         return ToolResult.error("permission.denied", params={"reason": "working_directory_required"})
+    operation = INTERACTIVE_SHELL_RUN_OPERATION if context.shell_background_allowed else "shell.run"
+    requested = arguments.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+    shell_arguments = {"command": arguments.command, "currentDirectory": client.current_directory}
+    references = requested.get("environment", {})
+
+    def admin_permissions(inspection: ShellInspectResult):
+        return tuple(administrator_permission(
+            client.agent_id, client.current_directory, capability=f"shell.{category}",
+            command=arguments.command, inspection=inspection, environment=references,
+        ) for category in inspection.required_categories)
+
     if arguments.elevated:
         if not client.supports("administrator.run") or not client.supports("shell.classify"):
             return ToolResult.error("executionAgent.operationUnavailable")
-        shell_arguments = {"command": arguments.command, "currentDirectory": client.current_directory}
         await context.db.commit()
-        inspection = await client.request("shell.classify", shell_arguments, ShellInspectResult)
-        permissions = tuple(administrator_permission(
-            client.agent_id, client.current_directory, capability=f"shell.{category}",
-            command=arguments.command, inspection=inspection,
-            environment=arguments.model_dump(mode="json").get("environment"),
-        ) for category in inspection.required_categories)
-        if not await _authorize_shell(context, permissions, arguments.sudo_password_ref):
+        classification = await client.request("shell.classify", shell_arguments, ShellInspectResult)
+        if not await _authorize_shell(context, admin_permissions(classification), arguments):
             return ToolResult.error("permission.denied")
         inspection = await administrator.invoke(context, "shell.inspect", shell_arguments, ShellInspectResult, arguments.sudo_password_ref)
         if isinstance(inspection, ToolResult):
             return inspection
-        if arguments.environment:
-            inspection = inspection.model_copy(update={"analysis_complete": False})
-        permissions = tuple(administrator_permission(
-            client.agent_id, client.current_directory, capability=f"shell.{category}",
-            command=arguments.command, inspection=inspection,
-            environment=arguments.model_dump(mode="json").get("environment"),
-        ) for category in inspection.required_categories)
-        if not await _authorize_shell(context, permissions, arguments.sudo_password_ref):
-            return ToolResult.error("permission.denied")
-        resolved = await resolve_secret_refs(context, arguments.environment)
-        if isinstance(resolved, ToolResult):
-            return resolved
+    else:
+        if context.shell_background_allowed and not client.supports(operation):
+            return ToolResult.error("executionAgent.updateRequired")
+        await context.db.commit()
+        inspection = await client.request("shell.inspect", shell_arguments, ShellInspectResult)
+        assert isinstance(inspection, ShellInspectResult)
+
+    if arguments.environment:
+        inspection = inspection.model_copy(update={"analysis_complete": False})
+    permissions = admin_permissions(inspection) if arguments.elevated else shell_command_permissions(
+        client.agent_id, client.current_directory, arguments.command, inspection, environment=references,
+    )
+    if not await _authorize_shell(context, permissions, arguments):
+        return ToolResult.error("permission.denied")
+    environment = await resolve_secret_refs(context, arguments.environment, result_target="shell")
+    if isinstance(environment, ToolResult):
+        return environment
+    process_arguments = {**shell_arguments, "expectedInspectionRevision": inspection.inspection_revision}
+    if environment:
+        process_arguments["environment"] = environment
+    if not arguments.elevated or arguments.timeout is not None:
+        process_arguments["timeoutSeconds"] = arguments.timeout
+
+    if arguments.elevated:
         reference = await effective_sudo_reference(
             context.db, context.session, context.run_secret_refs, client.agent_id, arguments.sudo_password_ref,
         )
-        requested = arguments.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-        payload = await administrator.request_arguments(context, "shell.run", {
-            **shell_arguments, "expectedInspectionRevision": inspection.inspection_revision,
-            **({"timeoutSeconds": arguments.timeout} if arguments.timeout is not None else {}),
-            **({"environment": resolved} if resolved else {}),
-        }, reference)
+        payload = await administrator.request_arguments(context, "shell.run", process_arguments, reference)
         if isinstance(payload, ToolResult):
             return payload
         password = payload.get("sudoPassword")
@@ -557,46 +585,13 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
             return await _run_process(
                 context, "administrator.run", payload,
                 requested_arguments=requested, executed_arguments=requested,
-                redacted_values=(*resolved.values(), *((password,) if password else ())),
+                redacted_values=(*environment.values(), *((password,) if password else ())),
                 inspection=inspection,
             )
         except ExecutionClientError as exc:
             if exc.code in {"process.sudoAuthFailed", "process.sudoAuthRequired"}:
                 discard_sudo_reference(context, reference)
             raise
-    operation = INTERACTIVE_SHELL_RUN_OPERATION if context.shell_background_allowed else "shell.run"
-    if context.shell_background_allowed and not client.supports(operation):
-        return ToolResult.error("executionAgent.updateRequired")
-    requested = arguments.model_dump(
-        mode="json", exclude_none=True, exclude_defaults=True
-    )
-    executed = requested
-    await context.db.commit()
-    inspection = await client.request(
-        "shell.inspect",
-        {"command": executed["command"], "currentDirectory": client.current_directory},
-        ShellInspectResult,
-    )
-    assert isinstance(inspection, ShellInspectResult)
-    if arguments.environment:
-        inspection = inspection.model_copy(update={"analysis_complete": False})
-    permissions = shell_command_permissions(
-        client.agent_id, client.current_directory, executed["command"], inspection,
-        environment=arguments.model_dump(mode="json").get("environment"),
-    )
-    if not await _authorize_shell(context, permissions):
-        return ToolResult.error("permission.denied")
-    resolved = await resolve_secret_refs(context, arguments.environment)
-    if isinstance(resolved, ToolResult):
-        return resolved
-    environment = resolved
-    process_arguments = {
-        "command": executed["command"],
-        "currentDirectory": client.current_directory,
-        "timeoutSeconds": arguments.timeout,
-        "expectedInspectionRevision": inspection.inspection_revision,
-        **({"environment": environment} if environment else {}),
-    }
     info = execution_agent_connections.system_info(client.agent_id)
     if info is not None and info.temporary_directory is not None and info.session_temporary_directory_supported:
         from mato_loop_backend.sessions.service import execution_filesystem_policy
@@ -616,7 +611,7 @@ async def _shell_run(arguments: ShellRunArguments, context: ToolContext) -> Tool
         operation,
         process_arguments,
         requested_arguments=requested,
-        executed_arguments=executed,
+        executed_arguments=requested,
         redacted_values=tuple(environment.values()),
         inspection=inspection,
         background=arguments.background,

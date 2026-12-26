@@ -1526,6 +1526,26 @@ async def test_password_reference_does_not_grant_access_to_another_computer(tmp_
         session_secrets.clear_session(context.session.id)
 
 
+async def test_shell_result_reference_requires_sensitive_access_before_dispatch(tmp_path):
+    from mato_loop_backend.tools.contracts import ToolResult
+    from mato_loop_backend.tools.result_refs import protect_result
+
+    inspection = ShellInspectResult(
+        required_categories=["read"], classification="read", read_only=True, analysis_complete=True,
+        inspection_revision="a" * 64, targets=[], commands=[],
+    )
+    client = FakeExecutionClient({"shell.inspect": inspection}, {"shell.run"})
+    context = _context(tmp_path, ToolCall("read", "shell_run", {}), client, decision=PermissionDecision.DENY)
+    url = "https://library.example.test/asset?ticket=temporary"
+    result = protect_result(ToolResult.json({"url": url}), context)
+    args = ShellRunArguments(command='test -n "$LINK"', environment={"LINK": json.loads(result.content)["url"]})
+    blocked = await _shell_run(args, context)
+    request = context.ask_handler.await_args.args[0]
+    assert request.sensitive_access and url not in repr(request)
+    assert blocked.metadata["errorCode"] == "permission.denied"
+    assert [operation for operation, _ in client.requests] == ["shell.inspect"]
+
+
 async def test_elevated_shell_resolves_run_secrets_and_forwards_explicit_environment(tmp_path) -> None:
     response = ProcessResult(
         exit_code=0, timed_out=False, duration_ms=1, stdout_bytes=0,

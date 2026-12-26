@@ -18,6 +18,8 @@ ToolAction("example.write", "Eintrag erstellen", category="write", mutates=True)
 
 The `secrets.access` check uses the automatic access mode of each saved variable or secret and the effective trust of the run. An entry mode of `disabled` turns off automatic access, not manual approval. One request can include multiple entries, but session grants cover only the listed credential IDs and their current classification, bound to the session, profile and trust. A collection grant cannot authorize access to saved values. A hard tool denial still wins.
 
+`secrets.forward` is a `read_sensitive` action for passing a protected **tool result** to another connection. All presets default to ASK; explicit policies and existing grants use the normal resolver. A `result_transfer` grant covers one run-local value, both connection IDs and binding revisions, the receiving tool and field. The grant stores only a scope digest; neither a saved-variable grant nor ordinary tool access substitutes for it. Recheck the bindings and the transfer permission before dispatch. The receiving tool still requires its own authorization.
+
 ## Defaults and overrides
 
 - Resolution follows existing override precedence, then the action's optional `default`, then the saved private/public preset's category baseline and named automatic capabilities. `ToolAction.default_policy(settings)` handles this fallback and allowed modes; adapters declare no separate trust defaults.
@@ -44,7 +46,8 @@ The `secrets.access` check uses the automatic access mode of each saved variable
 - Copying needs source-read and destination-write permission. Revalidate after approval.
 - POSIX shell execution revalidates the inspection revision before startup. Ordinary directory targets bind the path, filesystem/device identity, inode, and mode, not directory size or modification/change timestamps; they do not snapshot their contents. A verified `/dev/null` redirect also ignores modification/change timestamps, but still binds the device identity. File and executable metadata, explicit toolchain-listing fingerprints, and no-follow checks remain binding.
 - Windows PowerShell inspection uses built-in parameter metadata to recognize static file operands of `Start-Process` and `Invoke-WebRequest`, including relative paths, without treating URLs and ordinary arguments as file targets. Unresolved path operands mark the inspection incomplete.
-- Remote descriptions and MCP hints never define categories or grant authority.
+- On first discovery of a tool name on an HTTP MCP, stdio MCP or SonoBin connection, store a local default: `readOnlyHint: true` means `read`; explicit `readOnlyHint: false` with `destructiveHint: true` means `delete`; otherwise use `write`. Do not infer effects from descriptions. Hints are untrusted: a misleading read hint can make a preset run a mutating tool automatically. There is no separate confirmation of the initial category.
+- Refresh updates hints but retains each surviving tool's local default and manual category. Catalogs without a stored category retain `write`. Set `resourceCategories` by tool resource key on the connection only; removing a key from the submitted map restores its stored `defaultCategory`. Removed tools lose their state. The original `mcp.call` and `sonobin.call` capabilities remain `write`; other categories use distinct suffixed capabilities for presets and grants, sharing the original explicit policy keys. SonoBin downloads still require session-file write and provision checks.
 - Use `request_session_permissions` to prepare known access before enabling unattended automations or when the user explicitly requests advance permission preparation, not routinely before interactive work. Ordinary tool calls retain their execution-time authorization checks.
 - Extend existing catalog/permission tests for new classifications and resource boundaries.
 
@@ -92,4 +95,4 @@ already started may finish. Cancellation cancels and joins outstanding reads.
 
 ## Remaining classification work
 
-File clearing, confidential writes, Memory forgetting, and personal-settings deletion still use their existing bundled checks. MCP/SonoBin and browser code have a coarse `write` category; shell classification remains heuristic. Split concrete operations before claiming that these categories identify every destructive effect. Categories do not provide a sandbox.
+File clearing, confidential writes, Memory forgetting, and personal-settings deletion still use their existing bundled checks. Browser code has a coarse `write` category; shell classification remains heuristic. Split concrete operations before claiming that these categories identify every destructive effect. Categories do not provide a sandbox.

@@ -48,6 +48,7 @@ from mato_loop_backend.tools.contracts import (
     ToolResult,
 )
 from mato_loop_backend.tools.references import InvalidToolReference, resolve_tool_references
+from mato_loop_backend.tools.result_refs import protect_result
 from mato_loop_backend.tools.validation import argument_error
 from mato_loop_backend.web.fetch import WebFetchError
 
@@ -92,6 +93,8 @@ async def execute_definition(
     from mato_loop_backend.tools.registry import _model_revision, _tool_available, logger
     definition = tool.definition
     context.bound_options = dict(tool.selected_options)
+    if getattr(context, "result_transfers", None):
+        context.result_transfers.clear()
     browser_requests: tuple[PermissionRequest, ...] = ()
     diagnostic_owner = None
     revisions = dict(tool.integration_revisions)
@@ -392,10 +395,20 @@ async def execute_definition(
             )
             if set(bound_ids) != {str(item.id) for item in context.integration_settings.instances}:
                 return binding_unavailable()
-        if browser_requests and any(
+        resolved = None
+        if not permissions_only and definition.has_result_inputs(arguments):
+            from mato_loop_backend.integrations.mcp.result_inputs import resolve_inputs
+
+            resolved = await resolve_inputs(context, arguments, definition.arguments_schema)
+            if isinstance(resolved, ToolResult):
+                return resolved
+            if not bound_ids or not await integrations_current(bound_ids):
+                return binding_unavailable()
+        # Reference resolution and browser approvals can both wait for permission.
+        # Recheck the original requests without prompting or exposing resolved inputs.
+        if resolved is not None or (browser_requests and any(
             key.startswith("browser_approved:") for key in context.approval_resolution
-        ):
-            # An approval wait may invalidate earlier capabilities; never prompt in this fence.
+        )):
             for request in requests:
                 if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
                     return ToolResult.error("permission.denied")
@@ -403,11 +416,19 @@ async def execute_definition(
             if not bound_ids:
                 return ToolResult.error("permission.preflightUnavailable")
             return ToolResult.json({"permissionsReady": True, "executed": False})
+        if resolved is not None:
+            try:
+                arguments = definition.validate_arguments(resolved)
+            except (DynamicToolArgumentsError, JsonSchemaValidationError, SchemaError, Unresolvable):
+                return _rejected_arguments(params={"reason": "invalid_value"})
         if handler_started := getattr(context, "handler_started", None):
             # Serial preparation may refresh the shared ORM session during handler I/O.
             diagnostic_owner = (context.session.user_id, context.session.id)
             handler_started()
         result = await definition.handler(arguments, context)
+        if tool.source_type == "integration" or result.protected_fields:
+            fields = raw_arguments.get("_protect_fields", ()) if definition.supports_result_protection else ()
+            result = protect_result(result, context, tuple(fields))
         if definition.releases_private_data and not result.is_error:
             result.metadata["privateIntegrationData"] = True
         return result
@@ -439,7 +460,7 @@ async def execute_definition(
     except SQLAlchemyError:
         raise
     except Exception as exc:
-        logger.exception("Tool %s failed", call.name)
+        logger.error("Tool %s failed (%s)", call.name, type(exc).__name__)
         schedule_diagnostic_event(
             diagnostic_owner[0] if diagnostic_owner else context.session.user_id,
             "tool.failed", component="tool",

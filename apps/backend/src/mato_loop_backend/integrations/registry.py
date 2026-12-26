@@ -79,11 +79,23 @@ def integration_adapters() -> tuple[IntegrationAdapterDefinition, ...]:
 
 def integration_action(capability: str) -> ToolAction | None:
     for adapter in _ADAPTERS.values():
-        actions = (*adapter.resource_actions, *(action for tool in (*adapter.shared_tools, *adapter.execution_tools) for action in tool.actions))
+        actions = (
+            *adapter.resource_actions,
+            *adapter.resource_action_variants,
+            *(action for tool in (*adapter.shared_tools, *adapter.execution_tools) for action in tool.actions),
+        )
         for action in actions:
             if action.capability == capability:
                 return action
     return None
+
+
+def integration_policy_capability(capability: str) -> str:
+    for adapter in _ADAPTERS.values():
+        for action in adapter.resource_action_variants:
+            if action.capability == capability:
+                return action.policy_capability or capability
+    return capability
 
 
 def integration_adapter_type_registered(adapter_type: str) -> bool:

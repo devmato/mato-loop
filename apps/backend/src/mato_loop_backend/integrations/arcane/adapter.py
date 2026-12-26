@@ -39,8 +39,9 @@ from mato_loop_backend.security import load_credential, read_credential
 from mato_loop_backend.settings import IntegrationInstance
 from mato_loop_backend.tools.actions import ToolAction
 from mato_loop_backend.tools.argument_errors import invalid_argument
-from mato_loop_backend.tools.arguments import ProtectedText
+from mato_loop_backend.tools.arguments import ProtectedText, ResultDataRef
 from mato_loop_backend.tools.contracts import ToolResult
+from mato_loop_backend.tools.result_refs import recheck_transfers
 from mato_loop_backend.tools.secrets import resolve_protected_text
 
 ARCANE_CREDENTIAL_KIND = "arcane.api_key"
@@ -113,9 +114,9 @@ class ArcaneProjectSave(ArcaneEnvironment):
     snapshot_token: str | None = Field(default=None, min_length=1, max_length=4_096,
                                        description="Updates only: copy snapshotToken from arcane_project_config.")
     name: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")
-    compose_content: Annotated[str, Field(min_length=1, max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | None = None
-    env_content: Annotated[str, Field(max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | None = None
-    override_content: Annotated[str, Field(max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | None = None
+    compose_content: Annotated[str, Field(min_length=1, max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | ResultDataRef | None = None
+    env_content: Annotated[str, Field(max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | ResultDataRef | None = None
+    override_content: Annotated[str, Field(max_length=MAX_CONFIG_CHARACTERS)] | ProtectedText | ResultDataRef | None = None
 
     @model_validator(mode="after")
     def validate_project(self) -> ArcaneProjectSave:
@@ -427,13 +428,20 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
             value = getattr(args, field)
             if value is None:
                 continue
-            resolved = await resolve_protected_text(context, value)
-            if isinstance(resolved, ToolResult):
-                return resolved
-            text, _protected = resolved
+            if isinstance(value, ResultDataRef):
+                from mato_loop_backend.tools.result_data import resolve_result_data
+
+                text = await resolve_result_data(context, value.data_ref, value.data_path)
+                if isinstance(text, ToolResult):
+                    return text
+            else:
+                resolved = await resolve_protected_text(context, value, integration_field=field)
+                if isinstance(resolved, ToolResult):
+                    return resolved
+                text, _protected = resolved
             if len(text) > MAX_CONFIG_CHARACTERS or remote == "composeContent" and not text.strip():
                 return ToolResult.error("tool.invalidArguments", field=field, params={"reason": "invalid_value", "hint": "Configuration text must not exceed 80000 characters; compose_content must not be blank."})
-            if args.project_id and not text.strip() and isinstance(value, ProtectedText):
+            if args.project_id and not text.strip() and not isinstance(value, str):
                 return ToolResult.error("tool.invalidArguments", field=field, params={"reason": "invalid_value", "hint": "Do not clear configuration with protected text; omit the field or use an explicit plain empty string."})
             body[remote] = text
         context.integration_settings = await context.current_integrations()
@@ -454,6 +462,8 @@ async def arcane_project_save(args: ArcaneProjectSave, context: Any) -> Any:
                 configuration({**current_config, **body})
             except ArcaneError:
                 return ToolResult.error("tool.invalidArguments", params={"reason": "invalid_value", "hint": "Keep a non-empty compose_content, bounded configuration fields and a total configuration size of at most 256 KiB."})
+            if blocked := await recheck_transfers(context):
+                return blocked
             if args.project_id:
                 data, _ = await client.request("PATCH", path, body=body, max_bytes=MAX_CONFIG_RESPONSE_BYTES)
             else:

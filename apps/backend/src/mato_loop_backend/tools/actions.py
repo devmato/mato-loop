@@ -1,9 +1,7 @@
 from dataclasses import KW_ONLY, dataclass
 from typing import Literal, get_args
 
-from mato_loop_backend.settings.models import ToolExecutionPolicy, ToolSettings
-
-ToolActionCategory = Literal["read", "read_sensitive", "write", "delete"]
+from mato_loop_backend.settings.models import ToolActionCategory, ToolExecutionPolicy, ToolSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +15,8 @@ class ToolAction:
     # Keep execution retry accounting independent of preset categorization.
     mutates: bool = False
     allowed_policies: tuple[ToolExecutionPolicy, ...] = tuple(ToolExecutionPolicy)
+    # Category-specific integration actions can share an existing settings key.
+    policy_capability: str | None = None
 
     def __post_init__(self) -> None:
         if self.category not in get_args(ToolActionCategory):
@@ -209,6 +209,11 @@ _SECRETS_WRITE = ToolAction(
     "Variablen und Secrets speichern",
     category="write",
     mutates=True,
+)
+
+_RESULT_FORWARD = ToolAction(
+    "secrets.forward", "Geschützte Tool-Ergebnisse an andere Integrationen weitergeben",
+    category="read_sensitive",
 )
 
 _SHELL_READ = ToolAction("shell.read", "Shell ohne erkannte Schreibaktionen", category="read")

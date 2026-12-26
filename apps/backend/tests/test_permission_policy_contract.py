@@ -2488,8 +2488,8 @@ async def test_sysadmin_arcane_save_rechecks_real_grants_after_secret_resolution
     assert not (await arcane_module.arcane_project_save(arguments, context)).is_error
     resolve = arcane_module.resolve_protected_text
 
-    async def revoke(context, text):
-        value = await resolve(context, text)
+    async def revoke(context, text, **kwargs):
+        value = await resolve(context, text, **kwargs)
         if not isinstance(text, str):
             db.scalars.return_value.all.return_value = []
         return value

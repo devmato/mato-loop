@@ -31,6 +31,7 @@ from mato_loop_backend.api.routes.tool_settings import (
     update_profile_tool_permissions,
 )
 from mato_loop_backend.integrations.contracts import IntegrationResource
+from mato_loop_backend.integrations.mcp.adapter import MCP_ADAPTER, mcp_resource_key
 from mato_loop_backend.integrations.tbs_desk.adapter import profile_id as integration_profile_id
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.permissions.policy import integration_operation_permission
@@ -129,6 +130,36 @@ async def test_integration_permissions_cannot_target_another_owners_connection(m
     db = settings_db(monkeypatch, {})
     with pytest.raises(ApiError, match="integration.notFound"):
         await update_integration_permissions(uuid4(), IntegrationPermissions(), user, db, "personal", GENERAL_PROFILE_ID)
+
+
+async def test_mcp_categories_are_connection_only_and_reset_to_the_local_default(monkeypatch):
+    user = UserAccount(id=uuid4(), is_admin=True)
+    instance = IntegrationInstance(
+        name="Server", integration_type="mcp", adapter_type="mcp_streamable_http",
+        config={"endpoint": "https://example.test/mcp", "tools": [
+            {"name": "lookup", "input_schema": {"type": "object"}, "default_category": "read"},
+        ]},
+    )
+    documents = {(IntegrationSettings, None): IntegrationSettings(instances=[instance])}
+    db = settings_db(monkeypatch, documents)
+    key = mcp_resource_key("lookup")
+    override = IntegrationPermissions(resourceCategories={key: "delete"}, publicPermissions={"policies": {"mcp.call": "disabled"}})
+    with pytest.raises(ApiError, match="validation.invalidChoice"):
+        await update_integration_permissions(instance.id, override, user, db, "instance", GENERAL_PROFILE_ID)
+    with pytest.raises(ApiError, match="validation.invalidChoice"):
+        await update_integration_permissions(instance.id, IntegrationPermissions(resourceCategories={"unknown": "read"}), user, db, "instance")
+    result = await update_integration_permissions(instance.id, override, user, db, "instance")
+    assert result["permissions"]["resourceCategories"] == {key: "delete"}
+    assert result["inherited"]["private"]["resources"][0]["defaultCategory"] == "read"
+    assert result["inherited"]["private"]["resources"][0]["category"] == "delete"
+    assert result["inherited"]["private"]["categoryPolicies"]["read"] == "auto"
+    current = documents[IntegrationSettings, None].instances[0]
+    assert current.binding_data() != instance.binding_data()
+    assert MCP_ADAPTER.contributions(current).tools[0].actions[0].category == "delete"
+    reset = IntegrationPermissions.model_validate({**result["permissions"], "resourceCategories": {}})
+    await update_integration_permissions(instance.id, reset, user, db, "instance")
+    current = documents[IntegrationSettings, None].instances[0]
+    assert MCP_ADAPTER.contributions(current).tools[0].actions[0].category == "read"
 
 
 async def test_integration_permission_page_lists_configured_rights_and_resources(monkeypatch):

@@ -17,7 +17,11 @@ from mato_loop_backend.execution.protocol import (
 )
 from mato_loop_backend.integrations.mcp.adapter import mcp_resource_key
 from mato_loop_backend.integrations.mcp.client import MAX_MCP_CATALOG_BYTES, McpClientError
-from mato_loop_backend.integrations.mcp.service import McpIntegrationService, delete_connection
+from mato_loop_backend.integrations.mcp.service import (
+    McpIntegrationService,
+    delete_connection,
+    local_catalog,
+)
 from mato_loop_backend.integrations.mcp.stdio import (
     STDIO_CREDENTIAL_KIND,
     EnvironmentVariableRefs,
@@ -198,7 +202,9 @@ async def refresh_stdio(db, instance, user_id):
     if current is None or current.binding_data() != instance.binding_data():
         raise McpClientError("integration.changed")
     current.owner_id = instance.owner_id
-    current.config = config.model_dump(mode="json", by_alias=True)
+    updated = config.model_dump(mode="json", by_alias=True)
+    updated["tools"] = local_catalog(updated["tools"], current.config.get("tools"))
+    current.config = updated
     tools = await _load_tools(db, instance.owner_id, for_update=True)
     if McpIntegrationService._prune_tool_state(
         tools, current, {mcp_resource_key(tool.name) for tool in config.tools}

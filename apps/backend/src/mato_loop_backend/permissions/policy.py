@@ -836,17 +836,20 @@ def memory_write_permission(
     )
 
 
-def webfetch_permission(url: str) -> PermissionRequest:
-    canonical_url = canonicalize_url(url)
+def webfetch_permission(url: str, *, protected: bool = False) -> PermissionRequest:
+    # Signed request targets are already validated and must not be re-encoded.
+    scope = url if protected else canonicalize_url(url)
+    display = "Geschützter HTTPS-Download" if protected else scope
     return PermissionRequest(
         capability="network.fetch",
         resource_type="url",
-        resource_scope=hashlib.sha256(canonical_url.encode("utf-8")).hexdigest(),
+        resource_scope=hashlib.sha256(scope.encode("utf-8")).hexdigest(),
         action_kind="webfetch",
         risk_level="medium",
-        title="Webseite abrufen?",
-        summary=f"Der Agent möchte {canonical_url} abrufen.",
-        resource_display=canonical_url,
+        title="Geschützte Datei herunterladen?" if protected else "Webseite abrufen?",
+        summary=("Der Agent möchte eine geschützte Datei über HTTPS herunterladen."
+                 if protected else f"Der Agent möchte {display} abrufen."),
+        resource_display=display,
     )
 
 

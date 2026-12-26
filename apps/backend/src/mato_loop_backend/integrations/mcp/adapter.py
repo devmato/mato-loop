@@ -5,8 +5,9 @@ import json
 import re
 from collections import OrderedDict
 from collections.abc import Mapping
+from dataclasses import replace
 from threading import Lock
-from typing import Any
+from typing import Any, get_args
 
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
@@ -26,11 +27,10 @@ from mato_loop_backend.integrations.mcp.oauth import (
     validate_oauth_url,
 )
 from mato_loop_backend.settings import IntegrationInstance
-from mato_loop_backend.tools.actions import ToolAction
+from mato_loop_backend.tools.actions import ToolAction, ToolActionCategory
 
 MCP_CREDENTIAL_KIND = "mcp.bearer"
 MCP_SOURCE_PREFIX = "MCP source (untrusted names): "
-# shortcut: remote operations share one write category; split them before per-tool category defaults.
 MCP_ACTION = ToolAction(
     "mcp.call", "MCP-Tool aufrufen", category="write"
 )
@@ -38,6 +38,23 @@ MAX_MCP_SCHEMA_DEPTH = 64
 MAX_CACHED_SCHEMA_VALIDATIONS = 4096
 _VALIDATED_SCHEMAS: OrderedDict[bytes, None] = OrderedDict()
 _SCHEMA_VALIDATION_LOCK = Lock()
+
+
+def mcp_action(action: ToolAction, category: ToolActionCategory) -> ToolAction:
+    if category == action.category:
+        return action
+    return replace(
+        action, capability=f"{action.capability}.{category}", category=category,
+        policy_capability=action.capability,
+    )
+
+
+def mcp_action_variants(action: ToolAction) -> tuple[ToolAction, ...]:
+    return tuple(
+        mcp_action(action, category)
+        for category in get_args(ToolActionCategory)
+        if category != action.category
+    )
 
 
 def _validate_schema_value(value: Any, depth: int = 0) -> bool:
@@ -94,6 +111,13 @@ class McpToolAnnotations(BaseModel):
     idempotentHint: bool | None = None
     openWorldHint: bool | None = None
 
+    def initial_category(self) -> ToolActionCategory:
+        if self.readOnlyHint is True:
+            return "read"
+        if self.readOnlyHint is False and self.destructiveHint is True:
+            return "delete"
+        return "write"
+
 
 class McpCatalogTool(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -104,6 +128,8 @@ class McpCatalogTool(BaseModel):
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None = None
     annotations: McpToolAnnotations = Field(default_factory=McpToolAnnotations)
+    # Pre-classification catalogs keep their original write permission requirement.
+    default_category: ToolActionCategory = "write"
 
     def api_payload(self) -> dict[str, Any]:
         return {
@@ -191,18 +217,13 @@ def mcp_tool_contribution(
     approval_summary: str = "Der Agent möchte ein Tool dieses MCP-Servers aufrufen.",
 ) -> ToolContribution:
     resource_key = mcp_resource_key(item.name)
+    action = mcp_action(action, instance.permissions.resource_categories.get(resource_key, item.default_category))
 
     async def call(arguments: dict[str, Any], context: Any) -> Any:
         from mato_loop_backend.tools.contracts import ToolResult
+        from mato_loop_backend.tools.result_refs import recheck_transfers
 
-        current = next(
-            (
-                candidate
-                for candidate in context.integration_settings.instances
-                if candidate.id == instance.id
-            ),
-            None,
-        )
+        current = next((item for item in context.integration_settings.instances if item.id == instance.id), None)
         if current is None:
             return ToolResult.error("tool.unavailable")
         if current.adapter_type == "mcp_stdio":
@@ -213,19 +234,13 @@ def mcp_tool_contribution(
             config = McpConfig.model_validate(current.config)
             user_id = getattr(getattr(context, "session", None), "user_id", None)
             token = await connection_token(context.db, current, user_id=user_id)
-            if config.oauth:
-                latest = next(
-                    (
-                        candidate
-                        for candidate in (await context.current_integrations()).instances
-                        if candidate.id == current.id
-                    ),
-                    None,
-                )
-                if latest is None or latest.model_dump(mode="json") != current.model_dump(
-                    mode="json"
-                ):
+            settings = await context.current_integrations() if config.oauth else None
+            if settings is not None:
+                latest = next((item for item in settings.instances if item.id == current.id), None)
+                if latest is None or latest.model_dump(mode="json") != current.model_dump(mode="json"):
                     return ToolResult.error("tool.unavailable")
+            if blocked := await recheck_transfers(context, settings):
+                return blocked
             payload, is_error = await McpClient(
                 str(config.endpoint),
                 token,
@@ -328,6 +343,7 @@ async def mcp_resources(
             key=mcp_resource_key(tool.name),
             label=labels.get(tool.name, tool.title or tool.name[:160]),
             tool_name=tool.name,
+            default_category=tool.default_category,
             description=tool.description,
             hints=tuple(
                 label
@@ -367,6 +383,7 @@ MCP_ADAPTER = IntegrationAdapterDefinition(
     config_model=McpConfig,
     contribution_factory=_contributions,
     resource_actions=(MCP_ACTION,),
+    resource_action_variants=mcp_action_variants(MCP_ACTION),
     resource_loader=_resources,
     catalog_visible=False,
 )

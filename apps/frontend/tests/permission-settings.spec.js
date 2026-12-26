@@ -408,6 +408,40 @@ it('redirects native provider availability and loading to tool settings', async 
   ]).toEqual([true, true, '/admin/tools'])
 })
 
+it('overrides and resets an MCP tool category only on the connection, preserving its policy', async () => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  const resources = [{ key: 'tool:lookup', label: 'Ticket abrufen', toolName: 'get_ticket', defaultCategory: 'read' }]
+  const permissions = { ...rights(), resourceAvailability: {}, resourceCategories: {} }
+  permissions.privatePermissions.resourcePolicies['tool:lookup'] = { 'mcp.call': 'ask' }
+  api.get.mockImplementation(async url => ({ data: url === '/integrations/catalog' ? { adapters: [] } : {
+    providerType: 'mcp_stdio', permissions, inherited: { private: { actions: [action('mcp.call')], resources } }
+  } }))
+  api.put.mockResolvedValue({ data: {} })
+  const { page } = await mount(IntegrationPage, {}, '/integrations/tickets/resources', 'settings-integration-resources')
+  const header = await vi.waitUntil(() => root.querySelector('.q-expansion-item .q-item'))
+  expect(header.textContent).toContain('Kategorie: Lesen (automatisch)')
+  header.click()
+  async function selectCategory(label) {
+    const field = await vi.waitUntil(() => root.querySelector('.q-expansion-item [role="combobox"]:not([disabled])'))
+    field.focus()
+    field.click()
+    const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.querySelector('.q-item__label')?.textContent === label))
+    option.click()
+    await vi.waitUntil(() => !document.querySelector('[role="option"]'))
+    await page().save()
+  }
+  await selectCategory('Vertrauliche Daten lesen')
+  expect(api.put.mock.lastCall[1].resourceCategories).toEqual({ 'tool:lookup': 'read_sensitive' })
+  expect(root.textContent).toContain('Automatische Kategorie: Lesen')
+  await selectCategory('Automatisch')
+  const saved = api.put.mock.calls[1][1]
+  expect([saved.resourceCategories, saved.privatePermissions.resourcePolicies]).toEqual([{}, { 'tool:lookup': { 'mcp.call': 'ask' } }])
+  await page().selectProfile(builtinId)
+  root.querySelector('.q-expansion-item .q-item').click()
+  await nextTick()
+  expect(root.querySelector('.q-expansion-item [role="combobox"]')).toBeNull()
+})
+
 it('sets profile resource availability after finding an MCP tool by technical name', async () => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   const resources = [

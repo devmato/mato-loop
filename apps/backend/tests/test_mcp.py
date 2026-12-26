@@ -19,6 +19,8 @@ import mato_loop_backend.integrations.mcp.oauth as oauth_module
 import mato_loop_backend.integrations.mcp.service as service_module
 import mato_loop_backend.integrations.sonobin.adapter as sonobin_adapter
 import mato_loop_backend.integrations.sonobin.client as sonobin_client
+from mato_loop_backend.agent.run_support import _tool_policy
+from mato_loop_backend.agent.subagents import permission_snapshot
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import mcp as mcp_routes
 from mato_loop_backend.api.routes.mcp import (
@@ -542,7 +544,7 @@ async def test_sonobin_download_provides_a_session_file_without_exposing_the_tic
     instance = IntegrationInstance(
         name="SonoBin", integration_type="music", adapter_type="sonobin",
         config={"endpoint": "https://sonobin.example.test/app/mcp/", "tools": [
-            {"name": "get_asset_download_url", "input_schema": {"type": "object"}},
+            {"name": "get_asset_download_url", "input_schema": {"type": "object"}, "default_category": "read"},
         ]},
     )
     session = SimpleNamespace(id=uuid4(), user_id=uuid4(), parent_session_id=None)
@@ -582,6 +584,7 @@ async def test_sonobin_download_provides_a_session_file_without_exposing_the_tic
         **kwargs, transport=httpx.MockTransport(serve),
     ))
     tool, = SONOBIN_ADAPTER.contributions(instance).tools
+    assert [action.capability for action in tool.actions] == ["sonobin.call.read", "session.files.write", "file.provide"]
     args = tool.arguments_model(asset_id=7, path="song.flac")
     with caplog.at_level("INFO", logger="httpx"):
         result = await tool.handler(args, context)
@@ -762,7 +765,7 @@ def test_mcp_tool_offering_uses_exact_policy_scope(
         adapter_type="mcp_streamable_http",
         config={
             "endpoint": "https://mcp.example.test/rpc",
-            "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+            "tools": [{"name": "lookup", "input_schema": {"type": "object"}, "default_category": "read"}],
         },
     )
     contribution = MCP_ADAPTER.contributions(instance).tools[0]
@@ -1147,7 +1150,7 @@ async def test_refresh_prunes_removed_tool_state_only(monkeypatch) -> None:
         config={
             "endpoint": "https://mcp.example.test/rpc",
             "tools": [
-                {"name": "keep", "input_schema": {"type": "object"}},
+                {"name": "keep", "input_schema": {"type": "object"}, "default_category": "delete"},
                 {"name": "remove", "input_schema": {"type": "object"}},
             ],
         },
@@ -1156,6 +1159,7 @@ async def test_refresh_prunes_removed_tool_state_only(monkeypatch) -> None:
     tools = ToolSettings()
     keep = mcp_resource_key("keep")
     remove = mcp_resource_key("remove")
+    instance.permissions.resource_categories = {keep: "read_sensitive", remove: "delete"}
     instance.permissions.private_permissions.resource_policies = {
         keep: {"mcp.call": ToolExecutionPolicy.AUTO},
         remove: {"mcp.call": ToolExecutionPolicy.DISABLED},
@@ -1170,11 +1174,17 @@ async def test_refresh_prunes_removed_tool_state_only(monkeypatch) -> None:
     monkeypatch.setattr(
         McpClient,
         "discover_tools",
-        AsyncMock(return_value=[{"name": "keep", "input_schema": {"type": "object"}}]),
+        AsyncMock(return_value=[
+            {"name": name, "input_schema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+            for name in ("keep", "new")
+        ]),
     )
 
     await McpIntegrationService.refresh(AsyncMock(), instance.id, owner_id=None)
 
+    assert [tool["default_category"] for tool in instance.config["tools"]] == ["delete", "read"]
+    assert instance.permissions.resource_categories == {keep: "read_sensitive"}
+    assert MCP_ADAPTER.contributions(instance).tools[0].actions[0].category == "read_sensitive"
     assert instance.permissions.private_permissions.resource_policies == {
         keep: {"mcp.call": ToolExecutionPolicy.AUTO}
     }
@@ -1260,9 +1270,12 @@ async def test_sonobin_create_inherits_permission_defaults(monkeypatch, base_url
         "discover_tools",
         AsyncMock(
             return_value=[
-                {"name": "list_recordings", "input_schema": {"type": "object"}},
-                {"name": "delete_recording", "input_schema": {"type": "object"}},
-                {"name": "future_tool", "input_schema": {"type": "object"}},
+                {"name": "list_recordings", "input_schema": {"type": "object"},
+                 "annotations": {"readOnlyHint": True, "destructiveHint": True}},
+                {"name": "delete_recording", "input_schema": {"type": "object"},
+                 "annotations": {"readOnlyHint": False, "destructiveHint": True}},
+                {"name": "future_tool", "input_schema": {"type": "object"},
+                 "annotations": {"destructiveHint": True}},
             ]
         ),
     )
@@ -1284,6 +1297,14 @@ async def test_sonobin_create_inherits_permission_defaults(monkeypatch, base_url
     contributions = SONOBIN_ADAPTER.contributions(instance).tools
     assert contributions[0].label == "Aufnahmen auflisten"
     assert contributions[2].label == "future_tool"
+    context = SimpleNamespace(bound_options={"binding_revision": "{}"})
+    requests = [tool.authorization_factory({}, context)[0] for tool in contributions]
+    assert [request.session_grants[0].access for request in requests] == ["read", "delete", "write"]
+    assert [_tool_policy(tools, integrations, request) for request in requests] == ["auto", "ask", "ask"]
+    snapshot = permission_snapshot(tools, {tool.name for tool in contributions}, integrations)
+    tools.private_permission_preset = "ask_delete"
+    assert [_tool_policy(tools, integrations, request) for request in requests] == ["auto", "ask", "auto"]
+    assert _tool_policy(tools, integrations, requests[2], snapshot=snapshot) == "ask"
     db.commit.assert_awaited_once()
 
 

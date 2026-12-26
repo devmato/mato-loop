@@ -78,6 +78,14 @@ TaskHandler = Callable[[TaskArguments | TaskStopArguments], Awaitable["ToolResul
 ArgumentsEditedHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+@dataclass(frozen=True, slots=True)
+class ResultSource:
+    integration_id: str | None
+    binding_revision: str | None
+    # Echo protection only. This set never grants access to the original value.
+    recipients: set[str] = field(default_factory=set, compare=False, repr=False)
+
+
 @dataclass(slots=True)
 class ToolContext:
     db: AsyncSession
@@ -109,6 +117,8 @@ class ToolContext:
     user_denied: bool = False
     execution_client: ExecutionClient | None = None
     session_read_cursors: dict[UUID, UUID | None] = field(default_factory=dict)
+    result_sources: dict[UUID, ResultSource] = field(default_factory=dict)
+    result_transfers: dict[tuple[UUID, str], PermissionRequest] = field(default_factory=dict)
     one_time_secrets: dict[UUID, str] = field(default_factory=dict)
     run_secret_refs: dict[str, str] = field(default_factory=dict)
     task_handler: TaskHandler | None = None

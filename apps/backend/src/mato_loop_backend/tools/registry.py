@@ -834,8 +834,9 @@ class ToolRegistry:
         return actions
 
     def integration_resource_actions(
-        self, instance: IntegrationInstance
+        self, instance: IntegrationInstance, *, policy_keys: bool = False,
     ) -> tuple[ToolAction, ...]:
+        """Use executable actions at runtime, their shared keys in permission settings."""
         adapter = integration_adapter(instance.integration_type, instance.adapter_type)
         if adapter is None:
             return ()
@@ -849,12 +850,15 @@ class ToolRegistry:
                 continue
             for action in contribution.actions:
                 executable.setdefault(action.capability, set()).add(action)
-        if any(
-            executable.get(action.capability) != {action}
-            for action in adapter.resource_actions
-        ):
+        declared = (*adapter.resource_actions, *adapter.resource_action_variants)
+        active = tuple(action for action in declared if action.capability in executable)
+        if any(executable[action.capability] != {action} for action in active):
             return ()
-        return adapter.resource_actions
+        if {action.policy_capability or action.capability for action in active} != {
+            action.capability for action in adapter.resource_actions
+        }:
+            return ()
+        return adapter.resource_actions if policy_keys else active
 
     async def execute(self, call: ToolCall, context: ToolContext) -> ToolResult:
         definition = self._definitions.get(call.name)

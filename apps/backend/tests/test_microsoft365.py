@@ -1477,6 +1477,7 @@ def tool_context(monkeypatch):
     monkeypatch.setattr(adapter.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
     return instance, SimpleNamespace(
         integration_settings=settings,
+        result_sources={}, one_time_secrets={},
         bound_options={"integration_id": str(instance.id), "binding_revision": adapter.binding_revision(instance)},
         current_integrations=AsyncMock(return_value=settings),
         prepared_arguments={},

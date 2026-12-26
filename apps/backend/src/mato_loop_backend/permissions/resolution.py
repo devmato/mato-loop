@@ -46,9 +46,14 @@ def resolve_tool_execution_policy(
             default = tool_default_policy(settings, capability, default)
         resolution = ToolPolicyResolution(default, "default", "trust_default")
     if integration_id is not None:
+        from mato_loop_backend.integrations.registry import integration_policy_capability
+
+        # Presets, grants and frozen ceilings use the concrete action. Explicit
+        # rules still target the original connection/resource policy key.
+        policy_key = integration_policy_capability(capability)
         integration_policy = permissions.integration_policies.get(
             str(integration_id), {}
-        ).get(capability)
+        ).get(policy_key)
         if integration_policy is not None:
             resolution = resolve_value(integration_policy, "integration")
             if resolution.reason != "configured":
@@ -57,7 +62,7 @@ def resolve_tool_execution_policy(
             resource_policy = (
                 permissions.resource_policies.get(str(integration_id), {})
                 .get(resource_key, {})
-                .get(capability)
+                .get(policy_key)
             )
             if resource_policy is not None:
                 resolution = resolve_value(resource_policy, "resource")
@@ -67,7 +72,9 @@ def resolve_tool_execution_policy(
         return ToolPolicyResolution(
             ToolExecutionPolicy.DISABLED, "resource", "missing_integration"
         )
-    if capability in hard_unavailable_capabilities:
+    else:
+        policy_key = capability
+    if capability in hard_unavailable_capabilities or policy_key in hard_unavailable_capabilities:
         return ToolPolicyResolution(
             ToolExecutionPolicy.DISABLED,
             "hard_unavailable",
@@ -75,7 +82,7 @@ def resolve_tool_execution_policy(
         )
     profile_policy = cap_agent_profile_policy(
         settings,
-        capability,
+        policy_key,
         resolution.policy,
         integration_id=integration_id,
         resource_key=resource_key,

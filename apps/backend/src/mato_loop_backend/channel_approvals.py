@@ -182,7 +182,7 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False, sess
         or not request.capability or not request.resource_type or not request.action_kind or not request.resource_scope
         or request.action_kind in {"terminal_command", "build_skill", "edit_skill"}
         or request.resource_type in {"execution_administrator", "secret", "personal_variable_collection"}
-        or request.capability in {"secrets.access", "secrets.write", "integration.private_data.release", "session.read_sensitive"}
+        or request.capability in {"secrets.access", "secrets.write", "secrets.forward", "integration.private_data.release", "session.read_sensitive"}
         or data.get("privateRelease") or data.get("tool") == "secret_input"
         or {"sharedDraft", "draftFile", "skillDraft", "administratorAgentId", "argumentEdit", "automationPreview",
             "automationChange", "settingsTargetHash", "browser", "openscad"}.intersection(data)

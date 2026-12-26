@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,7 +37,9 @@ async def allow_personal_variables(context: ToolContext, variables: list[Credent
 
 
 async def resolve_secret_refs(
-    context: ToolContext, references: dict[str, UUID | str], *, secret_only: bool = False
+    context: ToolContext, references: dict[str, UUID | str], *,
+    secret_only: bool = False,
+    result_target: Literal["shell"] | None = None, integration_field: str | None = None,
 ) -> dict[str, str] | ToolResult:
     """Resolve owned variables and protected-input references inside the backend."""
     variables = {}
@@ -67,11 +70,18 @@ async def resolve_secret_refs(
             return ToolResult.error("secret.valueRefUnavailable")
         if not separator or prefix not in {"run-secret", "session-secret"}:
             return ToolResult.error("secret.valueRefUnavailable")
-        value = (
-            context.one_time_secrets.get(secret_id)
-            if prefix == "run-secret"
-            else session_secrets.resolve(context.session.id, secret_id)
-        )
+        if prefix == "session-secret":
+            value = session_secrets.resolve(context.session.id, secret_id)
+        elif secret_id not in getattr(context, "result_sources", {}) or (result_target == "shell" and not integration_field):
+            value = context.one_time_secrets.get(secret_id)
+        elif integration_field:
+            from mato_loop_backend.tools.result_refs import integration_result_value
+
+            value = await integration_result_value(context, secret_id, integration_field)
+            if isinstance(value, ToolResult):
+                return value
+        else:
+            return ToolResult.error("permission.denied")
         if value is None:
             return ToolResult.error("secret.valueRefUnavailable")
         values[key] = value
@@ -79,7 +89,7 @@ async def resolve_secret_refs(
 
 
 async def resolve_protected_text(
-    context: ToolContext, text: str | ProtectedText,
+    context: ToolContext, text: str | ProtectedText, *, integration_field: str | None = None,
 ) -> tuple[str, bool] | ToolResult:
     """Assemble explicit text parts without releasing referenced values to the model."""
     if isinstance(text, str):
@@ -89,7 +99,7 @@ async def resolve_protected_text(
         for index, part in enumerate(text.parts)
         if isinstance(part, ProtectedTextRef)
     }
-    values = await resolve_secret_refs(context, references)
+    values = await resolve_secret_refs(context, references, integration_field=integration_field)
     if isinstance(values, ToolResult):
         return values
     return "".join(

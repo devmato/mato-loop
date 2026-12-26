@@ -134,6 +134,20 @@ the requested Markdown, text, or HTML format using weighted Accept headers. The
 actual response content type determines processing. HTML is sanitized and converted;
 PDFs, images, structured data, plain text, and Markdown retain their existing processing.
 
+## Protected downloads
+
+`download_file` saves original bytes to a new session file. Use `url` for an
+ordinary download, or `url_ref` for a protected HTTPS URL returned by a tool in
+the current run. A reference requires an explicit relative `path` under `root=files`.
+Saved credentials and ordinary secret inputs are not download references.
+
+Protected downloads accept supported audio formats in addition to the usual
+download types. They use the direct transport, reject redirects and keep the
+same address, size and file-write checks. Network approval is bound to the exact
+request target by its hash. The URL and server filename are not shown in the
+approval, result, logs or errors. The result identifies the saved file, not a
+citation source.
+
 ## Model result size
 
 The complete result remains persisted. Before token estimation, the model projection
@@ -159,9 +173,10 @@ normal precedence; download writes are authorized separately. Tool availability
 remains enforced. Direct requests also enforce the configured address restriction,
 including when internal targets have been explicitly enabled.
 
-For direct requests, every redirect is authorized separately. DNS is resolved and validated again after
-approval; libcurl connects only to those pinned addresses while retaining the
-original hostname for TLS verification, SNI, and Host. Environment proxies are not
+For direct requests that allow redirects, every redirect is authorized separately.
+DNS is resolved and validated again after approval; libcurl connects only to those
+pinned addresses while retaining the original hostname for TLS verification,
+SNI, and Host. Environment proxies are not
 used. Requests have no shared cookies or authenticated browser state.
 **Nur öffentliche Zieladressen zulassen** blocks private and special-use addresses;
 disabling it deliberately permits targets reachable from the backend.

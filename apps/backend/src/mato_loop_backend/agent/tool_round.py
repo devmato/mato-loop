@@ -65,7 +65,7 @@ from mato_loop_backend.settings.models import (
     effective_model_trust,
 )
 from mato_loop_backend.skills import RunSkillState
-from mato_loop_backend.tools.context import ToolContext
+from mato_loop_backend.tools.context import ResultSource, ToolContext
 from mato_loop_backend.tools.contracts import (
     PERMISSION_REASON_ARGUMENT,
     RepositoryInstructionsChanged,
@@ -348,6 +348,7 @@ async def execute_tool_batch(
     research_source_titles: dict[str, str],
     openscad_pending_paths: set[tuple[str, str]],
     session_read_cursors: dict[UUID, UUID | None],
+    result_sources: dict[UUID, ResultSource],
     one_time_secrets: dict[UUID, str],
     run_secret_refs: dict[str, str],
     model_request: int,
@@ -638,6 +639,7 @@ async def execute_tool_batch(
                     and session.session_type == "chat" and session.parent_session_id is None
                 ),
                 approval_resolution=approval_resolution, execution_client=execution_client,
+                result_sources=result_sources,
                 session_read_cursors=session_read_cursors, one_time_secrets=one_time_secrets,
                 run_secret_refs=run_secret_refs,
                 task_handler=(

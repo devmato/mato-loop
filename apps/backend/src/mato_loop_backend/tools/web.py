@@ -40,6 +40,7 @@ from mato_loop_backend.tools.contracts import ToolAttachment as ToolAttachment
 from mato_loop_backend.tools.contracts import ToolDefinition as ToolDefinition
 from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 from mato_loop_backend.tools.registry import _provider_revision as _provider_revision
+from mato_loop_backend.tools.result_refs import resolve_download_url
 from mato_loop_backend.web.evidence import evidence_source_id
 from mato_loop_backend.web.fetch import (
     WebFetchError,
@@ -269,6 +270,15 @@ async def _download_file(
     if not context.tool_settings.tool_availability.get("download_file", True):
         return ToolResult.unavailable("tool_disabled")
 
+    url = arguments.url
+    if arguments.url_ref is not None:
+        resolved = resolve_download_url(context, arguments.url_ref)
+        if isinstance(resolved, ToolResult):
+            return resolved
+        url = resolved
+    if url is None:
+        return ToolResult.error("tool.invalidArguments", field="url")
+
     async def authorize_path(path: str) -> bool:
         return await tools_access.allow(context, files_access.filesystem_permission(
             context,
@@ -288,18 +298,19 @@ async def _download_file(
     if path is not None and not await authorize_path(path):
         return ToolResult.error("permission.denied")
 
-    settings = context.tool_settings.web_access
-    public_addresses_only = settings.public_addresses_only
+    settings = context.tool_settings.web_access.model_copy(deep=True)
+    protected = arguments.url_ref is not None
 
     async def authorize_url(url: str) -> None:
-        await web_access.authorize_webfetch_target(context, url)
-        if (context.tool_settings.web_access.public_addresses_only != public_addresses_only
+        await web_access.authorize_webfetch_target(context, url, protected=protected)
+        if (context.tool_settings.web_access != settings
                 or not context.tool_settings.tool_availability.get("download_file", True)):
             raise WebFetchError("tool.unavailable", params={"reason": "web_settings_changed"})
 
     downloaded = await download_file(
-        arguments.url,
-        public_addresses_only=public_addresses_only,
+        url,
+        protected=protected,
+        public_addresses_only=settings.public_addresses_only,
         authorize_url=authorize_url,
         max_response_bytes=settings.max_response_mib * 1024 * 1024,
         user_agent=settings.user_agent,
@@ -418,8 +429,8 @@ WEBFETCH = ToolDefinition(
 
 DOWNLOAD_FILE = ToolDefinition(
             "download_file",
-            "Download original document bytes from a URL into session files, without a computer. "
-            "Optional path is relative to root=files; otherwise use the server filename. Never overwrite.",
+            "Save original documents/images to root=files. Use url and optional path, or url_ref and path "
+            "(also audio; no redirects). Never overwrite.",
             DownloadFileArguments,
             _download_file,
             requires_webfetch=True,

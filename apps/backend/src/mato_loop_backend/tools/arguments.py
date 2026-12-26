@@ -30,16 +30,31 @@ from mato_loop_backend.tools.argument_errors import invalid_argument
 
 QR_CODE_MAX_CONTENT_BYTES = 2_000
 
+# Result handles are minted with uuid4; ordinary inputs also accept saved and session references.
+RUN_RESULT_PATTERN = r"^run-secret:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+ValueRef = UUID | Annotated[str, Field(
+    pattern=r"^(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+)]
+
 
 class ToolArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ResultDataRef(ToolArguments):
+    data_ref: UUID = Field(description="Tool result message ID from this run. Copies ordinary text or JSON only.")
+    data_path: str = Field(default="", max_length=1_000, description="Optional JSON Pointer.")
+
+
+class ResultValueRef(ToolArguments):
+    value_ref: str = Field(
+        pattern=RUN_RESULT_PATTERN,
+        description="Current-run result reference. Forwarding to another connection requires permission.",
+    )
+
+
 class ProtectedTextRef(ToolArguments):
-    value_ref: UUID | Annotated[
-        str,
-        Field(pattern=r"^(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
-    ]
+    value_ref: ValueRef
 
 
 class ProtectedText(ToolArguments):
@@ -405,10 +420,7 @@ class SessionFileReadArguments(ToolArguments):
 
 class ElevatedArguments(ToolArguments):
     elevated: bool = False
-    sudo_password_ref: UUID | Annotated[
-        str,
-        Field(pattern=r"^(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
-    ] | None = None
+    sudo_password_ref: ValueRef | None = None
 
     @model_validator(mode="after")
     def valid_elevation(self):
@@ -510,6 +522,13 @@ class WriteFileArguments(ElevatedArguments):
         description="Text or serialized JSON.",
     )
     protected_content: ProtectedText | None = None
+    data_ref: UUID | None = Field(
+        default=None, description="Current-run toolResultReference.arguments.message_id (non-secret).",
+    )
+    data_path: str = Field(
+        default="", max_length=1_000,
+        description="JSON Pointer into data_ref; omit for full result.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -518,7 +537,12 @@ class WriteFileArguments(ElevatedArguments):
 
     @model_validator(mode="after")
     def require_content(self) -> WriteFileArguments:
-        _require_file_text(self.content, self.protected_content, "content")
+        if sum(value is not None for value in (self.content, self.protected_content, self.data_ref)) != 1:
+            raise invalid_argument("Set exactly one of content, protected_content or data_ref.", field="content")
+        if self.data_ref is None:
+            if self.data_path:
+                raise invalid_argument("Use data_path only with data_ref.", field="data_path")
+            _require_file_text(self.content, self.protected_content, "content")
         return self
 
 
@@ -627,13 +651,7 @@ class ShellRunArguments(ElevatedArguments):
     )
     environment: dict[
         Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],
-        UUID
-        | Annotated[
-            str,
-            Field(
-                pattern=r"^(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-            ),
-        ],
+        ValueRef,
     ] = Field(default_factory=dict, max_length=32)
     timeout: float | None = Field(
         default=None, strict=True, gt=0, le=3600,
@@ -856,8 +874,20 @@ class JinaWebFetchArguments(WebFetchArguments):
 
 
 class DownloadFileArguments(ToolArguments):
-    url: str = Field(min_length=1, max_length=1_200)
+    url: str | None = Field(default=None, min_length=1, max_length=1_200)
+    url_ref: str | None = Field(
+        default=None, pattern=RUN_RESULT_PATTERN,
+        description="Protected HTTPS result URL from this run.",
+    )
     path: str | None = Field(default=None, min_length=1, max_length=1_000)
+
+    @model_validator(mode="after")
+    def download_source(self) -> DownloadFileArguments:
+        if (self.url is None) == (self.url_ref is None):
+            raise invalid_argument("Set exactly one of url or url_ref.", field="url")
+        if self.url_ref and not self.path:
+            raise invalid_argument("Set path for a protected download.", field="path", reason="missing")
+        return self
 
 
 class FetchTranscriptArguments(ToolArguments):

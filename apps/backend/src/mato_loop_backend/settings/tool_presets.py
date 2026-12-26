@@ -55,6 +55,7 @@ BUILD_AUTOMATIC = frozenset(capability for group in BUILD_AUTOMATIC_GROUPS.value
 
 CONFIRMATION_ACTION_GROUPS = {
     "Variablen und Secrets verwenden": ("secrets.access",),
+    "Geschützte Tool-Ergebnisse an andere Integrationen weitergeben": ("secrets.forward",),
     "Browser verwenden (außer in Build und Interactive)": ("browser.use",),
     "Browser-Python ausführen (außer in Build und Interactive)": ("browser.code",),
     "Private Übergaben an öffentliche Ziele freigeben": ("session.handoff_release",),

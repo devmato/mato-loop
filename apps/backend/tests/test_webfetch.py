@@ -331,6 +331,12 @@ async def test_tls_failure_has_a_specific_safe_error(monkeypatch, caplog) -> Non
     assert "token" not in caplog.text
     assert "secret" not in caplog.text
 
+    caplog.clear()
+    assert await _error_code(web_fetch.download_file(
+        "https://tls.example/private?token=secret", protected=True,
+    )) == "webfetch.tlsFailed"
+    assert not any(part in caplog.text for part in ("tls.example", "private", "secret"))
+
 
 async def test_redirects_are_resolved_and_each_origin_is_validated() -> None:
     authorized_urls: list[str] = []
@@ -891,6 +897,38 @@ async def test_dns_failures_have_a_stable_code(monkeypatch) -> None:
 
     monkeypatch.setattr(web_fetch.asyncio, "get_running_loop", FailingLoop)
     assert await _error_code(fetch_web("https://does-not-resolve.invalid")) == "webfetch.dnsFailed"
+
+
+async def test_protected_download_blocks_redirects_and_rechecks_addresses(monkeypatch) -> None:
+    url = "https://media.example.test/secret?ticket=signed"
+    authorize = AsyncMock()
+    resolve = AsyncMock(return_value=(ipaddress.ip_address("8.8.8.8"),))
+    request = AsyncMock(return_value=web_fetch._Response(302, "/other", "", None, None, b""))
+    monkeypatch.setattr(web_fetch, "_resolve_addresses", resolve)
+    monkeypatch.setattr(web_fetch, "_request_once", request)
+
+    assert await _error_code(web_fetch.download_file(
+        url, protected=True, authorize_url=authorize,
+    )) == "webfetch.requestFailed"
+    authorize.assert_awaited_once_with(url)
+    request.assert_awaited_once()
+    assert resolve.await_count == 2
+
+    resolve.side_effect = [resolve.return_value, (ipaddress.ip_address(0),)]
+    assert await _error_code(web_fetch.download_file(
+        url, protected=True, authorize_url=authorize,
+    )) == "webfetch.addressBlocked"
+    request.assert_awaited_once()
+
+
+async def test_download_file_restricts_audio_to_protected_urls(monkeypatch) -> None:
+    monkeypatch.setattr(web_fetch, "_request_once", AsyncMock(return_value=web_fetch._Response(
+        200, None, "audio/flac", None, None, b"fLaC",
+    )))
+    url = _origin(443) + "/asset.flac"
+    assert await _error_code(web_fetch.download_file(
+        url, public_addresses_only=False,
+    )) == "webfetch.contentTypeUnsupported"
 
 
 async def test_download_file_returns_raw_bytes_and_derives_the_filename() -> None:
