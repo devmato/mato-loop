@@ -1601,6 +1601,8 @@ class ProviderService:
                 request.transport_diagnostic = None
                 request.on_tool_signal = None
             completed_transport = diagnostic
+            if snapshot is not None and diagnostic and (difference := diagnostic.get("outputDifference")):
+                cache_diagnostics.note_argument_preparation(difference, prepared._inputs.messages, request.messages)
             if result.tool_calls and on_tool_signal is not None:
                 on_tool_signal()
             if attempt > 1 and diagnostic is not None and on_transport_event:

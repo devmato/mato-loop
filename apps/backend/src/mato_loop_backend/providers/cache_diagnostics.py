@@ -49,6 +49,28 @@ def tool_sources(messages: list[dict]) -> dict[tuple[str, int], dict]:
     return sources
 
 
+def note_argument_preparation(difference: dict, messages: list[dict], prepared: list[dict]) -> None:
+    """Compare only the affected call across provider preparation, including privacy projection."""
+    if not (changes := difference.get("argumentChanges")):
+        return
+    index = difference["functionCallIndex"] - 1
+    calls = []
+    for rows in (messages, prepared):
+        batch = next((row.get("tool_calls") or () for row in reversed(rows) if row.get("role") == "assistant"), ())
+        if index >= len(batch) or batch[index].get("name") != difference["toolName"]:
+            return
+        if not isinstance(batch[index].get("arguments"), dict):
+            return
+        calls.append(batch[index])
+    before, after = calls
+    if not before.get("id") or before["id"] != after.get("id"):
+        return
+    missing = object()
+    difference["providerPreparationChanged"] = [
+        key for key in changes if before["arguments"].get(key, missing) != after["arguments"].get(key, missing)
+    ]
+
+
 def fingerprint(body, tool_results=None, *, moving_tail=False, projected_messages=(), details=True):
     # Serializers reuse the projected text objects but may expand one message
     # into several items. Attribute only those exact objects, never parse a

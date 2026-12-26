@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 from runtime_helpers import SOURCE_CITATION, _assistant_messages, _runtime_setup, _tool_messages
 
+from mato_loop_backend.providers import cache_diagnostics
 from mato_loop_backend.providers import responses_socket as codex_socket
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.openai_compatible import _responses_replay_items
@@ -335,18 +336,29 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
 
 
 def test_output_difference_identifies_only_changed_call_fields():
-    call = {"type": "function_call", "name": "fixture", "call_id": "first", "arguments": '{"private":1,"key":2}'}
+    tools = [{"name": "fixture", "parameters": {"properties": {"patchText": {}, "_reason": {}, "extra": {}}}}]
+    call = {"type": "function_call", "name": "fixture", "call_id": "first",
+            "arguments": '{"private":1,"_reason":"old","patchText":"original"}'}
     output = [call, {"type": "reasoning", "encrypted_content": "opaque"}, {**call, "call_id": "second"}]
-    replay = [{**call, "arguments": '{"key": 2, "private": 1}'}, output[1], {**output[2], "arguments": '{"private":3}'}]
+    replay = [{**call, "arguments": '{"patchText":"original", "_reason":"old", "private":1}'}, output[1],
+              {**output[2], "arguments": '{"patchText":"protected","extra":2}'}]
     channel = codex_socket.Channel(
         client=Mock(), ws=Mock(), invariant=b"", prefix=[codex_socket._digest(item) for item in output],
         output=[codex_socket._checkpoint_item(item) for item in output], response_id="r", opened_at=0,
     )
     diagnostic = {}
-    blocker = channel.continuation_blocker(b"", [codex_socket._digest(item) for item in replay], replay, diagnostic)
+    blocker = channel.continuation_blocker(b"", [codex_socket._digest(item) for item in replay], replay, diagnostic, tools=tools)
+
+    def messages(text):
+        second = {"id": "second", "name": "fixture", "arguments": {"patchText": text, "extra": 2}}
+        return [{"role": "assistant", "tool_calls": [call, second]}]
+
+    cache_diagnostics.note_argument_preparation(diagnostic["outputDifference"], messages("original"), messages("protected"))
     assert (blocker, diagnostic) == ("outputChanged", {"outputDifference": {
         "position": 3, "previousItemKind": "function_call", "currentItemKind": "function_call",
         "functionCallIndex": 2, "changedFields": ["arguments"],
+        "toolName": "fixture", "argumentChanges": {"patchText": "changed", "_reason": "removed", "extra": "added"},
+        "omittedArgumentCount": 1, "providerPreparationChanged": ["patchText"],
     }})
 
 

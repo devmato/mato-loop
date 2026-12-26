@@ -82,15 +82,26 @@ def _item_kind(item: dict) -> str:
     return kind if kind in ("assistant", "user", "developer", "reasoning", "function_call", "function_call_output") else "other"
 
 
-def _call_fields(item: dict) -> dict[str, bytes]:
+@dataclass(slots=True)
+class _CallFields:
+    fields: dict[str, bytes]
+    arguments: dict[bytes, bytes] | None
+
+
+def _call_fields(item: dict) -> _CallFields:
     fields = {key: _digest(item[key]) for key in ("name", "call_id", "arguments") if key in item}
     rest = {key: value for key, value in item.items() if key not in fields and key != "type"}
     if rest:
         fields["other"] = _digest(rest)
-    return fields
+    # Even argument keys can contain private text. Keep only bounded fingerprints.
+    args = item.get("arguments")
+    arguments = None
+    if isinstance(args, dict) and len(args) <= 64:
+        arguments = {_digest(key): _digest(value) for key, value in args.items()}
+    return _CallFields(fields, arguments)
 
 
-def _checkpoint_item(item: dict, *, details: bool = True) -> tuple[bytes, str, dict[str, bytes] | None]:
+def _checkpoint_item(item: dict, *, details: bool = True) -> tuple[bytes, str, _CallFields | None]:
     normalized = _normalized_output(item)
     kind = _item_kind(item)
     return _digest(normalized), kind, _call_fields(normalized) if details and kind == "function_call" else None
@@ -102,14 +113,16 @@ class Channel:
     ws: aiohttp.ClientWebSocketResponse
     invariant: bytes
     prefix: list[bytes]
-    output: list[tuple[bytes, str, dict[str, bytes] | None]]
+    output: list[tuple[bytes, str, _CallFields | None]]
     response_id: str | None
     opened_at: float
     checkpoint_blocker: str | None = None
     expiry: asyncio.TimerHandle | None = None
     reader: asyncio.Task[aiohttp.WSMessage | None] | None = None
 
-    def continuation_blocker(self, invariant: bytes, history: list[bytes], items: list[dict], diagnostic: dict | None) -> str | None:
+    def continuation_blocker(
+        self, invariant: bytes, history: list[bytes], items: list[dict], diagnostic: dict | None, *, tools=(),
+    ) -> str | None:
         if not self.response_id:
             return self.checkpoint_blocker or "noCheckpoint"
         if self.invariant != invariant:
@@ -121,7 +134,7 @@ class Channel:
         # Only the last generated output can need projection. Earlier input must match as sent.
         if history[start:end] != self.prefix[start:]:
             call_index = 0
-            for index, (fingerprint, kind, fields) in enumerate(self.output):
+            for index, (fingerprint, kind, previous) in enumerate(self.output):
                 if kind == "function_call":
                     call_index += 1
                 item = items[start + index]
@@ -133,17 +146,41 @@ class Channel:
                     difference = {
                         "position": index + 1, "previousItemKind": kind, "currentItemKind": current_kind,
                     }
-                    if fields is not None and current_kind == "function_call":
+                    if previous is not None and current_kind == "function_call":
                         current = _call_fields(normalized)
                         difference["functionCallIndex"] = call_index
                         difference["changedFields"] = sorted(
-                            key for key in fields.keys() | current.keys() if fields.get(key) != current.get(key)
+                            key for key in previous.fields.keys() | current.fields.keys()
+                            if previous.fields.get(key) != current.fields.get(key)
                         )
+                        if difference["changedFields"] == ["arguments"]:
+                            _describe_arguments(difference, tools, item.get("name"), previous.arguments, current.arguments)
                     diagnostic["outputDifference"] = difference
                 return "outputChanged"
             if diagnostic is not None:
                 diagnostic["replayEncodingChanged"] = True
         return None
+
+
+def _describe_arguments(difference, tools, name, before, after):
+    if not name or before is None or after is None:
+        return
+    tool = next((t for t in tools if isinstance(t, dict) and t.get("name") == name), None)
+    if not tool or not isinstance(tool.get("parameters"), dict):
+        return
+    difference["toolName"] = tool["name"]
+    changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    changes = {}
+    for field in tool["parameters"].get("properties") or {}:
+        key = _digest(field)
+        if key in changed and len(field) <= 64 and field.isascii() and field.isidentifier():
+            changes[field] = "added" if key not in before else "removed" if key not in after else "changed"
+            changed.remove(key)
+            if len(changes) == 8:
+                break
+    difference["argumentChanges"] = changes
+    if changed:
+        difference["omittedArgumentCount"] = len(changed)
 
 
 _idle: dict[bytes, Channel] = {}
@@ -299,7 +336,7 @@ async def events(
     if channel:
         if channel.expiry:
             channel.expiry.cancel()
-        blocker = channel.continuation_blocker(invariant, history, body["input"], diagnostic)
+        blocker = channel.continuation_blocker(invariant, history, body["input"], diagnostic, tools=body.get("tools") or ())
         if blocker is None:
             message.update(input=body["input"][len(channel.prefix):], previous_response_id=channel.response_id)
     if blocker and diagnostic is not None:
