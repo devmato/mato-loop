@@ -478,6 +478,18 @@ class NotificationService:
         return notification_id, False
 
     @staticmethod
+    async def resolve_request(db: AsyncSession, request: ApprovalRequest | QuestionRequest) -> None:
+        # A visible source chat may have suppressed the notice, or the owner already read it.
+        prefix = "approval" if isinstance(request, ApprovalRequest) else "question"
+        owner = select(ChatSession.user_id).where(ChatSession.id == request.session_id).scalar_subquery()
+        await db.execute(delete(Notification).where(
+            Notification.user_id == owner,
+            Notification.session_id == request.session_id,
+            Notification.kind == f"{prefix}.requested",
+            Notification.deduplication_key == f"{prefix}:{request.id}",
+        ))
+
+    @staticmethod
     async def create_for_approval(db: AsyncSession, approval: ApprovalRequest) -> UUID | None:
         return await NotificationService.create(db, NotificationDraft(
             user_id=approval.user_id,

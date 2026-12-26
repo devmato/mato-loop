@@ -93,9 +93,10 @@ Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt 
 
 Wähle unter **Einstellungen > Grundeinstellungen > Benachrichtigungen** die Option **In-App-Benachrichtigungen aktivieren** und dann **Speichern**. Im aktiven Fenster erscheinen bis zu drei Karten aus anderen Chats. Die Einstellung gilt für dein Konto und ist zunächst aus. Push und Ton bleiben unabhängig davon.
 
-- Mit **Antworten** beantwortest du eine Rückfrage oder schickst eine Nachricht an den angezeigten Chat, ohne den aktuellen Chat zu verlassen. Unter **Freigabe prüfen** siehst du die Details und die verfügbaren Entscheidungen.
-- Tippe auf den Titel oder die Vorschau, um direkt zum Chat und zur offenen Anfrage zu wechseln. Das **×** blendet nur die Karte aus.
-- Die **Anzeigedauer** beträgt standardmäßig 30 Sekunden. Während du eine Karte aufgeklappt hast oder mit der Maus darüber bist, pausiert der Timer. Mit **Unbegrenzt** schaltest du ihn aus. **Offene Anfragen eingeblendet lassen** ist voreingestellt: Rückfragen und Freigaben bleiben bis zum Öffnen, Ausblenden oder Erledigen sichtbar.
+- Die Karten erscheinen unten rechts bei den übrigen Hinweisen. Beantworte Rückfragen oder schreibe direkt ins Antwortfeld, ohne den aktuellen Chat zu verlassen.
+- Bei Freigaben siehst du die Aktion und, falls vorhanden, die Begründung des Agenten. Prüfe vor dem Erlauben unter **Details anzeigen** den vollständigen Befehl, die Argumente oder die Änderungen, sofern verfügbar. Über den Pfeil neben der Freigabe wählst du die Gültigkeit, wenn mehrere Möglichkeiten bestehen.
+- Tippe auf den Titel, um zum Chat zu wechseln. Das **×** blendet nur die Karte aus. Sobald du eine Freigabe erteilst, eine Rückfrage beantwortest oder eine Anfrage ablehnst, verschwindet auch der zugehörige Hinweis im Benachrichtigungscenter.
+- Die **Anzeigedauer** beträgt standardmäßig 30 Sekunden. Der Timer pausiert bei Mauszeiger oder Fokus auf der Karte, bei geöffneten Freigabedetails und bei noch nicht gesendeten Antworten. Danach läuft die Restzeit weiter. Mit **Unbegrenzt** schaltest du ihn aus. **Offene Anfragen eingeblendet lassen** ist voreingestellt: Rückfragen und Freigaben bleiben bis zum Öffnen, Ausblenden oder Erledigen sichtbar.
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 

@@ -192,6 +192,18 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
         this.loadingMore = false
       }
     },
+    resolveRequest(kind, id) {
+      const key = kind === 'approval.requested' ? 'approvalId' : 'questionId'
+      const index = this.items.findIndex(item => item.kind === kind && item.target?.[key] === id)
+      if (index !== -1) {
+        const [item] = this.items.splice(index, 1)
+        if (!item.readAt) this.unreadCount = Math.max(0, this.unreadCount - 1)
+      }
+      // Supersede snapshots started before the decision, including paginated requests.
+      if (this.loading || this.loadingMore || (index === -1 && this.nextCursor)) {
+        void this.fetchLatest({ suppressErrorToast: true }).catch(() => {})
+      }
+    },
     async markRead(id) {
       if (this.markingId || this.markingAll || this.deletingId) return
       const current = this.items.find((item) => item.id === id)

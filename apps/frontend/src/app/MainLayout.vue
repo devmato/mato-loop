@@ -55,7 +55,9 @@
       </q-card>
     </q-dialog>
 
-    <NotificationToasts v-if="inAppOwner" :key="inAppOwner" ref="toasts" />
+    <Teleport v-if="inAppOwner" to=".app-notices">
+      <NotificationToasts :key="inAppOwner" ref="toasts" />
+    </Teleport>
     <q-page-container>
       <router-view />
     </q-page-container>

@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { markRaw } from 'vue'
 import { api } from 'src/boot/axios'
 import { queueRefresh, waitForRefresh } from 'src/utils/queued-refresh'
@@ -108,6 +109,7 @@ export const useApprovalStore = defineStore('approvals', {
             : {})
         })
         this.remove(id)
+        useInAppNotificationStore().resolveRequest('approval.requested', id)
       } catch (error) {
         if (TERMINAL_DECISION_ERRORS.has(errorDescriptor(error)?.code)) {
           await this.fetchPending()

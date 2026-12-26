@@ -75,9 +75,14 @@ body.q-ios-padding .app-shell::after {
   overflow: auto;
   overscroll-behavior: contain;
 
+  &:has(.notice-preview) {
+    max-height: calc(85dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+
   // Dialog errors must not be hidden behind the portalled modal.
   body:has(.q-dialog[aria-modal='true']) & {
     z-index: 9500; // Match Quasar Notify's layer.
+    .notice-preview, .notice-more { display: none; }
   }
 
   .q-notifications__list {

@@ -1,11 +1,9 @@
 <template>
-  <aside v-if="entries.length" class="notice-stack fixed q-pa-sm scroll" aria-label="Neue Benachrichtigungen">
-    <q-btn v-if="entries.length > limit" class="app-surface full-width q-mb-sm" no-caps
-      icon-right="navigate_next" :label="`+ ${entries.length - limit} weitere`" @click="rotate" />
-    <NotificationPreview v-for="(entry, index) in entries" :key="entry.notice.ref"
-      v-show="index < limit" :visible="index < limit" :notice="entry.notice" :request="entry.request"
-      @dismiss="dismiss(entry.notice.ref)" />
-  </aside>
+  <q-btn v-if="entries.length > limit" class="app-notice-card notice-more" flat no-caps
+    icon-right="navigate_next" :label="`+ ${entries.length - limit} weitere`" @click="rotate" />
+  <NotificationPreview v-for="(entry, index) in entries" :key="entry.notice.ref"
+    v-show="index < limit" :visible="index < limit" :notice="entry.notice" :request="entry.request"
+    @dismiss="dismiss(entry.notice.ref)" />
 </template>
 
 <script setup>
@@ -66,14 +64,3 @@ onBeforeUnmount(() => { disposed = true })
 
 defineExpose({ show })
 </script>
-
-<style scoped>
-.notice-stack {
-  top: env(safe-area-inset-top);
-  right: env(safe-area-inset-right);
-  width: min(26rem, 100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
-  max-height: calc(85dvh - env(safe-area-inset-top));
-  z-index: 2100;
-  overscroll-behavior: contain;
-}
-</style>

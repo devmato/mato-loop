@@ -45,6 +45,7 @@ from mato_loop_backend.models import (
     ChatSession,
     ExecutionAgent,
     Message,
+    Notification,
     Project,
     UserAccount,
 )
@@ -225,7 +226,10 @@ async def test_private_project_handoff_starts_despite_inherited_public_model(nat
     if not same_profile:
         approval = (await _events(source_run_id, "approval.created"))[0]["approval"]
         async with fixture.factory() as db:
-            await decide_agent_action(db, await db.get(ApprovalRequest, UUID(approval["id"])), "allow_once")
+            request = await db.get(ApprovalRequest, UUID(approval["id"]))
+            notice_id = (await db.scalars(select(Notification.id).where(Notification.approval_id == request.id))).one()
+            await decide_agent_action(db, request, "allow_once")
+            assert await db.get(Notification, notice_id) is None
     await _events(source_run_id, "run.completed")
     async with fixture.factory() as db:
         result = await db.scalar(select(Message.content).where(Message.session_id == source_id, Message.role == "tool",

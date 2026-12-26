@@ -1,22 +1,22 @@
 <template>
-  <q-card flat class="question-dock app-surface" @keydown="handleKeydown">
+  <q-card flat :class="preview ? 'bg-transparent' : 'question-dock app-surface'" @keydown="handleKeydown">
     <slot name="navigation" />
 
-    <q-card-section class="question-dock__body">
+    <q-card-section :class="preview ? 'q-pa-none' : 'question-dock__body'">
       <div class="row items-start">
-        <div :id="questionLabelId" ref="questionHeading" class="col-12 col-sm text-body1 text-weight-bold no-outline" tabindex="-1">
+        <div :id="questionLabelId" ref="questionHeading" class="col-12 text-weight-bold no-outline" :class="preview ? 'text-body2' : 'col-sm text-body1'" tabindex="-1">
           {{ current.question }}
         </div>
         <RequestProgress v-if="request.questions.length > 1" numbered label="Frage" class="q-ml-auto" :items="progressItems" :index="draft.index" :disabled="busy" @select="jump" />
       </div>
 
-      <div class="text-caption app-muted q-mt-xs">
+      <div v-if="!preview || request.questions.length > 1" class="text-caption app-muted q-mt-xs">
         Du kannst Fragen leer lassen und jederzeit mit „Fertig“ abschließen.
       </div>
       <div v-if="current.type === 'multiple_choice'" class="text-caption app-muted q-mt-xs">
         Du kannst mehrere Antworten auswählen.
       </div>
-      <div v-else-if="current.type === 'single_choice'" class="text-caption app-muted q-mt-xs">
+      <div v-else-if="!preview && current.type === 'single_choice'" class="text-caption app-muted q-mt-xs">
         Wähle eine Antwort aus.
       </div>
 
@@ -68,7 +68,7 @@
             :disable="busy"
             @update:model-value="toggleMultiple(option.label)"
           />
-          <span v-if="option.description" class="question-dock__option-description col text-caption app-muted q-pt-sm">
+          <span v-if="option.description" class="question-dock__option-description text-caption app-muted" :class="preview ? 'col-12' : 'col q-pt-sm'">
             {{ option.description }}
           </span>
         </div>
@@ -188,8 +188,8 @@
       </template>
     </q-card-section>
 
-    <q-separator />
-    <q-card-actions class="question-dock__footer q-pa-md">
+    <q-separator v-if="!preview" />
+    <q-card-actions :class="preview ? 'q-pa-none q-mt-sm' : 'question-dock__footer q-pa-md'" :align="preview ? 'right' : 'left'">
       <q-btn
         flat
         no-caps
@@ -199,7 +199,7 @@
         :disable="busy"
         @click="request.questions.length > 1 ? skip() : reject()"
       />
-      <q-space class="question-dock__footer-spacer" />
+      <q-space v-if="!preview" class="question-dock__footer-spacer" />
       <q-btn
         v-if="draft.index > 0"
         outline
@@ -214,7 +214,7 @@
         :unelevated="last"
         no-caps
         color="primary"
-        label="Fertig"
+        :label="preview && request.questions.length === 1 && !saveProposal && !selection?.enabled ? 'Antwort senden' : 'Fertig'"
         :loading="answering"
         :disable="busy"
         @click="finish"
@@ -240,6 +240,7 @@ import RequestProgress from 'src/shared/ui/RequestProgress.vue'
 defineOptions({ name: 'QuestionDock' })
 
 const props = defineProps({
+  preview: Boolean,
   request: { type: Object, required: true }
 })
 const questions = useQuestionStore()
@@ -292,6 +293,7 @@ function answered(index) {
 const progressItems = computed(() => props.request.questions.map((item, index) => ({
   id: item.id, label: item.header, answered: answered(index)
 })))
+defineExpose({ keepOpen: computed(() => ownSubmission.value || progressItems.value.some(item => item.answered)) })
 
 function singleTabIndex(label) {
   if (customSelected.value) return -1

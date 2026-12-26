@@ -1,15 +1,16 @@
 <template>
-  <q-card flat class="approval-card app-surface">
+  <q-card flat :class="preview ? 'bg-transparent' : 'approval-card app-surface'">
     <slot name="navigation" />
-    <q-card-section class="q-pa-md q-pb-sm">
+    <q-card-section :class="preview ? 'q-pa-none q-mb-xs' : 'q-pa-md q-pb-sm'">
       <div class="row items-center no-wrap">
-        <q-icon :name="actionIcon" :color="isMemoryRemove ? 'negative' : 'primary'" size="24px" class="q-mr-sm" />
-        <div class="text-subtitle1 text-weight-bold">{{ cardTitle }}</div>
+        <q-icon v-if="!preview" :name="actionIcon" :color="isMemoryRemove ? 'negative' : 'primary'" size="24px" class="q-mr-sm" />
+        <div class="text-weight-bold" :class="preview ? 'text-body2' : 'text-subtitle1'">{{ cardTitle }}</div>
       </div>
-      <div v-if="!isMemoryApproval && approval.reason && approval.reason !== 'Keine Begründung angegeben'" class="text-body2 q-mt-sm">{{ approval.reason }}</div>
+      <div v-if="!isMemoryApproval && approval.reason && approval.reason !== 'Keine Begründung angegeben'"
+        class="text-body2" :class="preview ? 'app-muted q-mt-xs' : 'q-mt-sm'">{{ approval.reason }}</div>
     </q-card-section>
 
-    <q-card-section class="q-px-md q-pt-none q-pb-md">
+    <q-card-section :class="preview ? 'q-pa-none' : 'q-px-md q-pt-none q-pb-md'">
       <template v-if="isMemoryApproval">
         <div v-if="memoryPayload.sourceSessionId" class="row q-gutter-xs q-mb-sm">
           <q-btn flat dense no-caps icon="chat" label="Quell-Session" :to="{ name: 'chat', query: { session: memoryPayload.sourceSessionId } }" />
@@ -119,7 +120,15 @@
               class="q-mt-sm"
             />
           </div>
-          <div v-if="presentation.items.length || canEditArguments" class="approval-action app-surface-tonal q-pa-sm q-mt-sm">
+          <template v-if="preview && (presentation.items.length || canEditArguments || skillPreview)">
+            <div v-if="!detailsOpen && approval.actionKind === 'shell_run' && presentation.summary" class="q-mt-xs">
+              <code>{{ presentation.summary }}</code>
+            </div>
+            <q-btn flat dense no-caps color="primary" :aria-expanded="detailsOpen" :disable="Boolean(argumentEdit)"
+              :icon="detailsOpen ? 'expand_less' : 'expand_more'" :label="detailsOpen ? 'Details ausblenden' : 'Details anzeigen'"
+              @click="detailsOpen = !detailsOpen" />
+          </template>
+          <div v-if="(!preview || detailsOpen) && (presentation.items.length || canEditArguments)" class="approval-action app-surface-tonal q-pa-sm q-mt-sm">
             <div class="row items-start no-wrap q-gutter-sm">
               <div class="col">
                 <ToolPresentation
@@ -159,7 +168,7 @@
           </q-form>
           <div v-if="actionDisplay?.incomplete && !argumentEditDirty" class="text-caption q-mt-sm">Analyse unvollständig: Nicht alle Befehle und Pfade konnten geprüft werden.</div>
         </div>
-        <div v-if="skillPreview" class="approval-resource q-mt-md">
+        <div v-if="skillPreview && (!preview || detailsOpen)" class="approval-resource q-mt-md">
           <div class="text-caption app-muted">Skill-Vorschau</div>
           <q-badge :label="skillPreview.scope === 'instance' ? 'Global – für alle Benutzer' : 'Persönlich'" class="q-mt-xs" />
           <div class="text-subtitle1 text-weight-bold q-mt-xs">{{ skillPreview.name }}</div>
@@ -195,8 +204,8 @@
       </template>
     </q-card-section>
 
-    <q-card-section v-if="!isMemoryApproval && (hasDecision('allow_once') || hasDecision('allow_session'))" class="q-px-md q-py-none">
-      <div class="approval-grant row items-center q-mb-sm">
+    <q-card-section v-if="!isMemoryApproval && (hasDecision('allow_once') || hasDecision('allow_session'))" :class="preview ? 'q-pa-none q-mt-xs' : 'q-px-md q-py-none'">
+      <div class="approval-grant row items-center" :class="{ 'q-mb-sm': !preview }">
         <app-select
           v-if="grantOptions.length > 1 && !singleCall"
           v-model="grantOption"
@@ -236,8 +245,8 @@
         </div>
       </div>
     </q-card-section>
-    <q-card-actions class="q-px-md q-pt-sm q-pb-md">
-      <q-space />
+    <q-card-actions :class="preview ? 'q-pa-none q-mt-sm' : 'q-px-md q-pt-sm q-pb-md'" :align="preview ? 'right' : 'left'">
+      <q-space v-if="!preview" />
       <q-btn
         v-if="hasDecision('deny')"
         flat
@@ -320,6 +329,7 @@ defineOptions({ name: 'ApprovalCard' })
 
 const props = defineProps({
   approval: { type: Object, required: true },
+  preview: Boolean,
   showDraftAction: { type: Boolean, default: true }
 })
 const emit = defineEmits(['open-approval-draft'])
@@ -332,6 +342,8 @@ const skills = useSkillStore()
 const reviewingSkill = ref(false)
 const { confirm } = useConfirm()
 const loadingDecision = ref(null)
+const detailsOpen = ref(false)
+defineExpose({ keepOpen: computed(() => detailsOpen.value || Boolean(loadingDecision.value)) })
 const memoryEdit = ref(null)
 const memoryFormRef = ref(null)
 const argumentEdit = ref(null)
@@ -461,6 +473,7 @@ const allowDecision = computed(() => {
 const singleCall = computed(() => allowDecision.value === 'allow_call')
 
 watch(() => props.approval.id, () => {
+  detailsOpen.value = false
   selectedDecision.value = null
   grantOption.value = 'requested'
   argumentEdit.value = null

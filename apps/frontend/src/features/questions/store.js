@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { api } from 'src/boot/axios'
 import { queueRefresh, waitForRefresh } from 'src/utils/queued-refresh'
 import { reconcileApiRows } from 'src/utils/api-snapshot'
@@ -76,6 +77,12 @@ export const useQuestionStore = defineStore('questions', {
       }
       return this.drafts[request.id]
     },
+    resolve(id) {
+      this.revision += 1
+      this.pending = this.pending.filter((item) => item.id !== id)
+      delete this.drafts[id]
+      useInAppNotificationStore().resolveRequest('question.requested', id)
+    },
     async answer(id, answers, rememberForSession = [], skippedQuestionIds = [], saveVariables = {}) {
       this.submittingId = id
       try {
@@ -85,9 +92,7 @@ export const useQuestionStore = defineStore('questions', {
           ...(skippedQuestionIds.length ? { skipped_question_ids: skippedQuestionIds } : {}),
           ...(Object.keys(saveVariables).length ? { save_variables: saveVariables } : {})
         })
-        this.revision += 1
-        this.pending = this.pending.filter((item) => item.id !== id)
-        delete this.drafts[id]
+        this.resolve(id)
       } catch (error) {
         if (TERMINAL_ANSWER_ERRORS.has(errorDescriptor(error)?.code)) {
           await this.fetchPending()
@@ -101,9 +106,7 @@ export const useQuestionStore = defineStore('questions', {
       this.submittingId = id
       try {
         await api.post(`/questions/${id}/reject`)
-        this.revision += 1
-        this.pending = this.pending.filter((item) => item.id !== id)
-        delete this.drafts[id]
+        this.resolve(id)
       } catch (error) {
         if (TERMINAL_ANSWER_ERRORS.has(errorDescriptor(error)?.code)) {
           await this.fetchPending()

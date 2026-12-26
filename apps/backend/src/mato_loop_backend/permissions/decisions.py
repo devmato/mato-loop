@@ -13,6 +13,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.events import run_events
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.models import ApprovalRequest, ChatSession, PermissionGrant
+from mato_loop_backend.notifications import NotificationService
 from mato_loop_backend.permissions.policy import (
     PermissionPolicy,
     PermissionRequest,
@@ -206,6 +207,7 @@ async def _decide_agent_action(
             ],
         }
         try:
+            await NotificationService.resolve_request(db, approval)
             await db.commit()
         except (Exception, asyncio.CancelledError):
             AgentRuntime.release_approval_resolution(approval.id)
@@ -354,6 +356,7 @@ async def _decide_agent_action(
         db.add(grant)
 
     try:
+        await NotificationService.resolve_request(db, approval)
         await db.commit()
     except (Exception, asyncio.CancelledError):
         AgentRuntime.release_approval_resolution(approval.id)

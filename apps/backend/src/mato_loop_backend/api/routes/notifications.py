@@ -548,16 +548,6 @@ async def _apply_notification_action(
         raise ApiError(409, "http.conflict")
     ref = snapshot.refs[0]
     is_approval = snapshot.approval_id is not None
-    if action not in {"reply", "read"} and snapshot.category != "ML_APPROVAL_MEMORY":
-        # Only the matching request notice is consumed with the decision. A reminder
-        # may not have a notice at all when the original chat was already visible.
-        prefix = "approval" if is_approval else "question"
-        notice = await db.scalar(select(Notification).where(
-            Notification.user_id == user.id, Notification.deduplication_key == f"{prefix}:{ref}",
-            Notification.kind == f"{prefix}.requested",
-        ).with_for_update())
-        if notice is not None:
-            await db.delete(notice)
     if is_approval:
         await approvals.decide_approval(ref, approvals.ApprovalDecisionRequest(
             decision=action, expected_revision=snapshot.draft_revision if action.startswith("allow_") else None,

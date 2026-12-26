@@ -15,6 +15,8 @@ import NotificationCenterApp from '../src/features/notifications/NotificationCen
 import NotificationToasts from '../src/features/notifications/NotificationToasts.vue'
 import { listenForDesktopPush } from '../src/features/notifications/desktop'
 import { useChatStore } from '../src/features/chat/store'
+import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
+import { useApprovalStore } from '../src/stores/approvals'
 import { useAuthStore } from '../src/stores/auth'
 import { useInAppNotificationStore } from '../src/stores/in-app-notifications'
 import { useQuestionStore } from '../src/stores/questions'
@@ -74,12 +76,11 @@ describe('notification center', () => {
     vi.useFakeTimers()
     await instance.show({ title: 'Antwort', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
       target: { type: 'session', sessionId: 'other' } })
-    root.querySelector('[aria-expanded="false"]').click()
-    await vi.advanceTimersByTimeAsync(31000)
     const field = root.querySelector('textarea')
     field.value = 'Weiter'
     field.dispatchEvent(new Event('input'))
     await nextTick()
+    await vi.advanceTimersByTimeAsync(31000)
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await vi.advanceTimersByTimeAsync(1)
     expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
@@ -89,17 +90,35 @@ describe('notification center', () => {
     expect(root.querySelector('textarea')).toBeNull()
   })
 
+  it('resumes the remaining preview time after closing approval details', async () => {
+    const { instance } = await mountCenter(false, NotificationToasts)
+    useApprovalStore().add({ id: 'a', sessionId: 'other', title: 'Prüfen', payload: { tool: 'shell_run', arguments: { command: 'pwd' } } })
+    await instance.show({ ref: 'a', target: { type: 'session', sessionId: 'other', approvalId: 'a' } })
+    const toggle = await vi.waitUntil(() => root.querySelector('[aria-expanded="false"]'))
+    vi.useFakeTimers()
+    useUserPreferencesStore().inAppRequestsPersistent = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(10000)
+    toggle.click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(31000)
+    root.querySelector('[aria-expanded="true"]').click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(root.querySelector('.notice-preview')).toBeNull()
+  })
+
   it('keeps the exact question when a newer pending refresh supersedes the first', async () => {
     const { instance, router } = await mountCenter(false, NotificationToasts)
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     try {
-      const request = { id: 'q', sessionId: 'other', questions: [{ question: 'Wann?' }] }
+      const request = { id: 'q', sessionId: 'other', questions: [{ id: 'when', type: 'free_text', question: 'Wann?' }] }
       api.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [request] })
       const showing = instance.show({ title: 'Rückfrage', ref: 'q', target: { type: 'session', sessionId: 'other', questionId: 'q' } })
       const questions = useQuestionStore()
       await Promise.all([showing, questions.fetchPending()])
-      expect(root.textContent).toContain('Wann?')
+      await vi.waitFor(() => expect(root.textContent).toContain('Wann?'))
       root.querySelector('.notice-link').click()
       await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'other', question: 'q' }))
       useChatStore().liveTranscriptSessionId = 'other'

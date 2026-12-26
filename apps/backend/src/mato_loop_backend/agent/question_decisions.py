@@ -8,6 +8,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.agent.subagents import apply_delegation_ceiling, delegation_snapshot
 from mato_loop_backend.events import run_events
 from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest
+from mato_loop_backend.notifications import NotificationService
 from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.personal_variables import (
     PersonalVariableError,
@@ -261,6 +262,7 @@ async def answer_question(
     request.answers = persisted_answers
     request.answered_at = datetime.now(UTC)
     try:
+        await NotificationService.resolve_request(db, request)
         await db.commit()
     except BaseException:
         try:
@@ -303,6 +305,7 @@ async def reject_question(
     request.status = "rejected"
     request.answered_at = datetime.now(UTC)
     try:
+        await NotificationService.resolve_request(db, request)
         await db.commit()
     except BaseException:
         try:
