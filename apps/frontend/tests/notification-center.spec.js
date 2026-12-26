@@ -39,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   app?.unmount()
+  vi.useRealTimers()
   delete window.matoDesktop
   window.localStorage.removeItem('matoLoopDesktopPush:owner')
   device = null
@@ -68,30 +69,28 @@ async function mountCenter(dark = false, component = NotificationCenterApp) {
 }
 
 describe('notification center', () => {
-  it('saves the optional account switch independently of device push', async () => {
-    api.put.mockImplementation(async (_, data) => ({ data }))
-    await mountCenter()
-    const toggle = root.querySelector('[aria-label="In-App-Benachrichtigungen aktivieren"]')
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    toggle.click()
-    await vi.waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
-    expect(api.put).toHaveBeenCalledExactlyOnceWith('/users/me/preferences', { inAppNotificationsEnabled: true })
-  })
-
-  it('opens the source chat without an in-app action dialog', async () => {
+  it('replies to the original notification without navigating or expiring during input', async () => {
     const { instance, router } = await mountCenter(false, NotificationToasts)
-    const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
+    vi.useFakeTimers()
     await instance.show({ title: 'Antwort', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
       target: { type: 'session', sessionId: 'other' } })
-    const { actions } = notify.mock.calls[0][0]
-    expect(actions.map(action => action.label)).toEqual(['Öffnen'])
-    await actions[0].handler()
-    expect(router.currentRoute.value.query).toEqual({ session: 'other' })
+    root.querySelector('[aria-expanded="false"]').click()
+    await vi.advanceTimersByTimeAsync(31000)
+    const field = root.querySelector('textarea')
+    field.value = 'Weiter'
+    field.dispatchEvent(new Event('input'))
+    await nextTick()
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
+      refs: ['notice'], ticket: 'fixture', action: 'reply', text: 'Weiter'
+    }, expect.anything())
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(root.querySelector('textarea')).toBeNull()
   })
 
   it('keeps the exact question when a newer pending refresh supersedes the first', async () => {
     const { instance, router } = await mountCenter(false, NotificationToasts)
-    const notify = app.config.globalProperties.$q.notify = vi.fn(() => vi.fn())
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     try {
@@ -100,9 +99,11 @@ describe('notification center', () => {
       const showing = instance.show({ title: 'Rückfrage', ref: 'q', target: { type: 'session', sessionId: 'other', questionId: 'q' } })
       const questions = useQuestionStore()
       await Promise.all([showing, questions.fetchPending()])
-      expect(notify.mock.calls[0][0].caption).toBe('Wann?')
-      await notify.mock.calls[0][0].actions[0].handler()
-      expect(router.currentRoute.value.query).toEqual({ session: 'other', question: 'q' })
+      expect(root.textContent).toContain('Wann?')
+      root.querySelector('.notice-link').click()
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'other', question: 'q' }))
+      useChatStore().liveTranscriptSessionId = 'other'
+      await vi.waitFor(() => expect(root.querySelector('.notice-link')).toBeNull())
     } finally {
       focus.mockRestore()
       visibility.mockRestore()
@@ -273,6 +274,11 @@ describe('notification center', () => {
     api.post.mockResolvedValue({ data: { notification: { ...notice, readAt: createdAt }, unreadCount: 0 } })
     const router = await mountCenter()
     root.querySelector('[aria-label="Benachrichtigungen"] > .q-item').click()
+    if (query.session) {
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual(query))
+      expect(api.post).not.toHaveBeenCalled()
+      useChatStore().liveTranscriptSessionId = query.session
+    }
     await vi.waitFor(() => expect(useInAppNotificationStore().unreadCount).toBe(0))
     expect([router.currentRoute.value.name, router.currentRoute.value.query]).toEqual([name, query])
     expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/notice/read')

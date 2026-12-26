@@ -11,7 +11,7 @@ export function desktopBridge() {
     && typeof bridge.setAuthenticated === 'function' ? bridge : null
 }
 
-function submitPreviewAction({ ref, ticket }, action, text) {
+export function submitPreviewAction({ ref, ticket }, action, text) {
   return api.post('/notifications/desktop/action', {
     refs: [ref], ticket, action, ...(text !== undefined ? { text } : {})
   }, { suppressErrorToast: true, timeout: 30000 })

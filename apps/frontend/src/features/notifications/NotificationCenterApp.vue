@@ -44,21 +44,6 @@
             <q-tooltip>Benachrichtigungen aktualisieren</q-tooltip>
           </q-btn>
         </div>
-        <q-item class="app-surface-tonal rounded-borders q-mb-sm">
-          <q-item-section avatar><q-icon name="chat_bubble_outline" color="primary" /></q-item-section>
-          <q-item-section>
-            <q-item-label>In-App-Benachrichtigungen</q-item-label>
-            <q-item-label caption>Antworten, Rückfragen und Freigaben aus anderen Chats einblenden. Gilt für dein Konto.</q-item-label>
-          </q-item-section>
-          <q-item-section side>
-            <q-toggle
-              :model-value="preferences.inAppNotificationsEnabled"
-              :disable="!preferences.loaded || preferences.saving"
-              aria-label="In-App-Benachrichtigungen aktivieren"
-              @update:model-value="setInAppNotifications"
-            />
-          </q-item-section>
-        </q-item>
         <q-item class="app-surface-tonal rounded-borders q-mb-md">
           <q-item-section avatar><q-icon name="notifications_active" color="primary" /></q-item-section>
           <q-item-section>
@@ -158,7 +143,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
-import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useOpenNotification } from './useOpenNotification'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useAuthStore } from 'stores/auth'
@@ -172,7 +156,6 @@ import { useDeviceSettings } from 'src/mobile/useDeviceSettings'
 
 defineOptions({ name: 'NotificationCenterApp' })
 
-const preferences = useUserPreferencesStore()
 const openTarget = useOpenNotification()
 const $q = useQuasar()
 const auth = useAuthStore()
@@ -297,18 +280,12 @@ async function refresh() {
   void checkDesktop()
   refreshing.value = true
   timestampNow.value = new Date()
-  await Promise.allSettled([
-    notifications.fetchLatest({ suppressErrorToast: !notifications.loaded }),
-    !preferences.loaded && preferences.fetchSettings()
-  ])
-  refreshing.value = false
-}
-
-async function setInAppNotifications(enabled) {
   try {
-    await preferences.saveSettings({ inAppNotificationsEnabled: enabled })
+    await notifications.fetchLatest({ suppressErrorToast: !notifications.loaded })
   } catch {
-    // The API interceptor reports the failure; keep showing the saved preference.
+    // Initial failures are shown inline; the API interceptor reports refresh failures.
+  } finally {
+    refreshing.value = false
   }
 }
 

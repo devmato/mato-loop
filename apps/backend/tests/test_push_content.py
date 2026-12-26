@@ -1,5 +1,6 @@
 import base64
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -86,18 +87,32 @@ async def test_only_latest_answer_can_be_replied_to_and_only_owner_device_sees_p
     assert not changed.accepts(cipher, device, key, "reply", ticket)
 
 
-@pytest.mark.parametrize("kind", ["password", "value", "multiple_choice", "multi", "long", "described"])
-def test_no_inline_answer_for_sensitive_or_ambiguous_prompts(question, chat, kind):
+@pytest.mark.parametrize("kind", ["password", "value", "tbs_customer", "multiple_choice", "multi", "many", "oversized"])
+def test_open_only_question_retains_private_target(question, chat, kind, tmp_path):
+    q = question.questions[0]
     if kind == "multi":
         question.questions *= 2
-    elif kind == "long":
-        question.questions[0]["question"] = "a" * 200
-    elif kind == "described":
-        question.questions[0]["options"][1]["description"] = "Auch löschen"
-    else:
-        question.questions[0]["type"] = kind
+    elif kind == "many":
+        q["options"].extend([{"label": "Später"}, {"label": "Nie"}])
+    elif kind == "tbs_customer":
+        q["id"] = kind
+    elif kind != "oversized":
+        q["type"] = kind
     snapshot = push_content._question(question, chat)
-    assert not snapshot.category and not snapshot.body
+    target = {"type": "session", "sessionId": str(chat.id), "questionId": str(question.id)}
+    if kind == "oversized":
+        snapshot = replace(snapshot, body="📦" * 2000)
+    else:
+        preview = snapshot.desktop_payload(uuid4(), None)["notification"]
+        assert preview["target"] == target and "ticket" not in preview
+        assert (q["question"] in preview["body"]) == (kind in {"multi", "multiple_choice", "many"})
+    device, raw = uuid4(), AESGCM.generate_key(256)
+    payload = apns._payload(subscription_id=device, silent=False, test=False)
+    snapshot.enrich(payload, CredentialCipher(tmp_path / "test.key"), base64.b64encode(raw).decode(), 1)
+    sealed = base64.b64decode(payload["sealed"])
+    decoded = json.loads(AESGCM(raw).decrypt(sealed[:12], sealed[12:], f"MatoLoop.push.v1:{device}".encode()))
+    assert decoded["target"] == target and not decoded["category"] and "action" not in decoded
+    assert len(json.dumps(payload)) <= 4096 and str(question.id) not in json.dumps(payload)
 
 
 @pytest.mark.parametrize("action,label", [("yes", "Ja"), ("option2", "Morgen")])
@@ -106,6 +121,9 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
 ):
     if action == "option2":
         question.questions[0].update(question="Wann?", options=[{"label": "Heute"}, {"label": label}])
+    else:
+        question.questions[0].update(question="Mit Anhang?\n" + "a" * 500)
+        question.questions[0]["options"][1]["description"] = "Auch löschen"
     db = AsyncMock(spec=AsyncSession)
     cipher = CredentialCipher(tmp_path / "test.key")
     key = base64.b64encode(AESGCM.generate_key(256)).decode()
@@ -125,6 +143,8 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     if action == "option2":
         assert snapshot.body == "Wann?\n1. Heute\n2. Morgen"
         assert not snapshot.accepts(cipher, device.id, key, "option3", payload.ticket.get_secret_value())
+    else:
+        assert snapshot.body.endswith("…\nNein\nJa: Auch löschen")
     user = SimpleNamespace(id=chat.user_id)
     await routes.push_action(payload, None, user, db)
     assert resolve.await_args.args[0] == question.id
@@ -132,7 +152,7 @@ async def test_direct_answer_revalidates_current_question_and_uses_original_opti
     if action == "option2":
         question.questions[0]["options"].reverse()
     else:
-        question.questions[0]["question"] = "Andere Frage?"
+        question.questions[0]["question"] += "Andere Frage?"
     with pytest.raises(ApiError):
         await routes.push_action(payload, None, user, db)
     assert resolve.await_count == 1

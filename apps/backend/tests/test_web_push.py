@@ -300,6 +300,14 @@ async def test_stale_cleanup_is_guarded_by_endpoint_hash(monkeypatch) -> None:
     db.commit.assert_awaited_once()
 
 
+def test_oversized_preview_keeps_the_request_target() -> None:
+    target = WebPushSessionTarget(type="session", sessionId=uuid4(), approvalId=uuid4())
+    wire = WebPushPayload(notification=WebPushNotificationPayload(
+        title="📦" * 240, body="\x01" * 500, target=target,
+    )).wire_data()
+    assert len(wire.encode()) <= 3800 and WebPushPayload.model_validate_json(wire).notification.target == target
+
+
 def test_payload_version_is_stable_and_rejects_arbitrary_urls() -> None:
     payload = WebPushPayload(
         notification=WebPushNotificationPayload(

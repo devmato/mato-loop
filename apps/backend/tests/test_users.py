@@ -44,7 +44,8 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
     result = await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(preferredLanguage="de-DE"), user, db)
     assert (result, settings.dark_mode, load.await_args.kwargs, save.await_args.kwargs) == (
         {"preferredLanguage": "de-DE", "messageSize": "standard", "composerStatusEnabled": False, "chatEventsEnabled": True, "sessionsPosition": "belowProjects",
-         "inAppNotificationsEnabled": False, "sessionsPageSize": 8, "sessionTabsEnabled": True,
+         "inAppNotificationsEnabled": False, "inAppNotificationSeconds": 30, "inAppRequestsPersistent": True,
+         "sessionsPageSize": 8, "sessionTabsEnabled": True,
          "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
          "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30, "shellAutoBackground": True,
          "shellBackgroundAfterSeconds": 120}, True,
@@ -66,6 +67,8 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         "composerStatusEnabled": False,
         "chatEventsEnabled": True,
         "inAppNotificationsEnabled": False,
+        "inAppNotificationSeconds": 30,
+        "inAppRequestsPersistent": True,
         "sessionsPageSize": 8,
         "sessionTabsEnabled": False,
         "sessionTabsPosition": "bottom",
@@ -129,14 +132,27 @@ def test_message_size_preference_rejects_unknown_values():
         user_routes.UserPreferencesRequest(messageSize="compact")
 
 
-async def test_message_size_preference_round_trip():
+@pytest.mark.parametrize("fields", [
+    {"inAppNotificationSeconds": 15}, {"inAppNotificationSeconds": False},
+    {"inAppNotificationSeconds": "30"}, {"inAppRequestsPersistent": 1},
+])
+def test_in_app_preferences_reject_invalid_values(fields):
+    with pytest.raises(ValidationError):
+        user_routes.UserPreferencesRequest(**fields)
+
+
+async def test_partial_preference_updates_preserve_display_settings():
     user, db = _user(), AsyncMock(spec=AsyncSession)
     db.scalar.return_value = SettingRecord(key=UserPreferences.settings_key, user_id=user.id, data={})
-    await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(messageSize="small"), user, db)
+    await user_routes.update_user_preferences(
+        user_routes.UserPreferencesRequest(messageSize="small", inAppNotificationSeconds=0, inAppRequestsPersistent=False),
+        user, db,
+    )
     await user_routes.update_user_preferences(
         user_routes.UserPreferencesRequest(shellAutoBackground=False, shellBackgroundAfterSeconds=45), user, db,
     )
     settings = await user_routes.get_user_preferences(user, db)
+    assert (settings["inAppNotificationSeconds"], settings["inAppRequestsPersistent"]) == (0, False)
     assert (settings["messageSize"], settings["shellAutoBackground"], settings["shellBackgroundAfterSeconds"]) == (
         "small", False, 45,
     )

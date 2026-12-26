@@ -4,6 +4,7 @@ import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-route
 import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { notificationTargetRoute } from './target'
+import { openNativeNotification } from './native-navigation'
 
 export function useOpenNotification() {
   const router = useRouter()
@@ -12,11 +13,12 @@ export function useOpenNotification() {
   const controlCenter = useControlCenterStore()
   const { restoreSplit } = inject('controlCenterLayout', {})
   return async function openTarget(destination, notification = null) {
-    if (notifications.markingId || notifications.markingAll || notifications.deletingId) return
     const target = notificationTargetRoute(destination)
-    if (target) {
+    if (target?.name === 'chat') {
+      if (await openNativeNotification(router, router.resolve(target).fullPath) !== 'opened') return false
+    } else if (target) {
       const failure = await router.push(target)
-      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return false
     }
     try {
       if (target && controlCenter.open) {
@@ -27,5 +29,6 @@ export function useOpenNotification() {
     } catch {
       // Navigation already succeeded; the unread notification remains available for retry.
     }
+    return true
   }
 }

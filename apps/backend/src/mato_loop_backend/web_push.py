@@ -181,6 +181,8 @@ class WebPushSessionTarget(BaseModel):
 
     type: Literal["session"]
     session_id: UUID = Field(alias="sessionId")
+    approval_id: UUID | None = Field(default=None, alias="approvalId", exclude_if=lambda value: value is None)
+    question_id: UUID | None = Field(default=None, alias="questionId", exclude_if=lambda value: value is None)
 
 
 class WebPushAutomationRunTarget(BaseModel):
@@ -224,6 +226,16 @@ class WebPushPayload(BaseModel):
 
     version: Literal[1] = 1
     notification: WebPushNotificationPayload
+
+    def wire_data(self) -> str:
+        data = self.model_dump_json(exclude_none=True, by_alias=True)
+        # Leave room for Web Push encryption even with multibyte or JSON-escaped text.
+        if len(data.encode()) <= 3800:
+            return data
+        notice = self.notification.model_copy(update={
+            "title": "MatoLoop", "body": "Öffne MatoLoop, um die Benachrichtigung anzusehen.",
+        })
+        return WebPushPayload(notification=notice).model_dump_json(exclude_none=True, by_alias=True)
 
 
 def web_push_payload(
@@ -473,7 +485,7 @@ class WebPushService:
     ):
         return await webpush_async(
             subscription_info=subscription,
-            data=payload.model_dump_json(exclude_none=True, by_alias=True),
+            data=payload.wire_data(),
             vapid_private_key=str(VapidKeyStore().path),
             vapid_claims={"sub": validate_web_push_subject(config.subject or "")},
             timeout=_DELIVERY_TIMEOUT_SECONDS,

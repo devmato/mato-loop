@@ -39,12 +39,13 @@
           :key="`${draftScopeKey || ''}:${messageSize}`"
           ref="input"
           :model-value="draftText"
-          borderless dense autogrow :autofocus="autofocus && canAutofocus()" type="textarea" rows="1"
+          borderless dense autogrow type="textarea" rows="1"
           class="chat-composer__input"
           :class="{ 'chat-composer__input--small': messageSize === 'small' }"
           :placeholder="draftHasContent ? undefined : inputPlaceholder"
           :aria-label="inputPlaceholder"
-          :disable="draftDisabled || editingQuote !== null"
+          :disable="(draftDisabled && !lockedWithFocus) || editingQuote !== null"
+          :readonly="lockedWithFocus"
           role="combobox" aria-autocomplete="list" :aria-expanded="paletteOpen"
           :aria-controls="paletteOpen ? paletteId : undefined" :aria-activedescendant="paletteOpen ? commandList?.activeId : undefined"
           @update:model-value="updateDraft($event || '')"
@@ -180,7 +181,7 @@
               type="button"
               :loading="sendingRecording || starting || finalizing"
               :disable="stopping || (voiceActivity && !canFinishAndSend)"
-              @click="submit()"
+              @click="submit($event, true)"
             />
             <q-btn
               v-if="canSendDuringRun && !webSessionCommand && (!voiceActivity || canFinishAndSend)"
@@ -265,7 +266,6 @@ import { voiceShortcut } from 'src/mobile/client'
 defineOptions({ name: 'ChatComposer' })
 
 const props = defineProps({
-  autofocus: { type: Boolean, default: true },
   session: { type: Object, default: null },
   draft: { type: String, default: '' },
   readDraft: { type: Function, default: null },
@@ -381,6 +381,12 @@ const transcriptionUnavailableReason = computed(() => {
 })
 const inputDisabled = computed(() => !props.session || props.disabled)
 const draftDisabled = computed(() => props.draftDisabled ?? inputDisabled.value)
+const hasInputFocus = () => input.value?.$el.contains(document.activeElement)
+const lockedWithFocus = ref(false)
+watch([draftDisabled, draftScope], ([disabled, scope], [, previousScope]) => {
+  // A native disabled textarea drops focus. Keep a focused draft read-only during the outbox write.
+  lockedWithFocus.value = disabled && scope === previousScope && hasInputFocus()
+})
 const attachmentsDisabled = computed(() => inputDisabled.value || starting.value || recording.value || finalizing.value)
 watch([attachmentsDisabled, () => props.session?.id, () => chat.sessionsProjectId, () => chat.draftOwnerUserId], () => {
   fileDragDepth.value = 0
@@ -517,7 +523,7 @@ function outgoingContent() {
 }
 
 function submit(event, fromSendButton = false) {
-  if (event?.isComposing || event?.repeat) return
+  if (draftDisabled.value || event?.isComposing || event?.repeat) return
   if (!webSessionCommand.value && paletteOpen.value && (commandList.value?.pending || commandList.value?.selectSuggestion())) return
   if (recording.value) {
     void finishAndSendRecording(fromSendButton)
@@ -529,7 +535,10 @@ function submit(event, fromSendButton = false) {
     emit('session-command', webSessionCommand.value)
     return
   }
-  if (fromSendButton) lockStopAfterSend()
+  if (fromSendButton) {
+    lockStopAfterSend()
+    focusInput()
+  }
   emit('send', outgoingContent(), { interrupt: !props.deferSend && props.running && !queueSend.value }, props.draftScopeKey)
 }
 
@@ -774,6 +783,7 @@ onBeforeUnmount(() => {
 
 defineExpose({
   focus: focusInput,
+  hasInputFocus,
   showCommandHelp: () => { commandHelpOpen.value = true },
   insertQuote,
   modelAvailable,

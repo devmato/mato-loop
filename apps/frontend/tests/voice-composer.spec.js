@@ -1215,6 +1215,24 @@ describe('voice attachment composer', () => {
     expect(mocks.api.post).toHaveBeenCalledWith('/sessions/session-1/shell-jobs/job/stop')
   })
 
+  it('keeps focus in the locked draft while a running-session send waits for settings', async () => {
+    chat.outboxLoaded = true
+    mocks.api.get.mockImplementation(async url => ({ data: url === '/sessions/session-1'
+      ? { id: 'session-1', messages: [] } : url.endsWith('/children') ? [] : { items: [] } }))
+    showPage.value = true
+    await vi.waitFor(() => expect(chat.selectedSessionId).toBe('session-1'))
+    await chat.sessionLoadPromise
+    chat.running = true
+    chat.sessionSettingsPromise = new Promise(() => {})
+    chat.setDraft('Folgenachricht')
+    await nextTick()
+    const send = root.querySelector('button[aria-label="Nachricht jetzt senden"]')
+    send.focus()
+    send.click()
+    await nextTick()
+    expect(document.activeElement).toBe(root.querySelector('.chat-composer__input[readonly]:enabled'))
+  })
+
   it('reads the work overview without sending a chat message', async () => {
     chat.outboxLoaded = true
     const send = vi.spyOn(chat, 'send').mockResolvedValue()

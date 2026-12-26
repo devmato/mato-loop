@@ -210,10 +210,11 @@ describe('PWA updates', () => {
     expect(showNotification).toHaveBeenCalledExactlyOnceWith('Neue Antwort', expect.objectContaining({ silent: true }))
   })
 
-  it('opens the session from Push without waiting for the read acknowledgement', async () => {
+  it('opens the exact Push target without marking a session read before it loads', async () => {
     const id = '3e6e1d85-4c5e-4fb9-8b8b-77542d0e24ad'
-    let acknowledge
-    const fetch = vi.fn(() => new Promise((resolve) => { acknowledge = resolve }))
+    const questionId = '9449fe21-ca91-4dc3-b3f0-513623841951'
+    const target = { type: 'session', sessionId: id, questionId }
+    const fetch = vi.fn()
     const openWindow = vi.fn().mockResolvedValue()
     const worker = {
       __WB_MANIFEST: [], location: { origin: 'https://mato.test' }, addEventListener: vi.fn(),
@@ -223,15 +224,23 @@ describe('PWA updates', () => {
     vi.stubGlobal('fetch', fetch)
     await import('../src-pwa/custom-service-worker')
     const [, click] = worker.addEventListener.mock.calls.find(([type]) => type === 'notificationclick')
-    const pending = []
-    click({
-      notification: { close: vi.fn(), data: { notificationId: id, target: { type: 'session', sessionId: id } } },
-      waitUntil: (promise) => pending.push(promise)
-    })
-    await vi.waitFor(() => expect(openWindow).toHaveBeenCalledWith(`https://mato.test/?session=${id}`))
-    expect(fetch).toHaveBeenCalledWith(`/api/notifications/${id}/read`, { method: 'POST', credentials: 'same-origin' })
-    acknowledge({ ok: true })
-    await Promise.all(pending)
+    const tap = () => new Promise(resolve => click({
+      notification: { close: vi.fn(), data: { notificationId: id, target } }, waitUntil: resolve
+    }))
+    await tap()
+    const path = `/?session=${id}&question=${questionId}`
+    expect(openWindow).toHaveBeenCalledWith(`https://mato.test${path}`)
+    expect(fetch).not.toHaveBeenCalled()
+
+    const { handleWebPushClick } = await import('../src/features/notifications/native-navigation')
+    const router = { resolve: () => ({}), push: vi.fn().mockResolvedValue({ type: 'aborted' }) }
+    vi.stubGlobal('navigator', { serviceWorker: { controller: worker } })
+    worker.clients.matchAll.mockResolvedValue([{
+      url: 'https://mato.test/?session=other', frameType: 'top-level', focus: vi.fn(),
+      postMessage: (data, ports) => handleWebPushClick({ data, ports, source: worker }, router)
+    }])
+    await tap()
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(path))
   })
 
   it('recovers from a stalled activation and reloads on a late takeover', async () => {

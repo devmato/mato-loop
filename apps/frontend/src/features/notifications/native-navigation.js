@@ -1,5 +1,20 @@
 import { nextTick, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType } from 'vue-router'
+import { waitForRefresh } from 'src/utils/queued-refresh'
+import { pushTargetPath } from './push'
+
+export function handleWebPushClick(event, router) {
+  if (event.data?.type !== 'matoloop:notificationclick' || event.data.version !== 1
+    || !event.source || event.source !== navigator.serviceWorker.controller) return
+  const port = event.ports[0]
+  if (!port) return
+  port.onmessage = ({ data }) => {
+    port.close()
+    const path = pushTargetPath(data)
+    if (path !== '/') void openNativeNotification(router, path).catch(() => {})
+  }
+  port.postMessage('ready')
+}
 
 export async function openNativeNotification(router, path) {
   if (typeof path !== 'string' || !/^\/(?![/\\])/.test(path)) return 'cancelled'
@@ -19,14 +34,29 @@ export async function openNativeNotification(router, path) {
   const chat = useChatStore()
   if (!matches()) return 'cancelled'
   window.dispatchEvent(new Event('matoloop:reveal-chat'))
+  // An already mounted chat can have an old pending list after suspension.
+  if (approval || question) {
+    const store = approval ? (await import('stores/approvals')).useApprovalStore()
+      : (await import('stores/questions')).useQuestionStore()
+    if (!matches()) return 'cancelled'
+    if (!store.forSession(session).some(item => item.id === (approval || question))) {
+      try {
+        await store.fetchPending({ suppressErrorToast: true })
+        await waitForRefresh(store)
+      } catch {
+        return matches() ? 'retry' : 'cancelled'
+      }
+    }
+  }
   await nextTick()
   // Keep the target through the chat's own load-error/retry UI. A later navigation wins.
-  const done = () => !matches() || chat.liveTranscriptSessionId === session
+  const live = () => !chat.loading && chat.liveTranscriptSessionId === session
+  const done = () => !matches() || live()
   if (!done()) await new Promise(resolve => {
     const finish = () => { clearTimeout(timer); stop(); resolve() }
     const timer = setTimeout(finish, 30000)
     const stop = watch(done, finish, { flush: 'post' })
   })
   if (!matches()) return 'cancelled'
-  return chat.liveTranscriptSessionId === session ? 'opened' : 'retry'
+  return live() ? 'opened' : 'retry'
 }

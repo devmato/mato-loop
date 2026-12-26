@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.auth.credentials import CredentialCipher
@@ -62,19 +62,24 @@ class Snapshot:
     session_id: UUID | None = None
     approval_id: UUID | None = None
     draft_revision: str | None = None
+    question_id: UUID | None = None
 
-    def desktop_payload(self, login_id: UUID, notification_id: UUID | None) -> dict:
-        target = {"type": "actions"}
+    def _target(self, fallback: dict | None = None) -> dict:
+        # A tap navigates independently of whether a shortcut can safely be offered.
         if self.session_id:
             target = {"type": "session", "sessionId": str(self.session_id)}
+            if self.approval_id:
+                target["approvalId"] = str(self.approval_id)
+            elif self.question_id:
+                target["questionId"] = str(self.question_id)
+            return target
         if self.approval_id:
-            if not self.session_id:
-                target = {"type": "memoryApproval"}
-            target["approvalId"] = str(self.approval_id)
-        elif self.session_id and self.category in ("", "ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3"):
-            target["questionId"] = str(self.refs[0])
+            return {"type": "memoryApproval", "approvalId": str(self.approval_id)}
+        return fallback or {"type": "actions"}
+
+    def desktop_payload(self, login_id: UUID, notification_id: UUID | None) -> dict:
         notice = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
-                  "target": target, "silent": False, "category": self.category, "ref": str(self.refs[0])}
+                  "target": self._target(), "silent": False, "category": self.category, "ref": str(self.refs[0])}
         if notification_id:
             notice["notificationId"] = str(notification_id)
         if self.category in ACTIONS:
@@ -111,23 +116,22 @@ class Snapshot:
             aps["thread-id"] = cipher.derive_key(b"ios-thread-v1:" + subscription.bytes + self.session_id.bytes).hex()
         if not key:
             return
-        if self.approval_id:
-            target = {"type": "memoryApproval", "approvalId": str(self.approval_id)}
-            if self.session_id:
-                target.update(type="session", sessionId=str(self.session_id))
-        elif self.category in ("ML_QUESTION", "ML_YESNO", "ML_CHOICE_2", "ML_CHOICE_3"):
-            target = {"type": "session", "sessionId": str(self.session_id), "questionId": str(self.refs[0])}
+        target = self._target(target)
         content = {"title": self.title or "MatoLoop", "body": self.body or self.fallback,
                    "category": self.category, "target": target, "refs": self.refs}
         if self.category in ACTIONS:
             content["action"] = self.ticket(cipher, subscription, key, int(time.time()))
+        # Budget the encoded bytes, including nonce and GCM tag. Never discard the
+        # encrypted destination or offer a decision without its preview.
+        plaintext = _json(content)
+        if len(_json(payload)) + 4 * ((len(plaintext) + 28 + 2) // 3) >= 3900:
+            plaintext = _json({"title": "MatoLoop", "body": self.fallback, "category": "",
+                               "target": target, "refs": self.refs})
         nonce = os.urandom(12)
         aad = f"MatoLoop.push.v1:{subscription}".encode()
-        encrypted = AESGCM(base64.b64decode(key, validate=True)).encrypt(nonce, _json(content), aad)
-        sealed = base64.b64encode(nonce + encrypted).decode()
-        if len(_json(payload)) + len(sealed) < 3900:
-            payload["sealed"] = sealed
-            aps["mutable-content"] = 1
+        encrypted = AESGCM(base64.b64decode(key, validate=True)).encrypt(nonce, plaintext, aad)
+        payload["sealed"] = base64.b64encode(nonce + encrypted).decode()
+        aps["mutable-content"] = 1
 
 
 def _session_context(session: ChatSession) -> str:
@@ -136,42 +140,52 @@ def _session_context(session: ChatSession) -> str:
                    session.current_directory, session.coding_workspace, session.session_profile)
 
 
-def _question(item: QuestionRequest, session: ChatSession) -> Snapshot:
-    fallback = Snapshot((item.id,), "Eine Rückfrage wartet auf dich.", session_id=session.id)
-    if len(item.questions) != 1:
+def _question(item: QuestionRequest, session: ChatSession | None) -> Snapshot:
+    fallback = Snapshot((item.id,), "Rückfrage in MatoLoop öffnen.", session_id=item.session_id, question_id=item.id)
+    if not session or not item.questions or any(
+        q.get("id") == TBS_CUSTOMER_QUESTION_ID or q.get("type") not in {"free_text", "single_choice", "multiple_choice"}
+        for q in item.questions
+    ):
         return fallback
     q = item.questions[0]
-    text = q.get("question", "").strip()
-    if q.get("id") == TBS_CUSTOMER_QUESTION_ID or not text or len(text) > 160:
+    text = " ".join(q.get("question", "").split())
+    if not text or not text.isprintable():
+        return fallback
+    if len(text) > 220:
+        text = text[:219].rstrip() + "…"
+    fallback = replace(fallback, title=f"Rückfrage · {session.title[:70]}", body=f"{text}\nIn MatoLoop öffnen.")
+    if len(item.questions) != 1:
         return fallback
     if q.get("type") == "free_text":
         category = "ML_QUESTION"
     elif q.get("type") == "single_choice" and 2 <= len(options := q.get("options", [])) <= 3:
         labels = [option["label"] for option in options]
-        if any(option.get("description") for option in options) or not all(s.isprintable() for s in [text, *labels]):
+        descriptions = [" ".join((option.get("description") or "").split()) for option in options]
+        if not all(s.isprintable() for s in [*labels, *descriptions]):
             return fallback
-        if len(labels) == 2 and {label.casefold() for label in labels} in ({"ja", "nein"}, {"yes", "no"}):
-            category = "ML_YESNO"
-        else:
-            text += "\n" + "\n".join(f"{i}. {label}" for i, label in enumerate(labels, 1))
-            if len(text) > 160:
+        yes_no = len(labels) == 2 and {label.casefold() for label in labels} in ({"ja", "nein"}, {"yes", "no"})
+        category = "ML_YESNO" if yes_no else f"ML_CHOICE_{len(labels)}"
+        # Preserve the full meaning and order of each shortcut, including qualifications.
+        if not yes_no or any(descriptions):
+            for i, (label, description) in enumerate(zip(labels, descriptions, strict=True), 1):
+                text += "\n" + ("" if yes_no else f"{i}. ") + label + (f": {description}" if description else "")
+            if len(text) > 500:
                 return fallback
-            category = f"ML_CHOICE_{len(labels)}"
     else:
         return fallback
-    return Snapshot((item.id,), fallback.fallback, f"Rückfrage · {session.title[:70]}", text,
-                    category, _digest(_session_context(session), item.run_id, item.questions), session.id)
+    return replace(fallback, body=text, category=category,
+                   revision=_digest(_session_context(session), item.run_id, item.questions))
 
 
 def pending_requests(user_id: UUID, ids: set[UUID]):
     """The same ownership and pending checks apply to reminders, actions and device sync."""
     available = ~deleted_session_clause()
-    approvals = select(ApprovalRequest.id, ApprovalRequest.session_id).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
+    approvals = select(ApprovalRequest.id, ApprovalRequest.session_id, ApprovalRequest.request_type).outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id).where(
         ApprovalRequest.id.in_(ids), ApprovalRequest.user_id == user_id, ApprovalRequest.status == "pending",
         or_(and_(ChatSession.user_id == user_id, available),
             and_(ApprovalRequest.session_id.is_(None), ApprovalRequest.request_type == "memory_change")),
     )
-    questions = select(QuestionRequest.id, QuestionRequest.session_id).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
+    questions = select(QuestionRequest.id, QuestionRequest.session_id, literal("question")).join(ChatSession, ChatSession.id == QuestionRequest.session_id).where(
         QuestionRequest.id.in_(ids), QuestionRequest.status == "pending", ChatSession.user_id == user_id, available,
     )
     return approvals.union_all(questions)
@@ -221,7 +235,7 @@ async def request_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, loc
     if not question or question.status != "pending":
         return None
     session = await _chat(db, owner, question.session_id)
-    return _question(question, session) if session else Snapshot(refs, "Eine Rückfrage wartet auf dich.")
+    return _question(question, session)
 
 
 async def siri_snapshot(
@@ -250,6 +264,15 @@ async def siri_snapshot(
     return replace(snapshot, body=body or "Die Antwort findest du im Chat.")
 
 
+def notification_request_id(item: Notification) -> UUID | None:
+    if item.kind == "question.requested" and item.deduplication_key.startswith("question:"):
+        try:
+            return UUID(item.deduplication_key.removeprefix("question:"))
+        except ValueError:
+            return None
+    return item.approval_id
+
+
 async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock=False, spoken=False) -> Snapshot | None:
     query = select(Notification).outerjoin(ChatSession).where(
         Notification.user_id == owner, Notification.id.in_(ids), Notification.read_at.is_(None),
@@ -270,8 +293,8 @@ async def notice_snapshot(db: AsyncSession, owner: UUID, ids: set[UUID], *, lock
                         revision, sessions.pop() if len(sessions) == 1 else None)
     item = items[0]
     if item.approval_id or item.kind == "question.requested":
-        ref = item.approval_id or UUID(item.deduplication_key.removeprefix("question:"))
-        return await request_snapshot(db, owner, {ref}, lock=lock)
+        ref = notification_request_id(item)
+        return await request_snapshot(db, owner, {ref}, lock=lock) if ref else None
     category = "ML_READ"
     fallback = "Du hast einen neuen Hinweis."
     if item.kind == "session.response" and item.session_id:

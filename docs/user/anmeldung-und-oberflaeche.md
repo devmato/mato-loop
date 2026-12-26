@@ -91,9 +91,11 @@ Bei längeren Aktionen zeigt eine App-Meldung den Fortschritt an, zum Beispiel w
 
 Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt ungelesene Hinweise an. Die genaue Anzahl steht in der chronologischen Liste unter **Benachrichtigungen**. Die schwebende Schaltfläche öffnet bei ungelesenen Hinweisen direkt diese Liste, sonst die zuletzt verwendete App.
 
-Schalte unter **Control Center > Benachrichtigungen** die **In-App-Benachrichtigungen** ein, um im aktiven Fenster kurze Vorschauen aus anderen Chats zu sehen. Die Einstellung gilt für dein Konto und ist zunächst aus. Sie ist unabhängig von Push und Ton.
+Wähle unter **Einstellungen > Grundeinstellungen > Benachrichtigungen** die Option **In-App-Benachrichtigungen aktivieren** und dann **Speichern**. Im aktiven Fenster erscheinen bis zu drei Karten aus anderen Chats. Die Einstellung gilt für dein Konto und ist zunächst aus. Push und Ton bleiben unabhängig davon.
 
-Mit **Öffnen** wechselst du zum Quellchat. Wegwischen blendet nur die Vorschau aus. In der Liste stehen Antworten, Rückfragen und Freigaben zusammen in zeitlicher Reihenfolge.
+- Mit **Antworten** beantwortest du eine Rückfrage oder schickst eine Nachricht an den angezeigten Chat, ohne den aktuellen Chat zu verlassen. Unter **Freigabe prüfen** siehst du die Details und die verfügbaren Entscheidungen.
+- Tippe auf den Titel oder die Vorschau, um direkt zum Chat und zur offenen Anfrage zu wechseln. Das **×** blendet nur die Karte aus.
+- Die **Anzeigedauer** beträgt standardmäßig 30 Sekunden. Während du eine Karte aufgeklappt hast oder mit der Maus darüber bist, pausiert der Timer. Mit **Unbegrenzt** schaltest du ihn aus. **Offene Anfragen eingeblendet lassen** ist voreingestellt: Rückfragen und Freigaben bleiben bis zum Öffnen, Ausblenden oder Erledigen sichtbar.
 
 Schalte den **Benachrichtigungston** über das Lautsprechersymbol oben im Benachrichtigungscenter ein, um einen kurzen Ton für neue Hinweise zu hören. Die Einstellung bleibt in diesem Browser bzw. in der installierten Web-App gespeichert. Nach dem Neuladen kann der Browser den Ton bis zur ersten Interaktion blockieren. Ist MatoLoop geschlossen oder im Hintergrund, steuern Browser und Betriebssystem den Ton für Web Push.
 
@@ -137,7 +139,7 @@ Die Produktionsanwendung lässt sich über deinen Browser als Web-App installier
 
 **In der nativen iOS-App:** Wechselst du in eine andere App oder sperrst du das Gerät, endet die Pause des iPhones. Erreicht diese Meldung den Server nicht, läuft sie spätestens zehn Sekunden nach dem letzten Aktivitätssignal aus. Hast du den Auftrag in der iOS-App gestartet, verzögert die Arbeit in einem anderen Chat am Rechner die Apple-Mitteilung zu diesem Lauf nicht. Im Vordergrund gibt es keine zusätzlichen Push-Banner oder Töne. [Antworten auf Siri-Anfragen](#matoloop-mit-siri-und-kurzbefehlen-nutzen) gehen weiterhin direkt an das anfragende Gerät.
 
-**Wenn die Pause endet:** Alte Antworten bleiben in MatoLoop und werden nicht nachträglich als Push verschickt. An noch offene Freigaben und Rückfragen erinnert dich die iOS-App einzeln, Web Push fasst sie zusammen. Neue Antworten, Agentenhinweise und Anfragen verschickt MatoLoop ohne Sammelzeit. Ist der betreffende Chat sichtbar, brauchst du dafür keine zusätzliche Mitteilung.
+**Wenn die Pause endet:** Alte Antworten bleiben in MatoLoop und werden nicht nachträglich als Push verschickt. An noch offene Freigaben und Rückfragen erinnern dich die iOS-App und Web Push einzeln. Tippe auf die Mitteilung, um die zugehörige Anfrage zu öffnen. Ist der betreffende Chat sichtbar, brauchst du dafür keine zusätzliche Mitteilung.
 
 Die Zustellung per Web Push ist nicht garantiert; die Hinweise in der App bleiben maßgeblich. Offline steht nur die Anwendungshülle bereit, keine Chats, Dateien oder Anmeldedaten.
 
@@ -149,7 +151,7 @@ Verschlüsselte Vorschauen und passende Direktaktionen gehören automatisch dazu
 
 Halte eine Mitteilung gedrückt. Die verfügbaren Aktionen hängen vom Inhalt ab:
 
-- Antworte auf die letzte abgeschlossene Chatantwort oder markiere die Hinweise als gelesen. Deine Chatantwort startet einen neuen Auftrag. Eine einzelne kurze Rückfrage beantwortest du per Texteingabe, mit **Ja** oder **Nein** oder über die Nummer einer von bis zu drei Optionen. Gib hier keine Zugangsdaten ein.
+- Antworte auf die letzte abgeschlossene Chatantwort oder markiere die Hinweise als gelesen. Deine Chatantwort startet einen neuen Auftrag. Eine einzelne Rückfrage beantwortest du per Texteingabe, mit **Ja** oder **Nein** oder über die Nummer einer von bis zu drei Optionen. Ist die Vorschau zu kurz, fehlen Optionen oder sind mehrere Antworten nötig, tippe auf die Mitteilung und antworte im Chat. Gib in der Mitteilung keine Zugangsdaten ein.
 - Bei Freigaben siehst du die für diese Anfrage verfügbaren Entscheidungen, etwa **Für diesen Lauf erlauben**, **Für diese Session erlauben** oder **Ablehnen**. Memory-Vorschläge kannst du **Genehmigen** oder ablehnen. **Deine Entscheidung gilt ohne weitere Bestätigung für die gesamte Anfrage**, auch bei gekürzter oder geschützter Vorschau. Mit **Details prüfen** öffnest du die Anfrage, etwa um sie zu bearbeiten oder einen anderen Umfang zu wählen. Passwörter gibst du separat in der App ein.
 
 Direktaktionen brauchen ein entsperrtes Gerät, eine gültige Anmeldung und eine Verbindung zum Server, zum Beispiel per VPN. Sie verfallen nach 15 Minuten oder bei einer Änderung der Anfrage. Bei unbestätigter Übertragung prüfe zuerst den Chat, bevor du erneut antwortest.

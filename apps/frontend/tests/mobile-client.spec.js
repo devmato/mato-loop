@@ -7,6 +7,8 @@ const device = vi.hoisted(() => ({ routerReady: vi.fn(), consumeConversation: vi
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => device }))
 const chat = reactive({ liveTranscriptSessionId: 'previous' })
 vi.mock('src/features/chat/store', () => ({ useChatStore: () => chat }))
+const approvals = { forSession: () => [], fetchPending: vi.fn() }
+vi.mock('stores/approvals', () => ({ useApprovalStore: () => approvals }))
 
 it('receives a queued cold-start destination only after initial navigation', async () => {
   vi.stubGlobal('location', new URL('capacitor://localhost/'))
@@ -49,8 +51,10 @@ it('confirms the requested chat and approval, not a redirect to the previous cha
   const unblock = router.beforeEach(() => false)
   expect(await window.matoLoopOpenNotification(path)).toBe('cancelled')
   unblock()
+  approvals.fetchPending.mockRejectedValueOnce(new Error('offline'))
   const opened = window.matoLoopOpenNotification(path)
   await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'target', approval: 'request' }))
   chat.liveTranscriptSessionId = 'target'
-  expect(await opened).toBe('opened')
+  expect(await opened).toBe('retry')
+  expect(await window.matoLoopOpenNotification(path)).toBe('opened')
 })

@@ -408,7 +408,7 @@ async def test_large_attachment_is_streamed_without_media_processing(tmp_path, m
     monkeypatch.setattr(sessions_route, "_mutable_session", AsyncMock(return_value=session))
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
 
-    async def send(_id, _payload, _user, db, inputs):
+    async def send(_id, _payload, _user, db, inputs, *, ios_origin: bool = False):
         item = inputs[0]
         result = await service.create_attachment(db, Message(id=uuid4(), session_id=session.id), item.data, item.mime_type, kind=item.kind, filename=item.filename, position=0)
         return {"path": result.file_path}

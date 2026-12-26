@@ -29,6 +29,7 @@ import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
 import { mobile } from 'src/mobile/client'
 import { listenForDesktopPush } from 'src/features/notifications/desktop'
+import { handleWebPushClick } from 'src/features/notifications/native-navigation'
 import { NOTIFICATION_SOUND_KEY, readNotificationSoundSetting, unlockNotificationSound } from 'src/features/notifications/sound'
 
 const PRESENCE_REFRESH_MS = 5000
@@ -202,6 +203,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   }
 
   function handlePushMessage(event) {
+    if (event.data?.type === 'matoloop:notificationclick') return handleWebPushClick(event, router)
     if (event.data?.type !== 'matoloop:push' || event.data.version !== 1) return
     queueChanges([{ resource: 'notifications' }, { resource: 'projects' }, { resource: 'approvals' }, { resource: 'questions' }])
   }

@@ -31,7 +31,12 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.notification_content import NotificationPriority, notification_title
-from mato_loop_backend.push_content import pending_requests
+from mato_loop_backend.push_content import (
+    Snapshot,
+    notification_request_id,
+    pending_requests,
+    request_snapshot,
+)
 from mato_loop_backend.sessions.presence import (
     desktop_paused,
     push_pause_remaining,
@@ -44,7 +49,6 @@ from mato_loop_backend.web_push import (
     WebPushPayload,
     WebPushService,
     WebPushSessionTarget,
-    WebPushTarget,
     web_push_payload,
 )
 
@@ -109,21 +113,29 @@ def _batch_for(user_id: UUID, ios_session: UUID | None) -> _PushBatch:
     return batch
 
 
-def _notification_push_target(item: Notification) -> WebPushTarget | None:
+def notification_target(item: Notification) -> WebPushSessionTarget | WebPushMemoryApprovalTarget | None:
     if item.kind == "memory.approval" and item.approval_id is not None:
         return WebPushMemoryApprovalTarget(
             type="memoryApproval", approvalId=item.approval_id, sessionId=item.session_id,
         )
     if item.session_id:
-        return WebPushSessionTarget(type="session", sessionId=item.session_id)
+        return WebPushSessionTarget(
+            type="session", sessionId=item.session_id, approvalId=item.approval_id,
+            questionId=notification_request_id(item) if item.kind == "question.requested" else None,
+        )
     return None
 
 
-def _notification_push_payload(item: Notification, *, silent: bool = False) -> WebPushPayload:
+def _notification_push_payload(
+    item: Notification, *, silent: bool = False, preview: Snapshot | None = None,
+) -> WebPushPayload:
+    # Request notices contain inbox text, not necessarily suitable for a lock screen.
+    title = (preview.title or "MatoLoop") if preview else notification_title(item.title, item.priority)
+    body = (preview.body or preview.fallback) if preview else item.body
     return web_push_payload(
-        title=notification_title(item.title, item.priority), body=item.body, tag=f"notification:{item.id}",
+        title=title, body=body, tag=f"notification:{item.id}",
         notification_id=item.id, silent=silent,
-        target=_notification_push_target(item),
+        target=notification_target(item),
     )
 
 
@@ -156,32 +168,41 @@ async def _send_pending_push(
     web, native = await _prepare_pushes(user_id, ios_session)
     if web is None and native is None:
         return False
+    previews: dict[UUID, Snapshot] = {}
+    groups: dict[WebPushSessionTarget | WebPushMemoryApprovalTarget | None, list[Notification]] = {}
     async with AsyncSessionFactory() as db:
         items = (await db.scalars(select(Notification).outerjoin(ChatSession).where(
             Notification.user_id == user_id, Notification.id.in_(notices), Notification.read_at.is_(None),
             or_(Notification.session_id.is_(None), ~deleted_session_clause()),
         ))).all()
-    if not items:
+        for item in items:
+            if web is not None and item.kind in IMMEDIATE_PUSH_KINDS:
+                ref = notification_request_id(item)
+                preview = await request_snapshot(db, user_id, {ref}) if ref else None
+                if not preview or preview.session_id != item.session_id:
+                    continue
+                previews[item.id] = preview
+            groups.setdefault(notification_target(item), []).append(item)
+    if not groups:
         return False
     if push_pause_remaining(user_id, ios_session):
         return True
     center_target = WebPushNotificationCenterTarget(type="actions")
     sends = []
-    if web is not None:
-        silent = all(notices[item.id] for item in items)
-        payload = _notification_push_payload(items[0], silent=silent) if len(items) == 1 else web_push_payload(
-            title=f"{len(items)} neue Session-Hinweise",
-            body="Öffne die Benachrichtigungen, um die ungelesenen Hinweise zu sehen.",
-            tag="session-responses", target=center_target, silent=silent,
-        )
-        sends.append(WebPushService.send(web, payload))
-    if native is not None:
-        groups: dict[UUID | None, list[Notification]] = {}
-        for item in items:
-            groups.setdefault(item.session_id, []).append(item)
-        for group in groups.values():
-            target = _notification_push_target(group[0]) or center_target
-            sends.append(NativePushService.send(native, target, silent=all(notices[item.id] for item in group),
+    for target, group in groups.items():
+        silent = all(notices[item.id] for item in group)
+        if web is not None:
+            if len(group) == 1:
+                payload = _notification_push_payload(group[0], silent=silent, preview=previews.get(group[0].id))
+            else:
+                payload = web_push_payload(
+                    title=f"{len(group)} neue Session-Hinweise",
+                    body="Öffne MatoLoop, um die ungelesenen Hinweise zu sehen.",
+                    tag=f"session-responses:{group[0].session_id}", target=target or center_target, silent=silent,
+                )
+            sends.append(WebPushService.send(web, payload))
+        if native is not None:
+            sends.append(NativePushService.send(native, target or center_target, silent=silent,
                                                 notices={item.id for item in group}, ios_session=ios_session))
     return await _send_pushes(user_id, sends, ios_session)
 
@@ -201,23 +222,26 @@ async def _remind_pending_requests(user_id: UUID, batch: _PushBatch) -> None:
     if not requests:
         return
 
-    def destination(session_id):
-        return (WebPushSessionTarget(type="session", sessionId=session_id) if session_id
-                else WebPushNotificationCenterTarget(type="actions"))
-
     sends = []
-    if web is not None:
-        sessions = {session for _, session in requests}
-        target = destination(sessions.pop() if len(sessions) == 1 else None)
-        payload = web_push_payload(
-            title="MatoLoop wartet auf dich", body="Prüfe deine offenen Freigaben und Rückfragen.",
-            tag="pending-requests", target=target,
-        )
-        sends.append(WebPushService.send(web, payload))
-    if native is not None:
-        # A combined reminder cannot offer an action bound to one specific request.
-        for request_id, session_id in requests:
-            sends.append(NativePushService.send(native, destination(session_id), requests={request_id},
+    # A combined reminder cannot navigate to a particular pending request.
+    for request_id, session_id, request_type in requests:
+        if request_type == "memory_change":
+            target = WebPushMemoryApprovalTarget(type="memoryApproval", sessionId=session_id, approvalId=request_id)
+        else:
+            target = WebPushSessionTarget(
+                type="session", sessionId=session_id,
+                questionId=request_id if request_type == "question" else None,
+                approvalId=None if request_type == "question" else request_id,
+            )
+        if web is not None:
+            payload = web_push_payload(
+                title="MatoLoop wartet auf dich",
+                body="Rückfrage in MatoLoop öffnen." if request_type == "question" else "Freigabe in MatoLoop prüfen.",
+                tag=f"pending-request:{request_id}", target=target,
+            )
+            sends.append(WebPushService.send(web, payload))
+        if native is not None:
+            sends.append(NativePushService.send(native, target, requests={request_id},
                                                 ios_session=batch.ios_session))
     if await _send_pushes(user_id, sends, batch.ios_session):
         batch.requests.update(pending)
@@ -605,8 +629,8 @@ class NotificationService:
         paused = push_pause_remaining(user_id, ios_session)
         if item.kind in IMMEDIATE_PUSH_KINDS:
             if paused or await _send_pending_push(user_id, {item.id: silent}, ios_session=ios_session):
-                request_id = item.approval_id or UUID(item.deduplication_key.removeprefix("question:"))
-                _batch_for(user_id, ios_session).requests.add(request_id)
+                if request_id := notification_request_id(item):
+                    _batch_for(user_id, ios_session).requests.add(request_id)
             return
         if paused:
             # A first reply can beat both the new chat's presence report and the

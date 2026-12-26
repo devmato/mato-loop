@@ -148,7 +148,13 @@ enum WebDestination: Equatable {
     }
 
     func retry() {
-        guard active, let url = URL(string: "capacitor://localhost" + lastPath), isLocalPage(url) else { return }
+        guard active else { return }
+        // Avoid restoring (and marking read) the previous chat before routerReady.
+        // The pending tap is still delivered to the router for confirmation.
+        var path = lastPath
+        if let route = Push.shared.pending, InstanceStore.current == instance,
+           Push.shared.accepts(subscription: route.subscription) { path = route.path }
+        guard let url = URL(string: "capacitor://localhost" + path), isLocalPage(url) else { return }
         ready = false
         failed = false
         queuedDestination = nil

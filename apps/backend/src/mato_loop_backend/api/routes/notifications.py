@@ -41,7 +41,11 @@ from mato_loop_backend.notification_content import (
     notification_body_preview,
     notification_title,
 )
-from mato_loop_backend.notifications import NotificationError, NotificationService
+from mato_loop_backend.notifications import (
+    NotificationError,
+    NotificationService,
+    notification_target,
+)
 from mato_loop_backend.push_content import (
     DESKTOP_CONTEXT,
     MAX_REFS,
@@ -59,22 +63,17 @@ from mato_loop_backend.settings import SettingsStore, WebPushSettings
 from mato_loop_backend.web_push import (
     VapidKeyStore,
     WebPushConfigurationError,
+    WebPushMemoryApprovalTarget,
     WebPushNotificationCenterTarget,
     WebPushRegistrationError,
     WebPushService,
+    WebPushSessionTarget,
     WebPushSubscriptionInput,
     load_effective_web_push_settings,
     validate_web_push_subject,
 )
 
 router = APIRouter(prefix="/notifications", dependencies=[Depends(require_user)])
-
-
-class SessionNotificationTargetResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    type: Literal["session"]
-    session_id: UUID = Field(alias="sessionId")
 
 
 class AutomationNotificationTargetResponse(BaseModel):
@@ -85,14 +84,6 @@ class AutomationNotificationTargetResponse(BaseModel):
     run_id: UUID = Field(alias="runId")
 
 
-class MemoryApprovalNotificationTargetResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    type: Literal["memoryApproval"]
-    approval_id: UUID = Field(alias="approvalId")
-    session_id: UUID | None = Field(default=None, alias="sessionId")
-
-
 class NotificationResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -101,7 +92,7 @@ class NotificationResponse(BaseModel):
     priority: NotificationPriority = "normal"
     title: str
     body: str | None
-    target: SessionNotificationTargetResponse | AutomationNotificationTargetResponse | MemoryApprovalNotificationTargetResponse | None
+    target: WebPushSessionTarget | AutomationNotificationTargetResponse | WebPushMemoryApprovalTarget | None
     read_at: datetime | None = Field(alias="readAt")
     created_at: datetime = Field(alias="createdAt")
 
@@ -152,14 +143,8 @@ def _notification_payload(item: Notification) -> NotificationResponse:
         priority=item.priority or "normal",
         title=notification_title(item.title, item.priority),
         body=notification_body_preview(item.body, limit=500 if item.kind == "session.response" else 4_000),
-        target=(
-            MemoryApprovalNotificationTargetResponse(
-                type="memoryApproval", approvalId=item.approval_id, sessionId=item.session_id,
-            )
-            if item.kind == "memory.approval" and item.approval_id is not None
-            else SessionNotificationTargetResponse(type="session", sessionId=item.session_id)
-            if item.session_id is not None
-            else AutomationNotificationTargetResponse(
+        target=notification_target(item) or (
+            AutomationNotificationTargetResponse(
                 type="automationRun",
                 automationId=automation.id,
                 runId=item.automation_run_id,

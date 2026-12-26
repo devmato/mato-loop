@@ -44,6 +44,7 @@ from mato_loop_backend.settings.models import (
     DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS,
     MAX_SESSION_TABS_LIMIT,
     MAX_SHELL_BACKGROUND_AFTER_SECONDS,
+    InAppNotificationSeconds,
     SessionTabs,
 )
 
@@ -98,6 +99,8 @@ class UserPreferencesRequest(BaseModel):
     composer_status_enabled: bool = Field(default=False, alias="composerStatusEnabled", strict=True)
     chat_events_enabled: bool = Field(default=True, alias="chatEventsEnabled", strict=True)
     in_app_notifications_enabled: StrictBool = Field(default=False, alias="inAppNotificationsEnabled")
+    in_app_notification_seconds: InAppNotificationSeconds = Field(default=30, alias="inAppNotificationSeconds")
+    in_app_requests_persistent: StrictBool = Field(default=True, alias="inAppRequestsPersistent")
     session_tabs_position: Literal["top", "bottom"] = Field(default="bottom", alias="sessionTabsPosition")
     session_tabs_order: Literal["project", "added"] = Field(default="project", alias="sessionTabsOrder")
     session_tabs_limit: int = Field(default=DEFAULT_SESSION_TABS_LIMIT, alias="sessionTabsLimit", ge=1, le=MAX_SESSION_TABS_LIMIT, strict=True)
@@ -121,6 +124,8 @@ def _user_preferences_payload(settings: UserPreferences) -> dict:
         "composerStatusEnabled": settings.composer_status_enabled,
         "chatEventsEnabled": settings.chat_events_enabled,
         "inAppNotificationsEnabled": settings.in_app_notifications_enabled,
+        "inAppNotificationSeconds": settings.in_app_notification_seconds,
+        "inAppRequestsPersistent": settings.in_app_requests_persistent,
         "sessionsPosition": settings.sessions_position,
         "sessionsPageSize": settings.sessions_page_size,
         "sessionTabsEnabled": settings.session_tabs_enabled,

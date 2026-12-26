@@ -330,8 +330,6 @@ it('delivers local alerts immediately after focus loss, not while the desktop is
 it('shows live previews only for other chats in the focused account and clears them on opt-out', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-  const dismiss = vi.fn()
-  quasar.notify.mockReturnValue(dismiss)
   try {
     expect(EventSource.instances.at(-1).listeners['desktop-push']).toBeUndefined()
     Object.assign(useChatStore(), { draftOwnerUserId: 'owner', current: { id: 'standalone' }, liveTranscriptSessionId: 'standalone' })
@@ -348,11 +346,12 @@ it('shows live previews only for other chats in the focused account and clears t
     focus.mockReturnValue(false)
     send('background')
     focus.mockReturnValue(true)
+    await nextTick()
+    expect([...root.querySelectorAll('.notice-link')].map(link => link.textContent)).toEqual(['project-session'])
     useUserPreferencesStore().inAppNotificationsEnabled = false
     await nextTick()
     send('old-stream')
-    expect(quasar.notify.mock.calls.map(([toast]) => toast.message)).toEqual(['project-session'])
-    expect(dismiss).toHaveBeenCalledOnce()
+    expect(root.querySelector('.notice-link')).toBeNull()
   } finally {
     Object.assign(useChatStore(), { draftOwnerUserId: null, liveTranscriptSessionId: null })
     quasar.notify.mockReset()

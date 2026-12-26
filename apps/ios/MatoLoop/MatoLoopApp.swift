@@ -119,6 +119,12 @@ import SwiftUI
         .onChange(of: destination, initial: true) { _, target in
             if let target { client.load(target); destination = nil }
         }
+        .onChange(of: scenePhase == .active ? push.pending : nil, initial: true) { _, route in
+            // A failed initial load cannot signal routerReady. Retry once per tap or resume.
+            if client.failed, !client.ready, let route, push.accepts(subscription: route.subscription) {
+                client.retry()
+            }
+        }
         .task(id: scenePhase == .active && client.ready ? push.pending : nil) {
             guard scenePhase == .active, client.ready, let route = push.pending,
                   push.accepts(subscription: route.subscription) else { return }

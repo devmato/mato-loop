@@ -210,7 +210,6 @@
         </SessionSettingsFields>
         <ChatComposer
           ref="composer"
-          :autofocus="!composerDraftDisabled && !showHome && !routeMessageId"
           :session="routeSessionId ? routeSession : composerMatchesActive && !chat.loading ? chat.activeContext : null"
           :draft-scope-key="composerScopeKey"
           :read-draft="readComposerDraft"
@@ -980,8 +979,6 @@ async function submitDraft(content, options) {
     await chat.send(content, options)
   } finally {
     if (!chat.outboxSaving && submittingDraftScopeKey.value === scopeKey) submittingDraftScopeKey.value = null
-    await nextTick()
-    if (scopeKey === composerScopeKey.value) composer.value?.focus()
   }
 }
 
@@ -1030,11 +1027,17 @@ watch(() => chat.outboxSaving, saving => {
   if (!saving) submittingDraftScopeKey.value = null
 }, { flush: 'sync' })
 let focusedDestination = null
-watch([destination, composerDraftDisabled, routeMessageId, composer], ([target, disabled, message, input], [previous]) => {
-  if (target !== previous) focusedDestination = null
+let retainDraftFocus = false
+watch(destination, (target, previous) => {
+  // Check before navigation loads another session from cache or replaces the keyed input.
+  const attachingDraft = previous.startsWith('draft:') && routeSessionId.value && chat.current?.id === routeSessionId.value
+  retainDraftFocus = attachingDraft && composer.value?.hasInputFocus()
+  focusedDestination = attachingDraft && !retainDraftFocus ? target : null
+}, { flush: 'sync' })
+watch([destination, composerDraftDisabled, routeMessageId, composer], ([target, disabled, message, input]) => {
   if (!input || disabled || message || focusedDestination === target || (!routeSessionId.value && !newSessionRequested.value)) return
   focusedDestination = target
-  input.focus({ automatic: true })
+  if (!retainDraftFocus || document.activeElement === document.body) input.focus({ automatic: !retainDraftFocus })
 }, { flush: 'post', immediate: true })
 watch(showHome, async (shown) => {
   if (!shown) return
@@ -1060,7 +1063,9 @@ watch(
   async ([question, running, scope], [previousQuestion, wasRunning, previousScope]) => {
     if (scope !== previousScope || question || running || (!previousQuestion && !wasRunning)) return
     await nextTick()
-    if (scope === composerScopeKey.value && !routeMessageId.value) composer.value?.focus({ automatic: true })
+    if (scope === composerScopeKey.value && !routeMessageId.value && document.activeElement === document.body) {
+      composer.value?.focus({ automatic: true })
+    }
   }
 )
 watch(

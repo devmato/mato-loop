@@ -197,7 +197,9 @@ async def test_pause_reminds_once_for_unresolved_requests(monkeypatch, still_pen
     db.__aenter__.return_value = db
     request_id = uuid4()
     second_session, second_request = uuid4(), uuid4()
-    db.execute.return_value = [(request_id, session_id), (second_request, second_session)] if still_pending else []
+    db.execute.return_value = [
+        (request_id, session_id, "question"), (second_request, second_session, "agent_action"),
+    ] if still_pending else []
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     web, native = AsyncMock(), AsyncMock()
     for service, send in ((notifications.WebPushService, web), (notifications.NativePushService, native)):
@@ -218,9 +220,13 @@ async def test_pause_reminds_once_for_unresolved_requests(monkeypatch, still_pen
     decision.kind, decision.approval_id = "memory.approval", uuid4()
     await NotificationService._dispatch_push(decision)
     await notifications._push_batches[user.id, None].task
-    assert web.await_count == int(still_pending)
+    assert web.await_count == 2 * int(still_pending)
     assert native.await_count == 2 * int(still_pending)
     if still_pending:
+        assert {call.args[1].notification.target for call in web.await_args_list} == {
+            notifications.WebPushSessionTarget(type="session", sessionId=session_id, questionId=request_id),
+            notifications.WebPushSessionTarget(type="session", sessionId=second_session, approvalId=second_request),
+        }
         assert {call.args[1].session_id: call.kwargs["requests"] for call in native.await_args_list} == {
             session_id: {request_id}, second_session: {second_request},
         }
@@ -232,7 +238,7 @@ async def test_reminder_only_retries_if_focus_prevented_all_sends(monkeypatch, w
     batch = notifications._PushBatch(requests={request_id})
     db = AsyncMock(spec=AsyncSession)
     db.__aenter__.return_value = db
-    db.execute.return_value = [(request_id, uuid4())]
+    db.execute.return_value = [(request_id, uuid4(), "question")]
     monkeypatch.setattr(notifications, "AsyncSessionFactory", lambda: db)
     for service in (notifications.WebPushService, notifications.NativePushService):
         monkeypatch.setattr(service, "prepare_delivery", AsyncMock(return_value=object()))
@@ -410,7 +416,7 @@ async def test_approval_notice_preserves_snapshot_and_links_to_its_decision_cont
     assert (payload["title"], payload["body"], payload["target"]) == (
         approval.title, approval.summary,
         {"type": "memoryApproval", "approvalId": str(approval.id), "sessionId": str(approval.session_id)} if request_type == "memory_change"
-        else {"type": "session", "sessionId": str(approval.session_id)},
+        else {"type": "session", "sessionId": str(approval.session_id), "approvalId": str(approval.id)},
     )
 
 
@@ -425,6 +431,10 @@ async def test_question_notice_uses_its_source_session(monkeypatch) -> None:
     draft = create.await_args.args[1]
     assert (draft.user_id, draft.session_id, draft.body, draft.deduplication_key) == (
         owner_id, request.session_id, "Welche Datei?", f"question:{request.id}",
+    )
+    item = Notification(id=uuid4(), **draft.model_dump(), created_at=datetime.now(UTC))
+    assert _notification_payload(item).target == notifications.WebPushSessionTarget(
+        type="session", sessionId=request.session_id, questionId=request.id,
     )
 
 

@@ -20,7 +20,7 @@ describe('notification target navigation', () => {
 
   it('opens the approval chat and retains the legacy resolver route', () => {
     expect(notificationTargetRoute({ type: 'memoryApproval', approvalId: 'approval-1', sessionId: 'chat-1' })).toEqual({
-      name: 'chat', query: { session: 'chat-1' }
+      name: 'chat', query: { session: 'chat-1', approval: 'approval-1' }
     })
     expect(notificationTargetRoute({ type: 'memoryApproval', approvalId: 'approval-1' })).toEqual({
       name: 'settings-memory', query: { tab: 'dreaming', approval: 'approval-1' }

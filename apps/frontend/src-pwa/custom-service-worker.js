@@ -76,23 +76,38 @@ self.addEventListener('push', (event) => {
   ]))
 })
 
+async function openPush(target) {
+  const clients = await self.clients.matchAll({ type: 'window' })
+  const client = clients.find(item => item.frameType === 'top-level'
+    && !/^\/(api|docs|print|outlook)(\/|$)/.test(new URL(item.url).pathname))
+  if (client) {
+    // Let the mounted shell run its navigation guards. Never reload a dirty tab
+    // or send a late click to a page that did not answer before the fallback.
+    const { port1, port2 } = new MessageChannel()
+    let timer
+    try {
+      const ready = new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), 1000)
+        port1.onmessage = event => resolve(event.data === 'ready')
+      })
+      client.postMessage({ type: 'matoloop:notificationclick', version: 1 }, [port2])
+      if (await ready) {
+        await client.focus()
+        port1.postMessage(target)
+        return
+      }
+    } catch {
+      // The window may have disappeared between matchAll and focus.
+    } finally {
+      clearTimeout(timer)
+      port1.close()
+    }
+  }
+  // The shell marks the session read only when its live transcript is visible.
+  await self.clients.openWindow(new URL(pushTargetPath(target), self.location.origin).href)
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const path = pushTargetPath(event.notification.data?.target)
-  const destination = new URL(path, self.location.origin)
-  const id = event.notification.data?.notificationId
-  if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) {
-    event.waitUntil(fetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
-      method: 'POST', credentials: 'same-origin'
-    }).catch(() => {}))
-  }
-  event.waitUntil((async () => {
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-    const client = clients.find((item) => new URL(item.url).origin === destination.origin)
-    if (client) {
-      await client.navigate(destination.href)
-      return client.focus()
-    }
-    return self.clients.openWindow(destination.href)
-  })())
+  event.waitUntil(openPush(event.notification.data?.target || { type: 'actions' }))
 })

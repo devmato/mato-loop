@@ -1,24 +1,47 @@
+<template>
+  <aside v-if="entries.length" class="notice-stack fixed q-pa-sm scroll" aria-label="Neue Benachrichtigungen">
+    <q-btn v-if="entries.length > limit" class="app-surface full-width q-mb-sm" no-caps
+      icon-right="navigate_next" :label="`+ ${entries.length - limit} weitere`" @click="rotate" />
+    <NotificationPreview v-for="(entry, index) in entries" :key="entry.notice.ref"
+      v-show="index < limit" :visible="index < limit" :notice="entry.notice" :request="entry.request"
+      @dismiss="dismiss(entry.notice.ref)" />
+  </aside>
+</template>
+
 <script setup>
-import { onBeforeUnmount } from 'vue'
-import { useQuasar } from 'quasar'
+import { onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useApprovalStore } from 'stores/approvals'
 import { useQuestionStore } from 'stores/questions'
 import { useChatStore } from 'src/features/chat/store'
 import { waitForRefresh } from 'src/utils/queued-refresh'
-import { useOpenNotification } from './useOpenNotification'
+import NotificationPreview from './NotificationPreview.vue'
 
-const $q = useQuasar()
 const chat = useChatStore()
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
-const openTarget = useOpenNotification()
-const visible = new Map()
+const entries = ref([])
+const limit = 3
 let disposed = false
 
+function dismiss(id) {
+  entries.value = entries.value.filter(entry => entry.notice.ref !== id)
+}
+
+function rotate() {
+  entries.value = [...entries.value.slice(limit), ...entries.value.slice(0, limit)]
+}
+
+watchEffect(() => {
+  for (const { notice, request } of entries.value) {
+    if (request === null || (request && chat.liveTranscriptSessionId === notice.target.sessionId)) dismiss(notice.ref)
+  }
+})
+
 async function show(notice) {
-  const { target, category, ref: id, notificationId } = notice
-  if (disposed || target?.type !== 'session' || !target.sessionId || !id || visible.has(id)) return
-  const message = category === 'ML_MESSAGE'
+  const { target, category, ref: id } = notice
+  const duplicate = () => entries.value.some(entry => entry.notice.ref === id)
+  if (disposed || target?.type !== 'session' || !target.sessionId || !id || duplicate()) return
+  const message = category === 'ML_MESSAGE' || category === 'ML_READ'
   const approval = target.approvalId === id
   if (!message && !approval && target.questionId !== id) return
   const store = approval ? approvals : questions
@@ -34,27 +57,23 @@ async function show(notice) {
     } catch {
       return
     }
-    if (disposed || document.visibilityState !== 'visible' || !document.hasFocus() || visible.has(id)) return
+    if (disposed || document.visibilityState !== 'visible' || !document.hasFocus() || duplicate()) return
   }
-  const item = !message && pending()
-  if (!message && (!item || item.requestType === 'memory_change')) return
-  const sessionTitle = item?.sourceSession?.title || chat.findCachedSession(target.sessionId)?.title
-  const title = !message && sessionTitle ? `${approval ? 'Freigabe' : 'Rückfrage'} · ${sessionTitle}` : notice.title
-  const body = item?.questions?.[0]?.question || item?.title || notice.body || ''
-  visible.set(id, $q.notify({
-    message: title, caption: body.length > 160 ? `${body.slice(0, 159)}…` : body,
-    icon: 'notifications', group: false, timeout: 10000,
-    actions: [{ label: 'Öffnen', noCaps: true, handler: () => {
-      if (!disposed) return openTarget(target, notificationId ? { id: notificationId } : null)
-    } }],
-    onDismiss: () => visible.delete(id)
-  }))
+  entries.value.push({ notice, get request() { return message ? undefined : pending() ?? null } })
 }
 
-onBeforeUnmount(() => {
-  disposed = true
-  for (const dismiss of visible.values()) dismiss()
-})
+onBeforeUnmount(() => { disposed = true })
 
 defineExpose({ show })
 </script>
+
+<style scoped>
+.notice-stack {
+  top: env(safe-area-inset-top);
+  right: env(safe-area-inset-right);
+  width: min(26rem, 100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-height: calc(85dvh - env(safe-area-inset-top));
+  z-index: 2100;
+  overscroll-behavior: contain;
+}
+</style>

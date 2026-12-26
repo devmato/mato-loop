@@ -13,6 +13,7 @@ from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -2286,6 +2287,15 @@ MAX_SHELL_BACKGROUND_AFTER_SECONDS = 3600
 DEFAULT_SHELL_BACKGROUND_AFTER_SECONDS = 120
 
 
+def _require_integer_seconds(value: Any) -> int:
+    if type(value) is not int:
+        raise ValueError("notification duration must be an integer")
+    return value
+
+
+InAppNotificationSeconds = Annotated[Literal[0, 10, 20, 30, 60], BeforeValidator(_require_integer_seconds)]
+
+
 class UserPreferences(SettingsDocument):
     settings_key = "user-preferences"
     settings_scope = SettingsScope.USER
@@ -2298,6 +2308,8 @@ class UserPreferences(SettingsDocument):
     composer_status_enabled: bool = False
     chat_events_enabled: bool = True
     in_app_notifications_enabled: bool = False
+    in_app_notification_seconds: InAppNotificationSeconds = 30
+    in_app_requests_persistent: StrictBool = True
     session_tabs_enabled: bool = False
     session_tabs_position: Literal["top", "bottom"] = "bottom"
     session_tabs_order: Literal["project", "added"] = "project"

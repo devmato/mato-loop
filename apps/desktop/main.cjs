@@ -423,7 +423,10 @@ ipcMain.on('notice', async (event, data) => {
     if (typeof event.reply === 'string' && event.reply.trim()) activate(reply, event.reply)
   })
   const remove = () => { if (notices.get(id) === notification) notices.delete(id) }
-  notification.on('close', remove)
+  notification.on('close', details => {
+    // A timed-out Windows banner is still clickable in Action Center.
+    if (details?.reason !== 'timedOut') remove()
+  })
   notification.on('failed', remove)
   notification.show()
 })
