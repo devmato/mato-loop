@@ -318,6 +318,19 @@ async def test_managed_read_reuses_saved_filesystem_grant(tmp_path) -> None:
     ) == PermissionDecision.DENY
 
 
+async def test_html_preview_consent_is_not_general_file_access(tmp_path) -> None:
+    session = _session()
+    roots = _root_files(tmp_path, session)
+    path = "visuals/calculator-123456789abc.html"
+    preview = replace(_path_request(roots, path, capability="session.files.render_html"), action_kind="render_html")
+    db = _db_with_grants()
+    assert await PermissionPolicy.evaluate(db, session, preview, roots, ToolExecutionPolicy.ASK) == PermissionDecision.ASK
+    assert await PermissionPolicy.evaluate(
+        db, session, preview, roots, ToolExecutionPolicy.AUTO, session_write_paths=["plan.md"],
+    ) == PermissionDecision.DENY
+    assert not PermissionPolicy.grant_matches(_grant(preview), _path_request(roots, path, capability="session.files.write"), roots)
+
+
 async def test_profile_session_write_paths_restrict_actual_permission(tmp_path) -> None:
     session = _session()
     root_files = _root_files(tmp_path, session)

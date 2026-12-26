@@ -1,5 +1,6 @@
 <template>
   <iframe
+    :key="bundled ? documentHtml : null"
     ref="frame"
     class="html-preview__frame block full-width"
     :class="inline && 'html-preview__frame--inline'"
@@ -7,8 +8,8 @@
     :title="`HTML-Vorschau: ${filename}`"
     sandbox="allow-scripts"
     referrerpolicy="no-referrer"
-    :srcdoc="documentHtml"
-    @load="sendTheme"
+    v-bind="bundled ? { src: '/html-preview.html' } : { srcdoc: documentHtml }"
+    @load.once="onLoad"
   />
 </template>
 
@@ -22,6 +23,7 @@ const props = defineProps({
   themed: Boolean
 })
 const emit = defineEmits(['resize'])
+const bundled = window.matoDesktop?.bundled
 const frame = ref(null)
 const height = ref(null)
 let themeObserver
@@ -41,6 +43,15 @@ function readTheme() {
     'color-scheme': document.body.classList.contains('body--dark') ? 'dark' : 'light',
     '--matoloop-font': styles.fontFamily,
     ...Object.fromEntries(Object.entries(themeProperties).map(([name, source]) => [name, styles.getPropertyValue(source).trim()]))
+  }
+}
+
+function onLoad(event) {
+  // Send once to a fresh, opaque frame. Never resend content on subsequent navigations.
+  if (bundled) {
+    event.target.contentWindow.postMessage({ type: 'matoloop:html-preview', html: documentHtml.value }, '*')
+  } else {
+    sendTheme()
   }
 }
 

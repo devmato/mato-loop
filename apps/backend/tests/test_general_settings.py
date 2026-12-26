@@ -171,7 +171,7 @@ async def test_tool_presets_change_only_selected_global_policies(monkeypatch, tr
     )) == (read, write, write, "disabled", delete, sensitive, sensitive, "ask", write, "ask")
     for key in (
         "network.search", "network.fetch", "session.read", "session.search", "memory.read", "session.files.read", "session.files.write", "file.provide",
-        "media.generate.image", "media.edit.image", "media.generate.speech", "media.generate.audio",
+        "session.files.render_html", "media.generate.image", "media.edit.image", "media.generate.speech", "media.generate.audio",
         "media.transcribe.audio", "skills.load", "session.tool_result.read",
         "shell.job.stop",
     ):

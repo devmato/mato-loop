@@ -35,6 +35,7 @@ AUTOMATIC_ACTION_GROUPS = {
     "Memories lesen": ("memory.read",),
     "Session-Dateien lesen, bearbeiten und organisieren": ("session.files.read", "session.files.write"),
     "Dateien bereitstellen": ("file.provide",),
+    "Interaktive Ansichten erstellen": ("session.files.render_html",),
     "Bilder erzeugen und bearbeiten": ("media.generate.image", "media.edit.image"),
     "Videos erzeugen": ("media.generate.video",),
     "Sprache und Audio erzeugen und transkribieren": ("media.generate.speech", "media.generate.audio", "media.transcribe.audio"),

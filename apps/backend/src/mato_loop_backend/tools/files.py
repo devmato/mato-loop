@@ -73,6 +73,7 @@ from mato_loop_backend.tools.actions import (
     _FILESYSTEM_DELETE,
     _FILESYSTEM_READ,
     _FILESYSTEM_WRITE,
+    _RENDER_HTML,
     _SESSION_FILES_DELETE,
     _SESSION_FILES_READ,
     _SESSION_FILES_WRITE,
@@ -746,8 +747,8 @@ async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> 
 
     async def authorize(target: str) -> bool:
         return await tools_access.allow(context, files_access.filesystem_permission(
-            context, root="session", path=target, capability="session.files.write",
-            action_kind="render_html", action_label="Interaktive Ansicht erstellen",
+            context, root="session", path=target, capability=_RENDER_HTML.capability,
+            action_kind="render_html", action_label=_RENDER_HTML.label,
         ))
 
     if await files_access.active_file_is_dirty(context, "session", path):
@@ -1459,7 +1460,7 @@ RENDER_HTML = ToolDefinition(
     "padding small; avoid viewport-height layouts. Make the initial view meaningful without scripts.",
     RenderHtmlArguments, _render_html,
     group="media", label="Interaktive Ansicht", icon="web",
-    actions=(_SESSION_FILES_WRITE,),
+    actions=(_RENDER_HTML,),
 )
 
 WRITE_FILE = ToolDefinition(

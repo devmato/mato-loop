@@ -62,6 +62,8 @@ Markiere im Quelltext eine Stelle und wähle das Kommentarsymbol direkt an der A
 
 Bitte den Agenten um eine interaktive Ansicht im Chat, etwa für einen Rechner oder ein filterbares Diagramm. Der Inhalt erscheint direkt im Chat. Über **Vorschau im Vollbild öffnen** bekommst du mehr Platz. Spätere Dateiänderungen ersetzen die veröffentlichte Version nicht. Für ein statisches Ablaufdiagramm genügt Mermaid.
 
+Nur die Voreinstellung **Alles bestätigen** fragt vor dem Erstellen einer interaktiven Ansicht nach. Das gilt auch im Profil **Plan**. Abweichende Tool-Regeln und Schreibsperren gelten weiterhin.
+
 Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automatisch. Unter **Administration → Grundeinstellungen** kann ein Admin **Vor interaktiven Inhalten im Chat warnen** einschalten. Dann wählst du **Starten** und bestätigst die Ausführung. Ob der Agent neue Ansichten erstellen kann, lässt sich separat unter **Administration → Tools → Verfügbarkeit** beim Tool **Interaktive Ansicht** einstellen.
 
 Öffne normale HTML-Anhänge im Control Center und wechsle wie bei Markdown über **Vorschau anzeigen** und **Quelltext anzeigen** zwischen Vorschau und Quelltext. Das gilt auch für HTML unter **Computer-Dateien**. Im Editor zeigt die Vorschau deinen aktuellen Entwurf, ohne ihn zu speichern. **Vor HTML-Vorschau in Dateien warnen** ist standardmäßig an und lässt sich unabhängig von der Chat-Warnung unter **Grundeinstellungen** ändern.

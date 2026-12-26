@@ -148,6 +148,20 @@ it('shows a placeholder before confirmation and renders the published HTML witho
   expect(root.querySelector('.chat-files__row, [download]')).toBeNull()
 })
 
+it('sends the published HTML only on the initial load of the bundled desktop sandbox', async () => {
+  vi.stubGlobal('matoDesktop', { bundled: true })
+  get.mockResolvedValueOnce({ data: { kind: 'text', content: '<button>Tab</button>' } })
+  confirm.mockResolvedValueOnce(true)
+  const root = mount({ actions: [htmlAction()] })
+  root.querySelector('[label="Starten"]').click()
+  await vi.waitFor(() => expect(root.querySelector('iframe')).not.toBeNull())
+  const frame = root.querySelector('iframe[src="/html-preview.html"][sandbox="allow-scripts"]:not([srcdoc])')
+  const send = vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(() => {})
+  frame.dispatchEvent(new Event('load'))
+  frame.dispatchEvent(new Event('load'))
+  expect(send.mock.calls).toEqual([[{ type: 'matoloop:html-preview', html: expect.stringContaining('<button>Tab</button>') }, '*']])
+})
+
 it('shows an unavailable state without falling back when the published HTML revision is missing', async () => {
   const action = htmlAction()
   get.mockRejectedValueOnce({ response: { status: 404 } })

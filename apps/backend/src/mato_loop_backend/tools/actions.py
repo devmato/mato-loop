@@ -89,6 +89,10 @@ _SESSION_FILES_WRITE = ToolAction(
     "session.files.write", "Session-Dateien schreiben", category="write", mutates=True
 )
 
+_RENDER_HTML = ToolAction(
+    "session.files.render_html", "Interaktive Ansicht erstellen", category="write", mutates=True
+)
+
 _SESSION_FILES_DELETE = ToolAction(
     "session.files.delete", "Session-Dateien löschen", category="delete", mutates=True
 )

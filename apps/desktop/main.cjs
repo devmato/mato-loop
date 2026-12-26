@@ -121,6 +121,7 @@ function open(origin, error = false) {
     ...(macTitleBar ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 12, y: 14 } } : {}),
     show: previous ? previous.isVisible() : !smoke, title: 'MatoLoop',
     webPreferences: { session: profile, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      additionalArguments: bundled && origin ? ['--matoloop-bundled'] : [],
       preload: path.join(__dirname, 'preload.cjs'), navigateOnDragDrop: false }
   })
   window = win

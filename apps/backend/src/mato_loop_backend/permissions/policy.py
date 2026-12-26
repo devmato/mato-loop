@@ -535,12 +535,14 @@ def path_permission(
         sort_keys=True,
     )
     access = _access_for_capability(capability)
+    # Render consent must not issue a reusable file write grant for the visuals directory.
+    preview = capability == "session.files.render_html"
     return PermissionRequest(
         capability=(
             {"filesystem.read": "session.files.read", "filesystem.delete": "session.files.delete"}.get(capability, capability)
             if selected_root == FileRoot.SESSION else capability
         ),
-        resource_type="root_path",
+        resource_type="html_preview" if preview else "root_path",
         resource_scope=scope,
         action_kind=action_kind,
         risk_level="high" if capability == "filesystem.delete" else "medium",
@@ -556,7 +558,7 @@ def path_permission(
                 json.dumps({**json.loads(scope), "recursive": True}, ensure_ascii=True, separators=(",", ":"), sort_keys=True),
                 f"{selected_root.value}:{normalized_path}",
             ),
-        ) if access is not None else (),
+        ) if access is not None and not preview else (),
     )
 
 
@@ -2094,7 +2096,7 @@ class PermissionPolicy:
                 PermissionPolicy.grant_matches(grant, request, root_files) for grant in grants
             ) else PermissionDecision.ASK
 
-        if request.resource_type == "root_path":
+        if request.resource_type in {"root_path", "html_preview"}:
             scope = _root_path_scope(request.resource_scope)
             if scope is None or root_files.session_id != chat_session.id:
                 return PermissionDecision.DENY
@@ -2107,7 +2109,13 @@ class PermissionPolicy:
                 return PermissionDecision.DENY
             if identity != str(chat_session.id):
                 return PermissionDecision.DENY
-            if request.capability not in {
+            if request.resource_type == "html_preview":
+                if (
+                    request.capability != "session.files.render_html" or request.action_kind != "render_html"
+                    or not re.fullmatch(r"visuals(?:/[\w-]{1,40}-[0-9a-f]{12}\.html)?", str(path))
+                ):
+                    return PermissionDecision.DENY
+            elif request.capability not in {
                 "filesystem.read",
                 "filesystem.write",
                 "filesystem.delete",
@@ -2122,7 +2130,7 @@ class PermissionPolicy:
             if request.capability in {"filesystem.delete", "session.files.delete"} and policy is None:
                 policy = ToolExecutionPolicy.ASK
             if session_write_paths is not None and root == FileRoot.SESSION and (
-                request.capability in {"session.files.write", "session.files.delete", "filesystem.delete"}
+                request.capability in {"session.files.write", "session.files.render_html", "session.files.delete", "filesystem.delete"}
                 and (
                     str(path) not in session_write_paths
                     or request.action_kind in {"create_directory", "copy_path", "move_path"}

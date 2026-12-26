@@ -118,6 +118,7 @@ if (process.isMainFrame && location.protocol === 'https:') {
 
   contextBridge.exposeInMainWorld('matoDesktop', {
     presenceClientId,
+    bundled: process.argv.includes('--matoloop-bundled'),
     isSuspended: () => suspended,
     ...(mac ? { nativeMicrophone: true } : {}),
     ...(mac ? { setSessionTabs(tabs, select) {

@@ -9,6 +9,19 @@ const assets = /^\/(?:assets|themes|icons)\/|\.[^/]+$/
 const policy = "default-src 'none'; script-src 'self'; worker-src 'none'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' wss:; " +
   "frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+// Unlike srcdoc, a separate document does not inherit the shell's script policy.
+const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
+  "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; " +
+  "base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+const previewPage = `<!doctype html><script>
+  addEventListener('message', event => {
+    if (parent === window || event.source !== parent || event.origin !== location.origin ||
+        event.data?.type !== 'matoloop:html-preview' || typeof event.data.html !== 'string') return
+    document.open()
+    document.write(event.data.html)
+    document.close()
+  })
+</script>`
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
@@ -62,6 +75,10 @@ function frontend(origin, root, fetch) {
       const { pathname } = new URL(request.url)
       if (pathname.startsWith('/api/')) return await forward(request, fetch)
       if (request.method !== 'GET') return Response.error()
+      if (pathname === '/html-preview.html') return new Response(previewPage, { headers: {
+        'Content-Type': types['.html'], 'Content-Security-Policy': previewPolicy,
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'
+      } })
       const file = files.get(shellPage(request.url, origin) ? '/index.html' : pathname)
       if (!file) return new Response(null, { status: 404 })
       return new Response(await fs.promises.readFile(file), { headers: {

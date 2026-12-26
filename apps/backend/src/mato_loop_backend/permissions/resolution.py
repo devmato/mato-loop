@@ -36,6 +36,9 @@ def resolve_tool_execution_policy(
         return ToolPolicyResolution(policy, source, "configured")
 
     permissions = settings.permissions
+    # Rendering has its own confirmation setting, but cannot lift a session write ban.
+    if capability == "session.files.render_html" and tool_execution_policy(settings, "session.files.write") == ToolExecutionPolicy.DISABLED:
+        return ToolPolicyResolution(ToolExecutionPolicy.DISABLED, "hard_unavailable", "session_file_action_disabled")
     if integration_id is not None and resource_key is not None and permissions.resource_availability.get(str(integration_id), {}).get(resource_key) is False:
         return ToolPolicyResolution(ToolExecutionPolicy.DISABLED, "resource", "resource_disabled")
     configured = permissions.policies.get(capability) if integration_id is None else None

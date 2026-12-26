@@ -33,6 +33,13 @@ test('only the bundle supplies the document and code; API and socket stay on the
   const page = await serve(new Request(`${origin}/chat?session=1`))
   assert.equal(await page.text(), 'local')
   assert.match(page.headers.get('content-security-policy'), /worker-src 'none'/)
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self';/)
+  const previewUrl = `${origin}/html-preview.html`
+  assert(!shellPage(previewUrl, origin))
+  const preview = await serve(new Request(previewUrl))
+  const policy = preview.headers.get('content-security-policy')
+  assert.match(policy, /sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline';/)
+  assert.match(policy, /connect-src 'none'; base-uri 'none'; frame-ancestors 'self';/)
   assert.equal((await serve(new Request(`${origin}/sw.js`))).status, 404)
   assert.equal((await serve(new Request('https://other.invalid/api/'))).type, 'error')
   const url = `${origin}/api/auth/login`

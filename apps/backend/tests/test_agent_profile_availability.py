@@ -118,6 +118,7 @@ def test_coding_profiles_share_file_schemas_and_respect_availability(temporary, 
     })
     restricted = tool_registry.effective(IntegrationSettings(), tool_settings=tools)
     assert ("write_file" in restricted.tools) is (temporary and available)
+    assert "render_html" not in restricted.tools
 
 
 @pytest.mark.parametrize("model", [AgentProfile, AgentProfileOverrides])

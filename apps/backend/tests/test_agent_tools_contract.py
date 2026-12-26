@@ -5860,6 +5860,17 @@ async def test_provide_file_supports_session_files(tmp_path, filename) -> None:
 async def test_render_html_revises_the_view_without_changing_published_content(tmp_path) -> None:
     call = ToolCall("view", "render_html", {"title": "Calculator", "html": "<p>First</p>"})
     context = _context(tmp_path, call)
+    settings = context.tool_settings.select_trust(TrustLevel.PUBLIC)
+    settings._agent_profile = plan_profile()
+    settings._agent_permissions = settings._agent_profile.public_permissions
+
+    async def authorize(request):
+        return await PermissionPolicy.evaluate(
+            context.db, context.session, request, context.root_files,
+            tool_execution_policy(settings, request.capability),
+        )
+
+    context.ask_handler = authorize
     first, = (await tool_registry.execute(call, context)).file_actions
     call.arguments["html"] = "<p>Second</p>"
     second, = (await tool_registry.execute(call, context)).file_actions

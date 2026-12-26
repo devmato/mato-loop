@@ -116,7 +116,7 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 ## Desktop-App verbinden
 
-Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die installierte App enthält die Oberfläche und verbindet sich für deine Daten mit dem Server. Beim Wechsel vom früheren Testpaket musst du dich erneut anmelden. Nutze ein lokales MatoLoop-Konto. Für externe Anmeldeanbieter oder HTML-Vorschauen mit Skripten verwende den Browser.
+Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die installierte App enthält die Oberfläche und verbindet sich für deine Daten mit dem Server. Beim Wechsel vom früheren Testpaket musst du dich erneut anmelden. Nutze ein lokales MatoLoop-Konto. Für externe Anmeldeanbieter verwende den Browser.
 
 Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
 
