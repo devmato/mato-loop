@@ -1499,6 +1499,10 @@ async def test_carplay_revocation_survives_switches_and_blocks_further_actions(v
         db.add(target)
         await db.commit()
     live, _ = await begin(tree, carplay=True)
+    # Let the switch itself observe revocation. A pending announcement can
+    # otherwise detect it first and tear down the connection mid-validation.
+    live.result_worker.cancel()
+    await asyncio.gather(live.result_worker, return_exceptions=True)
     controller.converse.return_value = controller.Sessions(view='sessions')
     assert 'Reiseplanung' in await tree.coordinator.submit(live, 'list', 'Zeig mir die Sessions')
     await tree.coordinator.submit(live, 'choose', 'Öffne Reiseplanung', hint=controller.Switch(target='current', title='Reiseplanung'))
