@@ -273,7 +273,7 @@
         </aside>
       </template>
     </ChatWorkspaceSplitter>
-    <SessionTabs v-if="sessionTabsEnabled" enabled :tabs="sessionTabs" :active-key="activeSessionTabKey" :position="sessionTabsPosition" />
+    <SessionTabs v-if="sessionTabsEnabled" enabled :tabs="sessionTabs" :active-key="activeSessionTabKey" :position="sessionTabsPosition" @open="openSessionTab" />
     <SkillDraftPreview ref="skillDraftPreview" />
     <ProjectDialog v-if="draftProjectDialogOpen" v-model="draftProjectDialogOpen" @created="selectCreatedDraftProject" />
   </q-page>
@@ -352,7 +352,7 @@ const shellJobs = useShellJobsStore()
 const preferences = useUserPreferencesStore()
 const voice = useVoiceStore()
 const search = useSearchStore()
-const { enabled: sessionTabsEnabled, tabs: sessionTabs, position: sessionTabsPosition, activeKey: activeSessionTabKey } = useSessionTabs({ chat, route })
+const { enabled: sessionTabsEnabled, tabs: sessionTabs, position: sessionTabsPosition, activeKey: activeSessionTabKey, openSessionTab } = useSessionTabs({ chat, route })
 const subagents = useSubagentStore()
 const agentProfiles = useAgentProfileStore()
 const approvals = useApprovalStore()

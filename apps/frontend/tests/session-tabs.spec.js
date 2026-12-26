@@ -50,7 +50,7 @@ async function mount({ restoring = false } = {}) {
   document.body.append(root)
   app = createApp({ setup() {
     navigation = useSessionTabs({ chat, route })
-    return () => h(SessionTabs, { enabled: navigation.enabled.value, tabs, activeKey: navigation.activeKey.value })
+    return () => h(SessionTabs, { enabled: navigation.enabled.value, tabs, activeKey: navigation.activeKey.value, onOpen: navigation.openSessionTab })
   } })
   app.use(pinia).use(router).use(Quasar, quasarOptions)
   app.mount(root)
@@ -101,6 +101,22 @@ it('keeps a preview by double click and avoids duplicates through explicit open'
   root.querySelector('[role="tab"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
   await navigation.openKeptSession(a)
   expect(tabs.items.map(tab => [tab.key, tab.preview])).toEqual([['a', false]])
+})
+
+it('opens a kept project draft from the plus button without replacing the preview', async () => {
+  const { chat, tabs, settings, router, route } = await mount()
+  useProjectStore().items = [{ id: b.projectId, name: 'MatoLoop' }]
+  settings.sessionTabsEnabled = true
+  chat.current = b
+  route.query = { session: b.id, project: b.projectId }
+  await router.push({ name: 'chat', query: route.query })
+  router.afterEach(to => {
+    route.query = to.query
+    route.fullPath = to.fullPath
+    chat.current = null
+  })
+  root.querySelector('.session-tabs__actions button').click()
+  await vi.waitFor(() => expect(tabs.items.map(tab => [tab.key, tab.preview])).toEqual([['b', true], ['draft:project', false]]))
 })
 
 it('retains the active tab when navigation is cancelled', async () => {
