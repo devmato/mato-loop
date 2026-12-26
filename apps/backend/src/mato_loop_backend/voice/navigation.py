@@ -22,7 +22,7 @@ from mato_loop_backend.models import (
     UserAccount,
     VoiceConnection,
 )
-from mato_loop_backend.notifications import NotificationService, SessionNotice
+from mato_loop_backend.notifications import NOTICE_BODY_KINDS, NotificationService, SessionNotice
 from mato_loop_backend.search import GlobalSearchService, ProjectSearchResult
 from mato_loop_backend.sessions import controls, service
 from mato_loop_backend.sessions.contracts import ContinueRunRequest, SendMessageRequest
@@ -149,7 +149,7 @@ async def notices(db, live, *, requested: bool = False) -> str:
                 update.update(earlierAnswer=True, currentStatus=facts['status'], step=facts.get('step'))
                 if not requested:
                     continue
-        if row.message_id or row.kind == 'agent.notice' or (requested and row.kind == 'automation.webhook'):
+        if row.message_id or row.kind == 'agent.notice' or (requested and row.kind in NOTICE_BODY_KINDS):
             spoken = await notice_content(db, live, row)
             if spoken and spoken != controller._UNSPEAKABLE:
                 update['report'] = await controller.summary_source(spoken, pseudonymize=True, limit=5000 // len(rows))
@@ -204,7 +204,7 @@ async def notice_content(db, live, ref):
     else:
         source = await db.scalar(select(Notification.body).where(
             Notification.id == ref.id, Notification.user_id == live.user_id, Notification.session_id == ref.session_id,
-            Notification.kind.in_(('agent.notice', 'automation.webhook', 'automation.notice')),
+            Notification.kind.in_(NOTICE_BODY_KINDS),
         ))
     if not source or len(source) > 128_000:
         return ''
@@ -297,9 +297,9 @@ async def read(db, live, target, ref, tool):
         return await lookup_reply(live, status_line(facts), name=name)
     if tool.view == 'previous':
         result = previous
-    elif ref.message_id or ref.kind in {'agent.notice', 'automation.webhook'}:
+    elif ref.message_id or ref.kind in NOTICE_BODY_KINDS:
         result = ref.message_id  # A notice identifies one exact answer, not the newest one.
-    if not result and (tool.view == 'previous' or ref.kind not in {'agent.notice', 'automation.webhook'}):
+    if not result and (tool.view == 'previous' or ref.kind not in NOTICE_BODY_KINDS):
         return await lookup_reply(live, 'Es liegt noch kein Ergebnis vor.', name=name)
     answer = await notice_content(db, live, replace(ref, message_id=result))
     if answer and tool.view == 'summary' and answer != controller._UNSPEAKABLE:

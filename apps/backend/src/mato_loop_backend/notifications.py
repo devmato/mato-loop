@@ -54,6 +54,7 @@ from mato_loop_backend.web_push import (
 
 SESSION_REQUEST_KINDS = ("approval.requested", "question.requested")
 READ_ONCE_KINDS = ("session.response", *SESSION_REQUEST_KINDS)
+NOTICE_BODY_KINDS = ("agent.notice", "automation.webhook", "automation.notice")
 IMMEDIATE_PUSH_KINDS = (*SESSION_REQUEST_KINDS, "memory.approval")
 logger = logging.getLogger(__name__)
 
@@ -357,7 +358,7 @@ class NotificationService:
         query = select(Notification.id, Notification.kind, ChatSession.title, Notification.session_id,
                        Notification.deduplication_key, Notification.created_at).join(ChatSession, ChatSession.id == Notification.session_id).where(
             Notification.user_id == user_id, *owned, *scope,
-            Notification.kind.in_((*READ_ONCE_KINDS, 'agent.notice', 'automation.webhook', 'automation.notice')),
+            Notification.kind.in_((*READ_ONCE_KINDS, *NOTICE_BODY_KINDS)),
             (Notification.kind != 'approval.requested') | approval,
             (Notification.kind != 'question.requested') | question,
             Notification.read_at.is_(None),

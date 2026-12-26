@@ -1736,6 +1736,25 @@ async def test_named_background_send_uses_selected_destination_and_original_requ
         assert (await db.execute(select(Message.session_id, Message.content).where(Message.role == 'user'))).all() == [(target.id, text)]
 
 
+async def test_voice_reads_the_automation_notice_not_the_latest_chat_answer(voice_db):
+    from mato_loop_backend.notifications import NotificationDraft, NotificationService
+
+    live, _ = await begin(voice_db)
+    async with voice_db.factory() as db:
+        target = ChatSession(user_id=live.user_id, title='Erinnerungen')
+        db.add(target)
+        await db.flush()
+        await NotificationService.create(db, NotificationDraft(
+            user_id=live.user_id, session_id=target.id, kind='automation.notice',
+            title='Pause', body='Zeit für eine Pause.', deduplication_key=str(uuid4()),
+        ))
+        db.add(Message(session_id=target.id, role='assistant', content='Andere Antwort.'))
+        await db.flush()
+        preview = await voice.navigation.notices(db, live, requested=True)
+        answer = await voice.navigation.read(db, live, target, preview.sources[0], controller.Read(target='referenced', view='result'))
+        assert json.loads(preview)['updates'][0]['report'] == answer == 'Zeit für eine Pause.'
+
+
 async def test_voice_notice_choice_rechecks_target_and_does_not_open_it(voice_db):
     from mato_loop_backend.notifications import NotificationService
 
