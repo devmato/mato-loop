@@ -123,7 +123,12 @@ Der Telefonfilter schützt klar formatierte internationale Rufnummern mit `+` so
 
 ## Rückfragen und geschützte Eingaben
 
-Normale Rückfragen erlauben Auswahl/Freitext und **Fertig** auch bei unbeantworteten Fragen. Sie erzeugen keine Tool-Rechte. Geschützte Credential-Felder verbergen Werte vor dem Modell und liefern nur Referenzen. Auch ein eingegebenes oder gemerktes Administratorpasswort dient ausschließlich der Authentifizierung; Aktionen benötigen weiterhin passende Regeln oder Freigaben. Die Einzelheiten stehen unter [Variablen und Secrets](variablen-und-secrets.md).
+Bei einer Rückfrage kannst du Antworten auswählen oder selbst eingeben. Mit **Fertig** kannst du auch dann abschließen, wenn noch Fragen offen sind. Deine Antworten erteilen keine Tool-Rechte.
+
+- Navigiere in der Auswahl mit den Pfeiltasten. Mit `1` bis `9` wählst du eine nummerierte Antwort direkt. Bei Mehrfachauswahl schaltest du mit der Leertaste die fokussierte Antwort ein oder aus. `Enter` bestätigt die Auswahl und wechselt zur nächsten Frage oder sendet die Antworten bei der letzten Frage.
+- Im Freitext fügt `Enter` einen Zeilenumbruch ein. Mit `Esc` kommst du aus **Eigene Antwort** zurück zur Auswahl. `Strg` + `Enter` (Mac: `⌘` + `Enter`) geht auch aus einem Textfeld weiter oder sendet bei der letzten Frage.
+
+Mit dem Augensymbol kannst du eine verdeckte Eingabe auf deinem Bildschirm anzeigen und wieder verbergen. Beim Fragenwechsel wird sie wieder verdeckt. Das Modell erhält nur eine Referenz, nicht den geschützten Wert. Auch ein eingegebenes oder gemerktes Administratorpasswort dient ausschließlich der Authentifizierung; Aktionen benötigen weiterhin passende Regeln oder Freigaben. Die Einzelheiten stehen unter [Variablen und Secrets](variablen-und-secrets.md).
 
 ## Memory und Personalisierung
 

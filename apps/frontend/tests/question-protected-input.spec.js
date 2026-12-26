@@ -24,15 +24,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it.each(['free_text', 'password'])('preserves earlier %s answers when skipping later questions', async (type) => {
-  api.post.mockResolvedValue({ data: { status: 'answered' } })
-  const request = {
-    id: 'question-1',
-    questions: ['first', 'second', 'third'].map((id) => ({
-      id, header: id, question: id, type,
-      ...(type === 'password' ? { one_time: true } : { default_answers: ['Default answer'] })
-    }))
-  }
+async function mountDock(request) {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(QuestionDock, { request }) })
@@ -42,6 +34,42 @@ it.each(['free_text', 'password'])('preserves earlier %s answers when skipping l
   } })
   app.mount(root)
   await nextTick()
+}
+
+it('confirms a numbered choice without toggling the next question on Enter release', async () => {
+  api.post.mockResolvedValue({ data: { status: 'answered' } })
+  await mountDock({
+    id: 'choices',
+    questions: ['single_choice', 'multiple_choice'].map(type => ({
+      id: type, header: type, question: type, type, options: [{ label: 'A' }, { label: 'B' }]
+    }))
+  })
+  async function press(key) {
+    for (const type of ['keydown', 'keyup']) {
+      document.activeElement.dispatchEvent(new KeyboardEvent(type, {
+        bubbles: true, cancelable: true, key, keyCode: key === 'Enter' ? 13 : 0
+      }))
+      await nextTick()
+    }
+  }
+  await press('2')
+  await press('Enter')
+  await press('2')
+  await press('Enter')
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/questions/choices/answers', {
+    answers: { single_choice: ['B'], multiple_choice: ['B'] }
+  })
+})
+
+it.each(['free_text', 'password'])('preserves earlier %s answers when skipping later questions', async (type) => {
+  api.post.mockResolvedValue({ data: { status: 'answered' } })
+  await mountDock({
+    id: 'question-1',
+    questions: ['first', 'second', 'third'].map((id) => ({
+      id, header: id, question: id, type,
+      ...(type === 'password' ? { one_time: true } : { default_answers: ['Default answer'] })
+    }))
+  })
 
   const click = (label) => [...root.querySelectorAll('button')]
     .find((button) => button.textContent === label).click()
@@ -51,8 +79,14 @@ it.each(['free_text', 'password'])('preserves earlier %s answers when skipping l
     input.dispatchEvent(new Event('input', { bubbles: true }))
   }
   fill('Keep this answer')
+  if (type === 'password') {
+    root.querySelector('button[aria-label="Eingabe anzeigen"]').click()
+    await nextTick()
+    expect(root.querySelector('input').type).toBe('text')
+  }
   click('Weiter')
   await nextTick()
+  if (type === 'password') expect(root.querySelector('input').type).toBe('password')
   fill('Discard this answer')
   click('Überspringen')
   await nextTick()

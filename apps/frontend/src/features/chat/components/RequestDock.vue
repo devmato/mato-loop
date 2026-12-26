@@ -6,7 +6,7 @@
       v-show="entry.id === selectedId"
       :key="entry.id"
       :data-request-id="entry.id"
-      v-bind="entry.kind === 'approval' ? { approval: entry.request } : { request: entry.request }"
+      v-bind="entry.kind === 'approval' ? { approval: entry.request } : { request: entry.request, active: entry.id === selectedId }"
       @open-approval-draft="emit('open-approval-draft', $event)"
     >
       <template #navigation>

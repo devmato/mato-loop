@@ -1,10 +1,10 @@
 <template>
-  <q-card flat :class="preview ? 'bg-transparent' : 'question-dock app-surface'" @keydown="handleKeydown">
+  <q-card flat :class="preview ? 'bg-transparent' : 'question-dock app-surface'" @keydown.capture="handleKeydown">
     <slot name="navigation" />
 
     <q-card-section :class="preview ? 'q-pa-none' : 'question-dock__body'">
       <div class="row items-start">
-        <div :id="questionLabelId" ref="questionHeading" class="col-12 text-weight-bold no-outline" :class="preview ? 'text-body2' : 'col-sm text-body1'" tabindex="-1">
+        <div :id="questionLabelId" class="col-12 text-weight-bold" :class="preview ? 'text-body2' : 'col-sm text-body1'">
           {{ current.question }}
         </div>
         <RequestProgress v-if="request.questions.length > 1" numbered label="Frage" class="q-ml-auto" :items="progressItems" :index="draft.index" :disabled="busy" @select="jump" />
@@ -44,9 +44,10 @@
         class="question-dock__options q-mt-sm"
         :role="current.type === 'single_choice' ? 'radiogroup' : 'group'"
         :aria-labelledby="questionLabelId"
+        @keyup.enter.capture.stop
       >
         <div
-          v-for="option in current.options"
+          v-for="(option, index) in current.options"
           :key="option.label"
           class="question-dock__option row items-start"
         >
@@ -56,7 +57,7 @@
             :model-value="customSelected ? null : (currentAnswers[0] || null)"
             :tabindex="singleTabIndex(option.label)"
             :val="option.label"
-            :label="option.label"
+            :label="`${index + 1}. ${option.label}`"
             :disable="busy"
             @update:model-value="selectSingle(option.label)"
           />
@@ -64,7 +65,7 @@
             v-else
             class="question-dock__option-control col"
             :model-value="currentAnswers.includes(option.label)"
-            :label="option.label"
+            :label="`${index + 1}. ${option.label}`"
             :disable="busy"
             @update:model-value="toggleMultiple(option.label)"
           />
@@ -116,15 +117,24 @@
           :model-value="currentAnswers[0] || ''"
           outlined
           :autogrow="current.type === 'free_text'"
-          :type="current.type === 'password' ? 'password' : current.type === 'value' ? 'text' : 'textarea'"
+          :type="current.type === 'free_text' ? 'textarea' : current.type === 'password' && !revealed ? 'password' : 'text'"
           class="q-mt-md"
           :placeholder="current.placeholder || 'Antwort eingeben'"
           :maxlength="20000"
           :autocomplete="current.type === 'password' ? 'new-password' : current.type === 'value' ? 'off' : undefined"
+          :spellcheck="current.type === 'password' ? false : undefined"
           :disable="busy"
           :aria-labelledby="questionLabelId"
           @update:model-value="setFreeText"
-        />
+        >
+          <template v-if="current.type === 'password'" #append>
+            <q-btn flat round dense type="button" :disable="busy"
+              :icon="revealed ? 'visibility_off' : 'visibility'"
+              :aria-label="revealed ? 'Eingabe verbergen' : 'Eingabe anzeigen'"
+              @click="revealed = !revealed"
+            />
+          </template>
+        </q-input>
         <template v-if="current.allow_personal_variable_save">
           <q-checkbox dense
             v-model="selection.enabled"
@@ -186,6 +196,15 @@
           </div>
         </template>
       </template>
+      <div v-if="!preview" class="desktop-only text-caption app-muted q-mt-sm">
+        <template v-if="current.options?.length && !customSelected">
+          ↑↓ Navigieren · 1–{{ Math.min(9, current.options.length) }} Auswählen · Leertaste {{ current.type === 'multiple_choice' ? 'Umschalten' : 'Auswählen' }} · Enter
+        </template>
+        <template v-else>
+          <span v-if="customSelected">Esc Zur Auswahl · </span>Strg/⌘ + Enter
+        </template>
+        {{ last ? 'Senden' : 'Weiter' }}
+      </div>
     </q-card-section>
 
     <q-separator v-if="!preview" />
@@ -233,13 +252,14 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useQuestionStore } from 'stores/questions'
 import RequestProgress from 'src/shared/ui/RequestProgress.vue'
 
 defineOptions({ name: 'QuestionDock' })
 
 const props = defineProps({
+  active: { type: Boolean, default: true },
   preview: Boolean,
   request: { type: Object, required: true }
 })
@@ -249,7 +269,7 @@ const optionsElement = ref(null)
 const customInput = ref(null)
 const freeTextInput = ref(null)
 const variableNameInput = ref(null)
-const questionHeading = ref(null)
+const revealed = ref(false)
 const validateSave = ref(false)
 const current = computed(() => props.request.questions[draft.index])
 const currentAnswers = computed(() => draft.answers[current.value.id] || [])
@@ -286,6 +306,12 @@ const busy = computed(() => questions.submittingId !== null)
 const answering = computed(() => ownSubmission.value && !rejecting.value)
 const questionLabelId = computed(() => `question-${props.request.id}-${current.value.id}`)
 
+watch([questionLabelId, () => props.active, ownSubmission], () => { revealed.value = false })
+
+onMounted(() => {
+  if (!props.preview && props.active && document.activeElement === document.body) focusOptions()
+})
+
 function answered(index) {
   return Boolean(draft.answers[props.request.questions[index].id]?.some((answer) => answer.trim()))
 }
@@ -302,11 +328,10 @@ function singleTabIndex(label) {
 
 function jump(index) {
   draft.index = Math.max(0, Math.min(props.request.questions.length - 1, index))
-  focusCurrentQuestion()
-}
-
-function focusCurrentQuestion() {
-  void nextTick(() => (freeTextInput.value || questionHeading.value)?.focus())
+  void nextTick(() => {
+    if (freeTextInput.value) freeTextInput.value.focus()
+    else focusOptions()
+  })
 }
 
 function back() {
@@ -410,11 +435,8 @@ function updateCustom(value) {
 }
 
 function closeCustom() {
-  if (customText.value.trim()) {
-    focusOptions()
-    return
-  }
-  toggleCustom(false)
+  if (!customText.value.trim()) toggleCustom(false)
+  void nextTick(focusOptions)
 }
 
 function setFreeText(value) {
@@ -425,42 +447,62 @@ function setCustomInput(element) {
   customInput.value = element
 }
 
+function optionControls() {
+  return Array.from(optionsElement.value?.querySelectorAll('[role="radio"], [role="checkbox"]') || [])
+}
+
 function focusOptions() {
-  optionsElement.value?.querySelector('[role="radio"], [role="checkbox"]')?.focus()
+  const controls = optionControls()
+  const selected = controls.find(control => control.getAttribute('aria-checked') === 'true')
+  const target = selected || controls[0]
+  target?.focus()
 }
 
 function handleKeydown(event) {
-  if (event.defaultPrevented || busy.value) return
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === 'Enter') {
+  if (event.defaultPrevented || event.isComposing || busy.value || event.altKey || event.shiftKey) return
+  const { key, target } = event
+  if (event.metaKey || event.ctrlKey) {
+    if (key !== 'Enter') return
     event.preventDefault()
-    void next()
+    event.stopPropagation()
+    if (!event.repeat) next()
     return
   }
-  const target = event.target
-  if (!(target instanceof HTMLElement) || !target.matches('[role="radio"], [role="checkbox"]')) return
-  if (event.key === 'Enter') {
+  if (!optionsElement.value?.contains(target)) return
+  const control = target.closest('[role="radio"], [role="checkbox"]')
+  if (!control) return
+  const controls = optionControls()
+  const index = controls.indexOf(control)
+  const single = current.value.type === 'single_choice'
+  // Quasar activates choices on keyup. Consume Enter there too, even after focus moves to the next question.
+  if (key === 'Enter') {
     event.preventDefault()
-    target.click()
+    event.stopPropagation()
+    if (event.repeat) return
+    const option = current.value.options[index]
+    if (!option && !customSelected.value) {
+      enableCustom()
+      return
+    }
+    if (single && option) selectSingle(option.label)
+    next()
     return
   }
-  if (target.getAttribute('role') !== 'radio') return
-  const keys = ['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End']
-  if (!keys.includes(event.key)) return
-  const controls = [
-    ...(optionsElement.value?.querySelectorAll('[role="radio"]') || [])
-  ]
-    .filter((control) => control.getAttribute('aria-disabled') !== 'true')
-  if (!controls.length) return
-  const index = Math.max(0, controls.indexOf(target))
-  let nextIndex = 0
-  if (event.key === 'End') nextIndex = controls.length - 1
-  else if (event.key !== 'Home') {
-    const step = ['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 : -1
-    nextIndex = (index + step + controls.length) % controls.length
-  }
+  const digit = /^[1-9]$/.test(key)
+  if (digit && Number(key) > current.value.options.length) return
+  if (!digit && !['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].includes(key)) return
   event.preventDefault()
-  controls[nextIndex]?.focus()
-  controls[nextIndex]?.click()
+  if (digit && event.repeat) return
+  const step = ['ArrowDown', 'ArrowRight'].includes(key) ? 1 : -1
+  let position = (index + step + controls.length) % controls.length
+  if (digit) position = Number(key) - 1
+  if (key === 'Home') position = 0
+  if (key === 'End') position = controls.length - 1
+  controls[position].focus()
+  const option = current.value.options[position]
+  if (single && !option) enableCustom()
+  else if (single) selectSingle(option.label)
+  else if (digit) toggleMultiple(option.label)
 }
 
 </script>

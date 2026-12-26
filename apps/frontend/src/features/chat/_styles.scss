@@ -518,7 +518,8 @@ body.q-ios-padding .subagent-inspector {
   background: var(--q-primary);
 }
 
-.request-progress__segment:focus-visible {
+.request-progress__segment:focus-visible,
+.question-dock__option:has(:is([role="radio"], [role="checkbox"]):focus-visible) {
   outline: 2px solid var(--q-primary);
   outline-offset: 3px;
 }
