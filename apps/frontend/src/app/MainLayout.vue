@@ -74,6 +74,7 @@ import { useShellSync } from 'src/app/useShellSync'
 import NotificationToasts from 'src/features/notifications/NotificationToasts.vue'
 import { useAutomationStore } from 'stores/automations'
 import { useChatStore } from 'src/features/chat/store'
+import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
@@ -93,6 +94,7 @@ provide('deleteActions', {
 const route = useRoute()
 const chat = useChatStore()
 provide(fileCommentComposerKey, shallowRef(null))
+const sessionTabs = useSessionTabsStore()
 const preferences = useUserPreferencesStore()
 const controlCenter = useControlCenterStore()
 const workspace = useWorkspaceStore()
