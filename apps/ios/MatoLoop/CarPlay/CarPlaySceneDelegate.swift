@@ -26,7 +26,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(accessChanged), name: CarPlayAccess.changed, object: nil)
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
-                     AVAudioSession.mediaServicesWereLostNotification] {
+                     AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
             center.addObserver(self, selector: #selector(audioChanged(_:)), name: name, object: nil)
         }
         refresh()
@@ -82,7 +82,8 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
         let template = CPVoiceControlTemplate(voiceControlStates: states.map { id, title in
             CPVoiceControlState(identifier: id, titleVariants: [title], image: nil, repeats: false)
         })
-        template.trailingNavigationBarButtons = [CPBarButton(title: "Beenden") { [weak self] _ in
+        template.trailingNavigationBarButtons = [CPBarButton(title: "Beenden") { [weak self, weak template] _ in
+            guard let template, self?.control === template else { return }
             self?.stop()
         }]
         control = template
@@ -99,20 +100,29 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate, 
     }
 
     private func connect() {
-        control?.activateVoiceControlState(withIdentifier: "waiting")
+        guard let template = control else { return }
+        template.activateVoiceControlState(withIdentifier: "waiting")
+        let visible = { [weak self, weak template] in
+            guard let self, let template else { return false }
+            return self.control === template && self.visible
+        }
         request = Task { [weak self] in
             do {
-                let call = try await CarPlayAccess.startVoice { [weak self] in self?.visible == true }
-                guard !Task.isCancelled, let self, visible else { call.stop(); return }
+                let call = try await CarPlayAccess.startVoice(visible: visible)
+                guard !Task.isCancelled, let self, visible() else { call.stop(); return }
+                guard VoiceCall.current === call else { stop("Verbindung unterbrochen"); return }
                 voice = call
-                call.onPhase = { [weak self] phase in
-                    guard let self, self.visible else { self?.stop(); return }
-                    let state = self.voice?.muted == true ? "muted" : (phase == "thinking" ? "waiting" : phase)
+                call.onPhase = { [weak self, weak call] phase in
+                    guard let self, let call, self.voice === call else { return }
+                    guard visible() else { self.stop(); return }
+                    let state = call.muted ? "muted" : (phase == "thinking" ? "waiting" : phase)
                     self.control?.activateVoiceControlState(withIdentifier: state)
                 }
-                call.onEnd = { [weak self] failed in
-                    self?.stop(failed ? "Verbindung unterbrochen" : nil)
+                call.onEnd = { [weak self, weak call] failed in
+                    guard let self, let call, self.voice === call else { return }
+                    self.stop(failed ? "Verbindung unterbrochen" : nil)
                 }
+                if call.phase != "starting" { call.onPhase?(call.phase) }
             } catch {
                 guard !Task.isCancelled else { return }
                 let issue = error as? CarPlayAccess.Failure ?? .network

@@ -30,7 +30,9 @@ Der Agent kann QR-Codes lokal und ohne Bildgenerator als scannbare PNG-Datei erz
 
 ## Sprachnachrichten
 
-Die Mikrofontaste startet die Aufnahme mit Browserberechtigung. Stoppen hängt sie automatisch an den Entwurf; sie endet spätestens nach fünf Minuten. Dort kannst du sie anhören oder entfernen. Scheitert das Anhängen an den Grenzen, bieten **Anhängen**, **Herunterladen** und **Verwerfen** eine Wiederaufnahme bzw. Sicherung. Innerhalb der Grenzen sind mehrere Aufnahmen möglich.
+Tippe auf die Mikrofontaste und erlaube dem Browser oder der App den Mikrofonzugriff. Beim Stoppen hängt MatoLoop die Aufnahme an deinen Entwurf. Sie endet spätestens nach fünf Minuten. Du kannst sie anhören, entfernen oder weitere Aufnahmen hinzufügen. Scheitert das Anhängen an den Grenzen, kannst du **Anhängen**, **Herunterladen** oder **Verwerfen** wählen.
+
+Auf dem iPhone und iPad nimmt die App direkt über iOS auf. Läuft schon Musik, soll sie während der Aufnahme leiser werden und danach wieder die vorherige Lautstärke erreichen. Bei einer Unterbrechung kann die App den aufgenommenen Teil für deinen Entwurf sichern. Prüfe ihn vor dem Senden. Im Browser und in der PWA bestimmt der Browser das Audioverhalten.
 
 Während der Aufnahme hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet und gibt ihn beim Stoppen oder Abbrechen wieder frei. Unterstützt der Browser dies nicht oder lehnt das Gerät es ab, bleibt die Aufnahme nutzbar. Manuelles Sperren oder ein Appwechsel kann die Aufnahme weiterhin unterbrechen; das Wachhalten ermöglicht keine garantierte Hintergrundaufnahme.
 
@@ -65,27 +67,37 @@ Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an die Trans
 
 **Beim Wechsel des Browser-Tabs bleibt ein laufendes Gespräch aktiv.** Das Mikrofon hört weiter zu, sofern du es nicht stummschaltest. Warte vor dem Tabwechsel, bis die Verbindung steht. Ein noch laufender Start wird beim Ausblenden abgebrochen.
 
-Im Vordergrund hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet. Browser und Betriebssystem können den Tab im Hintergrund anhalten und damit die Verbindung unterbrechen. In der [iPhone-App](anmeldung-und-oberflaeche.md) kann der interne Sprachstack auch bei gesperrtem Bildschirm weiterlaufen.
+Im Vordergrund hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet. Browser und Betriebssystem können einen Tab im Hintergrund anhalten. In der [iPhone-App](anmeldung-und-oberflaeche.md) startet das Gespräch im Vordergrund. Warte auf **Ich höre zu**, bevor du das iPhone sperrst. Bei internem Sprachstack und WebRTC übernimmt die App die Audioverbindung unabhängig von der Webansicht. Nach einem Verbindungsabbruch musst du das Gespräch selbst neu starten.
+
+Die iOS-App lässt andere Audiowiedergaben zu und bittet iOS, Musik vor allem beim Sprechen abzusenken. Wie laut die Musik in Gesprächspausen ist und wie sie mit aktivem Mikrofon klingt, hängt auch von Kopfhörern und Wiedergabe-App ab.
+
+In langen Gesprächen kann MatoLoop ältere Dialoge im Hintergrund zusammenfassen. Dazu erhält das konfigurierte Verdichtungsmodell Gesprächsanteile als Text. Ohne diese Auswahl kann der interne Sprachstack sein Gesprächsmodell verwenden, externe Echtzeitsprache aber nicht dein Arbeitsmodell. Die Verdichtung kann zusätzliche Modellkosten verursachen. Die Zusammenfassung gilt nur für die laufende Verbindung. Fehlen frühere Details, wiederhole sie vor einem Auftrag. Eine Zusammenfassung ist keine Freigabe.
 
 Unter der Kugel wählst du wie im Textchat das Agentenprofil, das Arbeitsmodell und, falls das Modell es unterstützt, den Reasoning-Aufwand. Die Auswahl gilt für den nächsten Auftrag. Ein laufender Auftrag behält seine Einstellungen und das Gespräch bleibt verbunden. Das Arbeitsmodell kann vom Gesprächsmodell abweichen.
+
+Du kannst auch fragen: „Welche Profile stehen zur Auswahl?“ oder „Welche Denkstufen gibt es?“ Ändere jeweils eine Einstellung, etwa „Wechsle zu Build“ oder „Setze das Reasoning auf hoch“. Hör dir die Auswahl vollständig an und bestätige sie direkt. Ohne Änderungswunsch bleiben die bisherigen Einstellungen erhalten.
+
+Du kannst eine Nachricht im Gespräch entwickeln und korrigieren. Sage zum Beispiel „Lass uns das erst besprechen, noch nicht umsetzen“ und später „Setz das jetzt so um, wie wir es besprochen haben“. Der Sprachassistent liest oder versendet keine lokalen Textentwürfe. Wähle Anhänge, Computer und Arbeitsverzeichnis in der Oberfläche aus. Die Arbeit selbst kann weiterhin die zugelassenen Werkzeuge und Dateien nutzen.
 
 „Welche Session war zuletzt aktiv?“ nennt dir die erste **andere** Session nach letzter Aktivität. Auch „Zeig mir die letzten Sessions“ lässt den aktuellen Chat geöffnet. „Was haben wir zuletzt gemacht?“ bezieht sich auf dessen Inhalt.
 
 Mit „Gibt es das Projekt Urlaub?“ findest du auch leere Projekte. Frage dann „Welche Chats gibt es dort?“ und wähle aus der Liste mit „Öffne Budget“ oder „Öffne den zweiten“. Die Suche allein lässt den aktuellen Chat geöffnet. Bei einem ähnlich klingenden Namen kann MatoLoop nachfragen. Bestätigst du den Vorschlag, setzt MatoLoop deine ursprüngliche Anfrage mit dem richtigen Namen fort.
 
-Bei längeren Listen kann MatoLoop die Themen kurz zusammenfassen. Warte das Angebot zum Vorlesen ab und antworte mit „Ja, bitte“ oder sag „Lies mir alle einzeln vor“. Mit „Öffne den zweiten“ wählst du einen Treffer aus der vorgelesenen Liste aus.
+Bei längeren Listen nennt MatoLoop zuerst die Anzahl. Antworte auf das Angebot zum Vorlesen mit „Ja, bitte“ oder sag „Lies mir alle einzeln vor“. Mit „Öffne den zweiten“ wählst du einen Treffer aus der vorgelesenen Liste aus.
 
 Mit „Gibt es eine Session namens Reiseplanung?“ suchst du gezielt, ohne den Chat zu wechseln. Bietet dir MatoLoop an, den gefundenen Chat zu öffnen, warte die Frage ab und bestätige mit „Ja, bitte“. Bei mehreren Treffern kannst du das Projekt oder die Position angeben.
 
 Sage „Öffne die Session Reiseplanung im Projekt Urlaub“. Bei einem eindeutigen Treffer öffnet sich die Session auch auf dem Bildschirm. Bei mehreren Treffern fragt MatoLoop nach. Antworte etwa mit „Die zweite“ oder nenne den Titel. Die Position gilt nur für diese Auswahl. Beim Wechsel bleibt das Gespräch verbunden, der bisherige Auftrag läuft weiter.
 
-Ist das Projekt leer, bietet dir „Öffne das Projekt Urlaub“ einen neuen Chat an. Du kannst auch sagen: „Lege dort einen neuen Chat an.“ Fehlt das Projekt, wähle es auf Nachfrage aus. **Die Auswahl allein legt noch keinen Chat an.** Warte die anschließende Frage mit dem Projektnamen ab und bestätige mit „Ja, bitte“. Erst dann legt MatoLoop den Chat an und wechselt direkt hinein. In CarPlay ist das Anlegen gesperrt. Öffnest du am Bildschirm stattdessen einen neuen Entwurf ohne Session, endet die Sprachverbindung.
+Sage „Starte einen neuen Chat ohne Projekt“ oder „Starte im Projekt Urlaub einen neuen Chat und vergleiche die Bahnverbindungen nach Bonn“. Du kannst auch ein dort verfügbares Profil nennen. Ist das Projekt leer, bietet dir „Öffne das Projekt Urlaub“ einen neuen Chat an. **Die Auswahl allein legt noch keinen Chat an.** Höre die Frage bis zum Ende und prüfe, ob auch ein erster Auftrag gestartet werden soll. Erst nach deiner Bestätigung legt MatoLoop den Chat an und wechselt hinein. Öffnest du am Bildschirm stattdessen einen neuen Entwurf ohne Session, endet die Sprachverbindung.
 
-**Nachfragen und weitermachen, ohne zu wechseln:** „Wie weit ist die Coding-Session?“ fragt den Stand ab. Nach einer Ansage aus dieser Session kannst du direkt sagen: „Lass uns noch die CI-Tests prüfen.“ Erkennt das Gesprächsmodell den Bezug, landet dein Wortlaut dort. Ist dort bereits ein Auftrag aktiv, wird die Nachricht eingereiht. Nur ein ausdrücklich gewünschter Wechsel öffnet den anderen Chat. Bei unklarem Ziel nenne den Sessiontitel.
+**Nachfragen und weitermachen, ohne zu wechseln:** „Wie weit ist die Coding-Session?“ fragt den aktuellen Stand ab. Läuft dort noch Arbeit, hörst du nicht ungefragt das alte Ergebnis. Dafür kannst du ausdrücklich „Lies mir die vorherige Antwort vor“ sagen. Eine Korrektur ergänzt den laufenden Auftrag. Einen separaten Auftrag kannst du mit „Reihe danach die CI-Tests ein“ in die Warteschlange stellen. Sie kann auch während des Gesprächs weiterlaufen. Bei unklarem Ziel nenne den Sessiontitel.
 
-In Gesprächspausen meldet MatoLoop Ergebnisse, Fehler und offene Anfragen aus anderen Sessions. **Auch andere Anwesende können die Vorschau hören.** Bei langen Antworten hörst du nach Möglichkeit den ersten und letzten Satz. „Wiederhole das“ wiederholt die Ansage. „Lies mir das Ergebnis vor“ liest die Antwort, ohne den Chat zu wechseln. „Öffne die Session“ wechselt dorthin. „Später“ lässt die Meldung liegen und erstellt keine Erinnerung. „Welche Aufgaben laufen gerade?“ ruft den [Arbeitsstand](chat-und-sessions.md#sessions-mit-befehlen-steuern) ab.
+In Gesprächspausen meldet MatoLoop Ergebnisse, Fehler und offene Anfragen aus anderen Sessions. **Auch andere Anwesende können die Vorschau hören.** Mehrere Meldungen oder lange Antworten kann das Gesprächsmodell zusammenfassen. „Wiederhole das“ wiederholt die Ansage. „Lies mir das Ergebnis vollständig vor“ liest die Antwort, ohne den Chat zu wechseln. „Öffne die Session“ wechselt dorthin. „Später“ lässt die Meldung liegen und erstellt keine Erinnerung. „Welche Aufgaben laufen gerade?“ ruft den [Arbeitsstand](chat-und-sessions.md#sessions-mit-befehlen-steuern) ab.
 
-Mit **Fokusmodus** oder „Fokus an“ unterdrückst du nur die automatischen Ansagen aus anderen Sessions. Hintergrundarbeit und normale Benachrichtigungen bleiben unverändert. „Was habe ich verpasst?“ nennt dir auch im Fokus ungelesene Rückmeldungen aus anderen Sessions. „Fokus aus“ lässt neue Hinweise wieder zu, ohne alte automatisch nachzuholen.
+Das Gesprächsmodell kann Routinefortschritte auslassen. Ergebnisse und Fehler können auch dann angesagt werden, wenn der Chat auf einem anderen Gerät geöffnet ist und du deshalb keine Push-Nachricht erhältst. Offene Rückfragen und zulässige Freigaben haben zwischen zwei Vorleseabschnitten Vorrang. Achte auf den Sessionnamen: Du kannst antworten, ohne den geöffneten Chat zu wechseln.
+
+Mit **Fokusmodus** oder „Fokus an“ unterdrückst du nur die automatischen Ansagen aus anderen Sessions. Hintergrundarbeit und normale Benachrichtigungen bleiben unverändert. „Was habe ich verpasst?“ nennt dir auch im Fokus ungelesene Rückmeldungen und jüngste Ergebnisse aus diesem Gespräch, für die keine Push-Nachricht nötig war. Frage erneut nach weiteren Meldungen. „Fokus aus“ lässt neue Hinweise wieder zu, ohne alte automatisch nachzuholen.
 
 Ein „Danke“ hebt den letzten Sessionbezug nicht auf. Beim Wechsel bleiben ein kurzer Gesprächsausschnitt und ein Verweis auf den vorherigen Chat erhalten. Die Chatverläufe bleiben getrennt. Das Gesprächsmodell erhält gekürzte Sessiontitel und zur aktiven Session auch Projekt, Einstellungen, Auftragsstatus, verfügbare Zusammenfassung und kurze neuere Nachrichtenauszüge. Frage zum Beispiel „Wo waren wir stehen geblieben?“.
 
@@ -95,7 +107,7 @@ Im Verlauf erkennst du gesprochene Aufträge an **Sprachchat** neben der Uhrzeit
 
 Bezieht sich ein Auftrag auf das Gespräch, etwa „Mach daraus eine Einkaufsliste“, kann das Gesprächsmodell passende Stellen aus dem kurzen Verlauf dieses Chats auswählen. Diese Textstellen werden mit dem Auftrag gespeichert und an den Arbeitsagenten übergeben. Klappe **Gesprächskontext** unter deiner Nachricht auf, um die Auswahl zu prüfen. Das gilt auch für Ergänzungen während der Arbeit und für Realtime Voice.
 
-Das Modell kann sich bei der Auswahl irren. Wiederhole wichtige Einschränkungen direkt im Auftrag. Beim Wechsel in einen anderen Chat werden frühere Gesprächsstellen nicht als Auftragskontext mitgeschickt. Ein Gesprächsausschnitt erteilt keine Freigabe.
+Das Modell kann sich bei der Auswahl irren. Wiederhole wichtige Einschränkungen direkt im Auftrag. Beim Wechsel in einen bestehenden Chat werden frühere Gesprächsstellen nicht als Auftragskontext mitgeschickt. Für einen neuen Chat kannst du sagen: „Starte im Projekt Urlaub einen Chat und erstelle den Reiseplan wie besprochen.“ Achte auf die Rückfrage zur Übertragung der Gesprächsausschnitte. Sie erteilen keine Freigabe.
 
 Das Gesprächsmodell formuliert Antworten wie am Telefon. Es soll Zahlen, Uhrzeiten und Einheiten so aussprechen, wie du sie im Gespräch verwenden würdest, etwa „minus drei Komma fünf Grad“ statt „−3,5 °C“. Im Chat bleibt die ursprüngliche Antwort stehen. Dafür musst du am Sprachmodell nichts einstellen.
 
@@ -113,7 +125,7 @@ Beim Verlassen der Chatseite, Schließen des Tabs oder Abmelden endet das Browse
 
 Arbeit übernimmt der normale Session-Agent mit seinem Modell, Profil, Verlauf, Arbeitsverzeichnis und Werkzeugen. Für Subagenten gelten dieselben Einstellungen wie im Textchat. Du kannst während der Arbeit weiterreden.
 
-Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle unter der Kugel ein Arbeitsmodell und wiederhole den Auftrag. Fehlt bei einem reinen Transkriptionsdienst das Gesprächsmodell, startet MatoLoop aus dem erkannten Wortlaut allein keinen Auftrag.
+Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle ein Arbeitsmodell und wiederhole den Auftrag. Für externe Gespräche brauchst du ein Realtime-Modell mit Werkzeugunterstützung. MatoLoop weicht nicht auf das Arbeitsmodell aus.
 
 Eine Automation kann in derselben Session laufen, während du sprichst. Sprachbefehle zum Ergänzen, Freigeben oder Stoppen gelten nicht für die Automation. Ist die Session belegt, sagt MatoLoop dir, dass kein neuer Auftrag gestartet wurde. Wiederhole ihn später; er wird nicht automatisch nachgeholt.
 
@@ -129,23 +141,23 @@ Zum Abbrechen wähle nach dem Auflegen **Agent-Anfrage stoppen** im Chat oder sa
 
 MatoLoop fragt dich direkt nach der Aktion. Bei einer neuen Erinnerung hörst du den Text, den es speichern möchte. Mit „Warum brauchst du das?“ oder „Was genau willst du speichern?“ kannst du nachfragen. Das erlaubt noch nichts. Nach der Erklärung hörst du die Freigabefrage erneut.
 
-Lass die Frage vollständig abspielen. Nur deine nächste Antwort innerhalb von 20 Sekunden zählt. „Ja, mach ruhig“ erlaubt genau diese Aktion einmal, auch bei einem Subagenten. „Nein, lieber nicht“ lehnt sie ab. Bei „Mhm“ oder „Ja, aber …“ fragt MatoLoop erneut. Nach einer Unterbrechung oder einem Themenwechsel zählt ein späteres „Ja“ nicht mehr.
+Lass die Frage vollständig abspielen. Antworte innerhalb von 20 Sekunden direkt auf die angesagte Aktion, etwa mit „Einmal erlauben“ oder „Ablehnen“. MatoLoop prüft sowohl die Ansprache als auch den erkannten Wortlaut. **Ein einfaches „Ja“ erteilt keine Werkzeugfreigabe.** Nach einer Unterbrechung oder einem Themenwechsel musst du die Anfrage erneut prüfen.
 
-**Ein gesprochenes „Ja“ kann auch eine Löschung erlauben.** MatoLoop prüft nicht, wer spricht. Nutze Sprachfreigaben nur, wenn keine anderen Stimmen oder Aufnahmen dazwischenkommen können. Wenn du das Ziel nicht eindeutig verstanden hast, lehne ab oder prüfe die Anfrage am Bildschirm.
+**Eine Sprachfreigabe kann auch eine Löschung erlauben.** MatoLoop prüft nicht, wer spricht. Nutze Sprachfreigaben nur, wenn keine anderen Stimmen oder Aufnahmen dazwischenkommen können. Wenn du das Ziel nicht eindeutig verstanden hast, lehne ab oder prüfe die Anfrage am Bildschirm.
 
-Auch kurze, eindeutig vorlesbare Session-Übergaben und das Anlegen eines Projekts kannst du einmalig bestätigen. Kann MatoLoop die nötigen Angaben nicht vollständig und unverändert vorlesen, prüfe die Anfrage am Bildschirm. Das gilt auch für Administratorrechte, Zugangsdaten, geschützte Lesezugriffe, die Freigabe privater Daten und die Prüfung von Skill-Entwürfen. Per Sprache erteilst du keine pauschale Erlaubnis für den laufenden Auftrag oder die ganze Session. In CarPlay sind Sprachfreigaben und persönliche Eingaben gesperrt.
+Auch kurze, eindeutig vorlesbare Session-Übergaben und das Anlegen eines Projekts kannst du einmalig bestätigen. Kann MatoLoop die nötigen Angaben nicht vollständig und unverändert vorlesen, prüfe die Anfrage am Bildschirm. Das gilt auch für Administratorrechte, Zugangsdaten, geschützte Lesezugriffe, die Freigabe privater Daten und die Prüfung von Skill-Entwürfen. Per Sprache erteilst du keine pauschale Erlaubnis für den laufenden Auftrag oder die ganze Session. Das gilt auch in [CarPlay](anmeldung-und-oberflaeche.md#carplay-einrichten).
 
 Bei einer Rückfrage hörst du die Optionen mit Nummern. Nenne die Nummern oder die Begriffe. Sind mehrere und eigene Antworten erlaubt, kannst du sie kombinieren: „Zwei und fünf und Musik“. Bei Freitext sprichst du deine Antwort direkt aus. Sprich keine Zugangsdaten ein.
 
-Mit „Wiederhole die Frage“ hörst du die Auswahl erneut. „Frage zwei“ springt zurück. Du kannst nachfragen oder deine Auswahl ergänzen, etwa mit „Nimm Sport noch dazu“. „Stopp“ lässt die Frage offen. „Frage abbrechen“ lehnt sie ab. Dein Entwurf bleibt nur während des Gesprächs in dieser Session erhalten.
+Mit „Wiederhole die Frage“ hörst du die Auswahl erneut. „Frage zwei“ springt zurück. Du kannst nachfragen oder deine Auswahl ergänzen, etwa mit „Nimm Sport noch dazu“. „Stopp“ lässt die Frage offen. „Frage abbrechen“ fordert eine Bestätigung an, bevor die Rückfrage abgelehnt wird.
 
-Hör dir die Zusammenfassung vollständig an und bestätige mit „Ja, passt so“ oder „Abschicken“. Du kannst die Antworten auch korrigieren. Bestätigst du zu früh, liest MatoLoop die Zusammenfassung erneut vor. Muss der Arbeitsagent etwas klären, fragt MatoLoop vor der Weitergabe nach. **Die Weitergabe ersetzt die offene Frage** und übermittelt deine bisherigen Antworten als Entwurf.
+Hör dir die Zusammenfassung vollständig an und bestätige mit „Ja, bitte“. Du kannst die Antworten auch korrigieren. Bestätigst du zu früh, liest MatoLoop die Zusammenfassung erneut vor. Muss der Arbeitsagent etwas klären, fragt MatoLoop vor der Weitergabe nach. **Die Weitergabe ersetzt die offene Frage** und übermittelt deine bisherigen Antworten als Entwurf.
 
 Offene Freigaben erkennst du am orangefarbenen Ring um die Kugel. Du kannst die Anfrage direkt in der Sprachansicht prüfen und dort auch per Taste entscheiden. Falls auf einem kleinen Bildschirm nicht alles sichtbar ist, scrolle nach unten.
 
 Angenommene Aufträge laufen nach Gesprächsende oder Verbindungsverlust weiter. Ergebnisse erscheinen direkt im Chat, auch wenn der Sprachmodus bereits beendet ist. Das Löschen dieses Chats oder seines Projekts beendet die laufenden Aufträge nach den normalen Sessionregeln. Ein Backend-Neustart unterbricht aktive Arbeit nach den normalen Sessionregeln.
 
-Das Gesprächsmodell formuliert auch kurze schriftliche Ergebnisse fürs Hören und fasst längere Arbeitsberichte zusammen. Du kannst währenddessen weiterreden. Im Chat bleibt die vollständige Antwort mit Quellen erhalten. Außerhalb von CarPlay kannst du dir den vorlesbaren Text auch vollständig vorlesen lassen. Die gesprochene Fassung kann vom Originaltext abweichen.
+Das Gesprächsmodell formuliert auch kurze schriftliche Ergebnisse fürs Hören und fasst längere Arbeitsberichte zusammen. Du kannst währenddessen weiterreden. Im Chat bleibt die vollständige Antwort mit Quellen erhalten. Auf Wunsch kannst du dir den vorlesbaren Text auch vollständig vorlesen lassen. Die gesprochene Fassung kann vom Originaltext abweichen.
 
 Sprichst du dazwischen, hält MatoLoop die laufende Ansage an. Mit „Erzähl weiter“ geht es beim letzten nicht vollständig abgespielten Abschnitt weiter. Ein Teil davon kann sich wiederholen. Bei einem erkannten Störgeräusch spricht MatoLoop von selbst weiter.
 

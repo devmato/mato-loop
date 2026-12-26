@@ -4,25 +4,22 @@ from uuid import uuid4
 
 import pytest
 
-from mato_loop_backend.providers.base import ProviderMediaInput, ProviderResult, ToolCall
+from mato_loop_backend.providers.base import ProviderMediaInput, ProviderResult
+from mato_loop_backend.providers.realtime import transport
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.settings.models import (
     LlmProviderConfig,
-    ModelCapability,
     ModelConfig,
     ModelInputModality,
 )
 from mato_loop_backend.voice import controller, native, questions
 
 
-def test_custom_realtime_deployment_requires_explicit_audio_capability():
-    provider = LlmProviderConfig(name="Voice", adapter_type="azure-openai-realtime")
-    model = ModelConfig(provider_id=provider.id, model_id="gpt-realtime", capabilities={ModelCapability.REALTIME_AUDIO})
-    assert native.supports_realtime(model, provider)
-    model.model_id = "voice-deployment"
-    assert not native.supports_realtime(model, provider)
-    model.input_modalities.add(ModelInputModality.AUDIO)
-    assert native.supports_realtime(model, provider)
+def test_native_sdp_keeps_the_browser_media_only():
+    audio = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\na=mid:0\r\n'
+    assert transport.audio_only(audio)
+    for channel in ('m=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'm=application 0 data', 'a=sctp-port:5000'):
+        assert not transport.audio_only(audio + channel + '\r\n')
 
 
 async def start_route(text='Hallo', **kwargs):
@@ -35,18 +32,16 @@ async def start_route(text='Hallo', **kwargs):
 
 
 def done(response, name, arguments):
-    call = {"type": "function_call", "name": name, "arguments": arguments}
+    call = {"id": "item_1", "type": "function_call", "call_id": "call_1", "name": name, "arguments": arguments}
     return {"type": "response.done", "response": {**response, "status": "completed", "output": [call]}}
 
 
 async def test_native_reply_uses_the_audio_item_and_only_its_matching_final_transcript():
     router, request, response = await start_route()
     body = request["response"]
-    assert body["input"][-1] == {"type": "item_reference", "id": "vad"}
-    assert body["conversation"] == "none" and body["output_modalities"] == ["text"]
-    assert [tool["name"] for tool in body["tools"]] == [
-        'session_send', 'session_read', 'session_switch', 'sessions', 'notifications', 'respond',
-    ]
+    assert 'input' not in body and body['conversation'] == 'auto' and body['output_modalities'] == ['audio']
+    assert body['tool_choice'] == 'auto'
+    assert [tool["name"] for tool in body["tools"]] == list(controller.VOICE_TOOLS)
     event = done(response, 'respond', json.dumps({"action": "reply", "reply": "Wie geht's dir?"}))
     item = {"type": "response.output_item.done", "item": event["response"]["output"][0]}
     assert not router.consume({**item, "response_id": "playback"})
@@ -67,6 +62,8 @@ async def test_realtime_can_propose_a_title_but_not_an_id_or_command():
 
 async def test_realtime_survey_offers_only_the_supplied_response_schema():
     router, request, response = await start_route(schema=questions.Turn, instructions=questions.INSTRUCTIONS)
+    assert request['response']['conversation'] == 'none' and request['response']['input'][-1]['id'] == 'vad'
+    assert request['response']['output_modalities'] == ['text'] and request['response']['tool_choice'] == 'required'
     tool, = request['response']['tools']
     assert tool['name'] == 'respond'
     assert set(tool['parameters']['properties']) == set(questions.Turn.model_fields)
@@ -74,6 +71,20 @@ async def test_realtime_survey_offers_only_the_supplied_response_schema():
                                'item': {'type': 'function_call', 'name': 'session_send'}})
     assert router.consume(done(response, 'respond', '{"action":"show","question":1}'))
     assert router.take('vad', 'Hallo') == questions.Turn(action='show', question=1)
+
+
+async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
+    session, turn = uuid4(), uuid4()
+    text = 'Was ist das Ergebnis?'
+    router, _, response = await start_route(text, turn_id=turn)
+    assert router.consume(done(response, 'session_read', '{"target":"current","view":"result"}'))
+    assert router.take('vad', text, session_id=session, turn_id=uuid4()) is None
+    assert router.take('vad', text, session_id=session, turn_id=turn) == controller.Read(target='current', view='result')
+    assert router.followup(uuid4(), turn, 'Private Antwort') is None
+    assert router.followup(session, uuid4(), 'Andere Antwort') is None
+    event = router.followup(session, turn, 'Es ist fertig.')
+    assert event['type'] == 'conversation.item.create' and event['item']['call_id'] == 'call_1'
+    assert router.followup(session, turn, 'Erneut') is None
 
 
 async def test_send_discards_sensitive_cue_and_does_not_restart_the_turn():
@@ -124,23 +135,23 @@ async def test_unsupported_sideband_blocks_current_late_and_subsequent_work(time
     following.assert_not_awaited()
 
 
-async def test_internal_audio_is_transient_and_requires_one_usable_transcript(monkeypatch):
+async def test_internal_audio_enriches_one_conversation_call_with_original_asr(monkeypatch):
     provider = LlmProviderConfig(name="Voice", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="chat")
     target = dict(wav=b"test", history=[], model=model, provider=provider, pseudonymize=False,
                   reasoning_effort=None, session_id=uuid4(), user_id=uuid4())
-    args = {"action": "reply", "reply": "Hallo!"}
-    complete = AsyncMock(return_value=ProviderResult(tool_calls=[ToolCall("a", "respond", args)]))
+    complete = AsyncMock(return_value=ProviderResult(content='Hallo!'))
     monkeypatch.setattr(ProviderService, "complete", complete)
-    assert await native.audio_turn(None, **target) is None
-    complete.assert_not_awaited()
+    await controller.converse(None, text='Moin!', **target)
+    assert complete.await_args.kwargs['media_inputs'] is None
+    complete.reset_mock()
     model.input_modalities.add(ModelInputModality.AUDIO)
-    assert await native.audio_turn(None, **target) is None
-    args["transcript"] = "Moin!"
-    text, reply = await native.audio_turn(None, **target)
-    assert (text, reply.action, reply.reply) == ('Moin!', 'reply', 'Hallo!')
+    reply = await controller.converse(None, text='Moin!', **target)
+    assert reply == controller.Respond(action='reply', reply='Hallo!')
+    complete.assert_awaited_once()
     request = complete.await_args.kwargs
     send = next(tool for tool in request['tools'] if tool['name'] == 'session_send')
-    assert 'transcript' in send['parameters']['required']
+    assert 'transcript' not in send['parameters']['properties']
+    assert json.loads(request['messages'][-1]['content'])['utterance'] == 'Moin!'
     assert request["media_inputs"] == [ProviderMediaInput(1, b"test", "audio/wav", "audio")]
-    assert request["pseudonymization_enabled"] and request["tool_choice"] == "required"
+    assert request["pseudonymization_enabled"] and request["tool_choice"] == "auto"

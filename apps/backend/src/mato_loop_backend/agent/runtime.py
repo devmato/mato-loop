@@ -75,6 +75,7 @@ from mato_loop_backend.models import (
     MessageAttachment,
     PermissionGrant,
     QuestionRequest,
+    QueuedMessage,
     TitleGenerationStatus,
     UserAccount,
 )
@@ -290,6 +291,7 @@ class AgentRuntime:
         content: str,
         *,
         run_id: UUID | None = None,
+        queued_message: QueuedMessage | None = None,
         voice_connection_id: UUID | None = None,
         voice_transcript: bool = False,
         voice_context: list[dict[str, str]] | None = None,
@@ -335,7 +337,23 @@ class AgentRuntime:
         )
 
         connection = await active_connection(db, chat_session.id)
-        if voice_connection_id is not None:
+        if queued_message is not None:
+            from mato_loop_backend.sessions.message_queue import consume_head
+            from mato_loop_backend.voice.delegation import reconcile
+
+            # A queued user message is not a new voice command. Observe its ordinary
+            # run, but never overtake a spoken task between reservation and start.
+            if (voice_connection_id is not None or automation_run is not None or shell_continuation is not None
+                    or (connection and connection.status != "active")
+                    or await db.scalar(select(voice_start_pending(chat_session.id)))):
+                raise AgentRunError("voice.busy")
+            if connection:
+                await reconcile(db, user_id=chat_session.user_id, session_id=chat_session.id, commit=False)
+                if await active_session_task(db, chat_session):
+                    raise AgentRunError("voice.busy")
+            await consume_head(db, chat_session, queued_message, run_id, content, agent_profile_id_override)
+            voice_context = queued_message.payload.get('_voice_context') if voice_transcript else None
+        elif voice_connection_id is not None:
             from uuid import uuid5
 
             if connection is None or connection.id != voice_connection_id or connection.status != "active":
@@ -476,7 +494,7 @@ class AgentRuntime:
             provider_data={"_matoloop": {
                 "requestId": str(run_id),
                 **({"voice": True} if voice_transcript or voice_connection_id is not None else {}),
-                **({"voiceContext": voice_context} if voice_connection_id and voice_context else {}),
+                **({"voiceContext": voice_context} if (voice_connection_id or queued_message is not None) and voice_context else {}),
                 **({"adaptiveBinding": handoff_model_binding(model, provider)} if provider.adapter_type == "adaptive" else {}),
                 **({"siriReply": siri_reply} if siri_reply is not None else {}),
                 **({"iosOrigin": True} if ios_origin else {}),
@@ -535,10 +553,10 @@ class AgentRuntime:
             if shell_continuation is not None:
                 await cls._prepare_run(db, run, keep_transaction=True)
                 shell_continuation.validate_workspace(run)
-                if connection is not None:
-                    from mato_loop_backend.voice.delegation import observe
+            if connection is not None and (shell_continuation is not None or queued_message is not None):
+                from mato_loop_backend.voice.delegation import observe
 
-                    await observe(db, chat_session)
+                await observe(db, chat_session)
             if automation_run is not None:
                 automation_run.agent_run_id = run.id
                 automation_run.status = "running"

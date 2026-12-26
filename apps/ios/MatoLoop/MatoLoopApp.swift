@@ -69,6 +69,7 @@ import SwiftUI
     private func replace(_ next: Instance) async {
         ShareAccess.clear()
         if let old = instance {
+            NotificationCenter.default.post(name: MatoVoice.loginChanged, object: nil)
             VoiceCall.current?.stop()
             CarPlayAccess.disable()
             await push.disconnect()

@@ -503,6 +503,7 @@ def test_notification_cursor_is_owner_bound() -> None:
 async def test_notification_previews_remove_markdown_before_truncating(monkeypatch, source, expected) -> None:
     session = ChatSession(id=uuid4(), user_id=uuid4(), title="Test", session_type="chat")
     db = AsyncMock(spec=AsyncSession)
+    db.sync_session = Session()
     db.scalar.return_value = session
     create = AsyncMock()
     monkeypatch.setattr(NotificationService, "create", create)
@@ -692,6 +693,43 @@ async def test_parallel_request_notices_release_connections_before_push(request,
         await engine.dispose()
 
 
+async def test_voice_missed_pages_survive_focus_without_replaying_visible_results(request, monkeypatch):
+    if not request.config.getoption("--memory-db"):
+        pytest.skip("requires the migrated development PostgreSQL database")
+    from mato_loop_backend.settings import TrustLevel
+    from mato_loop_backend.voice import navigation
+    from mato_loop_backend.voice.service import LiveConnection
+
+    engine = create_async_engine(get_runtime_config().database_url, poolclass=NullPool)
+    try:
+        async with AsyncSession(engine) as db:
+            user = _user()
+            user.username = f"missed-{user.id}"
+            db.add(user)
+            await db.flush()
+            now = datetime.now(UTC)
+            chat = ChatSession(user_id=user.id, title="Build", last_read_at=now - timedelta(hours=1))
+            db.add(chat)
+            await db.flush()
+            live = LiveConnection(uuid4(), uuid4(), user.id, uuid4(), None, '', '', False, TrustLevel.PUBLIC)
+            navigation.focus(live, True)
+            messages = [Message(session_id=chat.id, role='assistant', content=f'Build {i}', created_at=now) for i in range(12)]
+            db.add_all(messages)
+            await db.flush()
+            monkeypatch.setattr(notifications, 'session_is_present', MagicMock(side_effect=[False] + [True] * 11))
+            monkeypatch.setattr(notifications, 'record_change', lambda db, owner, kind, key=None: navigation.result_events(live, [(kind, key)]))
+            for message in messages:
+                await NotificationService.create_for_message(db, message)
+            first = await navigation.notices(db, live, requested=True)
+            navigation.focus(live, False)
+            live.notices_pending = True
+            assert not await navigation.notices(db, live)
+            second = await navigation.notices(db, live, requested=True)
+            assert [ref.message_id for ref in first.sources + second.sources] == sorted((m.id for m in messages), reverse=True)
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.parametrize("already_read", [False, True])
 async def test_response_notification_is_skipped_when_seen(monkeypatch, already_read) -> None:
     now = datetime.now(UTC)
@@ -700,6 +738,7 @@ async def test_response_notification_is_skipped_when_seen(monkeypatch, already_r
         last_read_at=now if already_read else None,
     )
     db = AsyncMock(spec=AsyncSession)
+    db.sync_session = Session()
     db.scalar.return_value = session
     monkeypatch.setattr("mato_loop_backend.notifications.session_is_present", lambda *_, **kw: not already_read)
     create = AsyncMock()

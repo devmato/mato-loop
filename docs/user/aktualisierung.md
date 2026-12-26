@@ -89,7 +89,7 @@ Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren
 
 ### CarPlay auf Echtzeitgespräche umstellen
 
-Aktualisiere auch die iPhone-App, wenn du CarPlay nutzt. Ältere Builds, die noch einzelne Sprachbeiträge über `/api/carplay/turns` senden, können nach dem Serverupdate keine CarPlay-Gespräche mehr starten. Wähle einen internen Sprachstack als Standard und prüfe vor der Fahrt den [CarPlay-Zugang](anmeldung-und-oberflaeche.md#carplay-einrichten).
+Aktualisiere Server und iPhone-App zusammen. [Aktiviere CarPlay erneut](anmeldung-und-oberflaeche.md#carplay-einrichten), auch wenn du bisher schon den Chatwechsel erlaubt hattest. Der bisherige Zugang gilt nicht für den erweiterten Sprachassistenten. Er erhält keine zusätzlichen Rechte durch das Update. Ohne erneute Aktivierung kannst du kein Gespräch über CarPlay starten.
 
 ### Ältere Sprachdaten
 

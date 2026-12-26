@@ -111,7 +111,7 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
         await websocket.close(code=1008)
         return
     login = None
-    if live.carplay:
+    if live.carplay_grant_id:
         authorized = await voice_login(websocket, session_id, connection_id) == live.user_id
     else:
         if _origin_allowed(websocket, get_runtime_config().cors_origin_list):
@@ -131,6 +131,7 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
             await internal.attach(websocket)
         else:
             live.send_control = websocket.send_json
+            live.result_wakeup.set()
         receive = websocket.receive if internal is not None else websocket.receive_text
         incoming = asyncio.create_task(receive())
         checked_at = float("-inf")
@@ -139,7 +140,7 @@ async def control(websocket: WebSocket, session_id: UUID, connection_id: UUID) -
             now = asyncio.get_running_loop().time()
             check = internal is None or now - checked_at >= 2
             if check:
-                if live.carplay:
+                if live.carplay_grant_id:
                     authorized = await voice_login(websocket, session_id, connection_id) == live.user_id
                 else:
                     current_login = await _browser_login(websocket)

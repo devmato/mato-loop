@@ -197,11 +197,26 @@ async def _lock_queue_head(db, session_id, owner_id):
         AgentRun.session_id == session_id, AgentRun.parent_run_id.is_(None), AgentRun.status.in_(ACTIVE),
     )):
         return None, None
+    return session, await _queue_head(db, session_id)
+
+
+async def _queue_head(db, session_id):
     # User submissions retain FIFO priority. Internal completions may not block them.
     internal = QueuedMessage.payload.has_key(SHELL_RESULT)
-    entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.session_id == session_id)
-                            .order_by(internal, QueuedMessage.position).limit(1).execution_options(populate_existing=True))
-    return session, entry
+    return await db.scalar(select(QueuedMessage).where(QueuedMessage.session_id == session_id)
+                           .order_by(internal, QueuedMessage.position).limit(1).with_for_update()
+                           .execution_options(populate_existing=True))
+
+
+async def consume_head(db, session, entry, run_id, content, profile_id):
+    """Only the locked, persistent FIFO head may enter the runtime as queued work."""
+    from mato_loop_backend.agent.run_contracts import AgentRunError
+
+    if (await _queue_head(db, session.id) is not entry or entry.id != run_id or entry.paused
+            or SHELL_RESULT in entry.payload or entry.payload['content'] != content
+            or (entry.payload.get('agent_profile_id') or str(session.agent_profile_id)) != str(profile_id)):
+        raise AgentRunError('session.queueContextChanged')
+    await db.delete(entry)
 
 
 async def deliver_next(session_id):
@@ -226,11 +241,6 @@ async def deliver_next(session_id):
             if blocked := await session_work_blocked(db, session):
                 raise SessionServiceError(409, blocked)
             payload = entry.payload
-            from mato_loop_backend.voice.admission import active_connection
-
-            # A user can join a queued chat by voice. Wait rather than pausing its queue with voice.busy.
-            if await active_connection(db, session_id):
-                return
             if payload.get("_source") == "sessionHandoff":
                 if payload.get("_handoff_target") != handoff_binding(session):
                     raise AgentRunError("session.queueContextChanged")
@@ -252,10 +262,9 @@ async def deliver_next(session_id):
                     raise AgentRunError("session.queuePredecessorFailed")
             uploads = await db.scalars(select(QueuedAttachment).where(QueuedAttachment.message_id == entry_id).order_by(QueuedAttachment.position))
             attachments = [AttachmentInput(data=item.data, **{key: value for key, value in item.details.items() if key != "size"}) for item in uploads]
-            await db.delete(entry)
             profile_id = UUID(payload["agent_profile_id"]) if payload.get("agent_profile_id") else session.agent_profile_id
             await start_message(db, session, payload["content"], profile_id, run_id=entry_id, attachments=attachments,
-                agent_profile_id_override=profile_id,
+                queued_message=entry, agent_profile_id_override=profile_id,
                 voice_transcript=payload.get("_voice") is True,
                 ios_origin=payload.get("_iosOrigin") is True,
                 active_file=payload.get("active_file"), message_source=payload.get("_source"),
@@ -271,7 +280,7 @@ async def deliver_next(session_id):
             await db.rollback()
             entry = await db.scalar(select(QueuedMessage).where(QueuedMessage.id == entry_id).with_for_update())
             if entry is not None and not entry.paused:
-                if code != "session.runAlreadyActive":
+                if code not in {"session.runAlreadyActive", "voice.busy"}:
                     entry.paused, entry.error_code = True, code
                 await db.commit()
 

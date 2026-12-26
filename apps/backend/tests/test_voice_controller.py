@@ -33,7 +33,7 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     complete, config = target
     if advertised:
         config["model"].discovery_metadata = {"reasoning_efforts": ["high"], "default_reasoning_effort": "high"}
-    complete.return_value = ProviderResult(tool_calls=[ToolCall("a", "respond", {"action": "reply", "reply": " Ich habe das nicht gelöscht. "})])
+    complete.return_value = ProviderResult(content=' Ich habe das nicht gelöscht. ')
     assert await ask(config) == controller.Respond(action='reply', reply='Ich habe das nicht gelöscht.')
     request = complete.call_args.kwargs
     assert request["usage_context"] == UsageContext(config["user_id"], "voice_controller", config["session_id"])
@@ -42,14 +42,43 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     assert json.loads(request["messages"][-1]["content"]) == {
         "history": [["Hallo", "Hi!"]], "utterance": "Und du?",
     }
-    assert request["tool_choice"] == "required"
+    assert request["tool_choice"] == "auto"
     assert {tool['name']: set(tool['parameters']['properties']) for tool in request['tools']} == {
-        'session_send': {'target', 'chat_title', 'project', 'cue', 'relation', 'verbatim'},
+        'session_send': {'target', 'title', 'project', 'cue', 'relation', 'verbatim'},
         'session_read': {'target', 'title', 'project', 'view'},
-        'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create'},
+        'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create', 'standalone', 'start_work', 'profile'},
+        'preferences': {'action', 'value', 'effort'},
         'sessions': {'view', 'title', 'project', 'project_number'}, 'notifications': {'action'},
         'respond': {'action', 'reply', 'target', 'title', 'project', 'waiting'},
     }
+
+
+def test_condensed_dialogue_keeps_originals_only_for_explicit_handoff():
+    filler = 'Daten. ' * 100
+    first = controller.Dialogue('Entwurf. ' + filler + 'Budget maximal 750 Euro. ' + filler + 'Nicht veröffentlichen!', 'Verstanden.')
+    correction = controller.Dialogue('Korrektur: maximal 600 Euro.')
+    history = [first, *[controller.Dialogue(str(i)) for i in range(70)], correction]
+    snapshot = controller.conversation_input(history, None)
+    preview = json.loads(snapshot.text)['history'][0]['user']
+    assert preview == first.user  # Below the voice budget no detail needs to be removed.
+    switch = controller.Switch(target='current', create=True, standalone=True, turns=[72, 1])
+    assert snapshot.resolve(switch, 'Öffne einen Chat.') is None
+    switch.start_work = True
+    assert snapshot.resolve(switch, 'Übergib den Auftrag.')._dialogue == (first, correction)
+    inherited = controller.conversation_input([tuple(first), *history[1:]], None)
+    assert 'Nicht veröffentlichen!' in json.loads(inherited.text)['history'][0][0]
+    assert inherited.resolve(switch, 'Übergib den Auftrag.') is None
+
+
+def test_short_previews_never_allow_oversized_original_handoff():
+    history = [controller.Dialogue('Plan: ' + 'Notes. ' * 1_600 + 'No booking.') for _ in range(3)]
+    snapshot = controller.conversation_input(history, None)
+    entries = json.loads(snapshot.text)['history']
+    assert sum(len(row['user']) for row in entries) <= controller.HISTORY_BUDGET
+    preview = entries[0]['user']
+    assert preview.startswith('Plan: ') and ' […] ' in preview and preview.endswith('No booking.')
+    assert snapshot.resolve(controller.Send(target='current', turns=[1]), 'Use the notes.')._dialogue == (history[0],)
+    assert snapshot.resolve(controller.Send(target='current', turns=[1, 2, 3]), 'Use the notes.') is None
 
 
 async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
@@ -78,7 +107,7 @@ async def test_selected_turns_are_bound_to_visible_local_dialogue(target):
 async def test_echoed_chat_label_keeps_the_bound_target(target, address, title, words):
     complete, config = target
     complete.return_value = ProviderResult(content="Schon erledigt.", finish_reason="tool_calls", tool_calls=[
-        ToolCall(str(i), 'session_send', {'target': address, 'chat_title': title, 'cue': 'Ich sehe kurz nach.'}) for i in range(2)
+        ToolCall(str(i), 'session_send', {'target': address, 'title': title, 'cue': 'Ich sehe kurz nach.'}) for i in range(2)
     ])
     context = {'session': 'Alltag', 'notices': 1, 'reference': {'kind': 'notice', 'title': 'Coding'},
                'activeTask': {'request': 'Prüfe CI.'}, 'interruptedSpeech': True}

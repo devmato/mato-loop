@@ -104,7 +104,7 @@ beforeEach(async () => {
   useToolSettingsStore().loaded = true
   mocks.recorder = {
     starting: ref(false), recording: ref(false), finalizing: ref(false),
-    durationMs: ref(1000), limitReached: ref(false), autoStoppedFile: ref(null),
+    durationMs: ref(1000), limitReached: ref(false),
     startRecording: vi.fn(async () => { mocks.recorder.recording.value = true }),
     stopRecording: vi.fn(() => {
       mocks.recorder.recording.value = false
@@ -116,8 +116,7 @@ beforeEach(async () => {
     cancelRecording: vi.fn(async () => {
       mocks.recorder.recording.value = false
       mocks.recorder.starting.value = false
-    }),
-    clearAutoStoppedFile: () => { mocks.recorder.autoStoppedFile.value = null }
+    })
   }
   vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:audio'), revokeObjectURL: vi.fn() })
   root = document.createElement('div')

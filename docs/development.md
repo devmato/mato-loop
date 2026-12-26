@@ -198,8 +198,66 @@ variant order (48 sessions). Task calls receive simulated results and
 never execute tools. It reports first audio and tool-call timings and whether
 audio preceded a tool call. This paid WebSocket provider probe omits microphone,
 VAD, WebRTC playback, real task admission and ongoing audio conversation; it cannot
-establish end-to-end voice latency or tool correctness. Neither comparison mode
-is used by the live audio adapter, which offers no tools to the Realtime service.
+establish end-to-end voice latency or tool correctness. The live adapter offers
+voice functions, not the agent's tool catalog.
+
+For voice acceptance, prepare the worktree database with `./scripts/dev.sh db upgrade head`
+and run `./scripts/dev.sh test backend --voice-db`. These tests use simulated
+providers. Repeat the following on an isolated test account with each configured
+audio path (internal stack and native Realtime). Use different phrasings and
+real microphone input, including a second speaker. Check audible output, tool
+selection, the actual session/run records and playback receipts independently.
+
+1. Reproduce the desktop update case. Ask about the last chat during a new
+   run. Hear current work, not the previous result, then the pending approval.
+2. Keep three chats active. Distinguish the open chat, the discussed chat and
+   a third chat's result. Check that follow-ups reach the intended run.
+3. Create standalone and project chats with an initial task. Reject a wrong
+   project suggestion. No chat or work may start before confirmation.
+4. Discuss a task, correct it and delegate it to a new chat. Check the original
+   instruction and authorized excerpts. Do not copy unrelated dialogue.
+5. Select an allowed profile, work model and reasoning effort. Verify an
+   unchanged running task and updated next run. Do not access a local draft,
+   upload an attachment or change the execution computer or directory.
+6. Converse during work. Expect meaningful milestones, not individual tool calls.
+7. Compare TV, noise, side conversations, incomplete phrases and direct replies.
+   Include a second speaker saying yes during and after a confirmation. Record
+   false interruptions, missed speech and unintended actions.
+8. Interrupt a reading and resume at the unconfirmed segment. Interrupt a
+   direct reply and return to its question. Neither should stop work.
+9. During playback answer another chat's question or approval. Test incidental
+   assent, explicit one-time consent, an intervening UI decision and resumption.
+10. Correct a running task, enqueue independent work and change chats. Confirm
+    that stopping one named task leaves the others running.
+11. Disconnect during admission. Verify one run and no stale permission.
+12. Enable focus, retrieve missed events explicitly, then disable focus. Verify
+    the original full answer is still available after hearing a summary, even
+    when a visible desktop chat suppressed the push notification.
+13. Work hands-free for an hour with AirPods and a locked iPhone. Check audio
+    routing, mute, session changes, background replies, loss of control and teardown.
+    Start music in another app first. Compare volume during local and remote
+    speech, long pauses, a proactive update and after disconnect. Remove the
+    headset and interrupt with a call; check for unintended speaker output or
+    microphone restart. Separately record a message with music playing. Check
+    stop, cancellation, interruption, failure and the five-minute limit, audio
+    recovery, WAV preview and normal sending. Compare with the web recorder.
+
+For long conversations on each transport, cross two `voice.compacted`
+boundaries. Correct an early constraint, change topics and delegate. Compare
+the original wording and the delivered context, not just the spoken recap.
+Switch sessions and verify that inherited sources cannot be forwarded. Check
+compaction failure without substituting a working model or replaying effects.
+
+In a parked car, test both voice paths with a locked iPhone. Reject the old
+grant, decline the new opt-in, then explicitly enable it on the phone. Check
+chat creation, switching, background results, a harmless one-time approval
+and an action requiring the phone. Verify that revocation after a switch,
+loss of the car scene and cancellation during negotiation stop the call and
+release the microphone. Check music during speech and silence on the car route.
+
+Correlate Debug MCP events with the [voice contract](harness.md) and actual
+session records. Record time to useful speech separately from acknowledgements.
+A playback event alone does not demonstrate audible output. Mark unavailable paths as untested.
 
 Run the cache system scenario on an isolated worktree backend with a dedicated non-admin account, two paired computers and a selected default computer. Put a distinct, test-only `cache-marker.txt` in the other computer's home. Approve only the expected read when prompted in the test account. The scenario sends a long session, a multipart PNG and a text follow-up, visits all 20 directed profile switches, then asks the operator to disconnect and reconnect the second computer. It checks answers, run profiles, the offline error, unchanged paid-send count and read binding. The 95% warm-prefix check includes the first chat attempt after reconnect, before the tool result. Missing counters cannot pass; a provider miss alone does not establish a client regression. See the [cache contract](harness.md#prompt-construction-and-cache-stability).
 

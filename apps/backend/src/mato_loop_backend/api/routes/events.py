@@ -227,6 +227,7 @@ async def stream_changes(
                             else:
                                 other = [_hint(resource, target, user_id) for resource, target in changes
                                          if resource not in SUMMARY_RESOURCES
+                                         and resource not in {"voice_request", "voice_progress", "voice_result"}
                                          and (not resource.startswith("shared_provider_quota") or is_admin)]
                                 has_summaries = any(resource in SUMMARY_RESOURCES for resource, _ in changes)
                                 if discarded:

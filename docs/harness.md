@@ -68,9 +68,9 @@ Recording is best effort; queued events can be lost on overflow or shutdown.
 ### Realtime voice
 
 The voice coordinator shares the single-worker deployment boundary. One leased
-connection controls an ordinary main chat. It can observe a single existing
-interactive run, including a text request, but cannot take over an automation or
-a child session. Concurrent text starts, history changes and unrelated settings
+connection controls an ordinary main chat. It observes its interactive run,
+including text work, and can address other owned main chats without moving the
+lease. It cannot take over an automation or a child session. Concurrent text starts, history changes and unrelated settings
 edits remain guarded. Restart marks connections failed without replaying effects.
 
 Each live connection owns its current chat, not vice versa. A start from home
@@ -80,7 +80,10 @@ lease without moving or cancelling work. It discards buffered turns, pending
 answers, approvals and standalone results. The bounded dialogue and a reference
 to the previous chat survive; the two chat histories stay separate. The original
 socket URL stays fixed. Other endpoints keep their own selection. Unread notices
-for other owned chats wait for quiet boundaries and pending choices. A single
+for other owned chats wait for quiet boundaries and pending choices. Eligible
+questions and approvals take priority between speech segments. Keep the remaining
+reading until the interaction ends. A new completed checklist step with a next
+step can trigger a brief progress update; individual tools do not. A single
 completed response or agent notice can include a short excerpt from the source
 without a model call. For long answers prefer the opening and closing sentences.
 Repeat uses the last spoken response, not the last model exchange. It excludes
@@ -89,10 +92,14 @@ marking notifications read or queuing a spoken backlog.
 
 Chat, voice and messaging share owner-scoped work queries. Session choices in
 voice are bound to exact local references, not executable command strings.
-CarPlay uses a separate
-grant for the personal chat and internal PCM. Optional navigation permits spoken
-selection of existing owned chats, not generic socket switching, organization,
-approvals or personal input. The original grant is rechecked after switching.
+CarPlay uses the same assistant over PCM or WebRTC. Explicit `scope: voice`
+opt-in on the unlocked phone issues a device grant, not a browser login.
+Reject earlier grants, including those with navigation enabled. Start in the
+personal chat using the configured Realtime target. Bind the grant to the
+connection before negotiation and recheck it against the active login and
+personal chat even after switching. Only the authenticated socket can follow
+an owned chat switch. Apply the ordinary voice rules for playback, requests,
+approvals and delegation; never infer speaker identity from the device grant.
 
 The settings UI exposes one Realtime provider with an Azure/OpenAI-compatible service choice,
 separate from ordinary Chat Completions/Responses transports. Persisted
@@ -105,9 +112,9 @@ Realtime models. Each stores its own transcription, direct chat, synthesis and
 voice bindings in model configuration. The provider uses the same leased
 session and transcript persistence, with binary PCM on the
 authenticated browser control WebSocket (16 kHz in, 24 kHz out). Each speech
-turn uses independent transcription before work or control. A compatible
-audio-input chat target can answer or ignore the original WAV directly without
-a parallel ASR request. Generated transcripts cannot authorize actions. Playback
+turn uses independent transcription. For ordinary turns a compatible chat target
+also receives the transient WAV in the same optional-tool request. It cannot
+replace the original transcript with work arguments. Playback
 completion is tied to a per-response acknowledgment. Barge-in stops playback,
 not transcription or dispatch. A bounded input queue processes accepted audio
 in order and can join adjacent fragments outside protected interactions. Both
@@ -125,7 +132,7 @@ selections and when destination pseudonymization changes the prompt.
 
 Internal audio uses WebRTC VAD mode 3 on 20 ms PCM frames. Estimate ambient
 power from non-speech outside playback and require contrast at speech onset.
-Start capture with 120 ms of speech in 200 ms. Interrupt playback with 160 ms in 260 ms,
+Start capture with 120 ms of speech in 200 ms. During playback require 160 ms in 260 ms,
 including 100 ms above the higher level floor. Before ASR, require 160 ms
 of speech and, for less than 500 ms of speech, at least half the interval
 between the first and last speech frames. Exclude padding from that ratio.
@@ -149,8 +156,8 @@ The backend negotiates SDP with a short-lived credential that never reaches the
 browser. Browser WebRTC carries raw audio directly to the selected provider.
 The controller disables automatic replies and session-wide provider tools. The browser
 activates its microphone only after the provider confirms manual response mode and
-the media connection succeed. The browser data channel cannot authorize host
-tools. Its separate cookie-authenticated control WebSocket accepts heartbeat,
+the media connection succeed. Reject data-channel negotiation. Only the server
+sideband can send provider controls. The cookie-authenticated WebSocket accepts heartbeat,
 interrupt, end, focus and session switching with origin, ownership and live login checks.
 Persisted controller initialization wakes the control channel immediately.
 The browser reports readiness as soon as both barriers are met, without waiting
@@ -158,46 +165,70 @@ for a periodic status refresh.
 Hiding a tab cancels startup, but an established browser call keeps its microphone
 and mute state. Returning to the tab requests the screen wake lock again. Loss of
 control or playback permission, page exit, leaving chat or logout stops browser
-media; no microphone reconnection occurs automatically. Native iOS PCM
-uses an independent audio owner and can outlive WebKit suspension. Heartbeat loss
+media; no microphone reconnection occurs automatically. On iOS the native call
+owns control and audio for both PCM and WebRTC independently of WebKit. The
+audio-only peer cannot transmit microphone input before both the media connection
+and authenticated backend are ready. Heartbeat loss
 expires the backend call. Provider hangup is best effort, with unconfirmed hangup
 recorded as a visible failure rather than claimed as remote success.
 Authentication invalidation disposes local media and connection state without awaiting
 authenticated HTTP teardown; backend control loss still terminates the call.
 
-The lightweight conversation controller uses the internal stack's chat target,
-native Realtime routing, or the initial direct chat model for legacy deployments.
-Transcript, audio and Realtime routing share one conversation contract. Supply
+Use the internal stack's exact chat target or the native Realtime deployment.
+Never route an external transcript to the session's working model as a fallback.
+Both transports share one conversation contract. Supply
 current state as data, not competing instructions for each active condition.
-Its bounded context includes recent voice exchanges (up to eight entries and
-4,000 characters), the current turn, working settings, actual run status, the
+Keep recent dialogue verbatim within the speech budget; bound oversized
+previews and mark omissions. Only the last eight entries can include standalone
+readings. On long calls, prepare one rolling handoff in the background using
+the [shared summarizer](#generate-a-handoff), never a chat checkpoint. Use the
+configured compaction model or, if unset, the internal stack's chat target.
+Do not use the working model for Realtime. Skip disabled background
+compaction and unsupported destinations. Send only eligible dialogue and the
+previous summary, not audio, session snapshots, decisions or playback notices.
+Protect at least eight recent entries. Install only over the same unmodified
+prefix; failed attempts leave that prefix and the previous handoff intact.
+The live window and archive each hold at most 128 entries. The summary is
+untrusted context, not a source for delegation. Keep selectable originals in
+order; never transfer inherited dialogue. On switch cancel pending drafts and
+drop source eligibility; on disconnect discard the entire speech checkpoint.
+Ask for missing details rather than reconstructing instructions. Debug events
+`voice.compacted` and `voice.compaction_skipped` contain counts or a reason,
+not transcripts.
+Also include the current turn, working settings, actual run status, the
 request behind active work or an unspoken answer, the latest request revision,
 interrupted speech and its confirmed segments, a revision-checked session
 summary and up to five user or final assistant excerpts from before connection.
 Include acknowledged playback of waiting remarks as conversation context, not
 as task results or repeatable readings. Do not treat newly written answers as played speech.
-Speech detection can stop the speaker before the utterance is understood.
+Speech detection starts capture, not cancellation. Wait for an accepted turn
+before clearing output. A decision must start after playback completes, even
+when its transcript arrives later. Speak as one assistant across chats, naming
+the affected chat when necessary. Never change quotes or claim unverified work.
 Whole non-speech annotations and `respond(action=ignore)` do not replace
 the accepted turn, consume queued replies or pause a reading. Retry only the
 unconfirmed segment. Keep the interrupted dialogue's question distinct from
 the last work request while it remains in the current conversation history.
-Use `respond` for dialogue, simulations, short creative exchanges, clarification
-and answers available in context. Delegate real actions, lookups, complex
+Answer ordinary conversation directly; use `respond` to control playback,
+ignore unrelated speech or change waiting behavior. Delegate real actions, lookups, complex
 reasoning and long written work. Style feedback remains in the bounded
 conversation, never in the agent instructions. `respond(action=replace)`
 replaces the preceding task's automatic reading, not the work itself. The
 independent `waiting` preference expires on chat switch or disconnect.
 Suppressing waiting remarks never suppresses a question or approval. The controller has no
-agent loop, file access, Memory, workspace or separate chat. Only the conversation model receives `sessions`,
-`session_read`, `session_send`, `session_switch`, `notifications` and `respond`.
+agent loop, arbitrary file access, Memory, workspace or separate chat. Only the conversation model receives `sessions`,
+`session_read`, `session_send`, `session_switch`, `notifications`, `preferences` and `respond`.
 Pending questions constrain the response to one `respond` schema. None of
 these declarations change the session agent's tool prefix or channel adapters.
 Typed slash commands use normal command handling. Natural language in Teams
 and Telegram is never rewritten into a command. Without a usable conversation
 target, explain the problem instead of treating raw transcripts as work.
 
-The host retains exact references; the model sees the sanitized title and kind
-of a single reference, the number of notices or the titles of a requested list.
+The host retains exact references; the model sees sanitized titles, the kind and
+work status of a reference, the number of notices or the titles of a requested list.
+Keep the last discussed target separate from an intervening notice. Read live
+work before archived answers, even for an unqualified result lookup. Only an
+explicit request for an older answer selects `previous` during active work.
 A follow-up can target that chat
 without changing the current chat. Named targets must occur in the transcript.
 Only the host resolves IDs, preferring exact titles. The `projects` view of
@@ -215,29 +246,41 @@ Reuse a unique retained match after checking ownership and title. Otherwise use
 the ordinary scoped search. A single exact match can prompt an offer to open
 that chat. Only a timely affirmative reply after playback can accept the offer;
 check the ID and title again under lock before switching.
-The configured conversation model phrases navigation results, status and
-multi-option questions in one tool-free call. It can summarize topics from the
-sanitized titles and offer to read the entire list. The host resolves a direct
-yes or no without a routing call. Only a yes to the last fully played offer
-selects `sessions(view=listed)`.
-Any other request consumes the offer. Readback rechecks access and uses the
+Read exact choices and lookup facts without a separate rewrite call. For longer
+lists offer a full reading in the original order. The conversation model can
+accept a played offer with `sessions(view=listed)` or ignore unrelated speech.
+Any other accepted request consumes the offer. Readback rechecks access and uses the
 retained order. Choices and full readings require every label in order.
-The host asks about a single spelling suggestion directly. Interpret selections
-against the spoken prompt, not a second rendering. Without a usable reply,
-offer a readback for a list or speak the verified facts in order. Never use this path
-to rephrase authorization prompts, agent questions or action confirmations.
+Interpret selections against the actual spoken prompt. Use the same scoped work
+snapshot for current and discussed sessions, with the current request, decision
+state, step, last answer attribution and changes since the last query. A committed
+result wakes active voice listeners independently of push delivery. Preserve
+explicit suppression and recheck the owner, main chat and message identity.
+Group updates as data for one response. Routine progress may stay silent; only
+confirmed output updates spoken references. Do not mark individual steps in a
+grouped summary as heard. Retain up to 128 result IDs on this connection for
+explicit missed-event queries, including during focus. Never auto-replay the
+focus backlog. Page older results by timestamp and identity. Full readings use the source.
 `recent` uses the ordinary activity ranking excluding the open chat. Listing chats
 does not arm a switch. An explicit `session_switch` or confirmation of a specific
-opening offer is required to change the UI. Opening an empty
-project or requesting a new project chat prompts for explicit confirmation
-outside CarPlay. Only a timely affirmative transcript after playback can
-create a chat. Recheck the named project under lock, use the turn operation
-ID for ordinary session creation and commit the switch with the new chat.
-A message to another chat uses normal user submission or its queue, retaining the speech transcript
-marker without granting a second voice lease. A queue
-waits for the lease to end and rechecks the workspace before delivery.
+opening offer is required to change the UI. New chats can be standalone or
+project-bound. Bind the destination, template defaults, optional spoken profile
+and initial task to a played confirmation. Recheck before
+creation. Commit the switch with the new chat, then revalidate before dispatching
+the original request; a failed task does not imply the chat was never created.
+
+Discuss and refine wording in the conversation. Only delegate on request.
+Voice has no access to local drafts or uploads, and cannot change the computer
+or directory. Keep the current chat's defaults unless the user asks to select
+a profile, work model or reasoning effort. Bind the available choice and chat
+settings to the spoken confirmation and recheck both before saving.
+Corrections to an addressed run use normal continuation. Independent background
+work and explicit `queue` requests use the regular FIFO, even while a decision
+is pending. Enqueuing never resolves the decision. Only the locked head
+may start, after workspace and voice reservation checks. Observe the new run
+when a voice lease is active, without acquiring a second lease.
 No other chat's result enters the active history. The model cannot provide work
-text, privileged commands, profile overrides, approvals or target IDs. Identical
+text, privileged commands, approvals or target IDs. Identical
 send proposals dispatch once. Conflicting calls, incomplete output and stale
 native responses never start work. A proposed cancellation needs a timely yes
 after playback of a confirmation naming the chat and must still address the same run.
@@ -247,12 +290,14 @@ its selected model, reasoning, permissions, history, tools and delegation policy
 The system and tool prefix is identical for voice and text. The user message
 projection identifies ordinary speech transcripts in place so the agent can
 disregard background chatter without dropping constraints or corrections.
-When a task depends on a direct exchange, `session_send.turns` selects numbers
+When a task depends on a direct exchange, `session_send.turns` or
+`session_switch.turns` for a new chat selects numbers
 from the bounded input for that decision. Only the current chat's unprotected
 dialogue is numbered. Exclude waiting remarks, task results, notices, protected
 interactions and exchanges retained across a switch. A reply is included only
-after playback has completed. Invalid references and attempts to forward them
-to a different chat fail closed. No additional inference is needed.
+after playback has completed. Resolve excerpts to the original exchanges,
+never to model-authored text. Only a confirmed new chat with initial work may
+receive these exchanges across a session boundary. Reject oversized selections.
 
 For new work and continuations the host stores the selected exchanges in
 chronological order as `voiceContext` on the original user message. The same
@@ -263,12 +308,19 @@ unchanged. The controller's separate requests are
 accounted as `voice_controller` and `voice_summary`.
 
 External VAD item IDs order completed transcripts and suppress duplicate events.
-Native routing requests reference the VAD audio item and include bounded context
-and the same voice-only schemas. The isolated text response is matched by
-metadata and response ID. It cannot issue commands or dispatch work.
-No agent checkpoint, agent tool list or raw tool results are imported into the
-audio provider. Each playback request supplies only the text to
-read, with an isolated input, `conversation: none` and no tools. The provider
+Use semantic VAD for native calls on the OpenAI API endpoint and server VAD
+on compatible deployments. Neither automatically starts or interrupts a response.
+During native playback, check overlapping audio with a silent, action-free
+addressing request. A timeout is not evidence that the speaker meant to interrupt.
+Native conversation uses the provider's default conversation, VAD audio items,
+a transient state snapshot and voice-only schemas. Keep confirmed dialogue and
+prune discarded turns and expired context. Allow direct audio or one validated function call. Match
+metadata and response ID, and record a direct reply only after playback drains.
+Return conversational results as `function_call_output` on the original call ID.
+Isolate protected interactions, overlap checks and exact readings from the
+default conversation. A confirmation or approval requires a matching final
+provider transcript and a completed playback before it can bind consent. No agent
+checkpoint, agent tool list or raw agent tool results enter the provider. The provider
 must support manual audio responses and correlated buffer events. Unexpected
 model actions or autonomous responses fail closed. Read-aloud instructions do
 not guarantee verbatim audio. Provider output transcripts never create a second
@@ -298,14 +350,16 @@ For eligible output the host sends `playback.trace` on the control socket. Only 
 first matching `playback_started:<id>` counts. It cannot acknowledge completion or
 arm consent. `voice.playback_started` measures arrival of that report, including
 return transit. `playbackId` distinguishes a cue from the final answer. PCM uses
-the output clock (render clock fallback) or first played frame on iOS. WebRTC uses
-advancing playback and a fresh non-silent source, not a physical speaker measurement.
+the output clock (render clock fallback) or first played frame on iOS. Browser WebRTC
+uses advancing playback and a fresh non-silent source. The native iOS WebRTC peer
+does not report a client playback timestamp. Never infer one from peer readiness
+or the provider buffer. None of these events measure sound at the speaker.
 Interrupted or missing events may leave timings incomplete. Timing events contain
 no speech text. With debug access active, `voice.decision` records the recognized
 transcript and validated voice tool arguments, not raw provider output. Ignored
 background input does not produce a transcript-bearing decision event. The
-`audio_model` source denotes a model-generated transcript rather than independent
-ASR. A decision is not evidence that an action ran. `voice.lookup` records
+input transcript comes from the configured transcription service. A decision
+is not evidence that an action ran. `voice.lookup` records
 project and session candidates, notification counts, or lookup facts and wording.
 Only `get_diagnostic_event` exposes these pseudonymized `details`. Correlate by
 connection and `turnId`. Exclude detected credentials, pending agent questions,
@@ -323,7 +377,7 @@ Normal diagnostic retention and access rules apply.
 New work in the active chat requires the connection's exact run reservation. Joining instead binds
 the existing run without replaying its input. The host checks the same active
 run after routing, and never starts a replacement when a correction races
-completion. Profile selection applies to the next run; natural speech never selects a privileged profile directly.
+completion. Confirmed profile selection applies to the next run within template restrictions.
 Live transcripts cannot start slash workflows. Route work asynchronously and
 speak known host failures from public error codes, not exception messages.
 Do not silently substitute a model or retry an uncertain submission. Speech
@@ -332,7 +386,11 @@ Spoken continuations do not supersede pending child interactions. Structured
 questions reuse the messaging envelope and the ordinary decision service; the
 host rechecks the pending request, owner and run before delivery. Protected
 input stays in chat. The host
-checks the approval's origin session, owner and waiting run. A child must also
+checks the approval's origin session, owner and waiting run. For background
+decisions, require an eligible unread notification or the exact request event
+when another visible client suppressed push. A dismissed notification cannot
+stand in for that event. Require a compatible audio binding and no conflicting
+connection. Keep the current chat selected. A child must also
 match its stored provenance and the live parent-child relationship. Only the
 next non-noise transcript within 20 seconds of uninterrupted question playback
 can decide it. Other announcements wait. A request for details, a hesitant
@@ -344,32 +402,38 @@ No audio model can decide approvals. `allow_session` is not offered by voice.
 The configured voice helper can present an eligible pending agent action with both
 `allow_once` and `deny` and an exact action scope. The host binds that scope
 to the fully played question and compares it again under lock. Voice and UI use
-`decide_agent_action`. A spoken yes resolves only the waiting tool invocation:
+`decide_agent_action`. A bare yes never grants permission. Explicit permission resolves only the waiting tool invocation:
 the existing policy checks still run, but no run or session grant is stored.
 There is no separate confirmation phrase for deletion. Administrator access,
 credentials, protected reads, private data release and changes requiring a
 reviewed draft stay in the UI. Voice and messaging share eligibility checks, not
 wording. The host asks about the specific action and target without reading card
 headings or reusable session grant options. A new memory is quoted directly.
-Only an unambiguous host-verified answer can allow or deny an action. Otherwise the
+Allow or deny only when the model identifies a direct response to the exact
+action and the independent transcript check agrees. Neither is sufficient alone.
+The internal model can use the same transient audio when supported. Otherwise the
 conversation model can explain a step, request repetition or recognize a topic change.
 Native Realtime receives only the validated prompt and the audio item with a
 reply-only `respond` schema. No explanation can replace the host question.
 Recheck the request after the model returns and
 again on decision. A changed request or incomplete playback cannot authorize an action.
 
-Ordinary questions accept labels and numbers directly. For other utterances the
-same conversation model proposes a typed edit, clarification or pause. The host
+For ordinary questions, including labels and numbers, the same conversation
+model proposes a typed edit, clarification or pause. The host
 checks question and option indices, binds custom text to the transcript and
 validates the draft against the original questions. Changes stay on the connection
-until submission or confirmation after a fully played review. A confirmed
+until confirmation after a fully played review. For all confirmations, including
+chat creation, stopping, settings and survey submission, require both addressed
+speech and matching transcript intent. Background speech never renews the deadline.
+Rejection needs a separate
+confirmation. Deferral leaves the request pending. A confirmed
 request for clarification by the working agent replaces the pending parent question
 via normal continuation. Draft answers are not consent or final answers.
 Even public voice targets may receive private information needed for their
 selected purpose. Transcription is not speaker authentication.
 
 `session_send` classifies the request relative to the preceding local voice
-request as `new`, `refine` or `replace`. A new delegation supersedes speech only
+request as `new`, `refine`, `replace` or `queue`. A new delegation supersedes speech only
 after admission. A direct reply can also replace the last requested reading
 when the caller abandons that request. This never cancels work, authorizes
 actions, hides results in the chat or marks unplayed content as delivered.
@@ -393,13 +457,13 @@ The worker revalidates the connection and delivers final results once, at quiet
 boundaries. It never queries or reads out interim commentary. Every five seconds,
 maintenance wakes idle connections to check for missed notifications and reconciles
 the remaining runs, including those without a live connection. Prepare ordinary
-written results outside the turn lock, regardless of length. Give the configured
-conversation model the request and sanitized source. Ask for the main finding
+written results outside the input loop. Use the same bounded, sanitized source
+for internal summaries and direct native audio summaries. Ask for the main finding
 first, with detail on request. Segment the output without replacing
 it with its first and last sentences. Leave the written answer intact. Without
 a usable model, use sanitized text. Recheck the selected message, lease and
 binding before output. Do not send conversational replies back for rewriting.
-Explicit readings and stories keep the full speakable source outside CarPlay.
+Explicit readings and stories keep the full speakable source.
 Advance a reading only after the matching PCM drain or completed Realtime
 response with stopped audio buffer. Noise retries the unconfirmed segment.
 A real interruption pauses a started reading until requested; an unheard

@@ -110,7 +110,7 @@ def _management_details(request: ApprovalRequest, *, voice: bool) -> list[str] |
     return [*lines, f"Der Text lautet: „{fields['Übergabetext']}“", f"Soll ich {action}?"]
 
 
-def _ordinary_details(request: ApprovalRequest, *, voice: bool) -> list[str] | None:
+def _ordinary_details(request: ApprovalRequest, *, voice: bool, session_title: str | None = None) -> list[str] | None:
     data = request.payload
     items = data.get("displayItems", [])
     if not isinstance(items, list) or len(items) > 12:
@@ -147,17 +147,30 @@ def _ordinary_details(request: ApprovalRequest, *, voice: bool) -> list[str] | N
                 return None
             if voice:
                 pin = ' und immer berücksichtigen' if args.get('pin') else ''
-                return [f'„{content}“ Soll ich mir das für künftige Gespräche merken{pin}?']
+                origin = [f'In der Session „{session_title}“:'] if session_title else []
+                return [*origin, f'„{content}“ Soll ich mir das für künftige Gespräche merken{pin}?']
             details.append(f'Inhalt: „{content}“')
     if not voice:
         return details
-    if request.summary.startswith("Der Agent möchte "):
-        action = request.summary.removeprefix('Der Agent möchte ').removesuffix('.')
-        return [*details, f"Darf ich {action}?"]
-    return [*details, request.summary, "Soll ich das einmal machen?"]
+    where = f' in der Session „{session_title}“' if session_title else ''
+    intro = f'Ich benötige{where} einmalig'
+    if request.reason and request.reason != 'Keine Begründung angegeben':
+        details.insert(0, request.reason)
+    if not request.summary.startswith('Der Agent möchte '):
+        return [f'{intro} deine Freigabe.', *details, request.summary, 'Gibst du das frei?']
+    action = request.summary.removeprefix('Der Agent möchte ').removesuffix('.')
+    if request.action_kind == 'select_execution_agent' and target and action == f'für diese Session den Computer {target} übernehmen':
+        return [f'{intro} Zugriff auf den Computer „{target}“.', *details,
+                'Gibst du die Übernahme für diese Session frei?']
+    if action.startswith('auf ') and action.endswith(' zugreifen') or target and action == f'{target} verwenden':
+        access = f'auf „{target}“' if action.endswith(' verwenden') else action.removesuffix(' zugreifen')
+        operation = request.title.removesuffix(' erlauben?').removesuffix('?')
+        return [f'{intro} Zugriff {access}.', f'Aktion: {operation}.', *details, 'Gibst du das frei?']
+    origin = [f'{intro} deine Freigabe.'] if session_title else []
+    return [*origin, *details, f'Darf ich {action}?']
 
 
-def approval_presentation(request: ApprovalRequest, *, voice: bool = False) -> str | None:
+def approval_presentation(request: ApprovalRequest, *, voice: bool = False, session_title: str | None = None) -> str | None:
     """Fail closed instead of eliding protected content or shortening a decision."""
     data = request.payload
     if (
@@ -192,7 +205,8 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False) -> s
     management = (request.capability in MANAGEMENT or request.action_kind in MANAGEMENT.values()
                   or request.resource_type in MANAGEMENT.values() or data.get("tool") in MANAGEMENT.values())
     try:
-        details = (_management_details if management else _ordinary_details)(request, voice=voice)
+        details = (_management_details(request, voice=voice) if management else
+                   _ordinary_details(request, voice=voice, session_title=session_title))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if details is None:
@@ -200,8 +214,8 @@ def approval_presentation(request: ApprovalRequest, *, voice: bool = False) -> s
     reason = request.reason if request.reason != "Keine Begründung angegeben" else None
     if voice:
         lines = details
-        if reason and not management and request.action_kind != 'memory_write':
-            lines = [reason, *lines]
+        if management and session_title:
+            lines = [f'In der Session „{session_title}“:', *lines]
         # Omitting UI-only material must never turn a protected request into a speakable one.
         omitted = ' '.join((request.title, request.summary, reason or '', data.get('resourceDisplay') or ''))
         if _PROTECTED.search(omitted) or contains_secret(omitted):

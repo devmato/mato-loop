@@ -200,13 +200,15 @@ Verbinde dein Bluetooth-Headset am besten vor dem Start. Bei einem Anruf, beim T
 
 ### CarPlay einrichten
 
-Du brauchst ein iPhone mit iOS 26.4 oder neuer, ein internes Echtzeitmodell als Standard und unterwegs eine Verbindung zur Instanz, etwa per VPN. Melde dich vor der Fahrt in der iPhone-App an. Aktiviere unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren** und erlaube den Mikrofonzugriff.
+Du brauchst ein iPhone mit iOS 26.4 oder neuer und unterwegs eine Verbindung zur Instanz, etwa per VPN. Richte den [Sprachmodus](anhaenge-und-medien.md#echtzeit-sprachgesprache) mit einem internen Sprachstack oder einem externen Echtzeitmodell ein.
 
-**Auch Mitfahrende können bei gesperrtem iPhone Aufgaben in deinem persönlichen Chat auslösen und Antworten hören.** Der gesonderte Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Du kannst ihn unter **Einstellungen > CarPlay** ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
+**MatoLoop erkennt nicht, wer spricht.** Auch bei gesperrtem iPhone können Mitfahrende private Inhalte aus deinen Chats hören, Aufgaben starten und über alle per Sprache zulässigen Freigaben entscheiden. Für Freigaben gelten die [gleichen Regeln wie am iPhone](anhaenge-und-medien.md#auftrage-und-freigaben-im-externen-realtime-modus).
 
-Standardmäßig bleibt CarPlay auf deinen persönlichen Chat beschränkt. Wenn du per Sprache auch zu anderen eigenen Chats wechseln möchtest, schalte am entsperrten iPhone zusätzlich **Wechsel zu eigenen Chats erlauben** ein. **Damit können Mitfahrende auch in deinen Projekt-Chats Aufgaben starten und Antworten hören.** Eine Änderung beendet das laufende CarPlay-Gespräch und richtet den Zugang neu ein. Gelingt das nicht, bleibt CarPlay auf dem Gerät ausgeschaltet.
+1. Melde dich vor der Fahrt am entsperrten iPhone an. Wähle unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren**. Bestätige den Hinweis und erlaube den Mikrofonzugriff.
+2. Wähle in CarPlay **MatoLoop > Gespräch starten**. Warte auf **Ich höre zu**. Du startest in deinem persönlichen Chat und kannst wie am iPhone andere eigene Chats öffnen, neue anlegen und Arbeiten koordinieren.
+3. Wähle **Beenden** oder verlasse den Sprachdialog. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge.
 
-Wähle in CarPlay **MatoLoop > Gespräch starten**. Warte auf **Ich höre zu** und stelle deine Frage. Antworten hörst du nur als Sprache. Wähle **Beenden** oder verlasse den Sprachdialog. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge. Freigaben und persönliche Eingaben bleiben außerhalb von CarPlay.
+Der Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Unter **Einstellungen > CarPlay** kannst du ihn jederzeit ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
 
 ## Desktop und Mobilgeräte
 

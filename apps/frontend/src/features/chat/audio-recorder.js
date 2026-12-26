@@ -1,5 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { isPwaUpdateReload } from 'src/app/pwa-update'
+import { mobile } from 'src/mobile/client'
+import { createNativeCapture } from 'src/mobile/voice'
 import { createScreenWakeLock } from 'src/shared/screen-wake-lock'
 import { apiErrorMessage } from 'src/utils/api-errors'
 
@@ -66,6 +68,10 @@ export function createAudioContext(AudioContextClass) {
 }
 
 export function recorderErrorMessage(error) {
+  if (mobile) {
+    const denied = error?.message === 'recorder.denied' || error?.code === 'recorder.denied'
+    return apiErrorMessage({ code: denied ? 'voice.microphoneDenied' : 'voice.microphoneFailed' })
+  }
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     return 'Dieser Browser unterstützt keine Mikrofonaufnahme.'
   }
@@ -82,71 +88,114 @@ export function recorderErrorMessage(error) {
   return 'Die Mikrofonaufnahme konnte nicht gestartet werden.'
 }
 
-export function createAudioRecorder({
+function createWebCapture(maxDurationMs, onEnded, {
   mediaDevices = globalThis.navigator?.mediaDevices,
-  AudioContextClass = globalThis.window?.AudioContext || globalThis.window?.webkitAudioContext,
-  now = () => performance.now(),
-  maxDurationMs = MAX_RECORDING_DURATION_MS,
-  onAutoStopped = null,
-  setTimer = globalThis.setInterval,
-  clearTimer = globalThis.clearInterval
-} = {}) {
-  const starting = ref(false)
-  const recording = ref(false)
-  const finalizing = ref(false)
-  const durationMs = ref(0)
-  const limitReached = ref(false)
-  const autoStoppedFile = ref(null)
-  let generation = 0
-  let disposed = false
-  let active = null
-  let stoppingPromise = null
+  AudioContextClass = globalThis.window?.AudioContext || globalThis.window?.webkitAudioContext
+}) {
+  if (!mediaDevices?.getUserMedia || !AudioContextClass) throw new Error('recorder.unsupported')
+  let stream, context, source, processor, silentGain
+  let closed = false
+  let sampleCount = 0
+  const chunks = []
 
-  async function cleanup(resources) {
-    if (!resources) return
-    resources.wakeLock.release()
-    clearTimer(resources.durationTimer)
-    resources.durationTimer = null
-    if (resources.processor) resources.processor.onaudioprocess = null
-    for (const node of [resources.processor, resources.source, resources.silentGain]) {
+  async function close() {
+    closed = true
+    if (processor) processor.onaudioprocess = null
+    for (const node of [processor, source, silentGain]) {
       try {
         node?.disconnect()
       } catch {
         // Already disconnected Web Audio nodes need no further handling.
       }
     }
-    resources.stream?.getTracks().forEach((track) => track.stop())
-    if (resources.context && resources.context.state !== 'closed') {
-      await resources.context.close().catch(() => {})
-    }
+    stream?.getTracks().forEach((track) => track.stop())
+    if (context && context.state !== 'closed') await context.close().catch(() => {})
   }
 
-  function isCurrent(resources, ownGeneration) {
-    return !disposed && active === resources && generation === ownGeneration
+  async function start() {
+    stream = await mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    })
+    if (closed) return close()
+    context = createAudioContext(AudioContextClass)
+    await context.resume()
+    if (closed) return
+
+    source = context.createMediaStreamSource(stream)
+    processor = context.createScriptProcessor(4096, source.channelCount || 1, 1)
+    silentGain = context.createGain()
+    silentGain.gain.value = 0
+    const maxSamples = Math.floor(context.sampleRate * maxDurationMs / 1000)
+    processor.onaudioprocess = ({ inputBuffer }) => {
+      if (closed) return
+      const length = Math.min(inputBuffer.length, maxSamples - sampleCount)
+      const mono = new Float32Array(length)
+      for (let channel = 0; channel < inputBuffer.numberOfChannels; channel += 1) {
+        const values = inputBuffer.getChannelData(channel)
+        for (let index = 0; index < length; index += 1) {
+          mono[index] += values[index] / inputBuffer.numberOfChannels
+        }
+      }
+      chunks.push(mono)
+      sampleCount += length
+      if (sampleCount >= maxSamples) onEnded('limit')
+    }
+    source.connect(processor)
+    processor.connect(silentGain)
+    silentGain.connect(context.destination)
+  }
+
+  async function stop() {
+    await close()
+    const samples = new Float32Array(sampleCount)
+    let offset = 0
+    for (const chunk of chunks) {
+      samples.set(chunk, offset)
+      offset += chunk.length
+    }
+    return encodePcmWav(samples, context.sampleRate)
+  }
+
+  return { start, stop, cancel: close }
+}
+
+export function createAudioRecorder({
+  now = () => performance.now(),
+  maxDurationMs = MAX_RECORDING_DURATION_MS,
+  onAutoStopped = null,
+  onAutoStopError = null,
+  setTimer = globalThis.setInterval,
+  clearTimer = globalThis.clearInterval,
+  ...webOptions
+} = {}) {
+  const starting = ref(false)
+  const recording = ref(false)
+  const finalizing = ref(false)
+  const durationMs = ref(0)
+  const limitReached = ref(false)
+  let generation = 0
+  let disposed = false
+  let active = null
+  let stoppingPromise = null
+
+  function release(resources) {
+    resources.wakeLock.release()
+    clearTimer(resources.durationTimer)
   }
 
   async function stopRecording() {
     if (stoppingPromise) return stoppingPromise
     const resources = active
-    if (!recording.value || !resources?.context) return null
+    if (!recording.value || !resources) return null
     finalizing.value = true
     recording.value = false
     starting.value = false
-    generation += 1
     active = null
-    durationMs.value = Math.min(maxDurationMs, now() - resources.startedAt)
+    release(resources)
+    durationMs.value = limitReached.value ? maxDurationMs : Math.min(maxDurationMs, now() - resources.startedAt)
 
     stoppingPromise = (async () => {
-      const length = resources.chunks.reduce((total, chunk) => total + chunk.length, 0)
-      const samples = new Float32Array(length)
-      let offset = 0
-      for (const chunk of resources.chunks) {
-        samples.set(chunk, offset)
-        offset += chunk.length
-      }
-      await cleanup(resources)
-      resources.chunks = []
-      const wav = encodePcmWav(samples, resources.context.sampleRate)
+      const wav = await resources.capture.stop()
       return new File([wav], `sprachnachricht-${new Date().toISOString().replace(/[:.]/g, '-')}.wav`, {
         type: 'audio/wav'
       })
@@ -160,102 +209,61 @@ export function createAudioRecorder({
     }
   }
 
-  function stopAtLimit(resources) {
-    if (active !== resources || !recording.value || limitReached.value) return
-    limitReached.value = true
-    durationMs.value = maxDurationMs
+  function autoStop(resources, reason) {
+    if (active !== resources) return
+    if (!recording.value) {
+      // The bridge can deliver an interruption before the start promise settles.
+      resources.pendingEnd ??= reason
+      return
+    }
+    if (reason === 'error') {
+      void cancelRecording()
+      onAutoStopError?.()
+      return
+    }
+    const ownGeneration = generation
+    limitReached.value = reason === 'limit'
     void stopRecording().then((file) => {
-      if (file) onAutoStopped?.(file)
-      if (!disposed && file && !onAutoStopped) autoStoppedFile.value = file
-    }).catch(() => {})
+      if (file && generation === ownGeneration) onAutoStopped?.(file)
+    }).catch(() => {
+      if (!disposed && generation === ownGeneration) onAutoStopError?.()
+    })
   }
 
   async function startRecording() {
     if (disposed || starting.value || recording.value || stoppingPromise) return false
-    if (!mediaDevices?.getUserMedia || !AudioContextClass) throw new Error('recorder.unsupported')
+    const resources = { wakeLock: createScreenWakeLock() }
+    const ended = reason => autoStop(resources, reason)
+    resources.capture = mobile
+      ? createNativeCapture(maxDurationMs, ended)
+      : createWebCapture(maxDurationMs, ended, webOptions)
 
     starting.value = true
     durationMs.value = 0
     limitReached.value = false
-    autoStoppedFile.value = null
     const ownGeneration = ++generation
-    const resources = {
-      stream: null,
-      context: null,
-      source: null,
-      processor: null,
-      silentGain: null,
-      durationTimer: null,
-      wakeLock: createScreenWakeLock(),
-      startedAt: 0,
-      chunks: [],
-      sampleCount: 0,
-      maxSamples: 0
-    }
     active = resources
 
     try {
-      resources.stream = await mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      })
-      if (!isCurrent(resources, ownGeneration)) {
-        await cleanup(resources)
-        return false
-      }
-
-      resources.context = createAudioContext(AudioContextClass)
-      await resources.context.resume()
-      if (!isCurrent(resources, ownGeneration)) {
-        await cleanup(resources)
-        return false
-      }
-
-      resources.source = resources.context.createMediaStreamSource(resources.stream)
-      resources.processor = resources.context.createScriptProcessor(4096, resources.source.channelCount || 1, 1)
-      resources.silentGain = resources.context.createGain()
-      resources.silentGain.gain.value = 0
-      resources.maxSamples = Math.floor(resources.context.sampleRate * maxDurationMs / 1000)
-      resources.processor.onaudioprocess = (event) => {
-        if (active !== resources || !recording.value) return
-        const remaining = resources.maxSamples - resources.sampleCount
-        if (remaining <= 0) {
-          stopAtLimit(resources)
-          return
-        }
-        const channelCount = event.inputBuffer.numberOfChannels
-        const sampleCount = Math.min(event.inputBuffer.length, remaining)
-        const mono = new Float32Array(sampleCount)
-        for (let channel = 0; channel < channelCount; channel += 1) {
-          const values = event.inputBuffer.getChannelData(channel)
-          for (let index = 0; index < sampleCount; index += 1) {
-            mono[index] += values[index] / channelCount
-          }
-        }
-        resources.chunks.push(mono)
-        resources.sampleCount += sampleCount
-        if (resources.sampleCount >= resources.maxSamples) stopAtLimit(resources)
-      }
-      resources.source.connect(resources.processor)
-      resources.processor.connect(resources.silentGain)
-      resources.silentGain.connect(resources.context.destination)
+      await resources.capture.start()
+      if (active !== resources) return false
       resources.startedAt = now()
       recording.value = true
       resources.durationTimer = setTimer(() => {
         if (active !== resources || !recording.value) return
         durationMs.value = Math.min(maxDurationMs, now() - resources.startedAt)
-        if (durationMs.value >= maxDurationMs) stopAtLimit(resources)
+        if (durationMs.value >= maxDurationMs) ended('limit')
       }, 200)
       void resources.wakeLock.request()
+      if (resources.pendingEnd) ended(resources.pendingEnd)
       return true
     } catch (error) {
-      await cleanup(resources)
-      if (!isCurrent(resources, ownGeneration)) return false
+      if (active !== resources) return false
       active = null
+      recording.value = false
+      release(resources)
+      await resources.capture.cancel()
+      if (generation !== ownGeneration) return false
       throw error
     } finally {
       if (generation === ownGeneration) starting.value = false
@@ -270,17 +278,16 @@ export function createAudioRecorder({
     recording.value = false
     durationMs.value = 0
     limitReached.value = false
-    autoStoppedFile.value = null
-    await cleanup(resources)
+    if (resources) {
+      release(resources)
+      await resources.capture.cancel()
+    }
   }
 
   async function dispose() {
     disposed = true
-    await cancelRecording()
-  }
-
-  function clearAutoStoppedFile() {
-    autoStoppedFile.value = null
+    // A stop already in progress still belongs to the original draft after unmount.
+    if (!stoppingPromise) await cancelRecording()
   }
 
   return {
@@ -289,11 +296,9 @@ export function createAudioRecorder({
     finalizing,
     durationMs,
     limitReached,
-    autoStoppedFile,
     startRecording,
     stopRecording,
     cancelRecording,
-    clearAutoStoppedFile,
     dispose
   }
 }

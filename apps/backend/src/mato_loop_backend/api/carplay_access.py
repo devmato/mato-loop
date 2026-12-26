@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -13,16 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.assistant import AssistantSettings
+from mato_loop_backend.auth.carplay import active_grant
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
-from mato_loop_backend.models import Credential, LoginSession, UserAccount
+from mato_loop_backend.models import Credential, UserAccount
 from mato_loop_backend.security import hash_token, read_credential
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import SettingsStore
 from mato_loop_backend.voice.service import owned_chat, voice_coordinator
 
 DB = Annotated[AsyncSession, Depends(get_db_session)]
-KIND = "ios.carplay.v1"
-LIFETIME = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -30,10 +28,6 @@ class Grant:
     record: Credential
     user: UserAccount
     session_id: UUID
-
-    @property
-    def navigation(self) -> bool:
-        return self.record.metadata_json.get("navigation") is True
 
 
 async def require_grant(db: DB, authorization: Annotated[str | None, Header()] = None) -> Grant:
@@ -47,15 +41,10 @@ async def require_grant(db: DB, authorization: Annotated[str | None, Header()] =
         raise invalid from None
     if len(proof) != 43:
         raise invalid
-    record = await db.get(Credential, record_id)
-    now = datetime.now(UTC)
-    if (not record or record.kind != KIND or record.created_at + LIFETIME <= now
-            or not secrets.compare_digest(read_credential(record)["digest"], hash_token(proof))):
+    record = await active_grant(db, record_id)
+    if not record or not secrets.compare_digest(read_credential(record)["digest"], hash_token(proof)):
         raise invalid
-    login = await db.get(LoginSession, UUID(record.metadata_json["loginId"]))
-    if not login or login.scope != "browser" or login.user_id != record.user_id or login.expires_at <= now:
-        raise invalid
-    user = await db.get(UserAccount, login.user_id)
+    user = await db.get(UserAccount, record.user_id)
     if not user or not user.is_active:
         raise invalid
     return Grant(record, user, UUID(record.metadata_json["sessionId"]))
@@ -82,12 +71,11 @@ async def voice_login(websocket: WebSocket, session_id: UUID, connection_id: UUI
         if grant.session_id != session_id or grant.record.metadata_json.get("connectionId") != str(connection_id):
             return None
         live = voice_coordinator.live.get(connection_id)
-        if (not live or not live.carplay or live.user_id != grant.user.id
-                or live.carplay_navigation != grant.navigation):
+        if not live or live.carplay_grant_id != grant.record.id or live.user_id != grant.user.id:
             return None
         # A switched target is legal only on the already authenticated socket.
         if live.session_id != session_id:
-            if not grant.navigation or not live.browser_attached:
+            if not live.browser_attached:
                 return None
             try:
                 target = await owned_chat(db, live.session_id, grant.user.id)

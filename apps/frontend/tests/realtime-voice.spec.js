@@ -11,7 +11,10 @@ import { useProviderStore } from '../src/stores/providers'
 import { useAgentProfileStore } from '../src/stores/agent-profiles'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }))
+const platform = vi.hoisted(() => ({ mobile: false }))
+vi.mock('src/mobile/client', async importOriginal => ({ ...await importOriginal(), get mobile() { return platform.mobile } }))
 const native = vi.hoisted(() => ({
+  prepare: vi.fn().mockResolvedValue({}),
   start: vi.fn().mockResolvedValue(), state: vi.fn().mockResolvedValue({ active: false }),
   send: vi.fn().mockResolvedValue(), setMuted: vi.fn().mockResolvedValue(), stop: vi.fn().mockResolvedValue(),
   addListener: vi.fn().mockResolvedValue({ remove: vi.fn() })
@@ -45,7 +48,6 @@ beforeEach(() => {
       this.connectionState = 'new'
       this.close = vi.fn()
       this.addTrack = vi.fn()
-      this.createDataChannel = () => ({ close: vi.fn() })
       this.createOffer = async () => ({ sdp: 'v=0\r\n' })
       this.setLocalDescription = async () => {}
       this.setRemoteDescription = async () => {}
@@ -68,6 +70,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  platform.mobile = false
   client.close()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -428,7 +431,10 @@ describe('Realtime microphone and media lifecycle', () => {
   })
 
   it('starts internal PCM natively and restores a CarPlay call without opening the web microphone', async () => {
-    setActivePinia(createPinia())
+    platform.mobile = true
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const app = createApp(VoicePanel).use(pinia).component('QBtn', { render: () => null })
     const voice = useVoiceStore()
     useProviderStore().$patch({ modelDefaults: { realtimeModelId: 'voice' }, models: [{ id: 'voice', providerId: 'p' }],
       providers: [{ id: 'p', adapterType: 'internal-realtime' }] })
@@ -437,23 +443,81 @@ describe('Realtime microphone and media lifecycle', () => {
     const listeners = Object.fromEntries(native.addListener.mock.calls)
     try {
       await voice.start('home')
-      expect(native.start).toHaveBeenCalledWith({ sessionId: 'home', connectionId: 'live', controlPath: '/api/sessions/home/voice/live/control' })
+      expect(native.prepare).toHaveBeenCalledWith({ sessionId: 'home', attemptId: expect.any(String), webrtc: false })
+      expect(native.start).toHaveBeenCalledWith({ sessionId: 'home', attemptId: expect.any(String), connectionId: 'live', controlPath: '/api/sessions/home/voice/live/control' })
       expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
       listeners.control({ connectionId: 'live', phase: 'listening' })
       voice.interrupt()
-      expect(native.send).toHaveBeenCalledWith({ message: { type: 'interrupt' } })
+      expect(native.send).toHaveBeenCalledWith({ connectionId: 'live', message: { type: 'interrupt' } })
       await voice.end()
       expect(native.stop).toHaveBeenCalledOnce()
       native.state.mockResolvedValueOnce({ active: true, sessionId: 'car', connectionId: 'car-call', carplay: true, muted: true, focus: true })
       document.dispatchEvent(new Event('visibilitychange'))
       await vi.waitFor(() => expect([voice.sessionId, voice.muted, voice.focus]).toEqual(['car', true, true]))
-      voice.switchSession('unauthorized')
-      expect(native.send).toHaveBeenCalledOnce() // Only the earlier interrupt.
+      useChatStore().current = { id: 'car', messages: [] }
+      const root = document.createElement('div')
+      app.mount(root)
+      expect(root.querySelector('.voice-settings')).not.toBeNull()
+      voice.switchSession('authorized')
+      expect(native.send).toHaveBeenLastCalledWith({ connectionId: 'car-call', message: { type: 'session.switch', sessionId: 'authorized' } })
+      expect(voice.sessionId).toBe('car')
       listeners.control({ connectionId: 'car-call', type: 'session.changed', sessionId: 'authorized' })
       expect([voice.phase, voice.sessionId]).toEqual(['listening', 'authorized'])
       listeners.ended({ connectionId: 'car-call' })
       await vi.waitFor(() => expect(voice.active).toBe(false))
-    } finally { dispose(); voice.disposeLocal() }
+    } finally { app.unmount(); dispose(); voice.disposeLocal() }
+  })
+
+  it('negotiates external iOS audio without a WebKit microphone and leaves the native call running while hidden', async () => {
+    platform.mobile = true
+    setActivePinia(createPinia())
+    const voice = useVoiceStore(), chat = useChatStore()
+    chat.current = { id: 'chat', messages: [] }
+    const refresh = vi.spyOn(chat, 'refreshSession').mockResolvedValue()
+    native.prepare.mockResolvedValueOnce({ sdpOffer: 'native offer' })
+    native.stop.mockClear()
+    api.post.mockResolvedValueOnce({ data: { connectionId: 'live', sdpAnswer: 'answer' } })
+    const dispose = observeNativeVoice(voice, { currentRoute: { value: { name: 'chat' } } })
+    const { control } = Object.fromEntries(native.addListener.mock.calls)
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    try {
+      await voice.start('chat')
+      const { attemptId } = native.prepare.mock.lastCall[0]
+      expect(native.prepare).toHaveBeenLastCalledWith({ sessionId: 'chat', attemptId, webrtc: true })
+      expect(api.post).toHaveBeenLastCalledWith('/sessions/chat/voice', { sdp_offer: 'native offer' }, expect.anything())
+      expect(native.start).toHaveBeenLastCalledWith({ sessionId: 'chat', attemptId, connectionId: 'live',
+        controlPath: '/api/sessions/chat/voice/live/control', sdpAnswer: 'answer' })
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
+      control({ connectionId: 'live', phase: 'listening' })
+      control({ connectionId: 'live', type: 'preferences.changed', sessionId: 'chat' })
+      expect(refresh).toHaveBeenCalledWith('chat')
+      voice.toggleMute()
+      expect(native.setMuted).toHaveBeenCalledWith({ connectionId: 'live', muted: true })
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(native.stop).not.toHaveBeenCalled()
+      voice.disposeLocal()
+      expect(native.stop).toHaveBeenCalledWith({ attemptId, connectionId: 'live' })
+    } finally {
+      hidden.mockRestore()
+      dispose()
+      voice.disposeLocal()
+    }
+  })
+
+  it('cancels the pending native peer and ignores a late offer after hangup', async () => {
+    platform.mobile = true
+    setActivePinia(createPinia())
+    const voice = useVoiceStore()
+    let resolve
+    native.prepare.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    api.post.mockClear()
+    const pending = voice.start('chat')
+    await voice.end()
+    resolve({ sdpOffer: 'late' })
+    await pending
+    expect(native.stop).toHaveBeenLastCalledWith({ attemptId: native.prepare.mock.lastCall[0].attemptId })
+    expect(api.post).not.toHaveBeenCalled()
   })
 
   it('keeps the microphone disabled until both WebRTC and backend initialization are ready', async () => {

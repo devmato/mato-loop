@@ -15,7 +15,7 @@ from mato_loop_backend.models import ChatSession, Credential, LoginSession, User
 
 
 @pytest.fixture
-def car(monkeypatch, tmp_path, request):
+def car(monkeypatch, tmp_path):
     db = AsyncMock(spec=AsyncSession)
     now = datetime.now(UTC)
     user = UserAccount(id=uuid4(), is_active=True)
@@ -40,11 +40,12 @@ def car(monkeypatch, tmp_path, request):
     app.dependency_overrides[carplay.get_db_session] = lambda: db
     app.dependency_overrides[carplay.require_login_session] = lambda: login
     with TestClient(app, base_url="https://testserver/carplay/") as client:
-        opt_in = getattr(request, "param", {})
-        issued = client.post("access", json={"enabled": True, **opt_in})
+        assert client.post('access', json={'enabled': True}).status_code == 422
+        assert client.post('access', json={'enabled': True, 'navigation': True}).status_code == 422
+        issued = client.post('access', json={'enabled': True, 'scope': 'voice'})
         assert issued.status_code == 200 and "no-store" in issued.headers["cache-control"]
         assert issued.json()["expiresAt"] == int(login.expires_at.timestamp())
-        assert issued.json()["navigation"] is opt_in.get("navigation", False)
+        assert issued.json()['scope'] == 'voice'
         del app.dependency_overrides[carplay.require_login_session]
         client.headers["Authorization"] = "CarPlay " + issued.json()["token"]
         yield client, db, rows, user, login, settings
@@ -52,7 +53,7 @@ def car(monkeypatch, tmp_path, request):
 
 def test_scoped_grant_cannot_issue_access_and_requires_active_login(car):
     client, db, rows, user, login, settings = car
-    assert client.post("access", json={"enabled": True}).status_code == 401
+    assert client.post('access', json={'enabled': True, 'scope': 'voice'}).status_code == 401
     original = client.headers["Authorization"]
     prefix, proof = original.split(".")
     client.headers["Authorization"] = prefix + "." + ("x" if proof[0] != "x" else "z") + proof[1:]
@@ -70,13 +71,26 @@ def test_scoped_grant_cannot_issue_access_and_requires_active_login(car):
     assert client.delete("access").status_code == 401
 
 
-@pytest.mark.parametrize("car,navigation", [({}, False), ({"navigation": True}, True)], indirect=["car"])
-async def test_voice_bound_to_issued_connection_and_revocable_grant(car, navigation, monkeypatch):
-    client, db, _, user, _, settings = car
+def test_legacy_carplay_grant_never_acquires_voice_permissions(car):
+    client, _, rows, *_ = car
+    record, = (item for (kind, _), item in rows.items() if kind is Credential)
+    record.kind = 'ios.carplay.v1'
+    record.metadata_json['navigation'] = True
+    assert client.post('voice').status_code == 401
+
+
+@pytest.mark.parametrize('webrtc', [False, True])
+async def test_voice_bound_to_issued_connection_and_revocable_grant(car, webrtc, monkeypatch):
+    client, db, rows, user, _, settings = car
     chat_id, connection_id = settings.session_id, uuid4()
-    live = SimpleNamespace(session_id=chat_id, user_id=user.id, carplay=False, browser_attached=False)
-    start = AsyncMock(return_value={"connectionId": str(connection_id), "transport": "pcm"})
+    record, = (item for (kind, _), item in rows.items() if kind is Credential)
+    live = SimpleNamespace(session_id=chat_id, user_id=user.id, carplay_grant_id=record.id, browser_attached=False)
+    record.metadata_json['connectionId'] = str(connection_id)
+    media = {'sdpAnswer': 'answer'} if webrtc else {'transport': 'pcm'}
+    start = AsyncMock(return_value={'connectionId': str(connection_id), **media})
     monkeypatch.setattr(carplay.voice_coordinator, "start", start)
+    stop = AsyncMock()
+    monkeypatch.setattr(carplay.voice_coordinator, 'stop', stop)
     monkeypatch.setattr(carplay.voice_coordinator, "live", {connection_id: live})
     db.__aenter__.return_value = db
     monkeypatch.setattr(carplay_access, "AsyncSessionFactory", lambda: db)
@@ -85,11 +99,12 @@ async def test_voice_bound_to_issued_connection_and_revocable_grant(car, navigat
     socket = WebSocket({"type": "websocket", "headers": headers}, AsyncMock(), AsyncMock())
     assert client.post("voice", json={"sessionId": str(uuid4())}).status_code == 422
     assert client.post("voice", json={"navigation": True}).status_code == 422
-    assert client.post("voice").json() == {
-        "sessionId": str(chat_id), "connectionId": str(connection_id), "transport": "pcm",
+    assert client.post('voice', json={'model_id': str(uuid4())}).status_code == 422
+    offer = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'
+    assert client.post('voice', json={'sdp_offer': offer}).json() == {
+        'sessionId': str(chat_id), 'connectionId': str(connection_id), 'transport': 'webrtc', **media,
     }
-    start.assert_awaited_once_with(db, chat_id, user.id, None, None)
-    assert live.carplay and live.carplay_navigation is navigation
+    start.assert_awaited_once_with(db, chat_id, user.id, offer, None, carplay_grant_id=record.id)
     assert await carplay_access.voice_login(socket, chat_id, connection_id) == user.id
     foreign_headers = [*headers[:-1], (b"origin", b"https://other.invalid")]
     foreign = WebSocket({"type": "websocket", "headers": foreign_headers}, AsyncMock(), AsyncMock())
@@ -98,18 +113,22 @@ async def test_voice_bound_to_issued_connection_and_revocable_grant(car, navigat
     other = uuid4()
     carplay.voice_coordinator.live[other] = live
     assert await carplay_access.voice_login(socket, chat_id, other) is None
+    assert client.delete(f'voice/{other}').status_code == 404
+    stop.assert_not_awaited()
     target = ChatSession(id=uuid4(), user_id=user.id)
     monkeypatch.setattr(carplay_access, "owned_chat", AsyncMock(return_value=target))
     live.session_id = target.id
     assert await carplay_access.voice_login(socket, chat_id, connection_id) is None
     live.browser_attached = True
-    assert await carplay_access.voice_login(socket, chat_id, connection_id) == (user.id if navigation else None)
-    if navigation:
-        carplay_access.owned_chat.assert_awaited_once_with(db, target.id, user.id)
-        target.user_id = uuid4()
-        assert await carplay_access.voice_login(socket, chat_id, connection_id) is None
-        target.user_id = user.id
-    else:
-        live.session_id = chat_id
+    assert await carplay_access.voice_login(socket, chat_id, connection_id) == user.id
+    carplay_access.owned_chat.assert_awaited_once_with(db, target.id, user.id)
+    target.user_id = uuid4()
+    assert await carplay_access.voice_login(socket, chat_id, connection_id) is None
+    target.user_id = user.id
+    target.parent_session_id = uuid4()
+    assert await carplay_access.voice_login(socket, chat_id, connection_id) is None
+    target.parent_session_id = None
+    assert client.delete(f'voice/{connection_id}').status_code == 204
+    stop.assert_awaited_once_with(connection_id)
     assert client.delete("access").status_code == 204
     assert await carplay_access.voice_login(socket, chat_id, connection_id) is None

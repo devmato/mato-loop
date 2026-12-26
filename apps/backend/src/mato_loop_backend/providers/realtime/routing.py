@@ -1,8 +1,9 @@
-"""One out-of-band, text-only response for an existing Realtime audio item."""
+"""Correlate a single host-requested Realtime response, never execute a call."""
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -19,30 +20,30 @@ def _unique_fields(pairs: list[tuple]) -> dict:
 @dataclass(slots=True)
 class RouteResponse:
     tools: list[dict]
+    audio: bool = True
     event_id: str = field(default_factory=lambda: uuid4().hex)
     response_id: str | None = None
     done: bool = False
     unsupported: bool = False
+    cancelled: bool = False
+    output_ids: tuple[str, ...] = ()
     result: ProviderResult = field(default_factory=ProviderResult, repr=False)
 
     @property
     def metadata(self) -> dict[str, str]:
-        return {"matoloop_phase": "route", "matoloop_turn": self.event_id}
+        phase = 'conversation' if self.audio else 'route'
+        return {"matoloop_phase": phase, "matoloop_turn": self.event_id}
 
-    def create(self, item_id: str, *, instructions: str, context: str) -> dict:
-        return {
-            "type": "response.create", "event_id": self.event_id,
-            "response": {
-                "conversation": "none", "metadata": self.metadata, "output_modalities": ["text"],
-                "instructions": instructions, "max_output_tokens": 1024,
-                "tools": [{"type": "function", **tool} for tool in self.tools],
-                "tool_choice": "required",
-                "input": [
-                    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": context}]},
-                    {"type": "item_reference", "id": item_id},
-                ],
-            },
+    def create(self, item_id: str, *, instructions: str, context: str | None = None) -> dict:
+        response = {
+            'conversation': 'auto' if self.audio else 'none', 'metadata': self.metadata,
+            'output_modalities': ['audio' if self.audio else 'text'], 'instructions': instructions,
+            'max_output_tokens': 1024, 'tools': [{'type': 'function', **tool} for tool in self.tools],
+            'tool_choice': 'auto' if self.audio else 'required',
         }
+        if context is not None:
+            response['input'] = [message(context), {'type': 'item_reference', 'id': item_id}]
+        return {'type': 'response.create', 'event_id': self.event_id, 'response': response}
 
     def _offered(self, item: object) -> bool:
         return (isinstance(item, dict) and item.get("type") == "function_call"
@@ -69,7 +70,8 @@ class RouteResponse:
         if not isinstance(response_id, str) or not 1 <= len(response_id) <= 210:
             return False
         if kind == "response.created":
-            if self.response_id or response.get("output_modalities", ["text"]) != ["text"]:
+            expected = ["audio" if self.audio else "text"]
+            if self.response_id or response.get("output_modalities", expected) != expected:
                 return False
             self.response_id = response_id
             return True
@@ -78,24 +80,53 @@ class RouteResponse:
         if self.done:  # A completion after timeout cannot replace the fallback.
             return True
         self.done = True
+        output = response.get('output')
+        if self.audio and isinstance(output, list):
+            self.output_ids = tuple(item['id'] for item in output if isinstance(item, dict)
+                                    and isinstance(item.get('id'), str) and 1 <= len(item['id']) <= 210)
+            if len(self.output_ids) != len(output):
+                self.unsupported = True
+                return True
+        if self.cancelled or response.get('status') == 'cancelled':
+            self.cancelled = True
+            return True
         if response.get("status") != "completed":
             self.unsupported = True
             return True
-        # Publish only complete batches. The controller rejects conflicting calls.
-        output = response.get("output")
-        if not isinstance(output, list):
+        # A mixed response, partial call or second action is never an instruction.
+        if not isinstance(output, list) or len(output) != 1:
             return True
-        calls = []
-        for item in output:
-            if not self._offered(item) or item.get("status", "completed") != "completed":
-                return True
-            args = item.get("arguments")
-            if not isinstance(args, str) or len(args) > 4096:
-                return True
-            try:
-                arguments = json.loads(args, object_pairs_hook=_unique_fields)
-            except (ValueError, RecursionError):
-                return True
-            calls.append(ToolCall(item.get("call_id", ""), item["name"], arguments))
-        self.result = ProviderResult(tool_calls=calls)
+        item = output[0]
+        if self.audio and (speech := audio_transcript(response)):
+            self.result = ProviderResult(content=speech)
+            return True
+        if not self._offered(item) or item.get("status", "completed") != "completed":
+            return True
+        args, call_id = item.get('arguments'), item.get('call_id', '')
+        if (not isinstance(args, str) or len(args) > 4096 or not isinstance(call_id, str)
+                or self.audio and not re.fullmatch(r'[A-Za-z0-9_-]{1,210}', call_id)):
+            return True
+        try:
+            arguments = json.loads(args, object_pairs_hook=_unique_fields)
+        except (ValueError, RecursionError):
+            return True
+        self.result = ProviderResult(tool_calls=[ToolCall(call_id, item['name'], arguments)])
         return True
+
+
+def audio_transcript(response: dict) -> str:
+    """Use only the final assistant message, never transcript deltas or tool arguments."""
+    match response:
+        case {'status': 'completed', 'output': [{'type': 'message', 'role': 'assistant',
+              'content': [{'type': 'output_audio' | 'audio', 'transcript': str(text)}]} as item]}:
+            if item.get('status', 'completed') == 'completed':
+                return text
+    return ''
+
+
+def message(text: str) -> dict:
+    return {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': text}]}
+
+
+def conversation_item(item: dict, **placement) -> dict:
+    return {'type': 'conversation.item.create', 'item': {'id': 'item_' + uuid4().hex, **item}, **placement}

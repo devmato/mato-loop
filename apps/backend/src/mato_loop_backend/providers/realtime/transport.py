@@ -24,6 +24,17 @@ MAX_SDP_BYTES = 64 * 1024
 _CALL_ID = re.compile(r"rtc_[A-Za-z0-9_-]{1,200}")
 
 
+def audio_only(sdp: str) -> bool:
+    """Never negotiate a second writer to the provider conversation over SCTP."""
+    if not sdp.startswith('v=0') or '\x00' in sdp or 'sctp' in sdp.casefold():
+        return False
+    for raw in sdp.splitlines():
+        line = raw.strip().lower()
+        if re.match(r'm\s*=', line) and not re.fullmatch(r'm=audio \d+ (?:[a-z]+/)*rtp/s?avpf?(?: \d+)+', line):
+            return False
+    return True
+
+
 class RealtimeSessionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -79,6 +90,12 @@ class RealtimeEndpoint:
                 code="provider.configurationInvalid",
             )
         object.__setattr__(self, "base_url", str(endpoint).rstrip("/"))
+
+    def turn_detection(self) -> dict:
+        # A compatible deployment does not necessarily support semantic VAD.
+        mode = ({'type': 'semantic_vad', 'eagerness': 'auto'} if self.base_url == 'https://api.openai.com/v1'
+                else {'type': 'server_vad', 'prefix_padding_ms': 300, 'silence_duration_ms': 600})
+        return {**mode, 'create_response': False, 'interrupt_response': False}
 
     def headers(self, api_key: str) -> dict[str, str]:
         if not api_key or not api_key.strip() or "\r" in api_key or "\n" in api_key:
@@ -140,7 +157,7 @@ async def negotiate(
     sdp_offer: str,
     timeout: float = 30,
 ) -> RealtimeCall:
-    if not sdp_offer.startswith("v=0") or len(sdp_offer.encode()) > MAX_SDP_BYTES:
+    if len(sdp_offer.encode()) > MAX_SDP_BYTES or not audio_only(sdp_offer):
         raise ProviderError("Invalid SDP offer", code="provider.configurationInvalid")
     headers = endpoint.headers(api_key)
     try:
@@ -173,7 +190,7 @@ async def negotiate(
                 sdp_answer = answer.decode("utf-8")
             except UnicodeError as exc:
                 raise ProviderError("Invalid SDP answer", code="provider.invalidResponse") from exc
-            if not sdp_answer.startswith("v=0"):
+            if not audio_only(sdp_answer):
                 raise ProviderError("Missing SDP answer", code="provider.invalidResponse")
             return RealtimeCall(call_id=call_id, sdp_answer=sdp_answer)
     except (httpx.RequestError, TimeoutError) as exc:

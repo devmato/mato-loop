@@ -122,7 +122,9 @@ describe('audio recorder lifecycle', () => {
     vi.stubGlobal('navigator', { wakeLock: { request } })
     let now = 0
     const mocks = audioMocks(16_000)
+    const onAutoStopped = vi.fn()
     const recorder = createAudioRecorder({
+      onAutoStopped,
       mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(mocks.stream) },
       AudioContextClass: mocks.AudioContextClass,
       now: () => now,
@@ -140,7 +142,7 @@ describe('audio recorder lifecycle', () => {
 
     now = 1000
     await vi.advanceTimersByTimeAsync(1000)
-    await vi.waitFor(() => expect(recorder.autoStoppedFile.value).not.toBeNull())
+    expect(onAutoStopped).toHaveBeenCalledOnce()
 
     expect(recorder.limitReached.value).toBe(true)
     expect(recorder.recording.value).toBe(false)
@@ -148,8 +150,9 @@ describe('audio recorder lifecycle', () => {
     expect(mocks.context.close).toHaveBeenCalled()
     expect(lock.release).toHaveBeenCalledOnce()
     expect(mocks.processor.disconnect).toHaveBeenCalled()
-    expect(recorder.autoStoppedFile.value.type).toBe('audio/wav')
-    expect(recorder.autoStoppedFile.value.name).toMatch(/^sprachnachricht-.*\.wav$/)
+    const [file] = onAutoStopped.mock.calls[0]
+    expect(file.type).toBe('audio/wav')
+    expect(file.name).toMatch(/^sprachnachricht-.*\.wav$/)
   })
 
   it('keeps finalization busy while closing audio resources and retains the stopped file after cancellation', async () => {

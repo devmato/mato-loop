@@ -78,9 +78,12 @@ async def _identity(_db: AsyncSession, session: ChatSession, **kwargs) -> dict:
 duplicate_submission = partial(service.duplicate_submission_response, session_serializer=_identity, message_serializer=message_payload)
 
 
-async def create_chat(db: AsyncSession, user: UserAccount, *, project_id: UUID | None = None, creation_id: UUID | None = None) -> UUID:
+async def create_chat(
+    db: AsyncSession, user: UserAccount, *, project_id: UUID | None = None,
+    creation_id: UUID | None = None, agent_profile_id: UUID | None = None,
+) -> UUID:
     result = await service.create_session(
-        SessionCreateRequest(content=None, project_id=project_id), user, db, creation_id=creation_id,
+        SessionCreateRequest(content=None, project_id=project_id, agent_profile_id=agent_profile_id), user, db, creation_id=creation_id,
         attachments=None, storage_factory=SessionStorage, session_serializer=_identity,
         message_serializer=message_payload, commit=False,
         duplicate_submission=duplicate_submission,

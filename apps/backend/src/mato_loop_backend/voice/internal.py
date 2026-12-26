@@ -18,7 +18,6 @@ from mato_loop_backend.agent.run_contracts import AgentRunError
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.privacy import PseudonymizationError
-from mato_loop_backend.providers.adapters import supports_native_media
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import (
     _protected_text,
@@ -36,7 +35,7 @@ from mato_loop_backend.settings import (
 from mato_loop_backend.settings.language import preferred_language
 from mato_loop_backend.voice import (
     context,
-    native,
+    controller,
     questions,
     steering,
 )
@@ -140,8 +139,8 @@ class InternalVoice:
             if len(levels) < required or (playing and sum(p >= 500 ** 2 for p in levels) < 5):
                 return
             self._started_during_playback = playing
-            self.live.barge_in()
-            await self.interrupt()
+            # VAD does not establish address, even during private prompts.
+            self.live.user_speaking = True
             self._frames = list(self._preroll)
             self._preroll.clear()
             return
@@ -168,7 +167,8 @@ class InternalVoice:
         self.live.user_speaking = False
         from mato_loop_backend.voice.service import SpeechTurn
 
-        turn = SpeechTurn(stopped_at=time.monotonic())
+        stopped = time.monotonic()
+        turn = SpeechTurn(started_at=stopped - (len(frames) - voiced[0]) * .02, stopped_at=stopped)
         self.live.diagnostic(
             "voice.speech_stopped", turnId=str(turn.id), durationMs=len(frames) * 20,
             speechMs=len(voiced) * 20, speechRatio=round(len(voiced) / span, 3),
@@ -181,7 +181,8 @@ class InternalVoice:
         if len(self._segments) >= 16:
             raise SessionServiceError(502, 'voice.protocolError')
         self._segments.append((turn, b''.join(chunk for chunk, _, _ in frames)))
-        self.live.phase = 'thinking'
+        if not self.live.playback:
+            self.live.phase = 'thinking'
         self.coordinator._start_input(self.live)
 
     async def listen(self):
@@ -249,26 +250,17 @@ class InternalVoice:
         live = self.live
         prompt = None
         wav = _wav(pcm)
-        result = None
         async with AsyncSessionFactory() as db:
             await self.coordinator.validate(db, live)
             asr = await resolve_voice_media(db, *self.asr)
             language = await preferred_language(db, live.user_id)
-            if not (live.active_voice_approval or live.repeat_approval or live.confirmation or live.question):
-                session = await db.get(ChatSession, live.session_id)
-                target = await steering.conversation_target(db, live)
-                if (target and not live.list_offer and not live.carplay and supports_native_media(target['provider'], target['model'], 'audio')
-                        and (orientation := await steering.audio_context(db, session, live)) is not None):
-                    await db.commit()
-                    result = await native.audio_turn(db, wav=wav, history=list(live.history), context=orientation, **target)
-                    if result and await self.coordinator.audio_reply(db, live, turn, *result):
-                        return
             if (asr.provider.adapter_type == 'lemonade' and 'whisper' in asr.model.model_id.lower()
                     and not (live.active_voice_approval or live.repeat_approval or live.confirmation)):
                 if live.question:
                     current = questions.active(live).questions[getattr(live.question, "current_index", 0)]
                     prompt = ', '.join(filter(None, (context.clean(o.label, 48) for o in current.options)))[:300] or None
                 else:
+                    session = await db.get(ChatSession, live.session_id)
                     profile = await SettingsStore.load(db, UserProfileSettings, user_id=live.user_id)
                     vocabulary = await context.vocabulary(db, session, profile, await load_effective_ai(db, live.user_id))
                     prompt = '\n'.join(filter(None, (self._last_question, vocabulary))) or None
@@ -276,10 +268,7 @@ class InternalVoice:
             asr, wav, language=language, prompt=prompt, force_pseudonymization=live.pseudonymize,
         )
         live.diagnostic('voice.transcribed', turnId=str(turn.id), speechStoppedToTranscriptMs=turn.elapsed())
-        hint = None
-        if result and result[0].casefold() == text.strip().casefold():
-            hint = result[1]
-        await self.coordinator.accept_transcript(live, str(turn.id), text, hint=hint, turn=turn)
+        await self.coordinator.accept_transcript(live, str(turn.id), text, wav=wav, turn=turn)
         if live.turn is turn:
             self._last_question = ''
 
@@ -293,6 +282,25 @@ class InternalVoice:
             async with AsyncSessionFactory() as db:
                 await self.coordinator.validate(db, live)
                 tts = await resolve_voice_media(db, *self.tts)
+                if playback and (reading := playback.reading) and reading.summarize:
+                    target = await steering.conversation_target(db, live)
+                    await db.commit()
+                    try:
+                        if target and reading.update_prompt:
+                            target['instructions'] = reading.update_prompt
+                        summary = await controller.summarize(db, text=text, **target) if target else ''
+                    except ProviderError:
+                        summary = ''
+                    if live.user_speaking:
+                        return  # Keep the original reading until there is room to speak.
+                    if not summary and reading.update_prompt == controller.OPTIONAL_UPDATE:
+                        live.reading = None
+                        return
+                    text = summary or 'Die Zusammenfassung ist nicht verfügbar. Die Details stehen im Chat.'
+                    reading.summarize = False
+                    playback.text = reading.parts[0] = reading.text = text
+                    if not summary or summary == controller._UNSPEAKABLE:
+                        reading.message_id = reading.progress = None
                 choice = origin == 'confirmation'
                 if (approval is not None or choice) and await _protected_text(
                     tts.provider, tts.model, text, force=live.pseudonymize,
@@ -328,9 +336,11 @@ class InternalVoice:
                 playback.drained = True
             if approval is None and len(text) <= 200 and text.rstrip().endswith("?"):
                 self._last_question = text.strip()
-            if ((approval is not None or origin == 'confirmation') and live.audio_buffer_pending
-                    and not any(s for _, s, _ in self._preroll)):
-                # Never include the end of a prompt in a possible decision.
+            if (approval is not None or origin == 'confirmation') and live.audio_buffer_pending:
+                # Speech may have started before VAD has enough frames to start a turn.
+                if self._frames or any(s for _, s, _ in self._preroll):
+                    live.replay_prompt()
+                    return
                 self._preroll.clear()
                 live.prompt_played(origin, approval)
         except (SessionServiceError, AgentRunError, ProviderError, PseudonymizationError) as exc:

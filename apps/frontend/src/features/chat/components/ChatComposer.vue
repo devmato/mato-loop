@@ -339,15 +339,20 @@ const {
   starting,
   recording,
   finalizing,
+  limitReached,
   durationMs: recordingDurationMs,
   startRecording,
   stopRecording,
   cancelRecording
 } = useAudioRecorder({
+  onAutoStopError: recordingFailed,
   onAutoStopped(file) {
     retainRecording(file, recordingScope)
     if (!unmounted) {
-      $q.notify({ type: 'info', message: 'Die maximale Aufnahmedauer ist erreicht. Die Aufnahme wurde vorbereitet.' })
+      const message = limitReached.value
+        ? 'Die maximale Aufnahmedauer ist erreicht. Die Aufnahme wurde vorbereitet.'
+        : 'Die Aufnahme wurde unterbrochen. Der bisherige Teil wurde vorbereitet.'
+      $q.notify({ type: 'info', message })
     }
   }
 })
@@ -680,6 +685,10 @@ function toggleVoiceRecording() {
   return recording.value ? finishVoiceRecording() : startVoiceRecording()
 }
 
+function recordingFailed() {
+  if (!unmounted) $q.notify({ type: 'negative', message: 'Die Aufnahme konnte nicht verarbeitet werden.' })
+}
+
 function finishVoiceRecording() {
   if (finishingRequest) return finishingRequest
   if (!recording.value) return finalizing.value ? stopRecording().catch(() => {}) : Promise.resolve()
@@ -690,7 +699,7 @@ function finishVoiceRecording() {
       if (file) retainRecording(file, scope)
       return file
     } catch {
-      $q.notify({ type: 'negative', message: 'Die Aufnahme konnte nicht verarbeitet werden.' })
+      recordingFailed()
     } finally {
       finishingRequest = null
       if (!inputDisabled.value) focusInput()

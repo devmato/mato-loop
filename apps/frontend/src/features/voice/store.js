@@ -4,7 +4,7 @@ import { api } from 'src/boot/axios'
 import { notifyError } from 'src/utils/notifications'
 import { useChatStore } from 'src/features/chat/store'
 import { createVoiceClient } from './client'
-import { createNativeVoiceClient, nativePcmAvailable } from './native'
+import { createNativeVoiceClient, nativeVoiceAvailable } from './native'
 
 const clients = new WeakMap()
 export const voiceViewKey = Symbol('voiceView')
@@ -12,7 +12,7 @@ export const voiceViewKey = Symbol('voiceView')
 export const useVoiceStore = defineStore('voice', {
   state: () => ({
     sessionId: null, connectionId: null, phase: 'ended', muted: false, generation: 0,
-    native: false, carplay: false, focus: false, pendingControl: null, requestedSessionId: null, sessionChange: null
+    native: false, focus: false, pendingControl: null, requestedSessionId: null, sessionChange: null
   }),
   getters: {
     active: state => state.phase !== 'ended',
@@ -25,7 +25,7 @@ export const useVoiceStore = defineStore('voice', {
       this.sessionId = sessionId
       this.phase = 'starting'
       this.muted = false
-      this.native = nativePcmAvailable()
+      this.native = nativeVoiceAvailable()
       if (this.native) preparedAudio?.close()
       const createClient = this.native ? createNativeVoiceClient : createVoiceClient
       const client = createClient({
@@ -59,12 +59,11 @@ export const useVoiceStore = defineStore('voice', {
         this.native = true
         this.connectionId = state.connectionId
         this.requestedSessionId = null
-        clients.set(toRaw(this.$state), createNativeVoiceClient({ onError: code => {
+        clients.set(toRaw(this.$state), createNativeVoiceClient({ connectionId: state.connectionId, onError: code => {
           if (generation === this.generation) this.receiveControl({ errorCode: code })
         } }))
       }
       this.pendingControl = null
-      this.carplay = Boolean(state.carplay)
       this.sessionId = state.sessionId
       this.sessionChange = { sessionId: state.sessionId }
       this.muted = Boolean(state.muted)
@@ -77,11 +76,6 @@ export const useVoiceStore = defineStore('voice', {
     },
     switchSession(sessionId) {
       if (!this.active || this.phase === 'closing' || !sessionId) return
-      if (this.carplay && sessionId !== this.sessionId) {
-        notifyError({}, 'Während eines CarPlay-Gesprächs kannst du die Session nicht wechseln.')
-        this.sessionChange = { sessionId: this.sessionId }
-        return
-      }
       this.requestedSessionId = sessionId
       this.flushSwitch()
     },
@@ -95,7 +89,7 @@ export const useVoiceStore = defineStore('voice', {
       if (this.connected && !this.pendingControl) return this.sendControl({ type: 'focus', enabled: !this.focus })
     },
     async sendControl(message) {
-      if (!this.connected || this.pendingControl || (this.carplay && message.type === 'session.switch')) return
+      if (!this.connected || this.pendingControl) return
       // Serialize requests: error frames don't carry an ID. Only the server confirms effective state.
       this.pendingControl = message
       const pending = this.pendingControl
@@ -107,6 +101,13 @@ export const useVoiceStore = defineStore('voice', {
     },
     receiveControl(event) {
       if (!this.active || this.phase === 'closing' || (event.connectionId && event.connectionId !== this.connectionId)) return
+      if (event.type === 'preferences.changed') {
+        const chat = useChatStore()
+        if (event.sessionId === this.sessionId && chat.current?.id === event.sessionId) {
+          void chat.refreshSession(event.sessionId).catch(error => { if (!error?.isAxiosError) notifyError(error) })
+        }
+        return
+      }
       const pending = this.pendingControl?.type
       if (event.type === 'control.error') {
         this.pendingControl = null
@@ -147,7 +148,6 @@ export const useVoiceStore = defineStore('voice', {
       this.connectionId = null
       this.muted = false
       this.native = false
-      this.carplay = false
       this.focus = false
       this.pendingControl = this.requestedSessionId = this.sessionChange = null
     },

@@ -1,5 +1,37 @@
 import AVFoundation
 
+/// Reserve before permission/network awaits. Only the owner may activate or release the process-wide session.
+@MainActor final class VoiceSession {
+    private static weak var owner: VoiceSession?
+    private var active = false
+
+    init?() {
+        guard Self.owner == nil else { return nil }
+        Self.owner = self
+    }
+
+    func activate(recordingMessage: Bool = false) throws {
+        guard Self.owner === self, !active else { throw VoiceError.busy }
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetooth, .defaultToSpeaker]
+        if recordingMessage { options.insert(.duckOthers) }
+        try session.setCategory(.playAndRecord, mode: recordingMessage ? .default : .voiceChat, options: options)
+        active = true
+        try session.setActive(true)
+    }
+
+    func release() {
+        guard Self.owner === self else { return }
+        if active {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try? session.setCategory(.ambient)
+            active = false
+        }
+        Self.owner = nil
+    }
+}
+
 // One converter per unmuted interval. Only the input tap touches its buffered samples.
 private final class VoiceCapture {
     private let converter: AVAudioConverter
@@ -70,7 +102,6 @@ private final class VoiceCapture {
 }
 
 @MainActor final class VoiceAudio {
-    private let session = AVAudioSession.sharedInstance()
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let output = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
@@ -87,12 +118,11 @@ private final class VoiceCapture {
     var running: Bool { engine.isRunning }
 
     func start(muted: Bool) throws {
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
         active = true
-        try session.setActive(true)
         let input = engine.inputNode
         guard input.inputFormat(forBus: 0).channelCount > 0 else { throw VoiceError.microphone }
         try input.setVoiceProcessingEnabled(true)
+        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .default)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: output)
         engine.prepare()
@@ -200,7 +230,5 @@ private final class VoiceCapture {
         try? setMuted(true)
         clear()
         engine.stop()
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
-        try? session.setCategory(.ambient)
     }
 }

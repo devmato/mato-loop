@@ -13,7 +13,7 @@
       </div>
       <div class="app-sr-only" role="status">{{ phaseLabel }}</div>
       <SessionSettingsFields
-        v-if="chat.current && chat.current.id === voice.sessionId && !chat.transcriptUnverified && !switching && !voice.carplay"
+        v-if="chat.current && chat.current.id === voice.sessionId && !chat.transcriptUnverified && !switching"
         :key="voice.sessionId"
         class="voice-settings justify-center q-mb-md"
         :session="chat.current"
@@ -44,7 +44,7 @@ import SessionSettingsFields from 'src/features/chat/components/SessionSettingsF
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useControlCenterStore } from 'stores/control-center'
 import { preparePcmAudio } from './pcm'
-import { nativePcmAvailable } from './native'
+import { nativeVoiceAvailable } from './native'
 import { useVoiceStore, voiceViewKey } from './store'
 import { notifyError } from 'src/utils/notifications'
 
@@ -101,7 +101,7 @@ async function start() {
   if (starting.value || voice.active || disposed) return
   starting.value = true
   // Creating a new chat may take longer than the browser's user activation.
-  const attempt = { audio: nativePcmAvailable() ? null : preparePcmAudio() }
+  const attempt = { audio: nativeVoiceAvailable() ? null : preparePcmAudio() }
   pendingStart = attempt
   try {
     const session = chat.current || await (openPersonalChat?.(() => pendingStart === attempt)

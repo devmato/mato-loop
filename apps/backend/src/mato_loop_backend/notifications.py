@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import String, and_, cast, delete, func, or_, select, update
+from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
@@ -333,6 +333,7 @@ class SessionNotice:
     title: str
     session_id: UUID
     message_id: UUID | None
+    created_at: datetime | None = None
 
 
 class NotificationService:
@@ -340,6 +341,7 @@ class NotificationService:
     async def session_notices(
         db: AsyncSession, user_id: UUID, current_id: UUID, *scope,
         limit: int, since: datetime | None = None, through: datetime | None = None,
+        results: set[UUID] | None = None, before: tuple[datetime, UUID] | None = None,
     ) -> list[SessionNotice]:
         """Unread references, never notification bodies or obsolete decisions."""
         approval = select(ApprovalRequest.id).where(
@@ -350,11 +352,11 @@ class NotificationService:
             Notification.deduplication_key == 'question:' + cast(QuestionRequest.id, String),
             QuestionRequest.status == 'pending', QuestionRequest.session_id == Notification.session_id,
         ).exists()
+        owned = (ChatSession.user_id == user_id, ChatSession.id != current_id, ChatSession.parent_session_id.is_(None),
+                 ChatSession.session_type == 'chat', ~archived_session_clause(), ~deleted_session_clause())
         query = select(Notification.id, Notification.kind, ChatSession.title, Notification.session_id,
-                       Notification.deduplication_key).join(ChatSession, ChatSession.id == Notification.session_id).where(
-            Notification.user_id == user_id, ChatSession.user_id == user_id,
-            Notification.session_id != current_id, ChatSession.parent_session_id.is_(None),
-            ChatSession.session_type == 'chat', ~archived_session_clause(), ~deleted_session_clause(), *scope,
+                       Notification.deduplication_key, Notification.created_at).join(ChatSession, ChatSession.id == Notification.session_id).where(
+            Notification.user_id == user_id, *owned, *scope,
             Notification.kind.in_((*READ_ONCE_KINDS, 'agent.notice', 'automation.webhook')),
             (Notification.kind != 'approval.requested') | approval,
             (Notification.kind != 'question.requested') | question,
@@ -364,21 +366,40 @@ class NotificationService:
             query = query.where(Notification.created_at > since)
         if through is not None:
             query = query.where(Notification.created_at <= through)
-        rows = await db.execute(query.order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit))
+        if results is not None:
+            # A live result is keyed by its committed message, not by whether a
+            # visible client suppressed, dismissed or already read its push.
+            if since is not None:
+                query = query.where(Notification.kind != 'session.response')
+            else:
+                query = query.where(Notification.deduplication_key.not_in([f'message:{key}' for key in results]))
+            if results:
+                query = query.union_all(select(
+                    Message.id, literal('session.response'), ChatSession.title, Message.session_id,
+                    literal('message:') + cast(Message.id, String), Message.created_at,
+                ).join(ChatSession, ChatSession.id == Message.session_id).where(
+                    *owned, *scope, Message.id.in_(results), Message.role == 'assistant',
+                ))
+        source = query.subquery()
+        page = select(source)
+        if before is not None:
+            page = page.where(tuple_(source.c.created_at, source.c.id) < before)
+        rows = await db.execute(page.order_by(source.c.created_at.desc(), source.c.id.desc()).limit(limit))
         notices = []
-        for notice_id, kind, title, session_id, key in rows:
+        for notice_id, kind, title, session_id, key, created_at in rows:
             message_id = None
             if kind == 'session.response' and key.startswith('message:'):
                 try:
                     message_id = UUID(key.removeprefix('message:'))
                 except ValueError:
                     pass  # A legacy notice still identifies the session, never guess its message.
-            notices.append(SessionNotice(notice_id, kind, title, session_id, message_id))
+            notices.append(SessionNotice(notice_id, kind, title, session_id, message_id, created_at))
         return notices
 
     @staticmethod
     async def create(
         db: AsyncSession, draft: NotificationDraft, *, created_at: datetime | None = None,
+        interaction_id: UUID | None = None,
     ) -> UUID | None:
         if draft.approval_id is not None and await db.scalar(select(ApprovalRequest.id).where(
             ApprovalRequest.id == draft.approval_id, ApprovalRequest.user_id == draft.user_id,
@@ -397,6 +418,9 @@ class NotificationService:
             if owned_session is None:
                 raise NotificationError("notification.targetNotFound")
             if draft.kind in SESSION_REQUEST_KINDS and session_is_present(draft.user_id, draft.session_id):
+                # Another visible tab suppresses push, not an active voice conversation.
+                if interaction_id:
+                    record_change(db, draft.user_id, 'voice_request', interaction_id)
                 return None
         if draft.automation_run_id is not None:
             owned_run = await db.scalar(
@@ -461,7 +485,7 @@ class NotificationService:
             kind="memory.approval" if approval.request_type == "memory_change" else "approval.requested",
             title=approval.title[:240], body=approval.summary[:4_000],
             deduplication_key=f"approval:{approval.id}",
-        ), created_at=approval.created_at)
+        ), created_at=approval.created_at, interaction_id=approval.id)
 
     @staticmethod
     async def create_for_question(db: AsyncSession, request: QuestionRequest) -> UUID | None:
@@ -472,7 +496,7 @@ class NotificationService:
             user_id=owner_id, session_id=request.session_id, kind="question.requested",
             title="Rückfrage vom Agenten", body=request.questions[0]["question"][:4_000],
             deduplication_key=f"question:{request.id}",
-        ), created_at=request.created_at)
+        ), created_at=request.created_at, interaction_id=request.id)
 
     @staticmethod
     async def _suppressed(db: AsyncSession, message: Message) -> bool:
@@ -502,16 +526,15 @@ class NotificationService:
             select(ChatSession).where(ChatSession.id == message.session_id)
             .execution_options(populate_existing=True).with_for_update()
         )
-        if (
-            session is None or session.parent_session_id is not None
-            or session.session_type != "chat"
-            or (session.last_read_at is not None and session.last_read_at >= message.created_at)
-            # iOS may have suspended before reporting background. Keep an unread
-            # notice until the live chat actually acknowledges this message.
-            or session_is_present(session.user_id, session.id, desktop_only=True)
-        ):
+        if session is None or session.parent_session_id is not None or session.session_type != "chat":
             return None
         if await NotificationService._suppressed(db, message):
+            return None
+        record_change(db, session.user_id, 'voice_result', message.id)
+        # iOS may have suspended before reporting background. Keep an unread
+        # notice until the live chat actually acknowledges this message.
+        if ((session.last_read_at is not None and session.last_read_at >= message.created_at)
+                or session_is_present(session.user_id, session.id, desktop_only=True)):
             return None
         return await NotificationService.create(
             db,

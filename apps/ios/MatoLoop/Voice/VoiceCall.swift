@@ -20,12 +20,15 @@ enum VoiceError: String, Error {
     let instance: Instance
     let connectionID: String
     let carPlay: Bool
-    private let canNavigate: Bool
     private(set) var sessionID: String
     private(set) var phase = "starting"
     private(set) var muted = false
     private(set) var focus = false
-    private let audio = VoiceAudio()
+    private let audio: VoiceAudio?
+    private let peer: VoicePeer?
+    private let audioSession: VoiceSession
+    private var pendingPhase: String?
+    private var running: Bool { peer?.running ?? audio?.running ?? false }
     private let valid: () -> Bool
     private let network: URLSession
     private let socket: URLSessionWebSocketTask
@@ -38,19 +41,24 @@ enum VoiceError: String, Error {
     private var update: Task<Void, Never>?
     var onPhase: ((String) -> Void)?
     var onEnd: ((Bool) -> Void)?
+    var onStartupAbort: (() -> Void)?
+
+    var canRestore: Bool { Self.current === self && valid() }
 
     var state: [String: Any] {
         ["active": true, "sessionId": sessionID, "connectionId": connectionID,
-         "muted": muted, "focus": focus, "phase": phase, "carplay": carPlay]
+         "muted": muted, "focus": focus, "phase": phase]
     }
 
     static func path(_ session: UUID, _ connection: UUID) -> String {
         "/api/sessions/\(session.uuidString.lowercased())/voice/\(connection.uuidString.lowercased())/control"
     }
 
-    init(instance: Instance, session: UUID, connection: UUID, cookie: SessionCookie? = nil,
-         carPlayToken: String? = nil, navigation: Bool = false, valid: @escaping () -> Bool) throws {
+    init(instance: Instance, session: UUID, connection: UUID, audioSession: VoiceSession, cookie: SessionCookie? = nil,
+         carPlayToken: String? = nil, peer: VoicePeer? = nil,
+         valid: @escaping () -> Bool) throws {
         guard Self.current == nil else { throw VoiceError.busy }
+        guard peer?.failed != true else { throw VoiceError.lost }
         guard InstanceStore.current == instance, valid(),
               let url = URL(string: Self.path(session, connection), relativeTo: instance.origin)?.absoluteURL,
               instance.contains(url), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
@@ -69,9 +77,11 @@ enum VoiceError: String, Error {
             request.setValue("CarPlay \(carPlayToken)", forHTTPHeaderField: "Authorization")
         } else { throw VoiceError.invalid }
         self.instance = instance
+        self.audioSession = audioSession
+        self.peer = peer
+        audio = peer == nil ? VoiceAudio() : nil
         self.valid = valid
         carPlay = carPlayToken != nil
-        canNavigate = carPlayToken == nil || navigation
         connectionID = connection.uuidString.lowercased()
         sessionID = session.uuidString.lowercased()
         let config = URLSessionConfiguration.ephemeral
@@ -90,17 +100,25 @@ enum VoiceError: String, Error {
                      UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(lifecycle(_:)), name: name, object: nil)
         }
-        audio.onFrame = { [weak self] data in
+        peer?.onConnection = { [weak self] connected in
+            guard let self, Self.current === self else { return }
+            guard connected else { self.stop(.lost); return }
+            if let next = self.pendingPhase {
+                do { try self.handle(["phase": next]) }
+                catch { self.stop(error as? VoiceError ?? .lost) }
+            }
+        }
+        audio?.onFrame = { [weak self] data in
             guard let self, !self.muted else { return }
             guard let data else { self.stop(.microphone); return }
             if self.queuedBytes + data.count <= 8_000 { self.write(.data(data), bytes: data.count) }
         }
-        audio.onStarted = { [weak self] id in
+        audio?.onStarted = { [weak self] id in
             guard let self, Self.current === self else { return }
             // Optional diagnostics must never end the call on a failed send.
             self.socket.send(.string("playback_started:\(id)")) { _ in }
         }
-        audio.onDrained = { [weak self] id in self?.write(.string("playback_done:\(id)")) }
+        audio?.onDrained = { [weak self] id in self?.write(.string("playback_done:\(id)")) }
         socket.maximumMessageSize = 64 * 1024
         socket.resume()
         write(.string("heartbeat"))
@@ -135,7 +153,7 @@ enum VoiceError: String, Error {
 
     private func check() {
         guard Self.current === self else { return }
-        let healthy = phase == "starting" ? ContinuousClock().now < startupDeadline : audio.running
+        let healthy = phase == "starting" ? ContinuousClock().now < startupDeadline : running
         guard valid(), !pingPending, healthy else { stop(.lost); return }
         pingPending = true
         socket.sendPing { [weak self] error in
@@ -164,7 +182,9 @@ enum VoiceError: String, Error {
                 let message = try await socket.receive()
                 guard Self.current === self else { return }
                 switch message {
-                case .data(let data): try audio.play(data)
+                case .data(let data):
+                    guard let audio else { throw VoiceError.invalid }
+                    try audio.play(data)
                 case .string(let text):
                     guard let event = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
                     else { throw VoiceError.invalid }
@@ -183,13 +203,14 @@ enum VoiceError: String, Error {
 
     private func handle(_ event: [String: Any]) throws {
         if let action = event["audio"] as? String {
+            guard let audio else { throw VoiceError.invalid }
             if action == "clear" { audio.clear(); return }
             guard action == "done", let id = playbackID(event) else { throw VoiceError.invalid }
             audio.done(id)
             return
         }
         if event["type"] as? String == "playback.trace" {
-            if let id = playbackID(event) { audio.beginTrace(id) }
+            if let id = playbackID(event) { audio?.beginTrace(id) }
             return
         }
         if event["errorCode"] is String || ["ended", "closing"].contains(event["phase"] as? String ?? "") {
@@ -200,9 +221,18 @@ enum VoiceError: String, Error {
         if let next = event["phase"] as? String, next != phase {
             guard ["listening", "thinking", "speaking"].contains(next) else { throw VoiceError.invalid }
             if phase == "starting" {
+                // ICE/DTLS and authenticated backend initialization can finish in either order.
+                if peer?.failed == true { throw VoiceError.lost }
+                if let peer, !peer.connected { pendingPhase = next; return }
+                pendingPhase = nil
                 guard valid(), carPlay || UIApplication.shared.applicationState == .active,
                       AVAudioApplication.shared.recordPermission == .granted else { throw VoiceError.denied }
-                do { try audio.start(muted: muted) } catch { throw VoiceError.microphone }
+                do {
+                    try audioSession.activate()
+                    if let peer { try peer.start(muted: muted) }
+                    else { try audio?.start(muted: muted) }
+                } catch { throw VoiceError.microphone }
+                onStartupAbort = nil
             }
             phase = next
             onPhase?(next)
@@ -213,7 +243,7 @@ enum VoiceError: String, Error {
             publishActivity()
         }
         if event["type"] as? String == "session.changed" {
-            guard canNavigate, let id = event["sessionId"] as? String, UUID(uuidString: id) != nil else { throw VoiceError.invalid }
+            guard let id = event["sessionId"] as? String, UUID(uuidString: id) != nil else { throw VoiceError.invalid }
             sessionID = id
         }
         emit(event)
@@ -229,11 +259,11 @@ enum VoiceError: String, Error {
         guard Self.current === self, valid() else { throw VoiceError.lost }
         switch message["type"] as? String {
         case "interrupt":
-            audio.cancelTrace()
+            audio?.cancelTrace()
             write(.string("interrupt"))
             return
         case "session.switch":
-            guard canNavigate, let id = message["sessionId"] as? String, UUID(uuidString: id) != nil else { throw VoiceError.invalid }
+            guard let id = message["sessionId"] as? String, UUID(uuidString: id) != nil else { throw VoiceError.invalid }
         case "focus": guard message["enabled"] is Bool else { throw VoiceError.invalid }
         default: throw VoiceError.invalid
         }
@@ -244,9 +274,10 @@ enum VoiceError: String, Error {
 
     func mute(_ value: Bool) {
         guard Self.current === self, value != muted else { return }
-        guard valid(), phase == "starting" || audio.running else { stop(.lost); return }
+        guard valid(), phase == "starting" || running else { stop(.lost); return }
         if phase != "starting" {
-            do { try audio.setMuted(value) } catch { stop(.microphone); return }
+            peer?.setMuted(value)
+            do { try audio?.setMuted(value) } catch { stop(.microphone); return }
         }
         muted = value
         emit(["type": "muted", "muted": value, "enabled": value])
@@ -260,9 +291,13 @@ enum VoiceError: String, Error {
         NotificationCenter.default.removeObserver(self)
         reader?.cancel()
         watchdog?.cancel()
-        audio.stop()
+        peer?.stop()
+        audio?.stop()
+        audioSession.release()
         socket.cancel(with: .normalClosure, reason: nil)
         network.invalidateAndCancel()
+        onStartupAbort?()
+        onStartupAbort = nil
         update?.cancel()
         if let activity { Task { await activity.end(nil, dismissalPolicy: .immediate) } }
         if let error { emit(["phase": "ended", "errorCode": error.rawValue]) }

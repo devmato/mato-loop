@@ -14,7 +14,7 @@ enum WebDestination: Equatable {
     private let local: LocalTransport
     private let streams: MatoStreams
     private let voice: MatoVoice
-    private let device = MatoDevice()
+    private let device: MatoDevice
     private let delegation = LocalDelegation()
     private var capacitor: CapacitorBridge?
     var bridgedWebView: WKWebView? { view }
@@ -38,6 +38,7 @@ enum WebDestination: Equatable {
         local = LocalTransport(instance)
         streams = MatoStreams(instance: instance)
         voice = MatoVoice(instance: instance)
+        device = MatoDevice(instance: instance)
         let descriptor = InstanceDescriptor()
         let config = InstanceConfiguration(with: descriptor, isDebug: false)
         local.assets.setAssetPath(config.appLocation.path)
@@ -190,6 +191,7 @@ enum WebDestination: Equatable {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        voice.resetPage()
         ready = false
         delegation.webView(webView, didStartProvisionalNavigation: navigation)
     }
@@ -206,7 +208,10 @@ enum WebDestination: Equatable {
         if (error as NSError).code != NSURLErrorCancelled { failed = true }
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed = true }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        voice.resetPage()
+        failed = true
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }

@@ -129,6 +129,10 @@ def _collect_changes(session: Session, _context, _instances) -> None:
         if source is None or (item in session.dirty and not session.is_modified(item, include_collections=False)):
             continue
         if isinstance(item, Message) and item.role == "tool":
+            if item in session.new and item.session_id and isinstance(item.provider_data, dict):
+                runtime = item.provider_data.get("_matoloop")
+                if isinstance(runtime, dict) and runtime.get("toolName") == "todo_write" and not item.error_code:
+                    related[("voice_progress", ChatSession)].add(item.session_id)
             continue
         resource, owner, key = source
         if isinstance(item, Message) and item in session.new:

@@ -7,7 +7,12 @@ from uuid import UUID
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.agent.activity import run_activity_label
+from mato_loop_backend.agent.todos import todo_snapshot
+from mato_loop_backend.events import run_events
 from mato_loop_backend.models import AgentRun, ChatSession, Message, Project
+from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
+from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
 from mato_loop_backend.settings.effective import (
     apply_session_ai,
     load_agent_profile,
@@ -81,6 +86,58 @@ async def request_excerpt(db: AsyncSession, session: ChatSession, run_id: UUID) 
         AgentRun.id == run_id, AgentRun.session_id == session.id, Message.session_id == session.id, Message.role == 'user',
         Message.provider_data['_matoloop']['source']['noteOnly'].as_boolean().is_not(True),
     )), 200)
+
+
+async def work(db, live, session_id, *, record=None):
+    """One owner-scoped view for the open chat, a spoken reference and event delivery.
+
+    Return result identities separately. Only an explicit reading may fetch the
+    contents of a previous answer. Do not mark a silent context refresh as heard.
+    """
+    query = select(AgentRun.id, AgentRun.status, AgentRun.result_message_id, AgentRun.automation_origin,
+                   func.left(Message.content, 4000).label('request')).join(
+        ChatSession, ChatSession.id == AgentRun.session_id,
+    ).outerjoin(Message, (Message.id == AgentRun.input_message_id) & (Message.session_id == session_id)
+                & (Message.role == 'user') & Message.provider_data['_matoloop']['source']['noteOnly'].as_boolean().is_not(True)).where(
+        ChatSession.id == session_id, ChatSession.user_id == live.user_id, ChatSession.parent_session_id.is_(None),
+        ChatSession.session_type == 'chat', ~archived_session_clause(), ~deleted_session_clause(), AgentRun.parent_run_id.is_(None),
+    ).order_by(AgentRun.status.in_(ACTIVE_RUN_STATUSES).desc(), AgentRun.created_at.desc(), AgentRun.id.desc())
+    current = (await db.execute(query.limit(1))).first()
+    if not current:
+        return {'status': 'idle'}, None, None
+    turn = live.run_turns.get(current.id)
+    facts = {'status': current.status, 'request': turn.request if turn else clean(current.request, 200)}
+    active = current.status in ACTIVE_RUN_STATUSES
+    if current.automation_origin:
+        facts['automation'] = True
+    if current.status == 'running' and not current.automation_origin:
+        runtime = Message.provider_data['_matoloop']
+        message = await db.scalar(select(Message).where(
+            Message.session_id == session_id, Message.role == 'tool', Message.error_code.is_(None),
+            runtime['toolName'].as_string() == 'todo_write', runtime['runId'].as_string() == str(current.id),
+        ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
+        todos = (todo_snapshot(message) or []) if message else []
+        step = next((item['content'] for item in todos if item['status'] == 'in_progress'), '')
+        facts['completedSteps'] = sum(item['status'] == 'completed' for item in todos)
+        if step:
+            facts['step'] = clean(step, 160)
+        elif tool := run_events.active_tool(current.id):
+            facts['activity'] = run_activity_label('processing_tool', tool=tool)
+    if current.status in {'waiting_approval', 'waiting_input'}:
+        facts['pending'] = 'approval' if current.status == 'waiting_approval' else 'question'
+    result = None if active else current.result_message_id
+    previous = (await db.execute(query.where(AgentRun.id != current.id, AgentRun.result_message_id.is_not(None),
+                                            AgentRun.status.not_in(ACTIVE_RUN_STATUSES)).limit(1))).first()
+    if result or previous:
+        last = current if result else previous
+        facts['lastAnswer'] = {'request': clean(last.request, 200), 'status': last.status, 'current': bool(result)}
+    snapshot = {'task': current.id, 'status': current.status, 'step': facts.get('step'),
+                'completedSteps': facts.get('completedSteps', 0), 'answer': result}
+    if before := live.observed.get(session_id):
+        facts['changedSinceQuery'] = [key for key, value in snapshot.items() if value != before[key]]
+    if record is not None:
+        record[session_id] = snapshot
+    return facts, result, previous.result_message_id if previous else None
 
 
 async def project_names(db, user_id, limit):

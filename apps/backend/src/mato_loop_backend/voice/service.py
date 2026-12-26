@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.run_contracts import AgentRunError
+from mato_loop_backend.auth.carplay import bound_grant
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.diagnostics.service import (
@@ -42,7 +43,7 @@ from mato_loop_backend.notifications import SessionNotice
 from mato_loop_backend.privacy import PseudonymizationError, RequestPseudonymizer
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.media import speech_segments
-from mato_loop_backend.providers.realtime import transport
+from mato_loop_backend.providers.realtime import routing, transport
 from mato_loop_backend.providers.realtime.settings import (
     ResolvedVoiceStack,
     endpoint_for,
@@ -54,7 +55,8 @@ from mato_loop_backend.sessions.service import SessionServiceError, get_owned_se
 from mato_loop_backend.sessions.state import session_work_blocked
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
-    apply_session_ai,
+    AgentRuntimeSettings,
+    SettingsStore,
     effective_model_pseudonymization,
     effective_model_trust,
     load_agent_profile,
@@ -73,10 +75,15 @@ from mato_loop_backend.voice import (
     delegation,
     native,
     navigation,
+    preferences,
     questions,
     steering,
 )
-from mato_loop_backend.voice.admission import active_connection, active_session_task
+from mato_loop_backend.voice.admission import (
+    active_connection,
+    active_session_task,
+    interaction_task,
+)
 from mato_loop_backend.voice.admission import pending as pending_request
 from mato_loop_backend.voice.approvals import (
     EXPLAIN,
@@ -87,7 +94,9 @@ from mato_loop_backend.voice.approvals import (
     perform_approval,
     voice_approval_intent,
     voice_approval_prompt,
+    voice_confirmation_intent,
 )
+from mato_loop_backend.voice.compaction import SpeechCompaction
 from mato_loop_backend.voice.internal import InternalVoice
 
 logger = logging.getLogger(__name__)
@@ -95,7 +104,7 @@ ACTIVE = ("starting", "active")
 _ACK_DELAY = .8
 _READINGS = {'task_result', 'notification', 'navigation', 'conversation'}
 _TRACEABLE = {'task_result', 'acknowledgement', 'conversation', 'navigation'}
-_ACTIONS = {'stop', 'create', 'open'}
+_ACTIONS = {'stop', 'create', 'open', 'preferences'}
 
 
 READ_ALOUD = (
@@ -182,6 +191,7 @@ async def _credential_revision(db: AsyncSession, provider: LlmProviderConfig) ->
 @dataclass(slots=True)
 class SpeechTurn:
     id: UUID = field(default_factory=uuid4)
+    started_at: float = field(default_factory=time.monotonic)
     stopped_at: float | None = None
     verbatim: bool = False
     trace_lookup: bool = False
@@ -224,7 +234,17 @@ class Reading:
     dialogue: controller.Dialogue | None = field(default=None, repr=False)
     started: bool = False
     heard: str = field(default='', repr=False)
+    summarize: bool = False
+    exact: bool = False
+    progress: dict[UUID, dict] | None = field(default=None, repr=False)
     trace: Callable[[str], None] | None = field(default=None, repr=False)
+
+    @property
+    def update_prompt(self) -> str | None:
+        if self.progress is None:
+            return None
+        optional = self.sources and all(ref.kind == 'progress' for ref in self.sources)
+        return controller.OPTIONAL_UPDATE if optional else controller.UPDATE
 
 
 @dataclass(slots=True)
@@ -260,24 +280,33 @@ class LiveConnection:
     pseudonymize: bool
     trust: TrustLevel
     native: native.RealtimeRouter | None = field(default=None, repr=False)
-    carplay: bool = False
-    carplay_navigation: bool = False
+    carplay_grant_id: UUID | None = None
     focus: bool = False
     notices_pending: bool = False
+    visible_requests: set[UUID] = field(default_factory=set)
+    pending_results: set[UUID] = field(default_factory=set)
+    missed_results: deque[UUID] = field(default_factory=lambda: deque(maxlen=128))
+    missed_before: tuple[datetime, UUID] | None = None
+    milestones: set[UUID] = field(default_factory=set)
+    observed: dict[UUID, dict] = field(default_factory=dict, repr=False)
     notice_since: datetime = field(default_factory=lambda: datetime.now(UTC))
     references: tuple[SessionNotice, ...] = ()
+    discussed: SessionNotice | None = None
     projects: tuple[ProjectSearchResult, ...] = field(default=(), repr=False)
     connected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Both suppress automatic replay. Only a drained final segment is persisted.
     result_receipts: dict[UUID, Literal['deferred', 'played']] = field(default_factory=dict)
     reading: Reading | None = field(default=None, repr=False)
     paused_reading: Reading | None = field(default=None, repr=False)
+    held_reading: Reading | None = field(default=None, repr=False)
     preparation: asyncio.Task[tuple[UUID, str]] | None = field(default=None, repr=False)
     events: deque[dict] = field(default_factory=lambda: deque(maxlen=32), repr=False)
     question: MessagingQuestionEnvelope | questions.Menu | None = field(default=None, repr=False)
-    confirmation: tuple[str, str] | None = field(default=None, repr=False)
+    confirmation: tuple[str, str | navigation.CreateRequest | preferences.Pending] | None = field(default=None, repr=False)
     notified_questions: set[UUID] = field(default_factory=set)
     confirm_until: float = 0
+    confirm_prompt: str = field(default='', repr=False)
+    consent_at: float = 0
     chat_model_id: UUID | None = None
     reasoning_effort: ReasoningEffort | None = None
     internal: InternalVoice | None = field(default=None, repr=False)
@@ -292,7 +321,8 @@ class LiveConnection:
     # Transcription completions may arrive out of order. Only accept VAD-bound input.
     turns: dict[str, tuple[SpeechTurn, str | None]] = field(default_factory=dict, repr=False)
     task_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    history: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=8), repr=False)
+    history: deque[tuple[str, str]] = field(default_factory=lambda: deque(maxlen=controller.HISTORY_LIMIT), repr=False)
+    compaction: SpeechCompaction = field(default_factory=SpeechCompaction, repr=False)
     quiet_waits: bool = False
     browser_attached: bool = False
     heartbeat: float = field(default_factory=lambda: asyncio.get_running_loop().time())
@@ -325,6 +355,14 @@ class LiveConnection:
     def current_request(self) -> UUID | None:
         return next(reversed(self.run_turns), None)
 
+    def remember(self, pair: tuple[str, str]) -> None:
+        if len(self.history) == self.history.maxlen:
+            self.compaction.checkpoint = self.compaction.checkpoint._replace(incomplete=True)
+        self.history.append(pair)
+        # Only the older prefix is eligible. Schedule even when speech was
+        # followed by work or an interruption instead of a direct answer.
+        self.compaction.schedule(self, AsyncSessionFactory)
+
     def accept_turn(self, turn: SpeechTurn) -> None:
         """Only a relevant utterance takes the floor from an earlier turn."""
         self.turn = turn
@@ -337,8 +375,10 @@ class LiveConnection:
         if isinstance(tool, (controller.Respond, questions.Turn)) and tool.action == 'ignore':
             self.diagnostic('voice.route', turnId=str(turn.id), action='ignore', source=source)
             return False
+        if self.internal and self.playback:
+            await self.internal.interrupt()
         self.accept_turn(turn)
-        if trace:
+        if trace and not isinstance(tool, preferences.Preferences):
             await self.trace_decision(db, text, tool, source)
         return True
 
@@ -352,7 +392,7 @@ class LiveConnection:
                 self.supersede_speech(self.current_request)
                 self.cancel_preparation()
         self.turn.dialogue = controller.Dialogue(text)
-        self.history.append(self.turn.dialogue)
+        self.remember(self.turn.dialogue)
         return tool.reply
 
     def supersede_speech(self, run_id: UUID) -> None:
@@ -361,6 +401,8 @@ class LiveConnection:
             self.paused_reading = None
         if self.reading and self.reading.run_id == run_id:
             self.reading = None
+        if self.held_reading and self.held_reading.run_id == run_id:
+            self.held_reading = None
         self.diagnostic('voice.result_deferred', run_id=run_id, reason='superseded')
 
     def bind_request(self, run_id: UUID, turn: SpeechTurn, tool: controller.Send) -> None:
@@ -416,9 +458,8 @@ class LiveConnection:
                         requestToAudioMs=round((time.monotonic() - playback.requested_at) * 1000),
                         speechStoppedToAudioMs=playback.turn.elapsed() if playback.turn else None)
 
-    def barge_in(self) -> None:
-        """Keep interrupted prompts eligible until the input is classified."""
-        self.user_speaking = True
+    def replay_prompt(self) -> None:
+        """A prompt interrupted before confirmation must be heard again."""
         playback = self.playback
         if not playback or playback.interrupted:
             return
@@ -434,7 +475,7 @@ class LiveConnection:
         self.diagnostic('voice.playback_ended', **playback.timing(), interrupted=playback.interrupted,
                         drained=playback.drained, clientStarted=playback.client_started)
         if playback.origin == 'acknowledgement' and playback.started and playback.drained and not playback.interrupted:
-            self.history.append(('', playback.text))
+            self.remember(('', playback.text))
             self.discard_ack('requested' if playback.run_id else 'delayed')
         reading = playback.reading
         if not reading or reading is not self.reading:
@@ -450,13 +491,18 @@ class LiveConnection:
             return
         self.reading = None
         self.last_spoken = reading.text, reading.sources
+        if reading.exact and reading.message_id in self.missed_results:
+            self.missed_results.remove(reading.message_id)
+        if reading.progress is not None:
+            self.references = reading.sources
+            self.observed.update(reading.progress)
         if reading.dialogue:
             for index, pair in enumerate(self.history):
                 if pair is reading.dialogue:
                     self.history[index] = pair._replace(assistant=reading.text)
                     break
         elif reading.origin in {'task_result', 'navigation'}:
-            self.history.append(('', reading.text))
+            self.remember(('', reading.text))
         if reading.message_id:
             self.result_receipts[reading.message_id] = 'played'
             self.diagnostic('voice.result_announced', **playback.timing())
@@ -475,6 +521,7 @@ class LiveConnection:
             self.preparation = None
 
     def reset_output(self, reason: str) -> None:
+        self.compaction.reset(switch=reason == 'switch')
         self.discard_ack(reason)
         self.quiet_waits = False
         self.pending_reply = None
@@ -482,7 +529,8 @@ class LiveConnection:
         self.list_offer = ''
         self.run_turns.clear()
         self.cancel_preparation()
-        self.reading = self.paused_reading = None
+        self.reading = self.paused_reading = self.held_reading = None
+        self.discussed = None
 
     def schedule_ack(self, cue: str) -> None:
         if not cue or self.quiet_waits:
@@ -499,9 +547,12 @@ class LiveConnection:
     def prompt_played(self, origin: str, approval: SpokenApproval | None = None) -> None:
         if approval is not None:
             self.active_voice_approval = approval
-            self.approval_deadline = time.monotonic() + 20
+            self.consent_at = time.monotonic()
+            self.approval_deadline = self.consent_at + 20
         elif origin == "confirmation" and self.confirmation:
-            self.confirm_until = time.monotonic() + 20
+            self.confirm_prompt = self.playback.text if self.playback else ''
+            self.consent_at = time.monotonic()
+            self.confirm_until = self.consent_at + 20
 
     @property
     def spoken_approval_id(self) -> UUID | None:
@@ -595,7 +646,8 @@ class VoiceCoordinator:
         ).values(status="failed", ended_at=datetime.now(UTC), error_code="voice.connectionLost"))
         return session
 
-    async def start(self, db: AsyncSession, session_id: UUID, user_id: UUID, offer: str | None, model_id: UUID | None) -> dict:
+    async def start(self, db: AsyncSession, session_id: UUID, user_id: UUID, offer: str | None, model_id: UUID | None,
+                    *, carplay_grant_id: UUID | None = None) -> dict:
         session = await self.prepare_chat(db, session_id, user_id)
         provider, model, key, binding, stack = await resolve(db, session, model_id)
         if stack is None and offer is None:
@@ -610,25 +662,30 @@ class VoiceCoordinator:
         )
         db.add(record)
         await db.flush()
+        # Bind the grant before publishing the connection or negotiating WebRTC.
+        if carplay_grant_id:
+            grant = await bound_grant(db, carplay_grant_id, user_id, lock=True)
+            if not grant or grant.metadata_json['sessionId'] != str(session_id):
+                raise SessionServiceError(401, 'auth.sessionExpired')
+            if any(call.carplay_grant_id == carplay_grant_id for call in self.live.values()):
+                raise SessionServiceError(409, 'voice.busy')
+            grant.metadata_json = {**grant.metadata_json, 'connectionId': str(record.id)}
         live = LiveConnection(
             id=record.id, session_id=session_id, user_id=user_id, model_id=model.id,
-            endpoint=endpoint,
+            endpoint=endpoint, carplay_grant_id=carplay_grant_id,
             api_key=key, binding=binding, pseudonymize=pseudonymize, trust=trust,
         )
         live.connected_at = record.created_at
+        live.compaction.configure(stack.targets[1][0] if stack else model, await SettingsStore.load(db, AgentRuntimeSettings))
         live.debug = await diagnostic_access_active(db, user_id)
         if stack is not None:
             asr, chat, tts = stack.targets
             live.chat_model_id = chat[0].id
             live.reasoning_effort = stack.reasoning_effort
             live.internal = InternalVoice(self, live, asr, tts, stack.voice)
-        elif native.supports_realtime(model, provider):
-            live.native = native.RealtimeRouter()
         else:
-            # Legacy transcription-only deployments have no conversation model. Pin the
-            # initial explicit selection; never follow later changes or infer an Adaptive tier.
-            initial = apply_session_ai(await load_effective_ai(db, user_id), session)
-            live.chat_model_id = initial.default_model_id
+            # realtime_models checks the adapter, audio capability and tools, not deployment names.
+            live.native = native.RealtimeRouter()
         await db.commit()
         self.live[live.id] = live
         if live.internal is not None:
@@ -639,7 +696,8 @@ class VoiceCoordinator:
                 live.endpoint, api_key=key, sdp_offer=offer,
                 session=transport.RealtimeSessionConfig(
                     model=model.model_id, voice=model.realtime_voice,
-                    transcription_model=model.realtime_transcription_model, instructions=READ_ALOUD,
+                    transcription_model=model.realtime_transcription_model,
+                    instructions=native.CONVERSE,
                 ),
             )
             live.call_id = call.call_id
@@ -666,12 +724,13 @@ class VoiceCoordinator:
         _, _, _, binding, _ = await resolve(db, session, live.model_id)
         if binding != live.binding:
             raise SessionServiceError(409, "voice.bindingChanged")
+        if live.carplay_grant_id:
+            grant = await bound_grant(db, live.carplay_grant_id, live.user_id, lock=lock)
+            if not grant or grant.metadata_json.get('connectionId') != str(live.id):
+                raise SessionServiceError(401, 'auth.sessionExpired')
         return record
 
     async def switch_session(self, live: LiveConnection, session_id: UUID) -> None:
-        # CarPlay grants allow spoken navigation, never a caller-supplied socket target.
-        if live.carplay:
-            raise SessionServiceError(409, "voice.notActive")
         async with live.task_lock, AsyncSessionFactory() as db:
             if live.handoff:
                 await asyncio.shield(live.handoff.task)
@@ -688,12 +747,10 @@ class VoiceCoordinator:
             async with transport.connect_controller(live.endpoint, api_key=live.api_key, call_id=live.call_id) as socket:
                 live.socket = socket
                 await live.send({"type": "session.update", "session": {
-                    "type": "realtime", "instructions": READ_ALOUD, "output_modalities": ["audio"],
+                    "type": "realtime", "instructions": native.CONVERSE,
+                    "output_modalities": ["audio"],
                     "tools": [], "tool_choice": "none",
-                    "audio": {"input": {"turn_detection": {
-                        "type": "server_vad", "create_response": False, "interrupt_response": False,
-                        "prefix_padding_ms": 300, "silence_duration_ms": 600,
-                    }}},
+                    "audio": {"input": {"turn_detection": live.endpoint.turn_detection()}},
                 }})
                 while True:
                     async with asyncio.timeout(30 if live.phase == 'starting' else None):
@@ -724,10 +781,48 @@ class VoiceCoordinator:
 
     async def event(self, live: LiveConnection, event: dict) -> None:
         kind = event["type"]
-        if live.native and live.native.consume(event):
-            if live.native.timeout is None:
-                self._start_input(live)
-            return
+        if live.native:
+            if kind == 'input_audio_buffer.committed':
+                # Includes utterances committed across a switch. Never retain an
+                # unbound input in the next default conversation.
+                item_id = event.get('item_id')
+                if not isinstance(item_id, str) or not 1 <= len(item_id) <= 210:
+                    raise SessionServiceError(502, 'voice.protocolError')
+                live.native.items.add(item_id)
+                return
+            if kind == 'conversation.item.added':
+                item = event.get('item', {})
+                item_id = item.get('id')
+                generated = live.response_active and (item.get('role') == 'assistant' or item.get('type') == 'function_call')
+                if (not isinstance(item_id, str) or not 1 <= len(item_id) <= 210
+                        or not (generated or item_id in live.native.items or item_id in live.turns)):
+                    raise SessionServiceError(502, 'voice.protocolError')
+                live.native.items.add(item_id)
+                return
+            if (late := live.native.expired_overlap) and late.consume(event):
+                return
+            if (check := live.native.overlap) and check.response.consume(event):
+                if check.response.done:
+                    live.native.overlap = None
+                    pending = live.turns.get(check.item_id)
+                    if pending and pending[0].id == check.turn_id:
+                        if not check.addressed() or live.active_voice_approval:
+                            live.turns.pop(check.item_id)
+                        elif live.playback and live.playback.response_id == check.playback_id and not live.playback.interrupted:
+                            live.replay_prompt()
+                            await self.interrupt(live, speech=True)
+                        self._start_input(live)
+                return
+        route = live.native.response if live.native and live.native.consume(event) else None
+        if route:
+            if not route.audio or route.unsupported:
+                if route.unsupported and kind == 'response.created':
+                    await live.send({'type': 'response.cancel', 'response_id': route.response_id})
+                if route.done:
+                    self._start_input(live)
+                return
+            if kind not in {'response.created', 'response.done'}:
+                return
         if kind == "error":
             # response.cancel can race a response that has already finished.
             if event.get("error", {}).get("code") == "response_cancel_not_active":
@@ -736,7 +831,8 @@ class VoiceCoordinator:
         if kind == "session.updated":
             configured = event.get("session", {})
             vad = configured.get("audio", {}).get("input", {}).get("turn_detection") or {}
-            if (vad.get("type") != "server_vad" or vad.get("create_response") is not False
+            if (vad.get("type") not in {"server_vad", "semantic_vad"} or vad.get("create_response") is not False
+                    or vad.get('interrupt_response', False) is not False
                     or configured.get("tools") != [] or configured.get("output_modalities") != ["audio"]):
                 raise SessionServiceError(502, "voice.protocolError")
             if live.phase == "starting":
@@ -751,12 +847,12 @@ class VoiceCoordinator:
                 raise SessionServiceError(502, "voice.protocolError")
         if kind == "input_audio_buffer.speech_started":
             item_id = event.get("item_id")
-            if (live.phase == "starting" or not isinstance(item_id, str)
+            if (not live.native or live.phase == "starting" or (live.carplay_grant_id and not live.browser_attached)
+                    or not isinstance(item_id, str)
                     or not 1 <= len(item_id) <= 210 or len(live.turns) >= 16):
                 raise SessionServiceError(502, "voice.protocolError")
             live.turns.setdefault(item_id, (SpeechTurn(), None))
-            live.barge_in()
-            await self.interrupt(live, speech=True)
+            live.user_speaking = True
             live.phase = "listening"
         elif kind == "input_audio_buffer.speech_stopped":
             item_id = event.get('item_id') or next(reversed(live.turns), None)
@@ -778,13 +874,35 @@ class VoiceCoordinator:
                 raise SessionServiceError(502, "voice.protocolError")
             turn, _ = live.turns[item_id]
             live.turns[item_id] = turn, text
+            if live.native:
+                live.native.items.add(item_id)
             live.diagnostic('voice.transcribed', turnId=str(turn.id), speechStoppedToTranscriptMs=turn.elapsed())
+            playback = live.playback
+            if (live.native and playback and playback.started and not playback.interrupted and not playback.drained
+                    and not controller.non_speech(text)):
+                # Only classify actual overlap. No private prompt or work tool
+                # reaches this parallel response. A verdict cannot grant consent.
+                early = playback.origin in {'approval', 'confirmation'} and (
+                    voice_confirmation_intent(text) or voice_approval_intent(text))
+                if (early or live.native.overlap or live.active_voice_approval or live.repeat_approval
+                        or controller.protected(text) or not playback.response_id):
+                    live.turns.pop(item_id)
+                else:
+                    check = live.native.overlap = native.Overlap.start(item_id, turn.id, playback.response_id)
+                    request = await check.request(live)
+                    if item_id not in live.turns:
+                        live.native.overlap = None
+                        return
+                    await live.send(request)
+                    asyncio.get_running_loop().call_later(min(3, controller._TIMEOUT), self._expire_overlap, live, check)
+                    return
             self._start_input(live)
         elif kind == "response.created":
             response = event.get("response", {})
             playback = live.playback
             if (not playback or playback.response_id or not response.get("id")
-                    or (response.get("metadata") or {}).get("matoloop_phase") != "speech"):
+                    or bool(route) != (playback.origin == 'native')
+                    or not route and (response.get("metadata") or {}).get("matoloop_phase") != "speech"):
                 raise SessionServiceError(502, "voice.protocolError")
             playback.response_id = response["id"]
             if playback.interrupted:
@@ -808,28 +926,87 @@ class VoiceCoordinator:
                 live.audio_started(playback)
                 return
             if kind == "response.done":
-                if any(item.get("type") == "function_call" for item in response.get("output", [])):
+                if bool(route) != (playback.origin == 'native'):
+                    raise SessionServiceError(502, 'voice.protocolError')
+                if not route and any(item.get("type") == "function_call" for item in response.get("output", [])):
                     raise SessionServiceError(502, "voice.protocolError")
                 if response.get("status") not in {"completed", "cancelled"}:
                     raise SessionServiceError(502, "provider.requestFailed")
                 live.response_active = False
                 playback.interrupted |= response["status"] == "cancelled"
+                if live.native and not route and live.native.following:
+                    for item in response.get('output', []):
+                        if not isinstance(item.get('id'), str) or not item['id']:
+                            raise SessionServiceError(502, 'voice.protocolError')
+                        live.native.items.add(item['id'])
+                if not playback.interrupted and (playback.approval or playback.origin == 'confirmation'):
+                    spoken = routing.audio_transcript(response).split()
+                    if not spoken or spoken != playback.text.split():
+                        live.active_voice_approval = None
+                        live.confirm_until = 0
+                        await self.interrupt(live, speech=True)
+                        raise SessionServiceError(502, 'voice.protocolError')
                 live.diagnostic('voice.response_completed', **playback.timing(),
                                 durationMs=round((time.monotonic() - playback.requested_at) * 1000))
+                if route and not route.result.content:
+                    # A silent call needs no playback receipt. Never allow a call
+                    # to accompany speech, even if the final batch omits the audio.
+                    if playback.started or live.audio_buffer_pending:
+                        route.cancelled = True
+                        if not playback.interrupted:
+                            await self.interrupt(live, speech=True)
+                    else:
+                        live.end_playback()
+                        self._start_input(live)
+                        return
+                elif live.native and not playback.interrupted and (route or live.native.grounded):
+                    playback.text = live.native.transcript(response)
+                    if not playback.text:
+                        if (not playback.started and playback.reading and playback.reading.update_prompt == controller.OPTIONAL_UPDATE
+                                and response.get('output') == []):
+                            live.reading = None
+                            live.end_playback()
+                            self._resume(live)
+                            return
+                        if playback.reading:
+                            live.pause_reading()
+                        await self.interrupt(live, speech=True)
             else:
                 live.audio_buffer_pending = False
                 playback.drained = kind == "output_audio_buffer.stopped"
                 playback.interrupted |= not playback.drained
             if not live.response_active and (playback.drained or playback.interrupted and not live.audio_buffer_pending):
                 if not playback.interrupted and playback.started and playback.drained:
+                    if live.native and live.native.grounded and playback.reading:
+                        playback.reading.text = playback.text
+                        # The single confirmed reply replaces the entire source,
+                        # including any segments prepared for verbatim fallback.
+                        playback.reading.parts = deque([playback.text])
                     live.prompt_played(playback.origin, playback.approval)
+                elif playback.origin == 'native' and live.native and live.native.response:
+                    if playback.started and playback.turn and live.native.session_id == live.session_id:
+                        live.native.interrupted = playback.turn.request
+                    live.native.response.cancelled = True
                 live.end_playback()
+                if live.native and (live.turns or live.native.items):
+                    self._start_input(live)
                 self._resume(live)
 
     def _start_input(self, live):
         # Keep receiving barge-ins and playback receipts during slow routing.
         if not live.input_worker or live.input_worker.done():
             live.input_worker = asyncio.create_task(self._process_input(live))
+
+    def _expire_overlap(self, live, check):
+        if live.phase in {'closing', 'ended'} or live.native.overlap is not check:
+            return
+        live.native.overlap = None
+        live.native.expired_overlap = check.response
+        check.response.done = True
+        pending = live.turns.get(check.item_id)
+        if pending and pending[0].id == check.turn_id:
+            live.turns.pop(check.item_id)
+            self._start_input(live)
 
     def _expire_route(self, live):
         if (live.phase not in {'closing', 'ended'} and live.native and live.native.timeout == 0
@@ -853,46 +1030,112 @@ class VoiceCoordinator:
                 self._resume(live)
 
     async def _drain_turns(self, live: LiveConnection) -> None:
-        while live.turns:
+        if not live.native:
+            raise SessionServiceError(502, 'voice.protocolError')
+        if (live.native.response and live.native.response.unsupported
+                and live.playback and live.playback.origin == 'native'):
+            await self.interrupt(live, speech=True)
+            live.response_active = live.audio_buffer_pending = False
+            live.end_playback()
+        while True:
+            if not live.turns:
+                if not live.playback:
+                    await live.native.prune(live)
+                if not live.turns:
+                    return
             first = next(iter(live.turns))
             turn, text = live.turns[first]
-            if text is None:
+            if text is None or (live.native.overlap and live.native.overlap.turn_id == turn.id):
                 break
             hint = None
             question = questions.active(live)
             approval = live.active_voice_approval
-            host_choice = approval or (live.list_offer and not question)
-            if (live.native and not live.repeat_approval
-                    and not (host_choice and voice_approval_intent(text))
-                    and not (approval and (not live.spoken_approval_id or controller.protected(text)))
-                    and not (live.confirmation and live.confirmation[0] in _ACTIONS) and not controller.non_speech(text)
-                    and not (question and questions.direct(live, text)) and not text.startswith("/")):
-                if live.native.timeout is not None:
+            confirmation = voice_confirmation_intent(text)
+            decision = confirmation or voice_approval_intent(text)
+            if decision and (turn.started_at < live.consent_at or (live.playback and (
+                    live.playback.approval or live.playback.origin == 'confirmation'))):
+                # Speech overlapping a consent prompt cannot become a fresh request after the buffer drains.
+                live.turns.pop(first)
+                continue
+            speech = not controller.non_speech(text)
+            if approval and not live.spoken_approval_id and speech and not decision:
+                # Only a late decision needs a replay. Other speech can take the floor.
+                live.active_voice_approval = approval = None
+                live.approval_deadline = 0
+            if (live.confirmation and live.confirmation[0] in _ACTIONS
+                    and 0 < live.confirm_until <= time.monotonic() and speech and not decision):
+                live.confirmation = None
+                live.confirm_until = 0
+            confirming = live.confirmation and (live.confirmation[0] in _ACTIONS or confirmation)
+            if (speech and not live.repeat_approval
+                    and not (approval and not live.spoken_approval_id) and not controller.protected(text)
+                    and not (confirming and time.monotonic() >= live.confirm_until)
+                    and not text.lstrip().startswith("/")):
+                if live.native.timeout is not None or live.playback:
                     return
-                hint = live.native.take(first, text)
+                hint = live.native.take(first, text, session_id=live.session_id, turn_id=turn.id)
+                if ((isinstance(hint, Explanation) and hint.reply.strip() == 'OTHER' and not decision)
+                        or (question and isinstance(hint, questions.Turn) and hint.action == 'other')
+                        or (confirming and isinstance(hint, questions.Confirmation) and hint.action == 'other' and not decision)):
+                    # The pending DB request stays open. Reclassify the same audio
+                    # without the private prompt; submit the original transcript once.
+                    live.active_voice_approval = live.question = live.confirmation = None
+                    live.approval_deadline = live.confirm_until = 0
+                    if live.pending_reply and live.pending_reply.origin in {'question', 'confirmation'}:
+                        live.pending_reply = None
+                    continue
+                if isinstance(hint, native.Spoken):
+                    live.turns.pop(first)
+                    if hint.text and not (question or approval or live.confirmation):
+                        # The audio has already drained. Record the original user
+                        # turn once without enqueuing a second synthesized answer.
+                        reply = await self.submit(live, first, text, turn=turn,
+                                                  hint=controller.Respond(action='reply', reply=hint.text))
+                        if (reply == hint.text and turn.dialogue and live.history
+                                and live.history[-1] is turn.dialogue):
+                            live.native.interrupted = ''
+                            live.history[-1] = turn.dialogue._replace(assistant=reply)
+                            live.last_spoken = reply, ()
+                        else:
+                            live.native.dialogue.pop(turn.id, None)
+                    continue
                 if hint is None:
-                    async with AsyncSessionFactory() as db:
-                        connection = await self.validate(db, live)
+                    async with live.task_lock, AsyncSessionFactory() as db:
+                        if first not in live.turns or live.turns[first][0] is not turn:
+                            continue
+                        await self.validate(db, live)
                         options = {}
                         if approval:
-                            orientation = await explanation_context(db, connection, approval)
+                            orientation = await explanation_context(db, live, approval)
                             options = dict(schema=Explanation, instructions=EXPLAIN)
+                        elif confirming:
+                            orientation = questions.confirmation_context(live)
+                            options = dict(schema=questions.Confirmation, instructions=questions.CONFIRM)
                         elif question:
-                            orientation = questions.survey(question)
+                            orientation = await questions.survey_context(db, live)
                             options = dict(schema=questions.Turn, instructions=questions.INSTRUCTIONS)
                         else:
                             session = await db.get(ChatSession, live.session_id)
                             orientation = await steering.audio_context(db, session, live)
-                    if first not in live.turns:
-                        continue
-                    if orientation is not None:
-                        await live.native.request(live.send, first, text, history=[] if options else list(live.history),
-                                                  pseudonymize=live.pseudonymize, context=orientation, **options)
-                        # The socket may already be waiting indefinitely when this worker sends the request.
-                        if (timeout := live.native.timeout) is None:
-                            continue
-                        asyncio.get_running_loop().call_later(timeout, self._expire_route, live)
-                        return
+                        if orientation is not None:
+                            await db.commit()
+                            live.native.exchange = None
+                            await live.native.prune(live)
+                            if not options:
+                                live.response_active = True
+                                turn.request = context.clean(text, 350)
+                                live.begin_playback('native', None, None).turn = turn
+                            await live.native.request(live.send, first, text, turn_id=turn.id, history=[] if options else list(live.history),
+                                                      checkpoint=live.compaction.checkpoint,
+                                                      pseudonymize=live.pseudonymize, context=orientation, pending=live.turns, **options)
+                            # The reader can receive a completion even before send returns.
+                            if (timeout := live.native.timeout) is None:
+                                continue
+                            asyncio.get_running_loop().call_later(timeout, self._expire_route, live)
+                            return
+            if isinstance(hint, questions.Confirmation) and not confirming:
+                live.turns.pop(first)
+                continue
             if (isinstance(hint, questions.Turn) and not question) or (isinstance(hint, Explanation) and not approval):
                 hint = controller._CLARIFY
             live.turns.pop(first)
@@ -919,71 +1162,77 @@ class VoiceCoordinator:
             await live.internal.interrupt()
         elif playback := live.playback:
             playback.interrupted = True
+            if playback.origin == 'native' and live.native and live.native.response:
+                live.native.response.cancelled = True
             if live.response_active and playback.response_id:
                 await live.send({"type": "response.cancel", "response_id": playback.response_id})
             if live.audio_buffer_pending:
                 await live.send({"type": "output_audio_buffer.clear"})
 
-    @staticmethod
-    async def audio_reply(db, live, turn, text, tool) -> bool:
-        """Generated words cannot operate controls or answer a pending interaction."""
-        if (not isinstance(tool, controller.Respond) or tool.action not in {'reply', 'ignore'}
-                or tool.waiting != 'keep' or text.startswith('/')):
-            return False
-        if controller.non_speech(text):
-            return True
-        if await live.accept_decision(db, turn, text, tool, 'audio_model', trace=live.debug):
-            live.diagnostic('voice.route', turnId=str(turn.id), action='Respond', source='audio',
-                            speechStoppedToRouteMs=turn.elapsed())
-            live.pending_reply = navigation.Reply(live.reply(text, tool))
-        return True
-
-    async def accept_transcript(self, live: LiveConnection, item_id: str, text: str, *, hint=None, turn=None) -> None:
+    async def accept_transcript(self, live: LiveConnection, item_id: str, text: str, *, hint=None, turn=None, wav=None) -> None:
         answering = isinstance(live.question, MessagingQuestionEnvelope) or live.confirmation is not None
         previous = live.references
-        reply = await self.submit(live, item_id, text, hint=hint, turn=turn)
+        reply = await self.submit(live, item_id, text, hint=hint, turn=turn, wav=wav)
         if reply:
             if live.confirmation:
                 origin = 'confirmation'
-            elif answering or live.question:
-                origin = 'question'
-            elif isinstance(reply, navigation.Reply):
+            elif isinstance(reply, navigation.Reply) and not live.question:
                 live.pending_reply = reply
                 return
+            elif answering or live.question:
+                origin = 'question'
             elif live.references is not previous or reply == live.last_spoken[0]:
                 origin = 'notification'
             else:
                 origin = 'conversation'
             live.pending_reply = navigation.Reply(reply, origin)
 
-    async def _approval_reply(self, db, live, record, operation, approval, text, hint) -> str | None:
+    async def _approval_reply(self, db, live, record, operation, approval, text, hint, *, wav=None) -> str | None:
         """Only a topic change can fall through to ordinary conversation."""
         live.diagnostic('voice.route', turnId=str(live.turn_id), action='approval', source='host')
-        expired = time.monotonic() >= live.approval_deadline
         intent = voice_approval_intent(text)
-        if expired or not intent:
-            explanation = '' if expired else await explain_approval(db, live, record, approval, text, hint)
-            if explanation is None:
+        if time.monotonic() >= live.approval_deadline:
+            if not (intent or voice_confirmation_intent(text)):
                 return None
-            live.repeat_approval = (approval, explanation)
+            live.repeat_approval = (approval, '')
+            return ''
+        verdict = await explain_approval(db, live, approval, text, hint, wav=wav)
+        if verdict == 'STALE':
+            live.notified_approvals.discard(approval.approval_id)
+            return 'Diese Freigabe ist nicht mehr gültig. Ich habe nichts bestätigt.'
+        if verdict == 'IGNORE':
+            live.active_voice_approval = approval  # Preserve the original deadline.
+            return ''
+        if verdict == 'DEFER':
+            return 'Die Freigabe bleibt im Chat offen.'
+        if verdict is None and not (intent or voice_confirmation_intent(text)):
+            return None
+        # Neither the transcript nor the conversation model can authorize an action alone.
+        addressed = {'MATCH': 'approve', 'DECLINE': 'deny'}.get(verdict)
+        if not intent or addressed != intent or time.monotonic() >= live.approval_deadline:
+            live.repeat_approval = (approval, '' if addressed or intent else verdict or '')
             return ''
         record = await self.validate(db, live, lock=True)
-        result = await perform_approval(db, record, operation, approval, intent)
+        result = await perform_approval(db, live, record, operation, approval, intent)
         live.diagnostic('voice.approval_decision', approvalId=str(approval.approval_id), action=intent,
                         accepted='error' not in result)
         if result.get('error'):
             live.notified_approvals.discard(approval.approval_id)
             return 'Diese Freigabe ist nicht mehr gültig. Ich habe nichts bestätigt.'
-        return '' if result.get('decision') == 'allow_once' else 'Okay, dann nicht.'
+        return 'Einmal erlaubt.' if result.get('decision') == 'allow_once' else 'Abgelehnt.'
 
-    async def _confirm_action(self, db, live, operation_id, text) -> str:
+    async def _confirm_action(self, db, live, operation_id, decision) -> str:
         action, target_id = live.confirmation
         live.confirmation = None
-        if live.carplay or time.monotonic() >= live.confirm_until or voice_approval_intent(text) != 'approve':
+        if time.monotonic() >= live.confirm_until or decision != 'approve':
             return 'Nicht bestätigt. Bitte nenne die Aktion erneut.'
         await self.validate(db, live, lock=True)
+        if time.monotonic() >= live.confirm_until:
+            return 'Ich habe nichts geändert. Bitte bestätige die Aktion noch einmal.'
+        if action == 'preferences':
+            return await preferences.confirm(db, live, target_id)
         if action == 'create':
-            return await navigation.create_chat(self, db, live, UUID(target_id), operation_id)
+            return await navigation.create_chat(self, db, live, target_id, operation_id)
         if action == 'stop':
             return await navigation.stop(db, live, target_id)
         ref = next((r for r in live.references if str(r.session_id) == target_id and r.kind == 'listed'), None)
@@ -996,7 +1245,7 @@ class VoiceCoordinator:
         return 'Ich konnte die gefundene Session nicht öffnen.'
 
     async def submit(self, live: LiveConnection, item_id: str, text: str, *, hint: controller.VoiceTool | None = None,
-                     turn: SpeechTurn | None = None) -> str:
+                     turn: SpeechTurn | None = None, wav: bytes | None = None) -> str:
         turn = turn or SpeechTurn()
         text = text.strip()
         if len(text) > 16_000:
@@ -1004,6 +1253,9 @@ class VoiceCoordinator:
         if controller.non_speech(text):
             live.diagnostic('voice.route', turnId=str(turn.id), action='ignore', source='host')
             return ""
+        if (turn.started_at < live.consent_at or live.playback and live.playback.origin in {'approval', 'confirmation'}) and (
+                voice_confirmation_intent(text) or voice_approval_intent(text)):
+            return ''
         # Consume the question before any await. A topic change cannot leave a later yes armed.
         session_id = live.session_id
         approval, live.active_voice_approval = live.active_voice_approval, None
@@ -1030,24 +1282,34 @@ class VoiceCoordinator:
             if awaiting_replay:
                 live.result_wakeup.set()
                 return ''
-            if approval or (live.confirmation and live.confirmation[0] in _ACTIONS):
+            if approval:
                 live.accept_turn(turn)
-            if approval and not live.carplay:
-                reply = await self._approval_reply(db, live, record, operation, approval, text, hint)
+                reply = await self._approval_reply(db, live, record, operation, approval, text, hint, wav=wav)
                 if reply is not None:
                     return reply
                 hint = None
-            if live.confirmation and live.confirmation[0] in _ACTIONS:
-                return await self._confirm_action(db, live, operation.id, text)
+            if live.confirmation and (live.confirmation[0] in _ACTIONS or voice_confirmation_intent(text)):
+                verdict = await questions.confirmation_reply(db, live, text, hint, wav)
+                if verdict == 'ignore' or not live.confirmation:
+                    return ''
+                if verdict == 'other':
+                    live.confirmation = live.question = None
+                    live.confirm_until = 0
+                    hint = None
+                else:
+                    live.accept_turn(turn)
+                    if live.confirmation[0] in _ACTIONS:
+                        return await self._confirm_action(db, live, operation.id, verdict)
+                    return await questions.answer(self, db, live, text, verdict)
             session = await db.get(ChatSession, live.session_id)
             run = await delegation.current_run(db, session.id)
             expected_run = run.id if run else None
             profile_before = session.agent_profile_id
-            decision = await self._choose(db, live, session, run, text, hint, turn, private_turn)
+            decision = await self._choose(db, live, session, run, text, hint, turn, private_turn, None if private_turn else wav)
             if isinstance(decision, str):
                 return decision
             tool, text, ref = decision
-            if prior and isinstance(tool, (controller.Send, controller.Switch)):
+            if prior and isinstance(tool, (controller.Send, controller.Switch, preferences.Preferences)):
                 await db.commit()
                 admitted = await asyncio.shield(prior.task)
                 if live.session_id != session_id:
@@ -1060,8 +1322,6 @@ class VoiceCoordinator:
                 return ''
             live.diagnostic('voice.route', turnId=str(live.turn_id), action=type(tool).__name__,
                             source='audio' if hint else 'transcript', speechStoppedToRouteMs=live.turn.elapsed())
-            if live.carplay and not navigation.allowed_in_car(tool, live, run):
-                return 'Diese Aktion ist im Auto nicht verfügbar.'
             if isinstance(tool, controller.Respond) and tool.action != 'request_stop':
                 return await self._respond(db, live, text, tool)
             if isinstance(tool, controller.Notifications):
@@ -1072,6 +1332,13 @@ class VoiceCoordinator:
                     return 'Alles klar, die Rückmeldung bleibt in der Session.'
                 return navigation.focus(live, tool.action == 'focus_on')
             try:
+                if isinstance(tool, preferences.Preferences):
+                    return await preferences.execute(db, live, session, tool, text)
+                if (not ref and getattr(tool, 'target', None) == 'discussed' and not tool.title and not tool.project
+                        and not (isinstance(tool, controller.Switch) and tool.create)):
+                    if not live.discussed:
+                        return controller._CLARIFY.reply
+                    ref = live.discussed
                 ref = await navigation.destination(db, live, tool, text, selected=ref)
                 if isinstance(ref, str):
                     return ref
@@ -1081,8 +1348,13 @@ class VoiceCoordinator:
                     raise SessionServiceError(404, 'session.notFound')
                 if session.agent_profile_id != profile_before:
                     return 'Das Profil hat sich geändert. Bitte wiederhole deinen Auftrag.'
+                if tool.relation == 'queue':
+                    return await navigation.enqueue(db, live, session, operation.id, text, tool)
+                if steering.awaiting_input(run):
+                    live.result_wakeup.set()
+                    return 'Ich brauche zuerst deine Entscheidung. Du kannst die Nachricht auch einreihen.'
                 await db.commit()
-                live.history.append((text, ''))
+                live.remember((text, ''))
                 args = (session_id, operation.id, text, tool, expected_run, profile_before, started)
                 turn.request = context.clean(text, 350)
                 if not expected_run and not private_turn and turn.request:
@@ -1096,11 +1368,16 @@ class VoiceCoordinator:
                     return 'Diese Aktion ist im Moment nicht verfügbar.'
                 return steering.failure(exc.code)
 
-    async def _choose(self, db, live, session, run, text, hint, speech, private_turn):
+    async def _choose(self, db, live, session, run, text, hint, speech, private_turn, wav):
         """Return a direct reply or one action with its original utterance and selected reference."""
         trace = live.debug and not private_turn and not steering.awaiting_input(run)
         if live.question:
             turn = await questions.interpret(db, live, text, hint)
+            if isinstance(turn, questions.Turn) and turn.action == 'other':
+                live.question = live.confirmation = None
+                live.confirm_until = 0
+                hint = None
+        if live.question:
             if not await live.accept_decision(db, speech, text, turn, 'menu', trace=trace and isinstance(live.question, questions.Menu)):
                 return ''
             if isinstance(turn, questions.Turn) and turn.action == 'request_stop':
@@ -1112,29 +1389,18 @@ class VoiceCoordinator:
             if isinstance(live.question, questions.Menu):
                 return navigation.selection(live, turn)
             return await questions.answer(self, db, live, text, turn)
-        if steering.awaiting_input(run):
-            # Never apply speech received before a prompt to a newly discovered decision.
-            live.result_wakeup.set()
-            return ''
         if text.startswith('/'):
             live.accept_turn(speech)
             return 'Bitte gib Slash-Befehle direkt im Chat ein.'
-        if (offer := live.list_offer) and (intent := voice_approval_intent(text)):
-            # A readback offer cannot start work or authorize a switch.
-            live.list_offer = ''
-            if intent != 'approve' or live.last_spoken[0] != offer:
-                return ''
-            tool, source = controller.Sessions(view='listed'), 'host'
-        else:
-            try:
-                tool = await steering.decide(db, session, live, text, run, hint=hint)
-                if isinstance(tool, str):
-                    live.accept_turn(speech)
-                    return tool
-                source = 'audio' if hint else 'transcript'
-            except (ProviderError, PseudonymizationError):
-                live.diagnostic('voice.route', turnId=str(speech.id), action='failed')
-                tool, source = None, 'failed'
+        try:
+            tool = await steering.decide(db, session, live, text, run, hint=hint, wav=wav)
+            if isinstance(tool, str):
+                live.accept_turn(speech)
+                return tool
+            source = 'audio' if hint else 'transcript'
+        except (ProviderError, PseudonymizationError):
+            live.diagnostic('voice.route', turnId=str(speech.id), action='failed')
+            tool, source = None, 'failed'
         if not await live.accept_decision(db, speech, text, tool, source, trace=trace):
             return ''
         if private_turn and isinstance(tool, controller.Respond) and tool.action == 'reply':
@@ -1144,6 +1410,8 @@ class VoiceCoordinator:
     @staticmethod
     async def _respond(db, live, text, tool):
         if tool.action == 'pause':
+            if live.held_reading:
+                live.paused_reading, live.held_reading = live.held_reading, None
             live.pause_reading()
             return ''
         if tool.action == 'resume':
@@ -1174,20 +1442,18 @@ class VoiceCoordinator:
                 raise SessionServiceError(409, 'voice.bindingChanged')
             run = await delegation.current_run(db, target.id)
             live.references = (ref,)
+            live.discussed = ref
             if isinstance(tool, controller.Send):
-                return await navigation.send(db, live, target, text, operation_id, run)
+                return await navigation.send(db, live, target, text, operation_id, run, tool)
         if isinstance(tool, (controller.Respond, questions.Turn)):
             return await navigation.confirm_stop(db, live, target, run)
         if not isinstance(tool, controller.Read):
             return controller._CLARIFY.reply
         if local:
             live.references = ()
-            if not ref.message_id and not ref.id and (not run or tool.view == 'result'):
-                if live.reading or await delegation.next_result(db, live):
-                    return ''  # Already scheduled for delivery.
-                if run:
-                    return await navigation.lookup_reply(db, live, steering.progress(run), text)
-        return await navigation.read(db, live, target, ref, tool, run, text)
+            if not run and tool.view != 'previous' and not (ref.message_id or ref.id) and await delegation.next_result(db, live):
+                return ''  # Already scheduled for delivery.
+        return await navigation.read(db, live, target, ref, tool)
 
     async def _deliver_handoff(self, live, turn, *args):
         try:
@@ -1242,6 +1508,13 @@ class VoiceCoordinator:
         message_id: UUID | None = None, feedback: Feedback | None = None,
     ) -> bool:
         continuing = text if isinstance(text, Reading) else None
+        reply = text if isinstance(text, navigation.Reply) else None
+        progress = reply.progress if reply else None
+        summary = bool(reply and reply.summarize)
+        if summary and live.native:
+            text = await controller.summary_source(str(text), pseudonymize=live.pseudonymize)
+            if not text or text == controller._UNSPEAKABLE:
+                text, summary, message_id, progress = controller._UNSPEAKABLE, False, None, None
         reading = continuing
         if reading:
             text, origin, run_id = reading.parts[0], reading.origin, reading.run_id
@@ -1260,6 +1533,8 @@ class VoiceCoordinator:
             sources = ()
             if origin == 'notification':
                 sources = live.last_spoken[1] if text == live.last_spoken[0] else live.references
+                if reply and reply.sources:
+                    sources = reply.sources
             elif origin == 'navigation':
                 sources = tuple(ref for ref in live.references if ref.kind in {'listed', 'addressed'})
             # Scan the entire utterance before splitting; the PCM endpoint still checks each request.
@@ -1267,8 +1542,12 @@ class VoiceCoordinator:
                 model, provider = live.internal.tts
                 if live.pseudonymize or effective_model_pseudonymization(provider, model):
                     text = await asyncio.to_thread(RequestPseudonymizer().protect_text, text)
-            parts = deque(speech_segments(text, limit=240))
-            reading = Reading(origin, run_id, message_id, sources, parts, text)
+            request = live.run_turns.get(run_id)
+            exact = bool((reply and reply.exact) or (request and request.verbatim) or text == controller._UNSPEAKABLE
+                         or text == live.last_spoken[0] or (origin == 'notification' and not summary))
+            summarize = summary or bool(live.native and origin == 'task_result' and message_id and not exact)
+            parts = deque([text]) if summarize else deque(speech_segments(text, limit=120 if len(text) > 240 else 240))
+            reading = Reading(origin, run_id, message_id, sources, parts, text, summarize=summarize, exact=exact, progress=progress)
             if origin == 'conversation':
                 reading.dialogue = live.turn.dialogue
             text = parts[0]
@@ -1287,6 +1566,8 @@ class VoiceCoordinator:
         if reading:
             live.reading = reading
         elif origin != 'acknowledgement':
+            if origin in {'approval', 'question'} and live.reading:
+                live.held_reading, live.reading = live.reading, None
             live.last_spoken = '', ()
         if live.internal is not None:
             live.internal.announce(text, approval=approval, origin=origin, run_id=run_id, on_segment=trace)
@@ -1302,12 +1583,26 @@ class VoiceCoordinator:
         playback = live.begin_playback(origin, run_id, approval, text=text)
         if playback.trace_id and live.send_control:
             await live.send_control({'type': 'playback.trace', 'playbackId': playback.trace_id})
+        result = None
+        if live.native:
+            reading = playback.reading
+            if reading and playback.turn:
+                # Consume the matching call even when its outcome must remain isolated.
+                isolated = (reading.exact or reading.started or reading.dialogue or playback.turn.verbatim
+                            or live.turns or live.question or live.confirmation or live.list_offer)
+                result = live.native.followup(live.session_id, playback.turn.id, None if isolated else reading.text)
+            live.native.following = bool(result)
+            live.native.grounded = bool(result or (reading and reading.summarize and not reading.exact))
+        if result:
+            await live.send(result)
         await live.send({"type": "response.create", "response": {
-            "conversation": "none", "output_modalities": ["audio"], "tools": [], "tool_choice": "none",
-            "instructions": READ_ALOUD, "metadata": {"matoloop_phase": "speech"},
-            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}],
+            "conversation": "auto" if result else "none", "output_modalities": ["audio"], "tools": [], "tool_choice": "none",
+            "instructions": ((playback.reading and playback.reading.update_prompt) or native.GROUNDED)
+                            if live.native and live.native.grounded else READ_ALOUD,
+            "metadata": {"matoloop_phase": "speech"},
+            **({} if result else {'input': [routing.message(text)]}),
         }})
-        if on_segment:
+        if on_segment and not (live.native and live.native.grounded):
             on_segment(text)
 
     async def _task_result(self, db: AsyncSession, live: LiveConnection, task: VoiceDelegation) -> str | None:
@@ -1328,24 +1623,20 @@ class VoiceCoordinator:
             return ""
         plain = await asyncio.to_thread(controller.plain_answer, text, narration=True)
         turn = live.run_turns.get(task.run_id)
-        if plain == controller._UNSPEAKABLE or (not live.carplay and turn and turn.verbatim):
+        if plain == controller._UNSPEAKABLE or (turn and turn.verbatim):
             live.diagnostic('voice.result_prepared', run_id=task.run_id, reason='direct')
             return plain
+        if live.native:
+            return await controller.summary_source(plain, pseudonymize=live.pseudonymize) or controller._UNSPEAKABLE
         target = await steering.conversation_target(db, live)
         if not target:
             live.diagnostic('voice.result_prepared', run_id=task.run_id, reason='fallback')
-            return self._bounded_reading(live, plain)
+            return plain
         # The result worker must remain available for replies and consent while the model runs.
         live.diagnostic('voice.result_preparing', run_id=task.run_id, reason='speech')
         request = turn.request if turn else ''
         live.preparation = asyncio.create_task(self._prepare(live, task.result_message_id, task.run_id, target, plain, request))
         return None
-
-    @staticmethod
-    def _bounded_reading(live, text):
-        if live.carplay and len(text) > 500:
-            return 'Die ausführliche Antwort liegt für später bereit.'
-        return text
 
     async def _prepare(self, live, message_id, run_id, target, plain, request) -> tuple[UUID, str]:
         speech = ''
@@ -1363,7 +1654,7 @@ class VoiceCoordinator:
         if live.preparation is asyncio.current_task():
             live.diagnostic('voice.result_prepared', run_id=run_id, reason='speech' if speech else 'fallback')
             live.result_wakeup.set()
-        return message_id, self._bounded_reading(live, speech or plain)
+        return message_id, speech or plain
 
     @staticmethod
     async def _record_delivery(db, live):
@@ -1387,6 +1678,7 @@ class VoiceCoordinator:
             tasks = [task for task in (
                 None if from_controller else live.controller,
                 live.result_listener, live.result_worker, live.preparation, live.input_worker,
+                live.compaction.task,
                 live.handoff.task if live.handoff else None,
             ) if task and task is not asyncio.current_task()]
             for task in tasks:
@@ -1430,9 +1722,14 @@ class VoiceCoordinator:
             async with aclosing(change_events.subscribe(live.user_id)) as changes:
                 async for delivery in changes:
                     batch = delivery.changes
-                    if not live.focus and not live.carplay and any(kind in {"notifications", "all"} for kind, _ in batch):
-                        live.notices_pending = True
-                    if live.notices_pending or any((kind, scope) in batch for kind, scope in (
+                    navigation.result_events(live, batch)
+                    live.milestones.update(scope for kind, scope in batch if kind == 'voice_progress' and scope
+                                           and (not live.focus or scope == live.session_id))
+                    if not live.focus:
+                        live.visible_requests.update(scope for kind, scope in batch if kind == 'voice_request' and scope)
+                        if live.pending_results or any(kind in {'notifications', 'voice_request', 'all'} for kind, _ in batch):
+                            live.notices_pending = True
+                    if live.milestones or live.notices_pending or any((kind, scope) in batch for kind, scope in (
                         ("questions", live.session_id), ("questions", None),
                         ("messages", live.session_id), ("approvals", None), ("all", None),
                         ("voice_tasks", live.session_id), ("voice_tasks", None),
@@ -1462,6 +1759,8 @@ class VoiceCoordinator:
 
     @staticmethod
     def _result_idle(live: LiveConnection, feedback: Feedback | None = None) -> bool:
+        if live.carplay_grant_id and not live.browser_attached:
+            return False
         if live.response_active or live.user_speaking or live.audio_buffer_pending or live.turns or live.playback:
             return False
         if feedback and (live.feedback is not feedback or live.turn is not feedback.turn or live.pending_reply
@@ -1517,21 +1816,24 @@ class VoiceCoordinator:
             await delegation.reconcile(db, user_id=live.user_id, session_id=live.session_id)
             connection = await self.validate(db, live)
             active_task = await active_session_task(db, connection)
-            approval = await self._announce_approval(db, live, active_task)
+            interaction = await interaction_task(db, live, active_task)
+            approval = await self._announce_approval(db, live, interaction)
             if approval is not None:
                 return approval
-            question = await self._announce_question(db, live, active_task)
+            question = await self._announce_question(db, live, interaction)
             if question is not None:
                 return question
             if reply := live.pending_reply:
-                if not await self._speak(live, str(reply), origin=reply.origin, db=db, message_id=reply.message_id):
+                if not await self._speak(live, reply, origin=reply.origin, db=db, message_id=reply.message_id):
                     return False
                 live.pending_reply = None
                 return True
             if live.handoff:
-                if (ack := live.feedback) and ack.due and not ack.run_id and not live.carplay and self._result_idle(live, ack):
+                if (ack := live.feedback) and ack.due and not ack.run_id and self._result_idle(live, ack):
                     return await self._acknowledge(db, live, ack)
                 return True
+            if live.held_reading and not live.reading:
+                live.reading, live.held_reading = live.held_reading, None
             if reading := live.reading:
                 try:
                     for source in reading.sources:
@@ -1548,26 +1850,27 @@ class VoiceCoordinator:
                 )):
                     return not ack.due or await self._acknowledge(db, live, ack)
                 live.discard_ack('finished' if active != ack.run_id else 'paused')
-            if active and active == live.current_request and active not in live.superseded:
-                return True
-            if task := await delegation.next_result(db, live):
-                return await self._deliver_result(db, live, task)
-            if live.notices_pending:
-                since, previous = live.notice_since, live.references
+            if not active or active != live.current_request or active in live.superseded:
+                if task := await delegation.next_result(db, live):
+                    return await self._deliver_result(db, live, task)
+            if live.notices_pending or live.milestones:
+                since, steps = live.notice_since, live.milestones.copy()
                 notice = await navigation.notices(db, live)
-                if notice and not live.focus and not await self._speak(live, notice, origin="notification"):
-                    live.notice_since, live.references = since, previous
+                if notice and not await self._speak(live, notice, origin='notification'):
+                    live.pending_results.update(ref.message_id for ref in notice.sources if ref.message_id)
+                    live.notice_since = since
                     live.notices_pending = True
+                    live.milestones.update(steps)
                     return False
             return True
 
     async def _announce_approval(self, db, live, active_task) -> bool | None:
         """Keep the pending identity after timeout; a late answer only requests replay."""
-        if spoken := live.active_voice_approval:
-            if (active_task and active_task.id == spoken.task_id
-                    and await pending_request(db, active_task, ApprovalRequest, request_id=spoken.approval_id)):
-                return True
-            live.active_voice_approval = None
+        if isinstance(live.question, MessagingQuestionEnvelope):
+            return None
+        if live.active_voice_approval:
+            # interaction_task revalidated the binding. An expired prompt no longer holds the floor.
+            return True if live.spoken_approval_id else None
         repeat = live.repeat_approval
         pending = await pending_request(
             db, active_task, ApprovalRequest, request_id=repeat[0].approval_id if repeat else None,
@@ -1579,10 +1882,14 @@ class VoiceCoordinator:
             if isinstance(live.question, questions.Menu):
                 live.question = None
             live.confirmation = None
+            live.confirm_until = 0
             live.discard_ack('approval')
-            live.pause_reading()
-            prompt = None if live.carplay else voice_approval_prompt(pending)
-            question = prompt or 'Bitte prüfe die Freigabe im Chat.'
+            prompt = voice_approval_prompt(pending, session_title=active_task.session_title)
+            if prompt:
+                prompt = f'{prompt} Sag „einmal erlauben“ oder „ablehnen“.'
+                if len(prompt.encode('utf-16-le')) > 1600:
+                    prompt = None  # Never truncate the scope of consent.
+            question = prompt or active_task.prefix + 'Bitte prüfe die Freigabe im Chat.'
             binding = SpokenApproval.for_request(active_task.id, pending) if prompt else None
             if repeat:
                 if binding == repeat[0] and repeat[1] and len(f'{repeat[1]} {prompt}'.encode('utf-16-le')) <= 1600:
@@ -1601,19 +1908,16 @@ class VoiceCoordinator:
     async def _announce_question(self, db, live, active_task) -> bool | None:
         answering = live.pending_reply and live.pending_reply.origin in {'question', 'confirmation'}
         if isinstance(live.question, MessagingQuestionEnvelope):
-            if await pending_request(db, active_task, QuestionRequest, request_id=live.question.question_id):
-                return None if answering else True
-            if answering:
-                live.pending_reply = None
-            live.question = live.confirmation = None
+            return None if answering else True
         if request := await pending_request(db, active_task, QuestionRequest, exclude=live.notified_questions):
-            state = questions.envelope(request) if not live.carplay else None
-            prompt = questions.render(state) if state else 'Eine persönliche Eingabe ist nötig.'
+            state = questions.envelope(request)
+            prompt = active_task.prefix + (questions.render(state) if state else 'Eine persönliche Eingabe ist nötig.')
             if not await self._speak(live, prompt, origin='question', run_id=request.run_id):
                 return False
             if answering:
                 live.pending_reply = None
             live.confirmation = None
+            live.confirm_until = 0
             live.notified_questions.add(request.id)
             live.discard_ack('question')
             live.question = state

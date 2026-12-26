@@ -56,6 +56,22 @@ async def _handoff(monkeypatch, brief="Plane den nächsten Schritt.", *, public=
     )
 
 
+def test_spoken_access_names_origin_operation_and_computer_without_rewriting_details():
+    request = ApprovalRequest(
+        request_type='agent_action', status='pending', action_kind='edit_file', capability='filesystem.write',
+        resource_type='execution_directory', resource_scope='scope', title='Datei bearbeiten erlauben?',
+        summary='Der Agent möchte /docs/Plan.md verwenden.', reason='Ich möchte den Termin ergänzen.',
+        available_decisions=['allow_once', 'allow_session', 'deny'],
+        payload={'runActionScope': 'a' * 64, 'sensitiveAccess': False, 'resourceDisplay': '/docs/Plan.md',
+                 'displayItems': [{'label': 'Computer', 'value': 'Büro'}, {'label': 'Zeile', 'value': '12'}]},
+    )
+    assert voice_approval_prompt(request, session_title='Planung') == (
+        'Ich benötige in der Session „Planung“ einmalig Zugriff auf „/docs/Plan.md“. Aktion: Datei bearbeiten. '
+        'Ich möchte den Termin ergänzen. Computer „Büro“. Zeile „12“. Gibst du das frei?'
+    )
+    assert voice_approval_prompt(request, session_title='Mein Passwort') is None
+
+
 def test_memory_prompt_speaks_actual_content_not_session_grant_metadata():
     request = ApprovalRequest(
         id=uuid4(), session_id=uuid4(), run_id=uuid4(),
@@ -128,9 +144,9 @@ async def test_invalid_or_sensitive_handoff_approval_is_never_offered_or_disclos
 @pytest.mark.parametrize("local", [False, True])
 async def test_pseudonymized_approval_never_arms_a_spoken_answer(monkeypatch, local):
     live = SimpleNamespace(
-        internal=None, pseudonymize=True, phase="listening", response_active=False, user_speaking=False,
+        internal=None, carplay_grant_id=None, pseudonymize=True, phase="listening", response_active=False, user_speaking=False,
         audio_buffer_pending=False, turns={}, playback=None, diagnostic=Mock(), turn_id=None, input_worker=None,
-        prompt_played=Mock(), result_wakeup=Mock(),
+        prompt_played=Mock(), result_wakeup=Mock(), reading=None,
     )
     approval = SpokenApproval.for_request(uuid4(), await _handoff(monkeypatch))
     coordinator = service.VoiceCoordinator()

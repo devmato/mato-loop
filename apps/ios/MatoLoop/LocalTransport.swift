@@ -1,4 +1,3 @@
-import AVFoundation
 import Capacitor
 import UIKit
 import WebKit
@@ -19,14 +18,8 @@ final class LocalDelegation: WebViewDelegationHandler {
             decisionHandler(.deny)
             return
         }
-        guard type == .microphone else {
-            decisionHandler(.prompt)
-            return
-        }
-        Task { @MainActor in
-            let allowed = await AVAudioApplication.requestRecordPermission()
-            decisionHandler(allowed ? .grant : .deny)
-        }
+        // All microphone use belongs to MatoVoice. WebKit must not start a parallel capture.
+        decisionHandler(type == .camera ? .prompt : .deny)
     }
 
     override func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -53,6 +46,17 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
     ]
     @MainActor var present: ((String) -> Void)?
     @MainActor var onRouterReady: (() -> Void)?
+    private let instance: Instance
+
+    @MainActor init(instance: Instance) {
+        self.instance = instance
+        super.init()
+    }
+
+    @MainActor private var activePhone: Bool {
+        InstanceStore.current == instance && isLocalPage(webView?.url) &&
+            webView?.window?.windowScene?.activationState == .foregroundActive && UIApplication.shared.isProtectedDataAvailable
+    }
 
     override func load() {
         super.load()
@@ -72,7 +76,7 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
         let permission = await push.permission()
         call.resolve(["permission": permission, "pushEnabled": push.enabled, "pushRegistered": push.registered,
                       "pushStatus": push.message(permission: permission), "carPlayAvailable": CarPlayAccess.isAvailable,
-                      "carPlayEnabled": CarPlayAccess.isEnabled, "carPlayNavigation": CarPlayAccess.navigationEnabled])
+                      "carPlayEnabled": CarPlayAccess.isEnabled])
     }
 
     @objc func getDeviceState(_ call: CAPPluginCall) {
@@ -97,10 +101,11 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
 
     @objc func setCarPlay(_ call: CAPPluginCall) {
         Task { @MainActor in
-            guard let enabled = call.getBool("enabled") else { call.reject("Missing CarPlay state"); return }
+            guard activePhone, let enabled = call.getBool("enabled"), !enabled || call.getString("scope") == "voice"
+            else { call.reject("CarPlay unavailable"); return }
             do {
                 CarPlayAccess.disable()
-                if enabled { try await CarPlayAccess.enable(navigation: call.getBool("navigation") == true) }
+                if enabled { try await CarPlayAccess.enable { [weak self] in self?.activePhone == true } }
                 await self.resolveState(call)
             } catch { call.reject("CarPlay unavailable") }
         }
@@ -136,6 +141,7 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
     func updateLogin(_ next: SessionCookie?) throws {
         guard InstanceStore.current == self, UIApplication.shared.isProtectedDataAvailable else { throw APIClient.Failure.changedSession }
         guard next != SessionCookie.read(self) else { return }
+        NotificationCenter.default.post(name: MatoVoice.loginChanged, object: nil)
         VoiceCall.current?.stop()
         CarPlayAccess.disable()
         ShareAccess.clear()

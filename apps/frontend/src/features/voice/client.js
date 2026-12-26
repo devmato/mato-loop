@@ -1,3 +1,4 @@
+import { mobile } from 'src/mobile/client'
 import { createScreenWakeLock } from 'src/shared/screen-wake-lock'
 import { createPcmTransport, preparePcmAudio } from './pcm'
 
@@ -62,7 +63,7 @@ function createVoiceMeter(context, stream, internal, onLevel) {
 }
 
 export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLevel, onControl }) {
-  let peer = null, stream = null, channel = null, control = null, timer = null, startup = null
+  let peer = null, stream = null, control = null, timer = null, startup = null
   const wakeLock = createScreenWakeLock()
   let closed = false, ready = false, muted = false, connected = false
   let phase = 'starting'
@@ -111,10 +112,8 @@ export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLeve
   }
   function closePeer() {
     if (peer) peer.onconnectionstatechange = peer.ontrack = null
-    if (channel) channel.onclose = null
-    channel?.close()
     peer?.close()
-    channel = peer = null
+    peer = null
     connected = false
   }
   function updatePhase() {
@@ -128,9 +127,9 @@ export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLeve
     onError(code)
   }
   function visibilityChanged() {
-    // Never finish opening a microphone in the background. An active call keeps its mute state.
+    // MatoStreams closes WebKit sockets on iOS suspension. Only native calls own background audio.
     if (document.hidden) {
-      if (!ready || !connected) pagehide()
+      if (mobile || !ready || !connected) pagehide()
     } else if (ready && connected) {
       sendControl('heartbeat')
       void wakeLock.request()
@@ -165,6 +164,7 @@ export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLeve
     interrupt() { stopTrace(); sendControl('interrupt') },
     async start(sessionId, preparedAudio) {
       pcmAudio = preparedAudio
+      if (mobile && document.hidden) { pagehide(); return }
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         fail('voice.browserUnsupported')
         return
@@ -190,9 +190,8 @@ export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLeve
         const payload = {}
         if (window.RTCPeerConnection) {
           peer = new RTCPeerConnection()
-          channel = peer.createDataChannel('oai-events')
           for (const track of stream.getAudioTracks()) peer.addTrack(track, stream)
-          // The backend owns transcripts, instructions and tools; never dispatch browser tool events.
+          // Audio only. Only the server sideband may write to the conversation.
           const offer = await peer.createOffer()
           if (closed) return
           await peer.setLocalDescription(offer)
@@ -245,7 +244,6 @@ export function createVoiceClient({ negotiate, onPhase, onError, onClose, onLeve
             if (connected && ready) updatePhase()
             if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) fail('voice.connectionLost')
           }
-          channel.onclose = () => { if (!closed) fail('voice.connectionLost') }
           await peer.setRemoteDescription({ type: 'answer', sdp: result.sdpAnswer })
         }
         if (closed) return
