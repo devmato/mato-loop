@@ -242,6 +242,10 @@ class InstallerTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux setup terminal")
     def test_ssh_setup_keeps_interactive_agent_actions(self) -> None:
         with tempfile.TemporaryDirectory() as home:
+            # The unprivileged user may not be able to traverse the runner's checkout.
+            script = Path(home) / "install-matoloop-agent.sh"
+            shutil.copyfile(INSTALLER_PATH.with_name(script.name), script)
+            script.chmod(0o644)
             master, slave = os.openpty()
             with os.fdopen(master, "wb", buffering=0) as terminal, os.fdopen(slave, "rb") as stdin:
                 # Simulate su: the user inherits stdin but cannot reopen the terminal device.
@@ -251,7 +255,8 @@ class InstallerTests(unittest.TestCase):
                     os.chown(home, user, user)
                 terminal.write(b"2\n")  # Installation details on a new headless host
                 result = subprocess.run(
-                    ["sh", INSTALLER_PATH.with_name("install-matoloop-agent.sh"), "--setup"],
+                    ["sh", script, "--setup"],
+                    cwd=home,
                     env={"HOME": home, "SSH_TTY": os.ttyname(slave), "DISPLAY": ":10"},
                     user=user,
                     stdin=stdin,
