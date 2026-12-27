@@ -75,7 +75,7 @@
         </div>
 
         <div v-if="current.allow_custom !== false" class="question-dock__option">
-          <div class="row items-start no-wrap">
+          <div class="row items-start no-wrap" @keyup.space.capture.stop.prevent="enableCustom">
             <q-radio dense
               v-if="current.type === 'single_choice'"
               :model-value="customSelected ? 'custom' : null"
@@ -252,7 +252,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useQuestionStore } from 'stores/questions'
 import RequestProgress from 'src/shared/ui/RequestProgress.vue'
 
@@ -308,9 +308,17 @@ const questionLabelId = computed(() => `question-${props.request.id}-${current.v
 
 watch([questionLabelId, () => props.active, ownSubmission], () => { revealed.value = false })
 
-onMounted(() => {
-  if (!props.preview && props.active && document.activeElement === document.body) focusOptions()
-})
+watch(() => props.active && !busy.value, async (active) => {
+  if (!active || props.preview) return
+  // Wait for the composer and request navigation to finish setting focus.
+  await nextTick()
+  if (!props.active || busy.value) return
+  const focused = document.activeElement
+  const emptyComposer = focused?.matches('.chat-composer__input textarea') && focused.value === ''
+  const requestNavigation = focused?.matches('.request-progress__segment')
+    && focused.closest('.question-dock')?.contains(optionsElement.value || freeTextInput.value?.nativeEl)
+  if (focused === document.body || emptyComposer || requestNavigation) focusAnswer()
+}, { immediate: true, flush: 'post' })
 
 function answered(index) {
   return Boolean(draft.answers[props.request.questions[index].id]?.some((answer) => answer.trim()))
@@ -328,10 +336,7 @@ function singleTabIndex(label) {
 
 function jump(index) {
   draft.index = Math.max(0, Math.min(props.request.questions.length - 1, index))
-  void nextTick(() => {
-    if (freeTextInput.value) freeTextInput.value.focus()
-    else focusOptions()
-  })
+  void nextTick(focusAnswer)
 }
 
 function back() {
@@ -409,15 +414,13 @@ function toggleMultiple(label) {
 }
 
 function enableCustom() {
-  draft.customOn[current.value.id] = true
-  updateCustom(customText.value)
-  void nextTick(() => customInput.value?.focus?.())
+  if (!busy.value) toggleCustom(true)
 }
 
 function toggleCustom(enabled) {
   draft.customOn[current.value.id] = enabled
   updateCustom(enabled ? customText.value : '')
-  if (enabled) void nextTick(() => customInput.value?.focus?.())
+  if (enabled) void nextTick(() => customInput.value?.nativeEl?.focus())
 }
 
 function updateCustom(value) {
@@ -436,7 +439,7 @@ function updateCustom(value) {
 
 function closeCustom() {
   if (!customText.value.trim()) toggleCustom(false)
-  void nextTick(focusOptions)
+  void nextTick(() => optionControls().at(-1)?.focus())
 }
 
 function setFreeText(value) {
@@ -451,10 +454,11 @@ function optionControls() {
   return Array.from(optionsElement.value?.querySelectorAll('[role="radio"], [role="checkbox"]') || [])
 }
 
-function focusOptions() {
+function focusAnswer() {
+  // QInput.focus() can wait for an unrelated tooltip transition and lose the first keystroke.
   const controls = optionControls()
   const selected = controls.find(control => control.getAttribute('aria-checked') === 'true')
-  const target = selected || controls[0]
+  const target = freeTextInput.value?.nativeEl || selected || controls[0]
   target?.focus()
 }
 
@@ -480,11 +484,11 @@ function handleKeydown(event) {
     event.stopPropagation()
     if (event.repeat) return
     const option = current.value.options[index]
-    if (!option && !customSelected.value) {
+    if (!option) {
       enableCustom()
       return
     }
-    if (single && option) selectSingle(option.label)
+    if (single) selectSingle(option.label)
     next()
     return
   }
@@ -500,8 +504,8 @@ function handleKeydown(event) {
   if (key === 'End') position = controls.length - 1
   controls[position].focus()
   const option = current.value.options[position]
-  if (single && !option) enableCustom()
-  else if (single) selectSingle(option.label)
+  if (!option) return
+  if (single) selectSingle(option.label)
   else if (digit) toggleMultiple(option.label)
 }
 

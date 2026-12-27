@@ -36,8 +36,15 @@ async function mountDock(request) {
   await nextTick()
 }
 
-it('confirms a numbered choice without toggling the next question on Enter release', async () => {
+it('navigates from the empty composer past custom input without toggling the next question on Enter release', async ({ onTestFinished }) => {
   api.post.mockResolvedValue({ data: { status: 'answered' } })
+  const composer = document.createElement('div')
+  composer.className = 'chat-composer__input'
+  const input = document.createElement('textarea')
+  composer.append(input)
+  document.body.append(composer)
+  onTestFinished(() => composer.remove())
+  input.focus()
   await mountDock({
     id: 'choices',
     questions: ['single_choice', 'multiple_choice'].map(type => ({
@@ -53,6 +60,8 @@ it('confirms a numbered choice without toggling the next question on Enter relea
     }
   }
   await press('2')
+  await press('ArrowDown')
+  await press('ArrowUp')
   await press('Enter')
   await press('2')
   await press('Enter')
