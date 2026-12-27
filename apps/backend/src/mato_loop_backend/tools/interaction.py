@@ -24,7 +24,6 @@ from mato_loop_backend.personal_variables import (
 from mato_loop_backend.settings import ToolExecutionPolicy
 from mato_loop_backend.tools.actions import _SECRETS_ACCESS, _SECRETS_WRITE
 from mato_loop_backend.tools.arguments import (
-    MAX_ACTIVE_SUBAGENTS,
     AdministratorQuestionTarget,
     NotifyArguments,
     ProtectedQuestionArguments,
@@ -374,7 +373,7 @@ QUESTION = ToolDefinition(
 TASK = ToolDefinition(
             "task",
             "Start one subagent with description and prompt. Continue or correct with session_id and prompt. "
-            f"Use parallel calls for independent work. Max {MAX_ACTIVE_SUBAGENTS} active children; no recursion. "
+            "Use parallel calls for independent work. No recursion. "
             "Relay answers to pendingQuestions; resume paused children or use task_stop. "
             "Results arrive automatically. Continue independent work or reply without tools. Do not poll or restart.",
             TaskArguments,

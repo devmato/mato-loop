@@ -662,7 +662,7 @@ async def test_delegation_intersects_live_spawn_scope_and_both_permission_ceilin
     offered_integrations = IntegrationSettings(instances=accounts[:2])
     live_integrations = IntegrationSettings(instances=accounts)
     profile = AgentProfile(name="Build", instructions="Follow the task.", integrationsEnabledByDefault=True,
-                           delegationEnabled=True)
+                           maxSubagents=4)
     accounts[0].profile_permissions[profile.id] = IntegrationPermissions(available=False)
     offered_tools = ToolSettings(public_permissions={
         "policies": {"session.files.write": "ask", "network.fetch": "auto", "calendar.read": "auto"},
@@ -822,12 +822,13 @@ async def test_delegated_parent_cancellation_joins_children(monkeypatch, delegat
     assert parent.status == "running"
 
 
-async def test_delegation_limit_and_recursion_are_host_enforced(delegated_runtime, monkeypatch):
-    session, _parent, _objects, databases, delegate = delegated_runtime
-    monkeypatch.setattr(subagents, "MAX_ACTIVE_SUBAGENTS", 0)
+async def test_delegation_limit_and_recursion_are_host_enforced(delegated_runtime):
+    session, _parent, objects, databases, delegate = delegated_runtime
+    subagents.load_agent_profile_tools.return_value[1].max_subagents = 1
+    objects[AgentRun, uuid4()] = AgentRun(session_id=uuid4(), status="waiting_input")
     result = await delegate()
     assert result.is_error
-    assert json.loads(result.content)["error"]["params"]["available"] == 0
+    assert json.loads(result.content)["error"]["params"] == {"available": 0, "maximum": 1}
     assert len(databases) == 2
     session.parent_session_id = uuid4()
     assert (await delegate()).is_error

@@ -129,6 +129,7 @@ GITHUB_REPO_OPS_SKILL_ID = UUID("00000000-0000-4000-8000-000000000104")
 FORGEJO_REPO_OPS_SKILL_ID = UUID("3b3e032c-6052-4fa5-b3b2-75ffea7330fc")
 
 ProfileToolCallLimit = Annotated[int, Field(strict=True, gt=0)] | None
+SubagentLimit = Annotated[int, Field(strict=True, ge=0)]
 
 
 class PersonaProfile(BaseModel):
@@ -261,7 +262,7 @@ class AgentProfile(BaseModel):
     )
     shell_prefixes: ShellPrefixSettings = Field(default_factory=ShellPrefixSettings)
     tool_availability: dict[str, StrictBool] = Field(default_factory=dict)
-    delegation_enabled: StrictBool = False
+    max_subagents: SubagentLimit = 0
     session_write_paths: list[str] | None = None
     base_profile_id: UUID | None = Field(default=None, exclude=True)
     owner_id: UUID | None = Field(default=None, exclude=True)
@@ -269,7 +270,7 @@ class AgentProfile(BaseModel):
     editable: bool = Field(default=True, exclude=True)
 
     def can_delegate(self) -> bool:
-        return self.enabled and self.delegation_enabled and self.tool_availability.get("task", True)
+        return self.enabled and self.max_subagents > 0 and self.tool_availability.get("task", True)
 
     @field_validator("name", "description", "instructions", "runtime_instructions", mode="before")
     @classmethod
@@ -321,12 +322,23 @@ class AgentProfileOverrides(BaseModel):
     public_permissions: AgentProfilePermissions | None = None
     shell_prefixes: ShellPrefixSettings | None = None
     tool_availability: dict[str, StrictBool] | None = None
-    delegation_enabled: StrictBool | None = None
+    max_subagents: SubagentLimit | None = None
     session_write_paths: list[str] | None = None
 
     _validate_paths = field_validator("session_write_paths")(
         lambda value: AgentProfile.validate_session_write_paths(value)
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_delegation(cls, values: Any) -> Any:
+        if isinstance(values, dict) and "maxSubagents" not in values and "max_subagents" not in values:
+            for key in ("delegationEnabled", "delegation_enabled"):
+                if isinstance(values.get(key), bool):
+                    values = values.copy()
+                    values["max_subagents"] = 4 if values.pop(key) else 0
+                    break
+        return values
 
     @model_validator(mode="after")
     def reject_null_non_nullable_fields(self) -> Self:
@@ -440,7 +452,6 @@ def general_profile() -> AgentProfile:
         description="Standardagent für Sessions ohne ausgewähltes Profil.",
         instructions="Follow the user's request and the selected persona.",
         assistant_context="automatic",
-        delegation_enabled=False,
         session_write_paths=None,
     )
 
@@ -557,7 +568,7 @@ def plan_profile() -> AgentProfile:
         integrations_enabled_by_default=False,
         private_permissions=AgentProfilePermissions(policies=policies),
         public_permissions=AgentProfilePermissions(policies=policies),
-        delegation_enabled=True,
+        max_subagents=4,
         tool_availability={**NON_BUILD_CODING_TOOLS, "edit_skill": False, "save_skill": False},
         session_write_paths=None,
     )
@@ -603,7 +614,7 @@ def build_profile() -> AgentProfile:
         integrations_enabled_by_default=False,
         private_permissions=AgentProfilePermissions(policies=policies),
         public_permissions=AgentProfilePermissions(policies=policies),
-        delegation_enabled=True,
+        max_subagents=4,
         tool_availability=CODING_PROFILE_TOOL_AVAILABILITY.copy(),
         session_write_paths=None,
     )
@@ -1255,6 +1266,7 @@ class AgentProfilesSettings(SettingsDocument):
     settings_key = "agent-profiles"
 
     personal_agents_enabled: bool = True
+    max_subagents: SubagentLimit = 8
     profiles: list[CustomAgentProfile] = Field(default_factory=list, max_length=99)
     builtin_profile_overrides: dict[UUID, BuiltinProfileOverrides] = Field(default_factory=dict)
     builtin_access_overrides: dict[UUID, AgentProfileAccessOverrides] = Field(default_factory=dict)

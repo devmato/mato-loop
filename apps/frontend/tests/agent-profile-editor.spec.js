@@ -17,8 +17,8 @@ import { useAuthStore } from '../src/stores/auth'
 let app, root
 const builtinId = '00000000-0000-4000-8000-000000000001'
 async function mountEditor(path = '/agents/agent', extraAgents = [], personalAgentsEnabled = true, isAdmin = true) {
-  const builtin = { id: builtinId, scope: 'instance', protected: true, accessEditable: true, name: 'Allgemein', description: 'Standard', instructions: 'Follow the request.', maxToolCalls: 25, todoEnabled: false, delegationEnabled: false, sessionWritePaths: null, overrides: {}, accessBaseline: { description: 'Standard', instructions: 'Follow the request.' } }
-  let agents = [builtin, { id: 'agent', scope: 'personal', protected: false, name: 'Recherche', instructions: 'Check sources.', maxToolCalls: null, todoEnabled: true, delegationEnabled: true, sessionWritePaths: [], baseProfileId: builtinId, overrides: { maxToolCalls: null, todoEnabled: true, delegationEnabled: true, sessionWritePaths: [], privatePermissions: { policies: { 'shell.write': 'ask' } } } }, ...extraAgents]
+  const builtin = { id: builtinId, scope: 'instance', protected: true, accessEditable: true, name: 'Allgemein', description: 'Standard', instructions: 'Follow the request.', maxToolCalls: 25, todoEnabled: false, maxSubagents: 0, sessionWritePaths: null, overrides: {}, accessBaseline: { description: 'Standard', instructions: 'Follow the request.' } }
+  let agents = [builtin, { id: 'agent', scope: 'personal', protected: false, name: 'Recherche', instructions: 'Check sources.', maxToolCalls: null, todoEnabled: true, maxSubagents: 4, sessionWritePaths: [], baseProfileId: builtinId, overrides: { maxToolCalls: null, todoEnabled: true, maxSubagents: 4, sessionWritePaths: [], privatePermissions: { policies: { 'shell.write': 'ask' } } } }, ...extraAgents]
   api.get.mockImplementation(async () => ({ data: { defaultAgentProfileId: builtinId, baseProfiles: agents.filter((item) => item.protected), agents, effectiveAgents: agents, personalAgentsEnabled } }))
   api.put.mockImplementation(async (url, payload) => {
     const id = url.split('/')[2]
@@ -59,13 +59,13 @@ async function mountEditor(path = '/agents/agent', extraAgents = [], personalAge
 afterEach(() => { app?.unmount(); root?.remove(); vi.clearAllMocks() })
 
 it('starts a sparse profile from Allgemein and retains explicit content when changing its base', async () => {
-  const page = await mountEditor('/agents/new?copyFrom=agent', [{ id: 'plan', scope: 'instance', protected: true, name: 'Plan', instructions: 'Create a plan.', maxToolCalls: null, delegationEnabled: true, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true }])
+  const page = await mountEditor('/agents/new?copyFrom=agent', [{ id: 'plan', scope: 'instance', protected: true, name: 'Plan', instructions: 'Create a plan.', maxToolCalls: null, maxSubagents: 4, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true }])
   expect(page.requestPayload()).toEqual({ name: '', description: '', baseProfileId: builtinId, overrides: {} })
   page.setOwnership('instructions', 'own')
   page.form.instructions = 'Eigene Aufgabe'
   page.form.baseProfileId = 'plan'
   page.applyInheritedValues()
-  expect(page.form).toMatchObject({ instructions: 'Eigene Aufgabe', maxToolCalls: null, delegationEnabled: true, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true })
+  expect(page.form).toMatchObject({ instructions: 'Eigene Aufgabe', maxToolCalls: null, maxSubagents: 4, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true })
 })
 
 it('uses the administration route for global creation', async () => {
@@ -115,7 +115,7 @@ it('round-trips profile content without sending permissions through the profile 
   await vi.waitUntil(() => !document.querySelector('[role="option"]'))
   await page.saveAgent()
   expect(api.put).toHaveBeenCalledWith('/agent-profiles/agent', expect.objectContaining({ overrides: {
-    maxToolCalls: null, todoEnabled: false, delegationEnabled: true, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true, assistantContext: 'automatic', sessionWritePaths: []
+    maxToolCalls: null, todoEnabled: false, maxSubagents: 4, repositoryInstructionsEnabled: true, temporaryFilesEnabled: true, assistantContext: 'automatic', sessionWritePaths: []
   } }), { params: { scope: 'personal' } })
 })
 
@@ -136,8 +136,13 @@ it('validates finite limits and preserves content after a failed save', async ()
   await page.saveAgent()
   expect(api.put).not.toHaveBeenCalled()
   page.form.maxToolCalls = 7
+  page.form.maxSubagents = 9
+  await page.saveAgent()
+  expect(api.put).not.toHaveBeenCalled()
+  page.form.maxSubagents = 0
   api.put.mockRejectedValueOnce(new Error('request failed'))
   await page.saveAgent()
+  expect(api.put.mock.calls[0][1].overrides.maxSubagents).toBe(0)
   expect(page.form.maxToolCalls).toBe(7)
   expect(page.dirty).toBe(true)
 })

@@ -34,7 +34,11 @@ from mato_loop_backend.settings.effective import (
     integration_tool_loading,
     personal_settings_allowed,
 )
-from mato_loop_backend.settings.models import AgentProfileAccessOverrides, BuiltinProfileOverrides
+from mato_loop_backend.settings.models import (
+    AgentProfileAccessOverrides,
+    BuiltinProfileOverrides,
+    SubagentLimit,
+)
 
 router = APIRouter(prefix="/agent-profiles", dependencies=[Depends(require_user)])
 LEGACY_CONTENT_FIELDS = {"assistant_context", "temporary_files_enabled"}
@@ -65,6 +69,12 @@ class EnabledRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+class SubagentLimitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_subagents: SubagentLimit = Field(alias="maxSubagents")
 
 
 class DefaultProfileRequest(BaseModel):
@@ -199,6 +209,7 @@ async def _response(
     return {
         "defaultAgentProfileId": str(instance_profiles.default_profile_id),
         "personalAgentsEnabled": effective.personal_agents_enabled,
+        "maxSubagents": instance_profiles.max_subagents,
         "personalToolPermissionsEnabled": tools.personal_settings_enabled,
         "integrations": [
             {
@@ -253,6 +264,14 @@ async def _profile_from_request(
     if payload.base_profile_id not in bases:
         raise ApiError(422, "validation.invalidChoice", field="baseProfileId")
     overrides = payload.overrides
+    if overrides.max_subagents is not None:
+        instance = await SettingsStore.load(db, AgentProfilesSettings)
+        previous = existing.overrides.max_subagents if existing else None
+        if profile_id in bases and owner_id is None:
+            stored = instance.builtin_profile_overrides.get(profile_id)
+            previous = stored.max_subagents if stored and stored.max_subagents is not None else bases[profile_id].max_subagents
+        if overrides.max_subagents > instance.max_subagents and overrides.max_subagents != previous:
+            raise ApiError(422, "agentProfile.subagentLimit", field="maxSubagents", params={"maximum": instance.max_subagents})
     # Profile-content updates preserve permissions edited through the tool settings API.
     permission_fields = {"private_permissions", "public_permissions", "shell_prefixes", "tool_availability", "integrations_enabled_by_default", "integration_tool_loading"}
     if permission_fields & overrides.model_fields_set:
@@ -467,6 +486,19 @@ async def set_personal_agents_enabled(
     await SettingsStore.save(db, settings)
     await db.commit()
     return await _response(db, user, settings, "instance")
+
+
+@router.patch("/max-subagents")
+async def set_max_subagents(
+    payload: SubagentLimitRequest,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict:
+    settings, _ = await _load_scoped(db, "instance", user, for_update=True)
+    settings.max_subagents = payload.max_subagents
+    await SettingsStore.save(db, settings)
+    await db.commit()
+    return {"maxSubagents": settings.max_subagents}
 
 
 @router.patch("/default")

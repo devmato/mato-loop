@@ -138,13 +138,13 @@ def test_builtin_agent_profile_defaults() -> None:
             "never omit material risks, failures, or verification gaps",
         ))
         assert "Missing context alone does not justify retrieval" in profile.runtime_instructions
-    assert default.delegation_enabled is False
+    assert default.max_subagents == 0
     assert not default.can_delegate() and build.can_delegate()
     assert not build.model_copy(update={"tool_availability": {"task": False}}).can_delegate()
     assert default.session_write_paths is None
-    assert plan.delegation_enabled is True
+    assert plan.max_subagents == 4
     assert plan.session_write_paths is None
-    assert build.delegation_enabled is True
+    assert build.max_subagents == 4
     assert build.session_write_paths is None
     assert sysadmin.max_tool_calls is None
     assert sysadmin.todo_enabled is True
@@ -370,7 +370,7 @@ def test_agent_profile_payload_marks_only_builtins_as_protected() -> None:
     assert builtin_payload["protected"] is True
     assert builtin_payload["baseProfileId"] is None
     assert "overrides" not in builtin_payload
-    assert builtin_payload["delegationEnabled"] is True
+    assert builtin_payload["maxSubagents"] == 4
     assert builtin_payload["sessionWritePaths"] is None
     custom = CustomAgentProfile(
         name="Custom", description="", baseProfileId=GENERAL_PROFILE_ID,
@@ -670,8 +670,24 @@ async def test_effective_agent_profiles_merge_enabled_personal_profiles(
     ]
     assert effective.profiles[5].owner_id is None
     assert effective.profiles[6].owner_id == user_id
-    assert effective.profiles[6].delegation_enabled is True
+    assert effective.profiles[6].max_subagents == 4
     assert effective.profiles[6].todo_enabled is False
+    instance.max_subagents = 2
+    assert (await load_agent_profile(AsyncMock(), user_id, personal.profiles[0].id)).max_subagents == 2
+
+
+def test_legacy_delegation_overrides_keep_their_limits() -> None:
+    assert AgentProfileOverrides(delegationEnabled=True).max_subagents == 4
+    assert AgentProfileOverrides(delegation_enabled=False).max_subagents == 0
+
+
+async def test_profile_cannot_raise_the_instance_limit(monkeypatch) -> None:
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=AgentProfilesSettings()))
+    user = UserAccount(id=uuid4(), is_admin=False)
+    payload = AgentProfileRequest(name="Agent", description="", baseProfileId=PLAN_PROFILE_ID,
+                                  overrides={"maxSubagents": 9})
+    with pytest.raises(ApiError, match="agentProfile.subagentLimit"):
+        await _profile_from_request(AsyncMock(), user, user.id, payload)
 
 
 async def test_builtin_access_inherits_per_entry_and_respects_scope(monkeypatch) -> None:
@@ -724,7 +740,7 @@ def test_builtin_access_documents_are_sparse_and_restrict_fields() -> None:
     assert "builtin_access_overrides" not in UserAgentProfilesSettings.model_fields
     with pytest.raises(ValidationError):
         AgentProfilesSettings(builtin_access_overrides={uuid4(): {}})
-    for field in ("instructions", "runtimeInstructions", "personaId", "delegationEnabled"):
+    for field in ("instructions", "runtimeInstructions", "personaId", "maxSubagents"):
         with pytest.raises(ValidationError):
             AgentProfileAccessOverrides.model_validate({field: "changed"})
     with pytest.raises(ValidationError):

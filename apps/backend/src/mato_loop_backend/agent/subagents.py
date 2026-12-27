@@ -40,7 +40,6 @@ from mato_loop_backend.settings.effective import filter_agent_profile_integratio
 from mato_loop_backend.settings.models import AgentProfile, AgentProfilePermissions
 from mato_loop_backend.tools.arguments import (
     DELEGATION_TOOLS,
-    MAX_ACTIVE_SUBAGENTS,
     QuestionArguments,
     TaskArguments,
     TaskStopArguments,
@@ -178,7 +177,7 @@ def permission_snapshot(
             if settings._agent_permissions is not None else None
         ),
         "delegationEnabled": bool(
-            settings._agent_profile and settings._agent_profile.delegation_enabled
+            settings._agent_profile and settings._agent_profile.max_subagents > 0
         ),
         "sessionWritePaths": (
             settings._agent_profile.session_write_paths
@@ -541,9 +540,9 @@ async def run_task(
                     ChatSession.user_id == session.user_id,
                     AgentRun.status.in_(active_states),
                 )) or 0
-                if count >= MAX_ACTIVE_SUBAGENTS:
+                if count >= profile.max_subagents:
                     return ToolResult.error("agent.subagentLimitReached", params={
-                        "available": 0, "maximum": MAX_ACTIVE_SUBAGENTS,
+                        "available": 0, "maximum": profile.max_subagents,
                     })
             from mato_loop_backend.agent.adaptive import (
                 apply_run_target,

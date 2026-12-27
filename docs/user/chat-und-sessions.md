@@ -186,9 +186,13 @@ Sind mehrere Freigaben oder Rückfragen offen, zeigt der Chat jeweils eine als *
 
 Kinder teilen den Computer-Arbeitsbereich, sind also nicht dateiseitig isoliert. Ein Stopp des Elternlaufs stoppt auch offene delegierte Arbeit.
 
-Pro Hauptsession können höchstens vier Subagenten gleichzeitig aktiv sein; wartende Freigaben und Rückfragen zählen mit. Subagenten starten selbst keine weiteren Subagenten. Der Hauptagent kann einen einzelnen Auftrag korrigieren oder stoppen, während die anderen weiterlaufen. Auch Folgeaufträge mit erhaltenem Verlauf sind möglich. Bitte ihn beispielsweise: „Lass denselben Subagenten die überarbeitete Version prüfen.“
+Im Agentenprofil legst du mit **Erlaubte Anzahl Subagenten** fest, wie viele Subagenten pro Hauptsession gleichzeitig aktiv sein dürfen. Wartende Freigaben und Rückfragen zählen mit. Bei Plan, Build und Interactive sind es standardmäßig 4. Mit **0** deaktivierst du Subagenten.
 
-Subagenten starten im Hintergrund. Ihre Ergebnisse erhält der Hauptagent automatisch. Er kann parallel an unabhängigen Schritten arbeiten und bleibt auch nach einer Zwischenantwort aktiv. Eine bestätigte Weitergabe ist noch kein Ergebnis. Korrekturen müssen unter Umständen warten, bis ein Toolaufruf endet. Weder eine Korrektur noch ein Stopp macht bereits ausgeführte Änderungen rückgängig. Die Vierergrenze begrenzt die Parallelität, nicht die Gesamtkosten aufeinanderfolgender Aufträge.
+Unter **Administration → Agenten → Einstellungen** gilt die **Maximal erlaubte Anzahl Subagenten** für alle Profile (Standard: 8). Senkst du diese Grenze, bleiben höhere Profilwerte gespeichert, bis die Grenze wieder angehoben wird. Laufende Aufträge werden nicht abgebrochen.
+
+Subagenten starten selbst keine weiteren Subagenten. Der Hauptagent kann einen einzelnen Auftrag korrigieren oder stoppen, während die anderen weiterlaufen. Auch Folgeaufträge mit erhaltenem Verlauf sind möglich. Bitte ihn beispielsweise: „Lass denselben Subagenten die überarbeitete Version prüfen.“
+
+Subagenten starten im Hintergrund. Ihre Ergebnisse erhält der Hauptagent automatisch. Er kann parallel an unabhängigen Schritten arbeiten und bleibt auch nach einer Zwischenantwort aktiv. Eine bestätigte Weitergabe ist noch kein Ergebnis. Korrekturen müssen unter Umständen warten, bis ein Toolaufruf endet. Weder eine Korrektur noch ein Stopp macht bereits ausgeführte Änderungen rückgängig. Das Limit begrenzt die Parallelität, nicht die Gesamtkosten aufeinanderfolgender Aufträge.
 
 ## Nachrichten erneut versuchen oder zurücknehmen
 

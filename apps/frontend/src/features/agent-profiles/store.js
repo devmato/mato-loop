@@ -12,6 +12,7 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
     defaultAgentProfileId: null,
     integrations: [],
     personalAgentsEnabled: true,
+    maxSubagents: 8,
     personalToolPermissionsEnabled: false,
     scope: 'personal',
     loaded: false,
@@ -43,6 +44,7 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
         this.defaultAgentProfileId = data?.defaultAgentProfileId || null
         this.integrations = Array.isArray(data?.integrations) ? data.integrations : []
         this.personalAgentsEnabled = data?.personalAgentsEnabled !== false
+        this.maxSubagents = data.maxSubagents ?? 8
         this.personalToolPermissionsEnabled = data?.personalToolPermissionsEnabled === true
         this.loaded = true
         this.loadedScope = scope
@@ -94,6 +96,10 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
     async setDefaultAgent(id) {
       await api.patch('/agent-profiles/default', { profileId: id })
       await this.fetchAgents('instance')
+    },
+    async setMaxSubagents(maxSubagents) {
+      const { data } = await api.patch('/agent-profiles/max-subagents', { maxSubagents })
+      this.maxSubagents = data.maxSubagents
     },
     async setPersonalAgentsEnabled(enabled) {
       const { data } = await api.patch('/agent-profiles/personal-enabled', { enabled })

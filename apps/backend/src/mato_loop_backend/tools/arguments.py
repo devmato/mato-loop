@@ -67,7 +67,6 @@ class ProtectedText(ToolArguments):
         return self
 
 
-MAX_ACTIVE_SUBAGENTS = 4
 DELEGATION_TOOLS = frozenset({"task", "task_stop"})
 
 

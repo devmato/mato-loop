@@ -117,6 +117,7 @@ _MESSAGES = {
     "agentProfile.defaultProtected": "Built-in agent profiles cannot be renamed or deleted.",
     "agentProfile.inUse": "The agent profile is used by a session.",
     "agentProfile.limitReached": "The agent profile limit has been reached.",
+    "agentProfile.subagentLimit": "The number of subagents exceeds the instance limit.",
     "agentProfile.personalDisabled": "Personal agent profiles are disabled.",
     "agentProfile.defaultMustBeActive": "Select another active default profile first.",
     "tools.personalDisabled": "Personal tool permission overrides are disabled.",

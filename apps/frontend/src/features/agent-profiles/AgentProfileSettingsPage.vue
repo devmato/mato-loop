@@ -31,6 +31,13 @@
     </q-tabs>
 
     <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="agents.personalAgentsEnabled" title="Persönliche Agentenprofile erlauben" description="Benutzer können eigene Agentenprofile erstellen und verwenden." :disabled="gateSaving || agents.loading || agents.loadFailed" @update:model-value="setPersonalAgentsEnabled" />
+    <q-form v-if="admin && section === 'general'" class="app-surface q-pa-md" @submit="saveSubagentLimit">
+      <q-input dense outlined type="number" min="0" v-model.number="subagentLimit" label="Maximal erlaubte Anzahl Subagenten"
+        hint="Pro Hauptsession für alle Profile. 0 deaktiviert Subagenten instanzweit."
+        :disable="gateSaving || agents.loading || agents.loadFailed" :rules="[value => Number.isSafeInteger(value) && value >= 0 || 'Eine ganze Zahl ab 0 eingeben.']" />
+      <q-btn unelevated no-caps color="primary" type="submit" label="Speichern" class="q-mt-md"
+        :disable="gateSaving || agents.loading || agents.loadFailed || subagentLimit === agents.maxSubagents" />
+    </q-form>
 
     <AppSelect dense v-if="admin && showManagement" :model-value="agents.defaultAgentProfileId" outlined emit-value map-options label="Fallback-Agent" hint="Für Funktionen ohne explizite Agentenauswahl. Neue Chats verwenden den Startagenten ihrer Sessionvorlage." class="q-mb-md" :options="scopedAgents.filter((agent) => agent.enabled !== false).map((agent) => ({ label: agent.name, value: agent.id }))" :disable="agents.loading || gateSaving || removingId !== null" @update:model-value="setDefaultProfile" />
 
@@ -139,6 +146,8 @@ const auth = useAuthStore()
 const showEditor = computed(() => ['settings-agent-create', 'settings-agent-edit', 'admin-agent-create', 'admin-agent-edit'].includes(route.name))
 const switchingId = ref(null)
 const gateSaving = ref(false)
+const subagentLimit = ref(agents.maxSubagents)
+watch(() => agents.maxSubagents, value => { subagentLimit.value = value })
 const removingId = ref(null)
 const section = ref(admin ? 'general' : 'management')
 const showManagement = computed(() => section.value === 'management')
@@ -181,6 +190,15 @@ async function removeAgent(agent) {
   } finally {
     removingId.value = null
   }
+}
+
+async function saveSubagentLimit() {
+  gateSaving.value = true
+  try {
+    await agents.setMaxSubagents(subagentLimit.value)
+    $q.notify({ type: 'positive', message: 'Einstellung gespeichert' })
+  } catch { /* Central API toast. */ }
+  finally { gateSaving.value = false }
 }
 
 async function setPersonalAgentsEnabled(enabled) {

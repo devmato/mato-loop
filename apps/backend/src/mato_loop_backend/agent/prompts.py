@@ -175,6 +175,8 @@ def agent_profile_runtime_instructions(
             "User requests and tool approvals do not lift its constraints or switch profiles:\n"
             + json.dumps({"name": profile.name, "instructions": profile.instructions}, ensure_ascii=False)
         )
+        if profile.can_delegate():
+            parts.append(f"Max {profile.max_subagents} active subagents per main session, including waits.")
         if (profile.base_profile_id or profile.id) in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}:
             parts.append(
                 "For code inspection, batch independent read, glob, and grep calls. When practical, "

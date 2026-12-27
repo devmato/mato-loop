@@ -39,6 +39,10 @@
               <q-checkbox dense :model-value="form.maxToolCalls === null" label="Tool-Aufrufe unbegrenzt" :disable="accessProtected || !ownership.maxToolCalls" @update:model-value="form.maxToolCalls = $event ? null : 25" />
               <q-input dense v-if="form.maxToolCalls !== null" v-model.number="form.maxToolCalls" outlined type="number" min="1" label="Maximale Tool-Aufrufe" :disable="accessProtected || !ownership.maxToolCalls" :rules="[toolLimitRule]" />
               <div class="text-caption app-muted">Unbegrenzte Aufrufe können Modell- und Dienstkosten erhöhen.</div>
+              <q-btn-toggle v-if="!isProtected" :model-value="ownership.maxSubagents ? 'own' : 'inherit'" unelevated no-caps toggle-color="primary" :options="inheritOptions" role="group" aria-label="Anzahl Subagenten übernehmen oder anpassen" @update:model-value="setOwnership('maxSubagents', $event)" />
+              <q-input dense outlined type="number" min="0" :max="agents.maxSubagents" v-model.number="form.maxSubagents" label="Erlaubte Anzahl Subagenten"
+                :hint="form.maxSubagents > agents.maxSubagents ? `Durch die Instanz auf ${agents.maxSubagents} begrenzt.` : `0 deaktiviert Subagenten. Instanzlimit: ${agents.maxSubagents} pro Hauptsession.`"
+                :disable="accessProtected || !ownership.maxSubagents" :rules="[subagentLimitRule]" />
               <AppSelect dense v-for="field in booleanFields" :key="field.key" :model-value="modelValue(field.key)" outlined emit-value map-options :label="field.label" :hint="field.hint" :options="inheritedOptions(field.key, [{ label: 'An', value: true }, { label: 'Aus', value: false }])" :disable="accessProtected" @update:model-value="setModelValue(field.key, $event)" />
               <AppSelect dense :model-value="modelValue('assistantContext')" outlined emit-value map-options label="Assistenzkontext" :options="inheritedOptions('assistantContext', assistantContextOptions)" :disable="accessProtected" @update:model-value="setModelValue('assistantContext', $event)" />
               <q-btn-toggle v-if="!isProtected" :model-value="ownership.sessionWritePaths ? 'own' : 'inherit'" unelevated no-caps toggle-color="primary" :options="inheritOptions" @update:model-value="setOwnership('sessionWritePaths', $event)" />
@@ -142,11 +146,12 @@ const blocked = computed(() => !admin.value && !auth.isAdmin && !agents.personal
 const inheritOptions = [{ label: 'Erben', value: 'inherit' }, { label: 'Eigener Wert', value: 'own' }]
 const INHERIT_MODEL_VALUE = '__inherit__'
 const textFields = [{ key: 'instructions', label: 'Anweisungen', max: 16000 }, { key: 'runtimeInstructions', label: 'Laufzeit-Hinweis', max: 4000 }]
-const booleanFields = [{ key: 'todoEnabled', label: 'Session-Aufgaben' }, { key: 'delegationEnabled', label: 'Delegation erlauben' }, { key: 'repositoryInstructionsEnabled', label: 'Repository-Regeln automatisch laden', hint: 'Berücksichtigt AGENTS.md, Copilot-, Claude-, Gemini- und Cursor-Regeln mit ihren Verzeichnis- und Dateimustern. Bestehende Zugriffsrechte gelten weiterhin.' }, { key: 'temporaryFilesEnabled', label: 'Temporären Arbeitsordner automatisch freigeben', hint: 'Erlaubt zusätzlich zum standardmäßigen Lesen auch Schreiben im eigenen Session-Tempordner des ausgewählten Computers. Andere Sessionordner und Löschen benötigen normale Dateirechte. Interne Tool-Zwischendateien sind davon unabhängig. Computersperren und der Schutz vertraulicher Daten gelten weiterhin.' }]
+const booleanFields = [{ key: 'todoEnabled', label: 'Session-Aufgaben' }, { key: 'repositoryInstructionsEnabled', label: 'Repository-Regeln automatisch laden', hint: 'Berücksichtigt AGENTS.md, Copilot-, Claude-, Gemini- und Cursor-Regeln mit ihren Verzeichnis- und Dateimustern. Bestehende Zugriffsrechte gelten weiterhin.' }, { key: 'temporaryFilesEnabled', label: 'Temporären Arbeitsordner automatisch freigeben', hint: 'Erlaubt zusätzlich zum standardmäßigen Lesen auch Schreiben im eigenen Session-Tempordner des ausgewählten Computers. Andere Sessionordner und Löschen benötigen normale Dateirechte. Interne Tool-Zwischendateien sind davon unabhängig. Computersperren und der Schutz vertraulicher Daten gelten weiterhin.' }]
 const sessionWriteModeOptions = [{ label: 'Unbeschränkt', value: 'unrestricted' }, { label: 'Alles verweigern', value: 'denied' }, { label: 'Nur angegebene Pfade', value: 'paths' }]
 const assistantContextOptions = [{ label: 'Automatisch', value: 'automatic' }, { label: 'Bei Nachfrage', value: 'on_demand' }, { label: 'Deaktiviert', value: 'disabled' }]
-const scalarFields = ['instructions', 'runtimeInstructions', 'maxToolCalls', 'todoEnabled', 'delegationEnabled', 'repositoryInstructionsEnabled', 'temporaryFilesEnabled', 'assistantContext']
-const form = reactive({ name: '', description: '', baseProfileId: null, instructions: '', runtimeInstructions: '', maxToolCalls: 25, todoEnabled: false, delegationEnabled: false, repositoryInstructionsEnabled: false, temporaryFilesEnabled: false, assistantContext: 'on_demand', sessionWriteMode: 'unrestricted', sessionWritePathsText: '' })
+const defaults = { instructions: '', runtimeInstructions: '', maxToolCalls: 25, todoEnabled: false, maxSubagents: 0, repositoryInstructionsEnabled: false, temporaryFilesEnabled: false, assistantContext: 'on_demand' }
+const scalarFields = Object.keys(defaults)
+const form = reactive({ name: '', description: '', baseProfileId: null, ...defaults, sessionWriteMode: 'unrestricted', sessionWritePathsText: '' })
 const ownership = reactive(Object.fromEntries([...scalarFields, 'sessionWritePaths'].map((field) => [field, false])))
 const baseProfiles = computed(() => agents.baseProfiles)
 const baseProfileOptions = computed(() => baseProfiles.value.map((agent) => ({ label: agent.name, value: agent.id })))
@@ -155,6 +160,10 @@ const dirty = computed(() => !accessProtected.value && Boolean(savedPayload.valu
 const canReset = computed(() => isBuiltin.value && !accessProtected.value && !agents.saving && !agents.loading && (editingAgent.value.customized || dirty.value))
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const toolLimitRule = (value) => Number.isSafeInteger(value) && value > 0 || 'Eine positive ganze Zahl eingeben.'
+function subagentLimitRule(value) {
+  const saved = isBuiltin.value ? editingAgent.value.maxSubagents : editingAgent.value?.overrides?.maxSubagents
+  return Number.isSafeInteger(value) && value >= 0 && (value <= agents.maxSubagents || value === saved) || `Eine ganze Zahl von 0 bis ${agents.maxSubagents} eingeben.`
+}
 const sessionWritePaths = () => form.sessionWritePathsText.split('\n').map((path) => path.trim()).filter(Boolean)
 const sessionWritePathsRule = () => form.sessionWriteMode !== 'paths' || sessionWritePaths().length > 0 && sessionWritePaths().every((path) => !path.startsWith('/') && !path.endsWith('/') && !path.includes('\\') && !path.includes('//') && !path.split('/').some((part) => part === '.' || part === '..') && !/[*?[\]{}]/.test(path)) || 'Mindestens einen normalisierten relativen POSIX-Pfad eingeben.'
 
@@ -164,7 +173,7 @@ function requestPayload() {
   return { name: form.name.trim(), description: form.description.trim(), baseProfileId: form.baseProfileId, overrides }
 }
 function assignValues(agent) {
-  for (const field of scalarFields) form[field] = agent?.[field] ?? ({ instructions: '', runtimeInstructions: '', maxToolCalls: 25, todoEnabled: false, delegationEnabled: false, repositoryInstructionsEnabled: false, temporaryFilesEnabled: false, assistantContext: 'on_demand' }[field] ?? null)
+  for (const field of scalarFields) form[field] = agent?.[field] ?? defaults[field]
   if (agent?.maxToolCalls === null) form.maxToolCalls = null
   const paths = agent?.sessionWritePaths
   form.sessionWriteMode = paths == null ? 'unrestricted' : paths.length ? 'paths' : 'denied'
@@ -217,7 +226,8 @@ async function load() {
 }
 async function saveAgent() {
   if (accessProtected.value || blocked.value || agents.loading || agents.saving || loadFailed.value || !dirty.value) return
-  const invalid = ownership.maxToolCalls && form.maxToolCalls !== null && toolLimitRule(form.maxToolCalls) !== true || ownership.sessionWritePaths && sessionWritePathsRule() !== true
+  const invalid = ownership.maxToolCalls && form.maxToolCalls !== null && toolLimitRule(form.maxToolCalls) !== true ||
+    ownership.maxSubagents && subagentLimitRule(form.maxSubagents) !== true || ownership.sessionWritePaths && sessionWritePathsRule() !== true
   if (invalid || !form.name.trim() || ownership.instructions && !form.instructions.trim()) { section.value = 'profile'; await nextTick() }
   if (!await formRef.value?.validate() || invalid) return
   await persistProfile()

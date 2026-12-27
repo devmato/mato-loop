@@ -523,6 +523,7 @@ class EffectiveAgentProfiles:
     personal_agents_enabled: bool
     profiles: list[AgentProfile]
     default_profile_id: UUID = GENERAL_PROFILE_ID
+    max_subagents: int = 8
 
 
 async def _load_integration_profiles(db: AsyncSession, user_id: UUID) -> tuple[AgentProfile, ...]:
@@ -560,6 +561,7 @@ async def load_effective_agent_profiles(
         profile.enabled = instance.builtin_enabled.get(profile.id, True)
     effective = EffectiveAgentProfiles(
         personal_agents_enabled=instance.personal_agents_enabled,
+        max_subagents=instance.max_subagents,
         default_profile_id=instance.default_profile_id,
         profiles=[
             *shipped,
@@ -598,6 +600,7 @@ async def load_agent_profile(
         profile = next((item for item in integration_profiles if item.id == profile_id), None)
     if profile is None:
         raise AgentProfileUnavailable
+    profile.max_subagents = min(profile.max_subagents, settings.max_subagents)
     return profile
 
 
