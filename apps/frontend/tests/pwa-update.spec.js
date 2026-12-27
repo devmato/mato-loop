@@ -17,7 +17,9 @@ let updates
 
 beforeEach(async () => {
   vi.resetModules()
+  vi.stubEnv('DEV', false)
   vi.stubEnv('MATOLOOP_WEB_REVISION', 'a'.repeat(40))
+  vi.stubEnv('MATOLOOP_WEB_VERSION', '2026-10-08-aaaaaaaa')
   const values = new Map()
   vi.stubGlobal('sessionStorage', {
     getItem: key => values.get(key) ?? null,
@@ -54,26 +56,51 @@ describe('PWA updates', () => {
     return { reload, serviceWorker, worker }
   }
 
-  it('shares a five-minute cooldown across focus and reconnect while keeping the hourly fallback', async () => {
-    vi.useFakeTimers()
+  async function trackWorkerChecks() {
+    vi.useFakeTimers({ now: 0 })
     updateEnvironment({ waiting: false })
     window.setInterval = setInterval
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
     const { register } = await import('register-service-worker')
     await import('../src-pwa/register-service-worker')
     const checks = []
-    const update = async () => checks.push(Date.now())
-    vi.setSystemTime(0)
-    register.mock.lastCall[1].registered({ update })
+    register.mock.lastCall[1].registered({ update: async () => checks.push(Date.now()) })
+    return checks
+  }
+
+  it('shares a five-minute cooldown across focus and reconnect while keeping the hourly fallback', async () => {
+    const checks = await trackWorkerChecks()
     const emit = name => window.dispatchEvent(new Event(name))
-    vi.advanceTimersByTime(300_000)
+    await vi.advanceTimersByTimeAsync(300_000)
     emit('focus')
-    vi.advanceTimersByTime(299_999)
+    await vi.advanceTimersByTimeAsync(299_999)
     emit('matoloop:backend-reconnected')
-    vi.advanceTimersByTime(1)
+    await vi.advanceTimersByTimeAsync(1)
     emit('matoloop:backend-reconnected')
-    vi.advanceTimersByTime(3_000_000)
+    await vi.advanceTimersByTimeAsync(3_000_000)
     expect(checks).toEqual([0, 300_000, 600_000, 3_600_000])
+  })
+
+  it('bypasses the cooldown once per changed web target and retries a missing worker only once', async () => {
+    const checks = await trackWorkerChecks()
+    await vi.advanceTimersByTimeAsync(1000)
+    const target = JSON.stringify({ revision: 'b'.repeat(40), version: '2026-10-09-bbbbbbbb' })
+    updates.receiveUpdateTarget(target)
+    await vi.advanceTimersByTimeAsync(1000)
+    updates.receiveUpdateTarget(target)
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(checks).toEqual([0, 1000, 31_000])
+  })
+
+  it('offers a direct reload only on a clean target in a browser without service workers', async () => {
+    const { reload } = updateEnvironment()
+    delete navigator.serviceWorker
+    updates.receiveUpdateTarget(JSON.stringify({ revision: 'b'.repeat(40), version: '2026-10-09-bbbbbbbb-dirty' }))
+    expect(updates.browserUpdate()).toBeNull()
+    updates.receiveUpdateTarget(JSON.stringify({ revision: 'b'.repeat(40), version: '2026-10-09-bbbbbbbb' }))
+    expect(reload).not.toHaveBeenCalled()
+    await updates.requestPwaUpdate()
+    expect(reload).toHaveBeenCalledOnce()
   })
 
   it('previews the waiting worker revision, not the latest backend revision', async () => {

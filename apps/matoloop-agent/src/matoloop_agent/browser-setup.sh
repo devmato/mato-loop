@@ -4,10 +4,10 @@ export PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
 umask 077
 
 agent=("$MATOLOOP_BROWSER_EXECUTABLE" -m matoloop_agent)
-playwright=("$MATOLOOP_BROWSER_EXECUTABLE" -m playwright)
+dependencies=("$MATOLOOP_BROWSER_EXECUTABLE" -m playwright install-deps chromium)
 if [ "${MATOLOOP_BROWSER_FROZEN:-0}" = 1 ]; then
     agent=("$MATOLOOP_BROWSER_EXECUTABLE")
-    playwright=("$MATOLOOP_BROWSER_EXECUTABLE" __playwright)
+    dependencies=("$MATOLOOP_BROWSER_EXECUTABLE" browser-install-deps)
 fi
 
 check_tool() {
@@ -51,7 +51,7 @@ else
                 trap 'rm -f "$before" "$after"' EXIT
                 dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' |
                     sed -n 's/^ii  //p' | sort -u > "$before"
-                "${playwright[@]}" install-deps chromium
+                "${dependencies[@]}"
                 dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' |
                     sed -n 's/^ii  //p' | sort -u > "$after"
                 packages="${MATOLOOP_BROWSER_DATA_DIR}/../system-packages.txt"

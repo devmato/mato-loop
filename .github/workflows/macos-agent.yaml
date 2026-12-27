@@ -36,7 +36,7 @@ jobs:
           test "$(id -u)" -ne 0
           python -c 'import platform; assert platform.machine() == "arm64"'
           python -m pip install uv==0.10.9
-          uv sync --frozen
+          uv sync --frozen --group browser
           mkdir -p "$RUNNER_TEMP/macos-agent"
           export TMPDIR="$(cd "$RUNNER_TEMP/macos-agent" && pwd -P)"
           uv run --no-sync python - <<'PY'

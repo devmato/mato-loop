@@ -2131,6 +2131,15 @@ class BrowserWorker:
         closing.result()
 
 
+def main() -> None:
+    """Entry point for the packaged worker zipapp."""
+    if sys.platform == "win32":
+        from .windows_job import contain_process_tree
+
+        contain_process_tree()
+    asyncio.run(serve(Path(sys.argv[1])))
+
+
 async def serve(root: Path) -> None:
     if (
         sys.platform not in {"linux", "win32", "darwin"}

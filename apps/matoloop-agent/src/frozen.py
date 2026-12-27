@@ -38,11 +38,6 @@ def main() -> None:
         from matoloop_agent.posix_process import exec_in_directory
 
         exec_in_directory(int(sys.argv[2]), sys.argv[3:])
-    if command == "__playwright":
-        from playwright.__main__ import main as playwright
-
-        del sys.argv[1]
-        return playwright()
 
     from matoloop_agent.__main__ import main as agent
 

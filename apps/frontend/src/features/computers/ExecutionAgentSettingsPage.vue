@@ -44,12 +44,12 @@
         <q-td :props="props">
           {{ props.row.agentVersion || 'Unbekannt' }}
           <q-icon
-            v-if="props.row.agentVersion && props.row.agentVersion !== agents.backendVersion"
+            v-if="props.row.agentVersion && props.row.agentVersion !== referenceVersion"
             name="info_outline" color="primary" size="xs" class="q-ml-xs"
             role="img" aria-hidden="false" tabindex="0"
-            :aria-label="`Abweichende Agent-Version. ${agentVersionLabel(props.row.agentVersion, agents.backendVersion)}. MatoLoop-Version: ${agents.backendVersion || 'Unbekannt'}`"
+            :aria-label="`Abweichende Agent-Version. ${agentVersionLabel(props.row.agentVersion, referenceVersion)}. ${referenceLabel}: ${referenceVersion || 'Unbekannt'}`"
           >
-            <q-tooltip>{{ agentVersionLabel(props.row.agentVersion, agents.backendVersion) }} · MatoLoop-Version: {{ agents.backendVersion || 'Unbekannt' }}</q-tooltip>
+            <q-tooltip>{{ agentVersionLabel(props.row.agentVersion, referenceVersion) }} · {{ referenceLabel }}: {{ referenceVersion || 'Unbekannt' }}</q-tooltip>
           </q-icon>
         </q-td>
       </template>
@@ -83,7 +83,7 @@
           </div>
         </dl>
         <div>
-          <div class="text-subtitle2">{{ agentVersionLabel(managedAgent.agentVersion, agents.backendVersion) }}</div>
+          <div class="text-subtitle2">{{ agentVersionLabel(managedAgent.agentVersion, referenceVersion) }}</div>
           <div v-if="!managedAgent.connected" class="text-caption app-muted">Zuletzt gemeldeter Agent-Stand</div>
         </div>
         <div>
@@ -91,11 +91,11 @@
           <div>{{ managedAgent.agentVersion || 'Unbekannt' }}</div>
         </div>
         <div>
-          <div class="text-caption app-muted">MatoLoop-Version · Referenz für Updates</div>
-          <div>{{ agents.backendVersion || 'Unbekannt' }}</div>
+          <div class="text-caption app-muted">{{ referenceLabel }}</div>
+          <div>{{ referenceVersion || 'Unbekannt' }}</div>
         </div>
         <div class="text-body2 app-muted">
-          Verglichen wird mit dieser MatoLoop-Instanz. Das Commit-Datum zeigt das Alter, nicht die neueste verfügbare Veröffentlichung. Ein Update übernimmt den MatoLoop-Stand und kann auch auf einen älteren Stand wechseln.
+          Ein Update übernimmt die Agent-Zielversion dieser Instanz. Sie kann auch älter sein. Das Commit-Datum zeigt das Alter, nicht die neueste verfügbare Veröffentlichung.
         </div>
         <div v-if="!agents.installationTarget" class="text-body2 app-muted">
           Für diesen MatoLoop-Stand ist kein reproduzierbares Web-Update verfügbar.
@@ -219,6 +219,8 @@ const expiryFormatter = new Intl.DateTimeFormat('de-DE', {
 const $q = useQuasar()
 const { confirm } = useConfirm()
 const agents = useExecutionAgentStore()
+const referenceVersion = computed(() => agents.installationTarget?.version ?? agents.backendVersion)
+const referenceLabel = computed(() => agents.installationTarget ? 'Agent-Zielversion dieser Instanz' : 'MatoLoop-Version')
 const configDialogOpen = ref(false)
 const pairingDialogOpen = ref(false)
 const tokenDialogOpen = ref(false)
@@ -443,7 +445,7 @@ function confirmUpdates(selected) {
     ? 'Ältere Agent-Versionen benötigen noch geschlossene Terminals und Browser sowie abgeschlossene Vorgänge. '
     : ''
   return confirm(
-    `${names} auf den MatoLoop-Stand aktualisieren? Dieser kann auch älter sein. ${interruption}${legacy}Die Agents sind während des Updates vorübergehend nicht verfügbar.`,
+    `${names} auf die Agent-Zielversion dieser Instanz aktualisieren? Diese kann auch älter sein. ${interruption}${legacy}Die Agents sind während des Updates vorübergehend nicht verfügbar.`,
     selected.length === 1 ? 'Agent aktualisieren' : 'Agents aktualisieren', { okLabel: 'Aktualisieren' }
   )
 }

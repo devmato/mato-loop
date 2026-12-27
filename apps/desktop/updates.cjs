@@ -60,12 +60,44 @@ async function updateOffer(installed, target, platform, request = fetch, mode) {
 
 async function checkUpdates(profile, origin, setup) {
   // Setup is bound to the installation's instance, not a server selected later.
-  if (setup && (setup.mode === 'checkout' || setup.origin !== origin)) return null
+  if (setup && (setup.mode === 'checkout' || setup.origin !== origin)) return {}
   const target = await installationTarget(origin, (url, options) => profile.fetch(url, {
     ...options, bypassCustomProtocolHandlers: true
-  }))
+  }), 'desktop')
   const deb = process.platform === 'linux' && process.arch === 'x64' && !process.env.APPIMAGE
-  return updateOffer(require('./package.json').matoloop, target, deb ? 'linux-deb' : `${process.platform}-${process.arch}`, fetch, setup?.mode)
+  const installed = require('./package.json').matoloop
+  const offer = await updateOffer(installed, target, deb ? 'linux-deb' : `${process.platform}-${process.arch}`, fetch, setup?.mode)
+  return { revision: target.revision, offer, retry: !offer && installed?.revision !== target.revision }
+}
+
+// Resume, online and stream hints share one timer per login. Hints affect timing only.
+function scheduleUpdate(state, check, revision) {
+  if (revision !== undefined) {
+    if (typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision) || revision === state.hint) return
+    state.hint = revision
+    if (revision === state.verified) return
+  }
+  if (state.running || (state.timer && !revision)) return
+  clearTimeout(state.timer)
+  const delay = Math.max(0, (state.last ?? -Infinity) + (revision ? 3000 : 30000) - Date.now())
+  state.timer = setTimeout(run, delay).unref()
+
+  async function run(retry = false) {
+    state.timer = null
+    state.running = true
+    state.last = Date.now()
+    const hint = state.hint
+    const result = await check().catch(() => null)
+    state.running = false
+    if (!result) return // Installation started or the login changed.
+    const unavailable = result.retry && (!result.revision || result.revision !== state.verified)
+    state.verified = result.revision
+    if (state.hint !== hint && state.hint !== result.revision) {
+      state.timer = setTimeout(run, 3000).unref()
+    } else if (!retry && (unavailable || (revision && hint !== result.revision))) {
+      state.timer = setTimeout(() => run(true), 30000).unref()
+    }
+  }
 }
 
 async function download(offer, runtime = require('electron-updater')) {
@@ -98,4 +130,4 @@ async function verifyInstaller({ updater, sha512 }) {
   if (hash.digest('base64') !== sha512) throw new Error('Installer checksum mismatch')
 }
 
-module.exports = { checkUpdates, updateOffer, download, verifyInstaller, validBuild, packageVersion }
+module.exports = { checkUpdates, scheduleUpdate, updateOffer, download, verifyInstaller, validBuild, packageVersion }

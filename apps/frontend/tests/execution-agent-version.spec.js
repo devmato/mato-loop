@@ -3,7 +3,7 @@ import { agentVersionLabel } from '../src/features/computers/version'
 import { agentDisplayName } from '../src/features/computers/display'
 
 it.each([
-  ['2026-10-08-aaaaaaaa', '2026-10-08-aaaaaaaa', 'Gleicher Stand wie MatoLoop'],
+  ['2026-10-08-aaaaaaaa', '2026-10-08-aaaaaaaa', 'Versionen stimmen überein'],
   ['2026-10-07-bbbbbbbb', '2026-10-08-aaaaaaaa', 'Abweichender Stand · älterer Commit'],
   ['2026-10-09-bbbbbbbb', '2026-10-08-aaaaaaaa', 'Abweichender Stand · neuerer Commit'],
   ['2026-10-08-bbbbbbbb', '2026-10-08-aaaaaaaa', 'Abweichender Stand'],

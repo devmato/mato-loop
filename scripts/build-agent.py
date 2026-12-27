@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import re
@@ -11,6 +12,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -30,12 +32,14 @@ root = Path.cwd()
 source = root / 'apps/matoloop-agent/src'
 icon = str(root / 'apps/frontend/public/icons/icon-512.png')
 datas = [(str(Path(SPECPATH) / 'build-version.txt'), 'matoloop_version')]
+datas.append((str(Path(SPECPATH) / 'worker.pyz'), 'matoloop_agent'))
 if sys.platform == 'linux':
     datas.append((str(source / 'matoloop_agent/browser-setup.sh'), 'matoloop_agent'))
 analysis = Analysis(
     [str(source / 'frozen.py')],
     pathex=[SPECPATH],
-    datas=datas + copy_metadata('playwright') + copy_metadata('mcp'),
+    datas=datas + copy_metadata('mcp'),
+    excludes=['playwright', 'PIL', 'matoloop_agent.browser_worker'],
 )
 exe = EXE(
     PYZ(analysis.pure), analysis.scripts, [('X utf8', None, 'OPTION'), ('u', None, 'OPTION')],
@@ -63,7 +67,61 @@ def target_platform() -> str:
     return f"{system}-{arch}"
 
 
+def browser_payload(work: Path, packages: list[dict]) -> None:
+    """Ship the worker protocol and its locked download recipe, not its interpreter or wheels."""
+    target = target_platform()
+    wheel_tag = {
+        "linux-x64": "manylinux2014_x86_64.whl",
+        "linux-arm64": "manylinux2014_aarch64.musllinux_1_1_aarch64.whl",
+        "macos-arm64": "macosx_11_0_arm64.whl",
+        "windows-x64": "win_amd64.whl",
+        "windows-arm64": "win_arm64.whl",
+    }[target]
+    uv = next(package for package in packages if package["name"] == "uv")
+    (wheel,) = [item for item in uv["wheels"] if item["url"].endswith(wheel_tag)]
+    requirements = subprocess.check_output(
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--only-group",
+            "browser-worker",
+            "--no-header",
+            "--no-annotate",
+            "--format",
+            "requirements-txt",
+        ],
+        cwd=PROJECT,
+    ).replace(b"\r\n", b"\n")
+    modules = [
+        "browser_worker",
+        "browser_contracts",
+        "browser_storage",
+        "protocol",
+        "errors",
+        "windows_paths",
+    ]
+    if os.name == "nt":
+        modules.extend(["windows_handles", "windows_job"])
+    with zipfile.ZipFile(work / "worker.pyz", "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("uv.json", json.dumps({key: wheel[key] for key in ("url", "hash", "size")}))
+        bundle.writestr("requirements.txt", requirements)
+        bundle.writestr("__main__.py", "from matoloop_agent.browser_worker import main\nmain()\n")
+        # Do not import the Agent core from the worker environment.
+        bundle.writestr("matoloop_agent/__init__.py", "")
+        for module in modules:
+            path = f"matoloop_agent/{module}.py"
+            bundle.write(PROJECT / "src" / path, path)
+
+
 def freeze(work: Path, package: Path) -> None:
+    packages = tomllib.loads((PROJECT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    browser_payload(work, packages)
+    # PyInstaller converts the PNG icon at build time. Never collect Pillow into the Agent.
+    icon_deps = []
+    if sys.platform in {"win32", "darwin"}:
+        pillow = next(item["version"] for item in packages if item["name"] == "pillow")
+        icon_deps = ["--with", f"pillow=={pillow}"]
     stamp = work / "build-version.txt"
     subprocess.run([sys.executable, VERSION_HELPER, "--output", stamp], cwd=ROOT, check=True)
     spec = work / "agent.spec"
@@ -85,6 +143,7 @@ def freeze(work: Path, package: Path) -> None:
             "--no-dev",
             "--with",
             PYINSTALLER,
+            *icon_deps,
             "python",
             "-m",
             "PyInstaller",
@@ -111,7 +170,9 @@ def freeze(work: Path, package: Path) -> None:
     version = subprocess.check_output([executable, "--version"], cwd=package, text=True).strip()
     if version != stamp.read_text(encoding="ascii").strip():
         raise SystemExit("The packaged Agent reported an incorrect version")
-    subprocess.run([executable, "__playwright", "--version"], cwd=package, check=True)
+    for path in package.rglob("*"):
+        if path.name.lower() in {"playwright", "pil", "node", "node.exe"}:
+            raise SystemExit(f"Unexpected browser dependency in native package: {path.name}")
     if os.name == "posix":
         subprocess.run(
             [executable, "__installer", "--help"],

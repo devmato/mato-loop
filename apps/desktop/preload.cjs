@@ -141,6 +141,9 @@ if (process.isMainFrame && location.protocol === 'https:') {
     ...(['darwin', 'win32'].includes(process.platform) ? { openNotificationSettings: () => noticeAction('settings') } : {}),
     notify: ({ id, title, body, category }) => ipcRenderer.send('notice', { id, title, body, category }),
     closeBanners: () => ipcRenderer.send('close-banners'),
+    hintUpdate(revision) {
+      if (typeof revision === 'string' && /^[0-9a-f]{40}$/.test(revision)) ipcRenderer.send('desktop-online', revision)
+    },
     onUpdate(callback) {
       onUpdate = callback
       if (offer) callback(offer)

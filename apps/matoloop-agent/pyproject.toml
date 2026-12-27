@@ -9,8 +9,6 @@ dependencies = [
     "matoloop-version",
     "httpx>=0.28.1,<1",
     "mcp>=1.14.0,<2.0.0",
-    "pillow>=12.1.1,<13",
-    "playwright==1.59.0",
     "pydantic>=2.11,<3",
     "tree-sitter>=0.25,<0.27",
     "tree-sitter-bash>=0.25,<0.26",
@@ -22,7 +20,11 @@ matoloop-agent = "matoloop_agent.__main__:main"
 
 [dependency-groups]
 browser = ["pillow>=12.1.1,<13", "playwright==1.59.0"]
+# The native package exports only this worker's wheels and the bootstrap wheel digest.
+browser-worker = [{ include-group = "browser" }, "pydantic>=2.11,<3"]
+browser-bootstrap = ["uv==0.10.9"]
 dev = [
+    { include-group = "browser" },
     "ruff>=0.14.11,<0.15",
     "watchfiles>=1.1,<2",
 ]

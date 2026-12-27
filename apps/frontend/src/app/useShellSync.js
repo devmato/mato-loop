@@ -24,7 +24,7 @@ import { useProviderStore } from 'src/features/providers/store'
 import { applyBranding, useAppearanceStore } from 'src/features/settings/appearance-store'
 import { terminalControlCenterState } from 'src/app/control-center/manifest'
 import { dispatchResourceChanges } from 'src/app/resource-changes'
-import { isPwaUpdateReload } from 'src/app/pwa-update'
+import { isPwaUpdateReload, receiveUpdateTarget, updateComponent } from 'src/app/pwa-update'
 import { searchShortcutAction } from 'src/features/search/shortcut'
 import { randomUuid } from 'src/utils/random-id'
 import { mobile } from 'src/mobile/client'
@@ -417,12 +417,17 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     changeSource?.close()
     const params = new URLSearchParams()
     if (changeCursor) params.set('cursor', changeCursor)
+    const component = !mobile && updateComponent()
+    if (component) params.set('update', component)
     const owner = previewOwner.value
     if (owner) params.set('desktopOwner', owner)
     if (notifications.desktopPushOwner) desktopPush ??= listenForDesktopPush(router, notifications)
     const query = params.toString()
     const source = new EventSource(query ? `/api/events?${query}` : '/api/events')
     changeSource = source
+    if (component) source.addEventListener('update-target', event => {
+      if (!disposed && source === changeSource) receiveUpdateTarget(event.data)
+    })
     if (owner) source.addEventListener('desktop-push', event => {
       if (disposed || source !== changeSource || suspended || nativeSuspended || owner !== previewOwner.value) return
       const payload = JSON.parse(event.data)

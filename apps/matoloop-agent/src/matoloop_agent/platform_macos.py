@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -79,7 +80,7 @@ class MacOSPlatform(PosixPlatform):
             from .browser_macos import finish_setup
 
             raise SystemExit(asyncio.run(finish_setup(install_packages=command == "browser-setup")))
-        if command == "browser-worker":
+        if command == "browser-worker" and not getattr(sys, "frozen", False):
             from .browser_worker import serve
 
             asyncio.run(serve(Path(arguments[0])))

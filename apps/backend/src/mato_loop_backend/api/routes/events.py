@@ -32,6 +32,7 @@ from mato_loop_backend.change_events import (
 )
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
+from mato_loop_backend.execution.maintenance import installation_target
 from mato_loop_backend.models import Project, UserAccount
 from mato_loop_backend.notifications import desktop_pushes
 from mato_loop_backend.project_status import project_status_rows
@@ -153,6 +154,7 @@ async def stream_changes(
     is_admin = user.is_admin
     token = request.cookies.get(get_runtime_config().session_cookie_name)
     cursor = request.headers.get("last-event-id") or request.query_params.get("cursor")
+    update = request.query_params.get("update")
     desktop = request.query_params.get("desktopOwner") == str(user_id)
     login_id = (await require_login_session(db, token)).id if desktop else None
     await db.rollback()
@@ -187,6 +189,13 @@ async def stream_changes(
                 return delivery, changes.acquire_projection(partial(_load_summaries, user_id, changes))
 
             try:
+                # Connection metadata is not a change delivery: never advance the replay cursor.
+                if update in ("web", "desktop"):
+                    try:
+                        build = installation_target(update).model_dump()
+                    except ApiError:
+                        build = None
+                    yield f"event: update-target\ndata: {json.dumps(build)}\n\n"
                 while next_batch is not None or projecting is not None:
                     await asyncio.wait(
                         [task for task in (next_batch, next_push, projecting[1] if projecting else None) if task is not None],

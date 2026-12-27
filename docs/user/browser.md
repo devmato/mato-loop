@@ -11,7 +11,7 @@ Mit der Browser-Integration bedienst du gemeinsam mit dem Agenten Webseiten im s
 
 Browser-Tools starten die Laufzeit auch ohne geöffnete App. Beim ersten Einsatz in einer Session erscheint der **Browser** als Tab, ohne das Control Center zu öffnen oder den aktiven Tab zu wechseln. Wenn du den Browser-Tab schließt, kannst du ihn bei Bedarf über den Launcher wieder hinzufügen. Abgelehnte Hostpakete können die Funktion unverfügbar lassen.
 
-Bei nativen Agent-Updates bleibt die eingerichtete Browser-Unterstützung erhalten. Das Update prüft die passende Chromium-Version vor der Aktivierung. Fehlen zusätzliche Systempakete, bleibt die bisherige Agent-Version aktiv. Kläre die fehlenden Pakete vor einem erneuten Update und bestätige ihre Installation ausdrücklich.
+Native Agents laden die private Python-Umgebung für den Browser, Playwright und Chromium erst bei der Einrichtung. Hast du den Browser schon eingerichtet, kann das erste Update die neue Umgebung einmalig nachladen. Spätere Updates verwenden sie weiter, solange die Abhängigkeiten passen. Das Update prüft Chromium vor der Aktivierung. Fehlen zusätzliche Systempakete, bleibt die bisherige Agent-Version aktiv. Kläre die fehlenden Pakete vor einem erneuten Update und bestätige ihre Installation ausdrücklich.
 
 ## Desktop-Ansicht
 

@@ -600,7 +600,11 @@ if ($Command -in @('source','adopt')) {
         $state | Add-Member -NotePropertyName version -NotePropertyValue $version -Force
     }
     if ($Command -eq 'source' -and (-not $state.setupManaged -or -not $Preference)) { Fail 'Run matoloop-agent adopt --agent first.' }
-    if (-not $Preference) { $Preference = if ($state.buildLocal) { 'local' } elseif ($state.sourceMode) { $state.sourceMode } else { 'auto' } }
+    $previousMode = if ($state.buildLocal) { 'local' } elseif ($state.sourceMode) { $state.sourceMode } else { 'auto' }
+    if (-not $Preference) { $Preference = $previousMode }
+    if ($Command -eq 'source' -and -not $state.installedMode) {
+        $state | Add-Member -NotePropertyName installedMode -NotePropertyValue $previousMode -Force
+    }
     if ($Command -eq 'adopt') {
         if ((Test-Path -LiteralPath "$root\.git") -or -not [IO.Path]::IsPathRooted($state.homeDirectory)) { Fail 'Unexpected Agent directory.' }
         Assert-ExternalWorkspace $state.homeDirectory
@@ -673,8 +677,9 @@ if ($existing -and -not ($FromSource -or $FromPackage -or $FromGitHub -or $Build
 if (-not $existing -and -not (Test-Path -LiteralPath $marker) -and ((Test-Path -LiteralPath $root) -and
     (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1))) { Fail 'The installation directory is not empty.' }
 Assert-AgentTasks
+$previousMode = if ($existing.buildLocal) { 'local' } elseif ($existing.sourceMode -eq 'github') { 'github' } else { 'auto' }
 $mode = if ($FromSource) { 'checkout' } elseif ($FromGitHub -or $FromPackage) { 'github' }
-    elseif ($BuildLocal -or $existing.buildLocal) { 'local' } elseif ($existing.sourceMode -eq 'github') { 'github' } else { 'auto' }
+    elseif ($BuildLocal) { 'local' } elseif ($Unified -and $Preference -eq 'auto') { 'auto' } else { $previousMode }
 $BuildLocal = $mode -eq 'local'
 
 $connection = Read-AgentCredential
@@ -707,7 +712,7 @@ if ($FromSource) {
     if (-not $sourceUrl) { $sourceUrl = $env:MATOLOOP_AGENT_SOURCE_URL }
 } elseif (-not $Revision) {
     try {
-        $target = Invoke-RestMethod -Uri ($InstanceUrl.TrimEnd('/') + '/api/execution-agents/installation-target') `
+        $target = Invoke-RestMethod -Uri ($InstanceUrl.TrimEnd('/') + '/api/execution-agents/installation-target?component=agent') `
             -TimeoutSec 30 -MaximumRedirection 0
     } catch { Fail 'The backend installation target is unavailable; use a published backend build.' }
     if ($target.revision -isnot [string] -or $target.revision -cnotmatch '\A[0-9a-f]{40}\z' -or
@@ -716,6 +721,12 @@ if ($FromSource) {
         Fail 'The backend returned an invalid installation target.'
     }
     $Revision = $target.revision
+    if ($Command -eq 'update' -and -not $HomeDirectory -and $existing.instanceUrl -ceq $InstanceUrl.TrimEnd('/') -and
+        $existing.packageRevision -ceq $Revision -and $previousMode -eq $mode -and
+        (-not $existing.installedMode -or $existing.installedMode -eq $mode)) {
+        Write-Host 'Agent is up to date.'
+        return
+    }
 }
 $configFile = Join-Path $data 'config.json'
 $config = State $configFile

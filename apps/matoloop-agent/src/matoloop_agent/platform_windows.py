@@ -10,6 +10,7 @@ import os
 import platform
 import shutil
 import socket
+import sys
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,7 @@ class WindowsPlatform:
             from .browser_windows import finish_setup
 
             raise SystemExit(asyncio.run(finish_setup(install_packages=command == "browser-setup")))
-        if command == "browser-worker":
+        if command == "browser-worker" and not getattr(sys, "frozen", False):
             from .browser_worker import serve
 
             asyncio.run(serve(Path(arguments[0])))

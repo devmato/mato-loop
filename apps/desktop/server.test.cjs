@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { originOf, sameOrigin, instancePartition } = require('./server.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
-const { updateOffer, verifyInstaller } = require('./updates.cjs')
+const { checkUpdates, scheduleUpdate, updateOffer, verifyInstaller } = require('./updates.cjs')
 const { desktopSetup, useSetupProfile } = require('./setup.cjs')
 const { pageCommand, captureHiddenPage } = require('./browser.cjs')
 
@@ -93,6 +93,41 @@ test('adopted Windows Desktop follows offline source changes only at a known pro
   }
   fs.writeFileSync(file, JSON.stringify({ ...installed, layout: '../Programs/MatoLoop', instanceUrl: 'https://test.invalid', mode: 'auto' }))
   assert.equal(read(), null)
+})
+
+test('Desktop resolves its own component target through the instance session', async () => {
+  const origin = 'https://test.invalid'
+  await assert.rejects(checkUpdates({ fetch(url, options) {
+    assert.equal(url, `${origin}/api/execution-agents/installation-target?component=desktop`)
+    assert.equal(options.bypassCustomProtocolHandlers, true)
+    throw new Error('Instance offline')
+  } }, origin), /Instance offline/)
+})
+
+test('a changed hint expedites one check and one retry without repeating on reconnect', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const checks = []
+  let revision = 'a'.repeat(40)
+  const timing = {}
+  const check = async () => {
+    checks.push(Date.now())
+    // The target endpoint can lag behind the stream during a rollout.
+    return { revision: checks.length === 2 ? 'a'.repeat(40) : revision, retry: checks.length > 2 }
+  }
+  const advance = async ms => {
+    t.mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  scheduleUpdate(timing, check)
+  await advance(0)
+  scheduleUpdate(timing, check, revision)
+  revision = 'b'.repeat(40)
+  scheduleUpdate(timing, check, revision)
+  await advance(3000)
+  scheduleUpdate(timing, check, revision)
+  await advance(30000)
+  await advance(60000)
+  assert.deepEqual(checks, [0, 3000, 33000])
 })
 
 test('only a newer official build matching the exact instance revision can offer a download', async () => {

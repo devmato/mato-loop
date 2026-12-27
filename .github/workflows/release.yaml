@@ -24,6 +24,9 @@ jobs:
     outputs:
       revision: ${{ steps.source.outputs.revision }}
       tag: ${{ steps.source.outputs.tag }}
+      components: ${{ steps.targets.outputs.components }}
+      native_matrix: ${{ steps.targets.outputs.matrix }}
+      packages: ${{ steps.targets.outputs.packages }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,12 +47,18 @@ jobs:
           ./scripts/release.sh
           printf 'revision=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$(python3 scripts/check-version.py)" >> "$GITHUB_OUTPUT"
+      - name: Resolve release component targets
+        id: targets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/native-assets.py plan release >> "$GITHUB_OUTPUT"
 
   native:
     needs: [release]
     uses: ./.github/workflows/desktop.yml
     with:
       revision: ${{ needs.release.outputs.revision }}
+      native_matrix: ${{ needs.release.outputs.native_matrix }}
 
   publish:
     needs: [release, native]
@@ -62,6 +71,7 @@ jobs:
       CI_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_REVISION: ${{ needs.release.outputs.revision }}
       RELEASE_TAG: ${{ needs.release.outputs.tag }}
+      MATOLOOP_COMPONENTS: ${{ needs.release.outputs.components }}
       CONTAINER_REGISTRY: ghcr.io
       CONTAINER_IMAGE_NAMESPACE: ${{ github.repository }}
       CONTAINER_USERNAME: ${{ github.actor }}
@@ -76,6 +86,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.release.outputs.packages == 'true'
         with:
           pattern: native-*
           path: ${{ runner.temp }}/native

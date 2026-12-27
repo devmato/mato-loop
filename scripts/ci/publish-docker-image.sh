@@ -117,7 +117,14 @@ LABELS=(--label "org.opencontainers.image.created=$CREATED"
     --label "org.opencontainers.image.licenses=AGPL-3.0-only"
     --label "org.opencontainers.image.revision=$REVISION"
     --label "org.opencontainers.image.version=$VERSION")
-BUILD_ARGS=(--build-arg "BUILD_REVISION=$REVISION" --build-arg "MATOLOOP_VERSION=$VERSION")
+BUILD_VERSION="$VERSION"
+if [[ "$IMAGE" == matoloop-agent && -n "${MATOLOOP_COMPONENTS:-}" ]]; then
+    BUILD_VERSION="$(python3 -c 'import json, os; print(json.loads(os.environ["MATOLOOP_COMPONENTS"])["agent"]["version"])')"
+fi
+BUILD_ARGS=(--build-arg "BUILD_REVISION=$REVISION" --build-arg "MATOLOOP_VERSION=$BUILD_VERSION")
+if [[ "$DOCKERFILE" == apps/backend/Dockerfile && -n "${MATOLOOP_COMPONENTS:-}" ]]; then
+    BUILD_ARGS+=(--build-arg "MATOLOOP_COMPONENTS=$MATOLOOP_COMPONENTS")
+fi
 if [[ "${CONTAINER_REGISTRY:-}" == ghcr.io && ( "$IMAGE" == matoloop-server || "$IMAGE" == matoloop-relay ) ]]; then
     # Create new GHCR packages with the repository-labelled image, not a separate
     # untagged attestation manifest racing the image on the first push.

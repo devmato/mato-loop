@@ -113,8 +113,8 @@ matoloop-agent uninstall
 matoloop-agent uninstall --purge
 ```
 
-Standalone setup and `update` retrieve the running backend's full commit SHA from
-`/api/execution-agents/installation-target`. Packaged installations stage a new release
+Standalone setup and `update` retrieve the pinned Agent commit SHA from the running
+backend's `/api/execution-agents/installation-target?component=agent`. Packaged installations stage a new release
 after verifying the archive checksum and revision. See [installation target](../../docs/computer-maintenance.md#installation-target).
 Updates can move forward or backward; they do not change a user's original checkout.
 There is no branch prompt. Use `install` from a checkout to deploy local development changes.
@@ -135,6 +135,11 @@ checks and smoke-tests a trusted local archive without activating a service. Rem
 a CI build. Windows PowerShell equivalents are `-Build`, `-OutputDir`, `-FromPackage`,
 `-VerifyOnly` and `-FromSource`. Never use an untrusted installer or local archive:
 checksums protect against corruption, not a compromised publisher.
+
+The native package does not include Playwright, Node or Pillow. Use the existing
+[browser setup](BROWSER.md#setup-and-verification) to install the optional worker
+environment and Chromium. Docker images and the default development sync include
+the browser dependencies; production source builds opt in with `--group browser`.
 
 ## Native macOS installation (Apple Silicon)
 
@@ -235,7 +240,7 @@ disappears five minutes after the work finishes or immediately when the Agent di
 
 ## Container updates and development checks
 
-Managed Docker Agents can update to the running backend's exact commit through **Agent aktualisieren** or `matoloop-agent update`. Updates survive restart; recreation restores the selected image version. Data and workspaces remain in their mounts. See [computer maintenance](../../docs/computer-maintenance.md) for lifecycle and recovery details and [Windows acceptance](../../docs/windows-agent-acceptance.md) for native validation.
+Managed Docker Agents can update to the running backend's Agent target through **Agent aktualisieren** or `matoloop-agent update`. Updates survive restart; recreation restores the selected image version. Data and workspaces remain in their mounts. See [computer maintenance](../../docs/computer-maintenance.md) for lifecycle and recovery details and [Windows acceptance](../../docs/windows-agent-acceptance.md) for native validation.
 
 Run repository checks from the root through the development stack:
 

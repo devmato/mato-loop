@@ -102,15 +102,12 @@ class LinuxPlatform(PosixPlatform):
             from .browser import finish_setup
 
             raise SystemExit(asyncio.run(finish_setup()))
-        if command == "browser-install-worker":
-            from playwright.__main__ import main as install_playwright
+        if command == "browser-install-deps" and getattr(sys, "frozen", False):
+            from .browser_environment import BrowserEnvironment
 
-            if os.getuid() == 0:
-                raise SystemExit(1)
-            sys.argv = ["playwright", "install", "--no-shell", "chromium"]
-            install_playwright()
-            return True
-        if command == "browser-worker":
+            python = BrowserEnvironment(Path(os.environ["MATOLOOP_BROWSER_DATA_DIR"])).command()
+            os.execv(python[0], [*python, "-m", "playwright", "install-deps", "chromium"])
+        if command == "browser-worker" and not getattr(sys, "frozen", False):
             from .browser_worker import serve
 
             asyncio.run(serve(Path(arguments[0])))

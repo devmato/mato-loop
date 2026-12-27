@@ -67,9 +67,10 @@ async function detectAgent(root, origin, windows = process.platform === 'win32')
   return 'pair'
 }
 
-async function installationTarget(origin, request = fetch) {
+async function installationTarget(origin, request = fetch, component = 'agent') {
   checkOrigin(origin)
-  const response = await request(`${origin}/api/execution-agents/installation-target`, {
+  if (component !== 'desktop' && component !== 'agent') throw new Error('Invalid installation component')
+  const response = await request(`${origin}/api/execution-agents/installation-target?component=${component}`, {
     redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(15000),
   })
   const { revision, version } = await readJson(response, 200, 4096)

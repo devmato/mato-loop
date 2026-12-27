@@ -105,7 +105,7 @@ retain their existing launcher lock, exclusive request file, and activation jour
 
 Installed native Linux Agents advertise `maintenance.start`; older installations
 need one local installation of a compatible Agent. Requests carry an
-action, job ID, and the full backend commit SHA for updates. The existing installer state and `paths()` select every managed
+action, job ID, and the full Agent target SHA for updates. The existing installer state and `paths()` select every managed
 path.
 
 The Linux adapter starts a transient systemd unit as the installation user so the
@@ -132,7 +132,9 @@ PowerShell worker reads its DPAPI-protected Agent credential, invokes the existi
 installer for update or uninstall without purge, and sends the completion through
 the same authenticated backend endpoint. It survives stopping the Agent task.
 Missing task setup omits the maintenance capability. Portal maintenance requires
-no Windows password request. Native package updates do not need Git or uv.
+no Windows password request. Native package updates need no system installation of Git or uv.
+
+On Linux, Windows and macOS the native Agent retains its executable identity. Its package includes the browser worker code and locked dependency list, not Playwright, Node or Pillow. Browser setup provisions a private Python environment below `tools/browser-env`. A previously configured browser triggers this preparation during migration. Updates reuse matching environments and check Chromium before activation; rollback can still use the previous environment. Docker and development installations include the browser group up front.
 
 Native Apple Silicon macOS uses the same installer lifecycle below
 `~/Library/Application Support/MatoLoop/agent` for new installs, with a user LaunchAgent instead of
@@ -270,7 +272,7 @@ and verifies the installed Desktop against the [exact NSIS payload](windows-agen
 an update or restarting either component. Automatic Agent maintenance and Desktop preparation
 read the selected source on the next update. Windows Desktop only supports `auto` and `github`.
 
-Use `--from-github` for packages only. With `--build-local`, build the backend SHA from
+Use `--from-github` for packages only. With `--build-local`, build the component SHA from
 official `develop` or `main` history, never from a branch tip or an instance-provided URL.
 Linux and macOS use temporary build directories, the existing Agent builder and Electron packaging.
 Git is required, plus Xcode Command Line Tools on macOS, `objdump` for Linux Agent builds,
@@ -280,11 +282,13 @@ The separate `--from-source` option uses a local development checkout instead of
 
 ## Installation target
 
-`GET /api/execution-agents/installation-target` exposes public build metadata:
+`GET /api/execution-agents/installation-target?component=agent` exposes public build metadata:
 `revision` (full commit SHA) and `version` (UTC date/SHA version). It requires no
 pairing and is not cached. The backend refuses missing, dirty, or inconsistent
 build metadata with `maintenance.targetUnavailable`; there is no fallback branch.
-Production images stamp the full revision together with the display version.
+Use `component=desktop` or `component=web` for the other targets. The unqualified endpoint retains a complete pair for older installers. Without a component manifest, clean single-revision builds retain their original target. The computer list compares the reported Agent with `installationTarget.version`, not `backendVersion`.
+
+An authenticated app stream requesting `update=web` or `update=desktop` gets an `update-target` hint on each connection without advancing the change cursor. The shared prompt uses a waiting service worker or an independently checked Desktop offer. Browsers without service worker support can reload the changed web build directly. An unchanged target requires no restart.
 
 Standalone Linux, macOS and Windows setup asks for the instance URL if needed, retrieves the
 installation target and fetches the matching [native archive](ci-and-releases.md#desktop-test-packages)

@@ -39,6 +39,7 @@ from .browser_contracts import (
     BrowserSetupReadResult,
     BrowserStatus,
 )
+from .browser_environment import BrowserEnvironment
 from .browser_storage import (
     browser_file,
     checkpoint_exists,
@@ -61,11 +62,6 @@ def browser_command(command: str) -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, command]
     return [sys.executable, "-m", "matoloop_agent", command]
-
-
-def chromium_install_command() -> list[str]:
-    module = ["__playwright"] if getattr(sys, "frozen", False) else ["-m", "playwright"]
-    return [sys.executable, *module, "install", "--no-shell", "chromium"]
 
 
 def desktop_offer(config, session_id: str) -> dict | None:
@@ -110,7 +106,10 @@ class BrowserRuntime:
         self.filesystem = filesystem
         self.lock = asyncio.Lock()
         self.worker = None
-        self.container = os.environ.get("MATOLOOP_AGENT_CONTAINER") == "1"
+        self.private = (
+            BrowserEnvironment(config.data_dir) if getattr(sys, "frozen", False) else None
+        )
+        self.container = not self.private and os.environ.get("MATOLOOP_AGENT_CONTAINER") == "1"
         self.installation = (
             CONTAINER_INSTALLATION
             if self.container
@@ -229,6 +228,8 @@ class BrowserRuntime:
         self.directory(path, 0o700, uid, create=create)
 
     def missing_python_packages(self) -> list[str]:
+        if self.private:
+            return [] if self.private.worker_command() else ["pillow", "playwright"]
         if self.container:
             return []
         from importlib.util import find_spec
@@ -239,6 +240,25 @@ class BrowserRuntime:
             if find_spec(name) is None
         ]
 
+    async def run_installer(self, command: list[str], env: dict[str, str]) -> int:
+        _, options = self.environment()
+        process = await asyncio.create_subprocess_exec(*command, env=env, cwd="/", **options)
+        return await process.wait()
+
+    async def install_chromium(self, environment: dict[str, str]) -> None:
+        if self.private:
+            if self.installation != self.config.data_dir.parent / "tools" / "browser":
+                raise AgentError("browser.setupFailed", "Invalid browser installation")
+            await self.private.prepare(self.run_installer, environment)
+        self.storage_directory(self.installation.parent)
+        self.runtime_directory(self.installation)
+        environment["PLAYWRIGHT_SKIP_BROWSER_GC"] = "1"
+        python = self.private.command() if self.private else [sys.executable]
+        print("Installing the matching Chromium version.", flush=True)
+        command = [*python, "-m", "playwright", "install", "--no-shell", "chromium"]
+        if await self.run_installer(command, environment):
+            raise AgentError("browser.setupFailed", "Managed browser installation failed")
+
     @property
     def supported(self) -> bool:
         return sys.platform.startswith("linux")
@@ -247,11 +267,14 @@ class BrowserRuntime:
         return {"cwd": "/", "start_new_session": True}
 
     async def spawn(self, root: Path, *, setup_probe: bool = False) -> None:
-        if self.missing_python_packages():
+        command = (
+            self.private.worker_command() if self.private else browser_command("browser-worker")
+        )
+        if not command or (not self.private and self.missing_python_packages()):
             raise AgentError("browser.dependenciesMissing", "Required browser packages are missing")
         environment, options = self.environment()
         self.worker = await asyncio.create_subprocess_exec(
-            *browser_command("browser-worker"),
+            *command,
             str(root),
             env=environment,
             **self.worker_options(),
@@ -502,17 +525,26 @@ class BrowserRuntime:
             await asyncio.shield(entry.wait_task)
 
     async def start_setup(self, owner_id: str) -> dict:
-        root = self.storage(owner_id)
+        if not self.supported:
+            raise AgentError("browser.unsupported", "Browser host is unsupported")
         if self.setup is not None and self.setup.exit_code is None:
             return await self.status()
         if self.worker is not None:
             raise AgentError("browser.busy", "Browser runtime is active")
         if self.setup_task is not None:
             await self.setup_task
-        script = Path(__file__).with_name("browser-setup.sh")
-        uv = self.config.data_dir.parent / "tools/bin/uv"
-        if not uv.is_file():
-            uv = Path(shutil.which("uv") or "uv")
+        environment = self.setup_environment()
+        environment.update(
+            MATOLOOP_BROWSER_DATA_DIR=str(self.config.data_dir),
+            MATOLOOP_BROWSER_ROOT=str(self.storage(owner_id)),
+            MATOLOOP_BROWSER_INSTALLATION=str(self.installation),
+        )
+        self.setup_offset = 0
+        self.setup = await self.launch_setup(environment)
+        self.setup_task = asyncio.create_task(self.run_setup_output(self.setup))
+        return await self.status()
+
+    def setup_environment(self) -> dict[str, str]:
         environment = {
             "HOME": str(Path.home()),
             "PATH": BROWSER_PATH,
@@ -520,14 +552,19 @@ class BrowserRuntime:
             "TERM": "xterm-256color",
             "MATOLOOP_BROWSER_EXECUTABLE": sys.executable,
             "MATOLOOP_BROWSER_FROZEN": "1" if getattr(sys, "frozen", False) else "0",
-            "MATOLOOP_BROWSER_UV_EXECUTABLE": str(uv),
             "MATOLOOP_AGENT_CONTAINER": "1" if self.container else "0",
-            "MATOLOOP_BROWSER_DATA_DIR": str(self.config.data_dir),
-            "MATOLOOP_BROWSER_ROOT": str(root),
-            "MATOLOOP_BROWSER_INSTALLATION": str(self.installation),
         }
-        self.setup_offset = 0
-        self.setup = self.terminal._spawn(
+        if not self.private and not self.container:
+            uv = self.config.data_dir.parent / "tools/bin/uv"
+            environment["MATOLOOP_BROWSER_UV_EXECUTABLE"] = str(
+                uv if uv.is_file() else shutil.which("uv") or "uv"
+            )
+        return environment
+
+    async def launch_setup(self, environment: dict[str, str]):
+        # This entry is deliberately not registered with disconnect-scoped terminals.
+        script = Path(__file__).with_name("browser-setup.sh")
+        return self.terminal._spawn(
             str(uuid4()),
             [str(Path("/bin/bash").resolve()), str(script)],
             self.terminal.home,
@@ -535,9 +572,6 @@ class BrowserRuntime:
             100,
             environment,
         )
-        # This entry is deliberately not registered with disconnect-scoped terminals.
-        self.setup_task = asyncio.create_task(self.run_setup_output(self.setup))
-        return await self.status()
 
     async def setup_io(self, action: str, args) -> dict:
         entry = self.setup
@@ -823,6 +857,29 @@ class _Setup:
 class NativeBrowserRuntime(BrowserRuntime):
     """Non-interactive setup and authenticated loopback views on macOS and Windows."""
 
+    def setup_environment(self) -> dict[str, str]:
+        environment, _ = self.environment()
+        network = (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "NODE_EXTRA_CA_CERTS",
+            "UV_NATIVE_TLS",
+            "PLAYWRIGHT_DOWNLOAD_HOST",
+            "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST",
+        )
+        if sys.platform == "win32":
+            network += ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+        environment.update({key: os.environ[key] for key in network if key in os.environ})
+        environment["PLAYWRIGHT_SKIP_BROWSER_GC"] = "1"
+        return environment
+
+    def runtime_directory(self, path: Path, *, create: bool = True) -> None:
+        self.storage_directory(path, create=create)
+
     async def stop_installation(self) -> None:
         await self.stop_worker(self.setup.process)
 
@@ -840,12 +897,7 @@ class NativeBrowserRuntime(BrowserRuntime):
             async with entry.condition:
                 entry.condition.notify_all()
 
-    async def launch_setup(self, root: Path, environment: dict[str, str]) -> dict:
-        environment.update(
-            MATOLOOP_BROWSER_DATA_DIR=str(self.config.data_dir),
-            MATOLOOP_BROWSER_ROOT=str(root),
-            MATOLOOP_BROWSER_INSTALLATION=str(self.installation),
-        )
+    async def launch_setup(self, environment: dict[str, str]) -> _Setup:
         process = await asyncio.create_subprocess_exec(
             *browser_command("browser-setup"),
             **self.worker_options(),
@@ -854,10 +906,7 @@ class NativeBrowserRuntime(BrowserRuntime):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        self.setup_offset = 0
-        self.setup = _Setup(str(uuid4()), process)
-        self.setup_task = asyncio.create_task(self.run_setup_output(self.setup))
-        return await self.status()
+        return _Setup(str(uuid4()), process)
 
     async def setup_io(self, action: str, args) -> dict:
         if self.setup is None or self.setup.terminal_id != args.setup_id:
@@ -1054,37 +1103,32 @@ class BrowserManager(BrowserRuntime):
         )
 
 
-async def finish_setup() -> int:
-    """Complete the fixed setup script with a runtime-user install and a disposable probe."""
+async def finish_setup(manager_type=BrowserManager, *, install_packages: bool = False) -> int:
+    """Install the optional worker, then probe it in a disposable profile on every platform."""
     from .config import AgentConfig
 
     data = Path(os.environ["MATOLOOP_BROWSER_DATA_DIR"])
     config = AgentConfig.model_validate({"homeDirectory": data})
     config._data_directory = data
-    manager = BrowserManager(config, None)
+    manager = manager_type(config, None)
     manager.installation = Path(os.environ["MATOLOOP_BROWSER_INSTALLATION"])
     try:
-        root = manager.runtime_root(Path(os.environ["MATOLOOP_BROWSER_ROOT"]))
-        environment, options = manager.environment()
-        environment["HOME"] = str(root)
+        profile = Path(os.environ["MATOLOOP_BROWSER_ROOT"])
+        root = manager.runtime_root(profile.resolve() if sys.platform == "darwin" else profile)
         if not manager.container:
-            print("Installing the matching Chromium version.", flush=True)
-            manager.directory(manager.installation.parent, 0o711 if options else 0o700, os.getuid())
-            if not manager.installation.exists():
-                manager.installation.mkdir(mode=0o700)
-                if options:
-                    os.chown(manager.installation, options["user"], options["group"])
-            manager.directory(manager.installation, 0o700, options.get("user", os.getuid()))
-            process = await asyncio.create_subprocess_exec(
-                *browser_command("browser-install-worker"),
-                env=environment,
-                cwd="/",
-                **options,
-            )
-            if await process.wait() != 0:
-                raise AgentError("browser.setupFailed", "Managed browser installation failed")
-            print("Chromium installation completed.", flush=True)
-        print("Starting the browser runtime check.", flush=True)
+            if isinstance(manager, NativeBrowserRuntime):
+                environment = manager.setup_environment()
+                if install_packages and not manager.private:
+                    command = manager.source_install_command()
+                    if await manager.run_installer(command, environment):
+                        raise AgentError(
+                            "browser.setupFailed", "Browser package installation failed"
+                        )
+            else:
+                environment, _ = manager.environment()
+                environment["HOME"] = str(root)
+            await manager.install_chromium(environment)
+        print("Starting the sandboxed browser runtime check.", flush=True)
         await manager.spawn(root, setup_probe=True)
         started = await manager.rpc("start")
         started.pop("viewEndpoint", None)

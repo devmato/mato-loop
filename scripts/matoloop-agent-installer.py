@@ -268,11 +268,12 @@ def validate_revision(value: str) -> str:
     return value
 
 
-def target_revision(instance: str) -> str:
+def agent_target(instance: str) -> tuple[str, str]:
     backend_url(instance)
     try:
         with build_opener(_NoRedirect).open(
-            instance.rstrip("/") + "/api/execution-agents/installation-target", timeout=30
+            instance.rstrip("/") + "/api/execution-agents/installation-target?component=agent",
+            timeout=30,
         ) as response:
             target = json.loads(response.read(4097))
     except (OSError, ValueError):
@@ -284,7 +285,11 @@ def target_revision(instance: str) -> str:
         rf"[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-{revision[:8]}", target["version"]
     ):
         fail("the backend installation target is not a clean source version")
-    return revision
+    return revision, target["version"]
+
+
+def target_revision(instance: str) -> str:
+    return agent_target(instance)[0]
 
 
 def fetch_source(repository: str, revision: str, destination: Path) -> None:
@@ -1085,7 +1090,15 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
     instance = (
         paired_instance(layout["data"] / "agent-state/credential.json") or state["instanceUrl"]
     )
+    cli = revision is None
     revision = target_revision(instance) if revision is None else validate_revision(revision)
+    mode = state.get("packageSource", "auto")
+    if cli and state.get("sourceType") == "package" and state.get("installedMode", mode) == mode:
+        stamp = layout["venv"] / "revision.txt"
+        if stamp.is_file() and stamp.read_text().strip() == revision:
+            check_registration(layout)
+            print("Agent is up to date.")
+            return
     # Managed source installs use the same verified release as package updates.
     with tempfile.TemporaryDirectory(prefix=".update-", dir=layout["root"]) as temporary:
         source = Path(temporary) / "source"
@@ -1096,7 +1109,7 @@ def update(*, in_process: bool = False, revision: str | None = None) -> None:
                 "--stage-package",
                 revision,
                 temporary,
-                state.get("packageSource", "auto"),
+                mode,
             )
             source = Path(temporary) / "package"
             executable = source / (
@@ -1523,6 +1536,7 @@ def container_init(repository: str) -> None:
 
 def container_request(job_id: str | None, revision: str | None) -> None:
     root = container_root()
+    os.kill(int((root / "launcher.pid").read_text()), 0)
     if job_id:
         UUID(job_id)
         validate_revision(revision)
@@ -1531,8 +1545,18 @@ def container_request(job_id: str | None, revision: str | None) -> None:
         instance = paired_instance(data / "agent-state/credential.json")
         if instance is None:
             fail("pair the Agent before requesting an update")
-        revision = target_revision(instance)
-    os.kill(int((root / "launcher.pid").read_text()), 0)
+        revision, version = agent_target(instance)
+        state = json.loads((root / "install.json").read_text())
+        source = root / state["release"] / "source"
+        stamp = source / "libs/python/version/src/matoloop_version/build-version.txt"
+        if (
+            "previousRelease" not in state
+            and not (root / "update-request.json").exists()
+            and stamp.is_file()
+            and stamp.read_text().strip() == version
+        ):
+            print("Agent is up to date.")
+            return
     # Publish a complete request exclusively, including during update preparation.
     with tempfile.NamedTemporaryFile(mode="w", dir=root, encoding="utf-8") as stream:
         json.dump({"jobId": job_id, "revision": revision}, stream)
@@ -1768,6 +1792,7 @@ def package_source(mode: str | None) -> None:
         if checkout or mode not in PACKAGE_SOURCES:
             fail("a development checkout cannot be switched to managed updates")
         check_registration(layout)
+        state.setdefault("installedMode", state.get("packageSource", "auto"))
         state["packageSource"] = mode
         write_json(layout["state"], state)
     print("checkout" if checkout else state.get("packageSource", "auto"))

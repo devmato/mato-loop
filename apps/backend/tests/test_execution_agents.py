@@ -574,6 +574,22 @@ async def test_public_installation_target_matches_the_running_build(backend_buil
     )
 
 
+async def test_component_targets_preserve_legacy_pair_and_reject_wrong_build(monkeypatch, backend_build):
+    manifest = {
+        key: {"revision": letter * 40, "version": f"2026-10-07-{letter * 8}"}
+        for key, letter in zip(("agent", "desktop", "web", "legacy"), "bcde", strict=True)
+    }
+    manifest["backend"] = backend_build
+    monkeypatch.setattr(maintenance, "component_manifest", lambda: manifest)
+    assert maintenance.installation_target().model_dump() == manifest["agent"]
+    assert (await execution_agents_route.get_installation_target(Response())).model_dump() == manifest["legacy"]
+    for key in ("agent", "desktop", "web"):
+        assert (await execution_agents_route.get_installation_target(Response(), key)).model_dump() == manifest[key]
+    manifest["backend"] = "b" * 40
+    with pytest.raises(ApiError, match="maintenance.targetUnavailable"):
+        maintenance.installation_target()
+
+
 @pytest.mark.parametrize("version, available", [
     ("2026-10-08-aaaaaaaa", True),
     ("2026-10-08-aaaaaaaa-dirty", False),

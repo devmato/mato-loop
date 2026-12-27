@@ -16,7 +16,7 @@ const target = { version: '2026-10-08-a1b2c3d4', revision: 'a1b2c3d4'.repeat(5) 
 
 test('setup pins the full uncached target from the selected origin without cookies or redirects', async () => {
   const result = await installationTarget(origin, (url, options) => {
-    assert.equal(url, `${origin}/api/execution-agents/installation-target`)
+    assert.equal(url, `${origin}/api/execution-agents/installation-target?component=agent`)
     assert.equal(options.credentials, 'omit')
     assert.equal(options.redirect, 'error')
     assert.equal(options.cache, 'no-store')
@@ -122,7 +122,7 @@ function desktop() {
   const cookies = new EventEmitter()
   const profile = { cookies, fetch(url, options) {
     if (options.redirect !== 'error' || !options.bypassCustomProtocolHandlers) throw new Error('unsafe request')
-    if (url === `${origin}/api/execution-agents/installation-target`) return Response.json(target)
+    if (url === `${origin}/api/execution-agents/installation-target?component=agent`) return Response.json(target)
     if (options.credentials !== 'include') throw new Error('missing login')
     if (url === `${origin}/api/auth/me`) return Response.json(account)
     if (url === `${origin}/api/execution-agents` && options.method === 'POST') {

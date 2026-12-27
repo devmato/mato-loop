@@ -227,7 +227,7 @@ validate_instance() {
 
 installation_target() {
     validate_instance
-    metadata=$(curl -q -gfsS --max-time "${1:-30}" --max-filesize 4096 --proto '=https,http' -- "$INSTANCE_URL/api/execution-agents/installation-target") || fail 'Cannot reach the MatoLoop server.'
+    metadata=$(curl -q -gfsS --max-time "${2:-30}" --max-filesize 4096 --proto '=https,http' -- "$INSTANCE_URL/api/execution-agents/installation-target?component=$1") || fail 'Cannot reach the MatoLoop server.'
     metadata=$(printf '%s' "$metadata" | tr -d '[:space:]')
     REVISION=$(printf '%s\n' "$metadata" | sed -nE 's/^\{"revision":"([0-9a-f]{40})","version":"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}"\}$/\1/p')
     case "$metadata" in *-"$(printf '%.8s' "$REVISION")"'"}') ;; *) fail 'Invalid backend version.' ;; esac
@@ -306,7 +306,8 @@ build_native() (
         xcode-select -p >/dev/null || fail 'Local builds require Xcode Command Line Tools.'
         PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
     fi
-    work="$STAGE/build"
+    # Do not reuse the other component's checkout or ancestry check.
+    work="$STAGE/build/$1"
     mkdir -p -m 700 "$work/home" "$work/tmp"
     export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/home/cache" XDG_CONFIG_HOME="$work/home/config" XDG_DATA_HOME="$work/home/data"
     export UV_CACHE_DIR="$work/uv-cache" UV_PYTHON_INSTALL_DIR="$work/python" UV_PYTHON_INSTALL_BIN=0
@@ -321,7 +322,7 @@ build_native() (
         tar -C "$ROOT" -cf "$work/checkout.tar" --null -T "$work/files"
         tar -C "$repo" -xf "$work/checkout.tar"
         history=$ROOT
-    elif [ ! -d "$repo/.git" ]; then
+    else
         git init -q "$repo"
         git -C "$repo" remote add origin https://github.com/devmato/mato-loop.git
         git -C "$repo" fetch -q --filter=blob:none --no-tags origin refs/heads/develop:refs/remotes/origin/develop refs/heads/main:refs/remotes/origin/main
@@ -610,7 +611,7 @@ prepare_desktop() {
         printf 'ready\n'
         read -r decision && [ "$decision" = restart ] || exit 1
         update_phase=target
-        installation_target
+        installation_target desktop
         [ "$app_target" = "$REVISION" ] || fail 'Desktop update target changed.'
         update_phase=verify
         check_desktop
@@ -633,7 +634,10 @@ prepare_desktop() {
 }
 
 desktop_record() {
-    printf '{"component":"desktop","mode":"%s","revision":"%s","build":%s,"instanceUrl":"%s"}\n' "$@"
+    # Preserve the active source while an offline preference change is pending.
+    pending=
+    if [ "${5:-$1}" != "$1" ]; then pending=",\"installedMode\":\"$5\""; fi
+    printf '{"component":"desktop","mode":"%s","revision":"%s","build":%s,"instanceUrl":"%s"%s}\n' "$1" "$2" "$3" "$4" "$pending"
 }
 
 # Only read the installer's own scalar metadata here. Never read credentials or
@@ -659,6 +663,8 @@ detect_agent() {
         *) fail 'Unrecognized Agent metadata. Use the original installer.' ;;
     esac
     case "$agent_mode" in auto|github|local|checkout) ;; *) fail 'Invalid Agent source.' ;; esac
+    active_agent_mode=$(agent_field installedMode)
+    active_agent_mode=${active_agent_mode:-$agent_mode}
     case "$agent_origin" in http://*|https://*) ;; *) fail 'Invalid Agent instance.' ;; esac
     case "${agent_origin#*://}" in ''|*@*|*\?*|*\#*|*[[:space:]]*) fail 'Invalid Agent instance.' ;; esac
     agent_present=true
@@ -714,27 +720,23 @@ show_components() {
     fi
 }
 
-# Only a confirmed match on the same instance rules out an update.
-component_status() {
-    if [ "$1" != 'update uninstall' ]; then echo "$1"
-    elif [ -z "$2" ]; then echo installed
-    elif [ "$3" != "$preview_url" ]; then echo other
-    elif [ -z "$preview_revision" ]; then echo installed
-    elif [ "$2" = "$preview_revision" ] || [ "$2" = "$preview_version" ]; then echo current
-    else echo different; fi
-}
-
+# Print the summary on stderr and return only the available actions on stdout.
 component_summary() (
-    label=$2 color=
-    case "$3" in
+    label=$2 actions=$3 origin=$4 color=
+    case "$actions" in
         install) state='Not installed' ;;
         adopt) state='Not managed' ;;
         uninstall) state='Local checkout' ;;
         '') state='System managed' ;;
-        current) label=$preview_version state='Up to date' color=$green ;;
-        different) state='Differs from server' color=$yellow ;;
-        other) state='Different server' ;;
-        installed) state=Installed ;;
+        'update uninstall')
+            name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+            if [ "$origin" != "$preview_url" ]; then state='Different server'
+            elif [ "$5" != "$6" ]; then state='Source changed' color=$yellow
+            elif preview=$(INSTANCE_URL=$origin; installation_target "$name" 4 2>/dev/null; printf '%s %s' "$REVISION" "$VERSION"); then
+                if [ "$label" = "${preview% *}" ] || [ "$label" = "${preview#* }" ]; then
+                    label=${preview#* } state='Up to date' color=$green actions=uninstall
+                else state="Server target: ${preview#* }" color=$yellow; fi
+            else state='Could not check the server version.'; fi ;;
     esac
     if [ "$1" = Agent ] && [ "${#label}" = 40 ]; then
         stamp="$INSTALL_ROOT/venv/bin/_internal/matoloop_version/build-version.txt"
@@ -746,6 +748,7 @@ component_summary() (
     fi
     if [ "${#label}" = 40 ]; then label=; fi
     printf '  %-9s %-20s %s%s%s\n' "$1" "$label" "$color" "$state" "$reset" >&2
+    printf '%s' "$actions"
 )
 
 setup_menu() {
@@ -756,28 +759,18 @@ setup_menu() {
     esac
     printf '\nMatoLoop Setup\n----------------------------------------\nPlatform: %s\n' "$platform" >&2
     preview_url=${INSTANCE_URL:-${installed_origin:-$agent_origin}}
-    preview_revision=
     if [ -n "$preview_url" ]; then
         (INSTANCE_URL=$preview_url; validate_instance)
         printf 'Server:   %s\n' "$preview_url" >&2
-        if [ -n "$desktop_mode" ] || $agent_present; then
-            progress 'Checking for updates...'
-            # Keep offline actions available and recheck the actual target after confirmation.
-            if preview=$(INSTANCE_URL=$preview_url; installation_target 4 2>/dev/null; printf '%s %s' "$REVISION" "$VERSION"); then
-                preview_revision=${preview% *} preview_version=${preview#* }
-                printf 'Version:  %s\n' "$preview_version" >&2
-            else printf '%sCould not check the server version.%s\n' "$yellow" "$reset" >&2; fi
-        fi
+        if [ -n "$desktop_mode" ] || $agent_present; then progress 'Checking for updates...'; fi
     fi
     agent_build=
     if $agent_present; then agent_build=$(agent_version); fi
-    desktop_status=$(component_status "$desktop_actions" "$installed_revision" "${installed_origin:-}")
-    agent_status=$(component_status "$agent_actions" "$agent_build" "$agent_origin")
-    if [ "$desktop_status" = current ]; then desktop_actions=uninstall; fi
-    if [ "$agent_status" = current ]; then agent_actions=uninstall; fi
     printf '\n' >&2
-    if [ "$component" != agent ]; then component_summary Desktop "$installed_revision" "$desktop_status"; fi
-    component_summary Agent "$agent_build" "$agent_status"
+    if [ "$component" != agent ]; then
+        desktop_actions=$(component_summary Desktop "$installed_revision" "$desktop_actions" "${installed_origin:-}" "$active_desktop_mode" "$desktop_mode")
+    fi
+    agent_actions=$(component_summary Agent "$agent_build" "$agent_actions" "$agent_origin" "$active_agent_mode" "$agent_mode")
     set -- 'What would you like to do?'
     if $agent_present; then
         agent_status_lines >&2
@@ -817,7 +810,7 @@ check_launcher() {
 set_source() {
     if $desktop; then
         check_desktop
-        desktop_record "$source_mode" "$installed_revision" "$installed_build" "$installed_origin" > "$STAGE/install.json"
+        desktop_record "$source_mode" "$installed_revision" "$installed_build" "$installed_origin" "$active_desktop_mode" > "$STAGE/install.json"
     fi
     if $agent; then
         agent_mode=$("$launcher" source "$source_mode")
@@ -827,6 +820,12 @@ set_source() {
         desktop_mode=$source_mode
     fi
     show_components
+}
+
+up_to_date() {
+    # Explicit installs repair, and a pending source change still needs activation.
+    [ "$action" = update ] && [ "$source_mode" != checkout ] && [ "$1" = "$REVISION" ] &&
+        [ "$2" = "$3" ] && [ "$2" = "${source_mode:-$2}" ]
 }
 
 setup() {
@@ -892,16 +891,18 @@ setup() {
         [ ! -L "$path" ] || fail "Unexpected symlink: $path"
     done
     desktop_mode= installed_revision= agent_present=false agent_legacy=false agent_mode= agent_origin= external=
+    active_desktop_mode= active_agent_mode=
     launcher="$INSTALL_ROOT/bin/matoloop-agent"
     origin_pattern='https://([a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\])(:[0-9]{1,5})?'
     if [ "$component" != agent ] && [ -f "$record" ]; then
         # Read only our canonical record, without requiring jq, Node or Python.
         installed_record=$(cat "$record")
-        fields=$(sed -nE 's@^\{"component":"desktop","mode":"(auto|github|local|checkout)","revision":"([0-9a-f]{40})","build":([1-9][0-9]{0,8}),"instanceUrl":"('"$origin_pattern"')"\}$@\1 \2 \3 \4@p' "$record")
+        fields=$(sed -nE 's@^\{"component":"desktop","mode":"(auto|github|local|checkout)","revision":"([0-9a-f]{40})","build":([1-9][0-9]{0,8}),"instanceUrl":"('"$origin_pattern"')"(,"installedMode":"(auto|github|local)")?\}$@\1 \2 \3 \4 \8@p' "$record")
         [ -n "$fields" ] && [ "$(awk 'END {print NR}' "$record")" = 1 ] || fail 'Invalid desktop install.json.'
-        read -r desktop_mode installed_revision installed_build installed_origin <<EOF
+        read -r desktop_mode installed_revision installed_build installed_origin active_desktop_mode <<EOF
 $fields
 EOF
+        active_desktop_mode=${active_desktop_mode:-$desktop_mode}
     fi
     if [ -n "$app_target" ]; then
         INSTANCE_URL=${installed_origin:-}
@@ -910,7 +911,6 @@ EOF
     fi
     if [ "$component" != desktop ]; then detect_agent; fi
     if [ "$component" != agent ] && [ -z "$desktop_mode" ] && [ "$action" != source ]; then detect_desktop; fi
-    preview_version= preview_url=
     desktop_actions=install agent_actions=install
     if [ "$component" = agent ] || [ "$external" = 'DEB (system-managed)' ]; then desktop_actions=
     elif [ "$desktop_mode" = checkout ]; then desktop_actions=uninstall
@@ -977,7 +977,7 @@ EOF
         fi
     fi
     if $purge && [ "$action" != uninstall ]; then fail 'Use --purge only with uninstall.'; fi
-    if $desktop && [ "$action" != source ]; then check_desktop; fi
+    if $desktop && [ "$action" != source ] && [ "$action" != update ]; then check_desktop; fi
     if [ -e "$CLI" ]; then grep -qx '# MatoLoop native setup and Agent launcher' "$CLI" || fail 'Unmanaged CLI.'; fi
     if $desktop && [ "$action" != uninstall ] && [ -z "$app_target" ] && [ ! -f "$INSTALL_ROOT/install.json" ] &&
         { [ -L "$WRAPPER" ] || [ -e "$WRAPPER" ]; } && [ "$(readlink "$WRAPPER" 2>/dev/null || :)" != "$CLI" ]; then
@@ -1001,9 +1001,6 @@ EOF
         validate_instance
         if ! $yes; then
             printf '\nMatoLoop %s\nServer:   %s\n' "$action" "$INSTANCE_URL"
-            if [ -n "$preview_version" ] && [ "$preview_url" = "$INSTANCE_URL" ] && [ "$source_mode" != checkout ]; then
-                printf 'Version:  %s\n' "$preview_version"
-            fi
             if $desktop; then
                 change=install
                 if [ -n "$desktop_mode$external" ]; then change='update existing app'; fi
@@ -1066,22 +1063,30 @@ EOF
         if [ ! -f "$ROOT/apps/matoloop-agent/pyproject.toml" ]; then ROOT=$(git rev-parse --show-toplevel); fi
         [ -f "$ROOT/scripts/install-matoloop-agent.sh" ] || fail 'Run --from-source in a MatoLoop checkout.'
         REVISION=$(git -C "$ROOT" rev-parse HEAD)
-    fi
-    if $desktop || [ "$action" = install ] || [ "$action" = adopt ] || [ -n "$source_mode" ]; then
-        if [ "$source_mode" != checkout ]; then installation_target; fi
+    elif $agent; then
+        installation_target agent
+        agent_target=$REVISION
     fi
     if $desktop; then
+        if [ "$source_mode" != checkout ]; then installation_target desktop; fi
         if [ -n "$external" ]; then verify_desktop; fi
         [ -z "$app_target" ] || [ "$app_target" = "$REVISION" ] || fail 'Desktop update target changed.'
-        if [ "$action" = update ] && [ -z "$source_mode" ] && [ "$installed_revision" = "$REVISION" ]; then
+        if [ -z "$app_target" ] && [ "${installed_origin:-}" = "$INSTANCE_URL" ] &&
+            up_to_date "$installed_revision" "$desktop_mode" "$active_desktop_mode"; then
             echo 'Desktop is up to date.'
             desktop=false
-        else prepare_desktop; fi
+            mac_link=
+        else
+            if [ "$action" = update ]; then check_desktop; fi
+            prepare_desktop
+        fi
     fi
     if $agent; then
-        if $agent_present && [ "$action" != adopt ] && [ -z "$source_mode" ] && [ -z "$HOME_DIRECTORY" ]; then
-            progress 'Updating the Agent...'
-            "$launcher" update
+        REVISION=${agent_target:-}
+        if [ "${agent_kind:-}" = package ] && [ -z "$HOME_DIRECTORY" ] &&
+            up_to_date "$(agent_version)" "$agent_mode" "$active_agent_mode"; then
+            echo 'Agent is up to date.'
+            agent=false
         else
             set -- --instance-url "$INSTANCE_URL"
             export MATOLOOP_UNIFIED_SETUP=1
@@ -1097,6 +1102,7 @@ EOF
             fi
         fi
     fi
+    if ! $agent && ! $desktop; then return 0; fi
     if [ -n "$app_target" ]; then
         update_phase=
         printf 'verified\n'
@@ -1252,7 +1258,7 @@ if [ ! -f "$ROOT/apps/matoloop-agent/pyproject.toml" ] || [ -z "$ROOT" ]; then
     REVISION=$DESKTOP_REVISION
     if [ -n "$ARCHIVE" ]; then REVISION=${BUILD_REVISION:-}; fi
     if [ -z "$REVISION" ] && [ -z "$ARCHIVE" ]; then
-        installation_target
+        installation_target agent
     fi
     stage_package
     if [ -n "$DESKTOP_REVISION" ]; then

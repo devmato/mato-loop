@@ -14,7 +14,7 @@ ghcr.io/devmato/mato-loop/matoloop-relay
 
 For existing deployments, `mato-loop` and `matoloop-teams-relay` remain publication aliases of `matoloop-server` and `matoloop-relay`, respectively. Each pair uses the same build and tag policy. Historic tags are not copied to the new names.
 
-All images currently target `linux/amd64` only. Every source version uses `YYYY-MM-DD-<SHA8>`, derived from the commit date in UTC and its first eight SHA characters. The same commit has the same version on `develop` and `main`; local changes append `-dirty`. Native downloads use the full backend revision, not a moving branch.
+All images currently target `linux/amd64` only. Every source version uses `YYYY-MM-DD-<SHA8>`, derived from the commit date in UTC and its first eight SHA characters. The same commit has the same version on `develop` and `main`; local changes append `-dirty`. Native downloads use full component revisions, not a moving branch.
 
 The tag policy deliberately limits mutable artifact storage:
 
@@ -46,15 +46,19 @@ For macOS, `native/package.cjs` builds the universal notification module with Xc
 - Release tags and the manual **Release** workflow require those targets plus macOS ARM64 (Agent and DMG/ZIP).
 - Relevant pull requests and manual **Native packages** runs build all targets as seven-day test artifacts only. They never publish.
 
-Before publishing images, the publishing job verifies the exact native file set, metadata and checksums for the publication commit. It publishes the downloads as a GitHub prerelease `native-<full SHA>`. A stable release links to that set. Keep these assets available as long as their backend is supported.
+Before a GitHub publication, `scripts/ci/components.py` compares each component's build inputs with the revisions in the last published ancestor. Include new packaging inputs there. Shared installer changes affect both native components; frontend changes affect both web and Desktop. The first publication creates a complete baseline. Subsequent runs build only missing native packages and retain the existing CI tests. PRs and local development need no release lookup.
 
-If both workflows publish the same revision, the stable run adds only the macOS files and checksums to an existing `develop` set. Neither run replaces artifacts or the updater manifest. A complete set also satisfies a later `develop` retry. Investigate drafts and unexpected or partial asset sets before retrying publication.
+Each `native-<backend SHA>` prerelease contains a JSON manifest pinning Agent, Desktop, web and a complete legacy pair. Its filename encodes those four SHAs in that order for retention. The server image carries the same manifest and stamps the PWA with its web target; the Agent image reports the Agent target even though OCI tags and labels still identify the deployment commit. A backend-only change needs no new native archive. Follow the links in the prerelease to reused downloads. The publisher checks referenced asset sets and verifies new package names, metadata and checksums before publishing images.
 
-Desktop packages use the commit count from full history as a build sequence. Only a higher build matching the instance revision can trigger an offer. Publication includes SHA-512 digests for the final NSIS and AppImage assets in the existing desktop JSON manifest. `electron-updater` uses this exact release, not a moving feed. The instance cannot specify download URLs. GitHub and HTTPS are the trust boundary: checksums are not independent signatures. There is no signing secret or unattended installation.
+Stable promotion adds missing macOS files and checksums to the referenced `develop` sets, building each from its pinned source. Neither run replaces artifacts or the updater manifest. A complete set also satisfies a later `develop` retry. Investigate drafts and unexpected or partial asset sets before retrying publication.
+
+Desktop packages use the commit count from full history as a build sequence. Only a higher build matching the instance's Desktop target can trigger an offer. Publication includes SHA-512 digests for the final NSIS and AppImage assets in the existing desktop JSON manifest. `electron-updater` uses this exact release, not a moving feed. The instance cannot specify download URLs. GitHub and HTTPS are the trust boundary: checksums are not independent signatures. There is no signing secret or unattended installation.
 
 ## Develop retention
 
 After a successful `develop` publication, the existing GitHub CI job keeps stable releases permanently, plus **at least the newest 20 develop versions and every version published in the last seven days**. A revision kept for any of the five GHCR names or native downloads is kept for all of them. `latest`, `develop`, extra image tags and non-native Git tags protect their revisions. To pin an older deployment, maintain a separate Git tag such as `keep-office` on its exact commit **before** it expires. CI cannot discover external deployments.
+
+Additionally, installed targets referenced by retained releases and still-published backend images protect their native downloads, including the legacy pair. This additional protection does not extend the lifetime of unrelated old image tags.
 
 From a full, current `develop` checkout, preview candidates with `python3 scripts/ci/native-assets.py prune` using authenticated GitHub CLI access and Docker Buildx. Only the GitHub develop push job passes `--apply`. It rechecks Git refs, package versions and the native release, then removes up to three expired revisions per run, oldest first. It removes GHCR versions before the native prerelease and its `native-<SHA>` tag. Historical images without a native release must still match the full revision, source and version in their OCI labels. Ambiguous sets and untagged digests (potential child manifests) are not deleted.
 
@@ -238,7 +242,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Use the same date/SHA tag for MatoLoop and the MatoLoop Agent. `develop` and `latest` are not reproducible deployment references. Managed Docker Agents can also synchronize to the running backend's commit through the WebUI. Such updates survive container restarts, while recreating the container restores the selected image; credentials and workspaces stay in their mounts. See [computer-maintenance.md](computer-maintenance.md).
+Use the same date/SHA tag for MatoLoop and the MatoLoop Agent. `develop` and `latest` are not reproducible deployment references. Managed Docker Agents can also synchronize to the running backend's Agent target through the WebUI. Such updates survive container restarts, while recreating the container restores the selected image; credentials and workspaces stay in their mounts. See [computer-maintenance.md](computer-maintenance.md).
 
 If you use Teams, pin the separately deployed relay to the same date/SHA tag as MatoLoop. See the [Teams deployment guide](user/kanaele.md) for the Portainer image setting.
 

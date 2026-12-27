@@ -38,7 +38,9 @@ Beim Backendstart laufen Datenmigrationen automatisch. `develop` und `latest` si
 
 ### Weboberfläche neu laden
 
-Im Browser und in der installierten Web-App prüft MatoLoop bei der Rückkehr ins Fenster und nach einer erneuten Serververbindung auf Updates der Weboberfläche. Diese Prüfungen erfolgen zusammen höchstens einmal in fünf Minuten. Bleibt das Fenster sichtbar, prüft MatoLoop außerdem stündlich.
+Beim Verbinden und nach einem Serverneustart erfahren Browser, installierte Web-App und Desktop-App, welche Version für sie vorgesehen ist. Hat sich das Ziel geändert, prüfen sie es direkt, ohne auf den nächsten regelmäßigen Check zu warten. Ein reines Backend-Update erfordert kein Neuladen und kein Desktop-Update.
+
+Browser und Web-App prüfen zusätzlich bei der Rückkehr ins Fenster und stündlich bei sichtbarem Fenster. Die Meldung erscheint, sobald die neue Weboberfläche bereitsteht.
 
 Bei **Update für MatoLoop Web verfügbar** übernimmst du die bereitstehende Weboberfläche mit **Jetzt neu laden**. Das aktualisiert nicht den Server.
 
@@ -54,11 +56,11 @@ In beiden Fällen verschiebt **Später** die Meldung um eine Stunde. Wenn du ang
 
 ## Computer-Agents aktualisieren
 
-Aktualisiere nach dem Server-Update auch die Computer-Agents, bevor du die Codesuche, ein Coding-Profil oder reguläre Shell-Befehle direkt im Chat verwendest. Ältere Agents unterstützen die neuen Suchoptionen nicht. Bei Shell-Befehlen weist MatoLoop vor dem Start auf das nötige Update hin, auch bei kurzen Befehlen ohne geschützte Umgebungsvariablen.
+Aktualisiere einen Agent, wenn seine Version vom vorgesehenen Agent-Stand abweicht. Die Versionsnummern von Server und Agent können unterschiedlich sein, obwohl beide aktuell sind. Bei fehlenden Funktionen weist dich MatoLoop auf das nötige Update hin.
 
 Öffne **Einstellungen > Computer > Geräte > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
 
-Die Aktualisierung verwendet den exakten Commit des laufenden Backends, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
+Die Aktualisierung verwendet den vom laufenden Backend festgelegten Agent-Commit, auch wenn dieser älter ist. Dirty- oder unbekannte Backendstände liefern kein verwaltetes Installationsziel. Lokale Checkouts bleiben ein ausdrücklicher Entwicklungsweg und werden nicht durch verwaltete Updates verändert.
 
 Verwaltete native Agents wechseln beim nächsten Update mit dem neuen Installer vom Quellcode auf ein natives Paket. Bei älteren Installationen kann das erste Update noch den Installer über den Quellcode erneuern. [Übernimm eine separate Installation](computer-und-terminal.md#bestehende-installation-ubernehmen), statt sie vorher zu deinstallieren. Fehlt ein GitHub-Paket, etwa bei macOS auf `develop`, wähle `matoloop source local --agent`. Erst das nächste Update baut den Agent lokal. Mit `matoloop source auto --agent` kehrst du zur Automatik zurück. Ohne Zustimmung startet ein unbeaufsichtigtes Update keinen lokalen Build.
 

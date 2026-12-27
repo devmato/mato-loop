@@ -1,4 +1,4 @@
-"""Collect native runner output and publish revision-pinned develop or release assets."""
+"""Collect, validate and publish revision-pinned develop or release assets."""
 
 import base64
 import hashlib
@@ -8,8 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DESKTOP = {"linux-x64": ("AppImage", "deb"), "macos-arm64": ("dmg", "zip"), "windows-x64": ("exe",)}
-DEVELOP_TARGETS = ("linux-x64", "linux-arm64", "windows-x64")
+import components
 
 
 def digest(path: Path) -> str:
@@ -17,61 +16,71 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare(target: str, revision: str) -> None:
+def prepare(platform: str, revision: str) -> None:
     output = Path("dist")
-    for extension in DESKTOP[target]:
+    output.mkdir(exist_ok=True)
+    for extension in components.DESKTOP[platform]:
         (package,) = Path("apps/desktop/dist").glob(f"*.{extension}")
-        path = output / f"matoloop-desktop-{revision}-{target}.{extension}"
+        path = output / f"matoloop-desktop-{revision}-{platform}.{extension}"
         package.replace(path)
         (output / (path.name + ".sha256")).write_text(
             f"{digest(path)}  {path.name}\n", encoding="ascii", newline="\n"
         )
-    if target == "linux-x64":
-        metadata = {
-            "revision": revision,
-            "version": os.environ["MATOLOOP_VERSION"],
-            "build": int(os.environ["MATOLOOP_DESKTOP_BUILD"]),
-        }
+    if platform == "linux-x64":
+        metadata = {**components.target(revision), "build": int(os.environ["MATOLOOP_DESKTOP_BUILD"])}
         (output / f"matoloop-desktop-{revision}.json").write_text(json.dumps(metadata))
 
 
-def packages(revision: str, target: str) -> list[str]:
-    archive = "zip" if target.startswith("windows-") else "tar.gz"
-    return [f"matoloop-agent-{revision}-{target}.{archive}"] + [
-        f"matoloop-desktop-{revision}-{target}.{ext}" for ext in DESKTOP.get(target, ())
-    ]
-
-
-def asset_names(packages: list[str]) -> set[str]:
-    return set(packages) | {name + ".sha256" for name in packages}
-
-
-def develop_assets(revision: str) -> set[str]:
-    common = [name for target in DEVELOP_TARGETS for name in packages(revision, target)]
-    return asset_names(common) | {f"matoloop-desktop-{revision}.json"}
-
-
-def publish(root: Path, revision: str, mode: str) -> None:
+def required(head, refs, mode):
+    # Old clients need one complete pair. Stable releases can add macOS to
+    # previously published develop targets, but never replace an existing file.
     if mode not in ("develop", "release"):
         raise SystemExit("Expected develop or release publication")
-    tag = f"native-{revision}"
-    metadata = root / f"matoloop-desktop-{revision}.json"
-    develop = develop_assets(revision)
-    complete = develop | asset_names(packages(revision, "macos-arm64"))
-    expected = develop if mode == "develop" else complete
-    if {path.name for path in root.iterdir()} != expected:
-        raise SystemExit(f"Native artifacts do not match the {mode} package set")
-    manifest = json.loads(metadata.read_text())
-    if manifest != {
-        "revision": revision,
-        "version": subprocess.check_output(
-            [sys.executable, "scripts/check-version.py"], text=True
-        ).strip(),
-        "build": int(subprocess.check_output(["git", "rev-list", "--count", "HEAD"])),
-    }:
-        raise SystemExit("Desktop metadata does not match the publication checkout")
-    # Pin the updater to the final, renamed assets in this release, not to latest.
-    manifest["sha512"] = {}
+    platforms = components.DEVELOP_TARGETS
+    if mode == "release":
+        platforms = (*platforms, components.MAC)
+    jobs = {}
+    # The legacy target always supplies both; other revisions may supply just one.
+    builds = {head: set(), refs["legacy"]: {"agent", "desktop"}}
+    for key in ("agent", "desktop"):
+        builds.setdefault(refs[key], set()).add(key)
+    for sha, keys in builds.items():
+        assets = components.published(sha)
+        if assets is not None:
+            source = refs if sha == head else components.references(assets)
+            if not source or any(source[key] != sha for key in keys):
+                raise SystemExit(f"Invalid native reference: {sha}")
+            if assets != components.release_assets(sha, source, existing=assets):
+                raise SystemExit(f"Unexpected or incomplete native assets: {sha}")
+        elif sha != head:
+            raise SystemExit(f"Referenced native release is missing: {sha}")
+        for platform in platforms:
+            missing = {key for key in keys if components.files(sha, platform, key) - (assets or set())}
+            if missing:
+                jobs[sha, platform] = missing
+    return jobs
+
+
+def plan(head, mode):
+    refs = components.select(head)
+    jobs = required(head, refs, mode)
+    # Keep the existing desktop tests and Linux Electron smoke test even on
+    # backend-only pushes. No native package is built in a test-only job.
+    for platform in ("linux-x64", "windows-x64"):
+        jobs.setdefault((head, platform), set())
+    matrix = [{"revision": sha, "target": platform, "agent": "agent" in keys,
+               "desktop": "desktop" in keys} for (sha, platform), keys in jobs.items()]
+    print("components=" + json.dumps(components.manifest(head, refs), separators=(",", ":")))
+    print("packages=" + ("true" if any(jobs.values()) else "false"))
+    print("matrix=" + json.dumps({"include": matrix}, separators=(",", ":")))
+
+
+def verify(root, expected, head):
+    actual = {path.name for path in root.iterdir()} if root.exists() else set()
+    if actual != expected:
+        raise SystemExit(f"Native artifacts do not match the publication plan: {actual ^ expected}")
+    metadata = root / f"matoloop-desktop-{head}.json"
+    digests = {}
     for name in sorted(expected):
         if name == metadata.name or name.endswith(".sha256"):
             continue
@@ -80,61 +89,57 @@ def publish(root: Path, revision: str, mode: str) -> None:
             raise SystemExit(f"Incorrect native package checksum: {name}")
         if name.endswith((".exe", ".AppImage")):
             with path.open("rb") as stream:
-                value = hashlib.file_digest(stream, "sha512").digest()
-            manifest["sha512"][name] = base64.b64encode(value).decode("ascii")
+                digests[name] = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
+    if metadata.name in expected:
+        info = json.loads(metadata.read_text())
+        if info != {**components.target(head), "build": int(components.git("rev-list", "--count", "HEAD"))}:
+            raise SystemExit("Desktop metadata does not match the publication checkout")
+        metadata.write_text(json.dumps({**info, "sha512": digests}), encoding="ascii")
 
-    # A tag push and a develop push can refer to the same commit. Never replace
-    # a published archive with the output of a second, non-identical build.
-    existing = subprocess.run(
-        ["gh", "release", "view", tag, "--json", "assets,targetCommitish,isDraft,isPrerelease"],
-        capture_output=True,
-        text=True,
-    )
-    if existing.returncode == 0:
-        release = json.loads(existing.stdout)
-        published = {item["name"] for item in release["assets"]}
-        if (
-            release["targetCommitish"] != revision
-            or release["isDraft"]
-            or not release["isPrerelease"]
-            or published not in (develop, complete)
-            or any(item["state"] != "uploaded" for item in release["assets"])
-        ):
-            raise SystemExit("Native release is incomplete or points to a different commit")
-        # The updater manifest covers only Linux and Windows. Keep it with its original builds.
-        if published == develop and mode == "release":
-            additions = [root / name for name in sorted(complete - develop)]
-            subprocess.run(["gh", "release", "upload", tag, *additions], check=True)
+
+def publish(root, head, mode):
+    refs = components.select(head)
+    data = components.manifest(head, refs)
+    if data != json.loads(os.environ["MATOLOOP_COMPONENTS"]):
+        raise SystemExit("Component plan differs from the publication checkout")
+    jobs = required(head, refs, mode)
+    if not jobs and components.published(head) is not None:
+        # A failed image push can leave all native files published. A retry
+        # still has the original artifacts, which must not replace those files.
         return
-    if existing.stderr.strip() != "release not found":
-        existing.check_returncode()
-    metadata.write_text(json.dumps(manifest), encoding="ascii")
-    subprocess.run(
-        [
-            "gh",
-            "release",
-            "create",
-            tag,
-            "--target",
-            revision,
-            "--prerelease",
-            "--latest=false",
-            "--title",
-            f"MatoLoop native packages {revision[:8]}",
-            "--notes",
-            "Native downloads. SHA-256 files are checksums, not signatures.",
-            *(root / name for name in sorted(expected)),
-        ],
-        check=True,
-    )
+    groups = {head: set()}
+    for (sha, platform), keys in jobs.items():
+        for key in keys:
+            groups.setdefault(sha, set()).update(components.files(sha, platform, key))
+    verify(root, set().union(*groups.values()), head)
+    for sha, names in groups.items():
+        if components.published(sha) is not None and names:
+            subprocess.run(["gh", "release", "upload", f"native-{sha}",
+                            *(root / name for name in sorted(names))], check=True)
+    if components.published(head) is not None:
+        return
+    root.mkdir(exist_ok=True, parents=True)
+    filename = components.marker(refs)
+    (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="ascii")
+    notes = ["Native downloads. SHA-256 files are checksums, not signatures."]
+    for key in ("agent", "desktop"):
+        if refs[key] != head:
+            notes.append(f"[{key.title()} downloads](https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/native-{refs[key]})")
+    subprocess.run([
+        "gh", "release", "create", f"native-{head}", "--target", head, "--prerelease", "--latest=false",
+        "--title", f"MatoLoop native packages {head[:8]}", "--notes", "\n\n".join(notes),
+        *(root / name for name in sorted(groups[head] | {filename})),
+    ], check=True)
 
 
 if __name__ == "__main__":
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    head = components.git("rev-parse", "HEAD")
     if sys.argv[1] == "prune":
         from retention import prune
 
-        prune(head, develop_assets, sys.argv[2:])
+        prune(head, sys.argv[2:])
+    elif sys.argv[1] == "plan":
+        plan(head, sys.argv[2])
     elif sys.argv[1] == "publish":
         _, _, directory, mode = sys.argv
         publish(Path(directory), head, mode)

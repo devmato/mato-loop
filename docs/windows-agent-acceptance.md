@@ -94,7 +94,7 @@ binding is loaded only on Linux.
    URL; failure must leave the installation intact for `matoloop-agent pair` to retry.
    Confirm that a plain `update` does not replace this local source install with a package.
    Also test the downloaded installer on an x64 machine without Git in `PATH`.
-   Confirm the package matches the backend SHA without installing private Git.
+   Confirm the package matches the Agent target SHA without installing private Git.
 2. Run `matoloop-agent status`. Verify
    `Get-ScheduledTask -TaskName 'MatoLoop Agent'` is running and the home is
    `%USERPROFILE%\mato-loop-agent\workspace` (or the chosen external directory).
@@ -120,7 +120,7 @@ binding is loaded only on Linux.
    pairing and workspace stay intact. `MatoLoop Agent Maintenance` must run independently
    of the boot-time Agent task and return to Ready when the update finishes.
    On a legacy managed snapshot, verify that the first package-aware `update`
-   sets `packageRevision` to the backend SHA. Check both local and portal updates
+   sets `packageRevision` to the Agent target SHA. Check both local and portal updates
    without system Git and verify that neither downloads private Git.
    Verify `matoloop-agent --help` after updates. The current bootstrap must repair
    missing tasks even when targeting an older installer. A blocked launcher write

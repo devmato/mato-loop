@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
-from mato_loop_backend.build_info import build_revision
+from mato_loop_backend.build_info import build_revision, is_clean_build
 from mato_loop_backend.settings.models import SettingsDocument
 from mato_loop_backend.settings.store import SettingsStore
 
@@ -72,15 +72,11 @@ class _InstallationHistory(SettingsDocument):
     previous: _InstalledBuild | None = None
 
 
-def _is_clean_build(revision: str, version: str) -> bool:
-    return re.fullmatch(rf"[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-{revision[:8]}", version) is not None
-
-
 async def record_installed_build(db: AsyncSession) -> None:
     revision = build_revision()
     current = (
         _InstalledBuild(revision=revision, version=__version__)
-        if revision and _is_clean_build(revision, __version__) else None
+        if revision and is_clean_build(revision, __version__) else None
     )
     history = await SettingsStore.load(db, _InstallationHistory, for_update=True)
     if current != history.current:
@@ -92,7 +88,7 @@ async def record_installed_build(db: AsyncSession) -> None:
 async def get_installed_changelog(db: AsyncSession) -> ChangelogResponse:
     revision = build_revision()
     result = ChangelogResponse(target_revision=revision, target_version=__version__)
-    if not revision or not _is_clean_build(revision, __version__):
+    if not revision or not is_clean_build(revision, __version__):
         result.status = "unknown_build"
         return result
     history = await SettingsStore.load(db, _InstallationHistory)
@@ -244,7 +240,7 @@ async def get_changelog(query: ChangelogQuery) -> ChangelogResponse:
     explicit = query.base_revision is not None
     base = query.base_revision if explicit else build_revision()
     version = None if explicit else __version__
-    clean = explicit or bool(base and _is_clean_build(base, version or ""))
+    clean = explicit or bool(base and is_clean_build(base, version or ""))
     result = ChangelogResponse(base_revision=base, base_version=version)
     try:
         async with asyncio.timeout(30), httpx.AsyncClient(

@@ -56,6 +56,7 @@ import { backendUnavailable, notifyError } from 'src/utils/notifications'
 import { enableToastSwipe } from 'src/app/toast-swipe'
 import {
   PWA_UPDATE_EVENT,
+  browserUpdate,
   consumeDesktopChangelog,
   consumePwaChangelog,
   currentBuild,
@@ -146,9 +147,11 @@ function snoozeUpdate() {
 
 async function detectWaitingUpdate() {
   try {
-    const registration = await navigator.serviceWorker?.getRegistration?.()
+    const direct = browserUpdate()
+    const registration = direct ? null : await navigator.serviceWorker?.getRegistration?.()
     const worker = registration?.waiting
-    targetBuild.value = null
+    targetBuild.value = direct
+    if (direct) return showUpdate()
     if (!worker) {
       updateAvailable.value = false
       return

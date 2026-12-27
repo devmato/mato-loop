@@ -12,6 +12,42 @@ let snoozedUntil = 0
 let updating = false
 let reloading = false
 let changelogIntent = null
+let webTarget = null
+let checkWorker
+
+function validBuild(build) {
+  return typeof build?.revision === 'string' && REVISION_PATTERN.test(build.revision)
+    && typeof build.version === 'string' && /^\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(build.version)
+    && build.version.endsWith(build.revision.slice(0, 8))
+}
+
+export function updateComponent() {
+  if (import.meta.env.DEV || !validBuild(currentBuild)) return null
+  return window.matoDesktop ? 'desktop' : 'web'
+}
+
+export function receiveUpdateTarget(data) {
+  if (!updateComponent()) return
+  let target
+  try { target = JSON.parse(data) } catch { return }
+  if (target !== null && !validBuild(target)) return
+  if (window.matoDesktop) return window.matoDesktop.hintUpdate?.(target?.revision)
+  if (target?.revision === WEB_REVISION) target = null
+  if (target?.revision === webTarget?.revision) return
+  webTarget = target
+  if (checkWorker) checkWorker(target)
+  else announcePwaUpdate()
+}
+
+// Without a controlling worker, a normal navigation can load the server's bundle.
+export function browserUpdate() {
+  return !checkWorker && !navigator.serviceWorker?.controller ? webTarget : null
+}
+
+export function workerRegistrationFailed() {
+  checkWorker = null
+  if (browserUpdate()) announcePwaUpdate()
+}
 
 // The waiting worker can differ from the current backend during a rolling update.
 export async function waitingBuild(worker) {
@@ -89,22 +125,26 @@ export function isPwaUpdateReload() {
   return reloading
 }
 
-export function observePwaUpdates() {
+export function pwaUpdateInProgress() {
+  return updating || reloading
+}
+
+function rememberPwaChangelog(userId) {
+  try {
+    if (!userId) sessionStorage.removeItem(PWA_CHANGELOG_KEY)
+    else sessionStorage.setItem(PWA_CHANGELOG_KEY, JSON.stringify({ base: WEB_REVISION, userId, createdAt: Date.now() }))
+  } catch { /* Updating must still work without storage. */ }
+}
+
+export function observePwaUpdates(check) {
   const serviceWorker = navigator.serviceWorker
   if (!serviceWorker) return
+  checkWorker = check
   let controller = serviceWorker.controller
   serviceWorker.addEventListener('controllerchange', () => {
     const next = serviceWorker.controller
     if (next && next !== controller && (controller || updating) && !reloading) {
-      if (changelogIntent?.worker === next) {
-        try {
-          sessionStorage.setItem(PWA_CHANGELOG_KEY, JSON.stringify({
-            base: WEB_REVISION, userId: changelogIntent.userId, createdAt: Date.now()
-          }))
-        } catch {
-          // Updating must still work without storage.
-        }
-      }
+      if (changelogIntent?.worker === next) rememberPwaChangelog(changelogIntent.userId)
       changelogIntent = null
       reloading = true
       window.location.reload()
@@ -116,6 +156,11 @@ export function observePwaUpdates() {
 export async function requestPwaUpdate({ showChanges = false, userId = null } = {}) {
   const serviceWorker = navigator.serviceWorker
   if (updating) return false
+  if (browserUpdate()) {
+    rememberPwaChangelog(showChanges && userId)
+    window.location.reload()
+    return true
+  }
   const registration = await serviceWorker?.getRegistration?.()
   const waiting = registration?.waiting
   if (!waiting) return false
@@ -123,12 +168,7 @@ export async function requestPwaUpdate({ showChanges = false, userId = null } = 
   updating = true
   changelogIntent = showChanges && userId && REVISION_PATTERN.test(WEB_REVISION)
     ? { worker: waiting, userId } : null
-  try {
-    // This choice supersedes a changelog still pending from an earlier update.
-    sessionStorage.removeItem(PWA_CHANGELOG_KEY)
-  } catch {
-    // Updating must still work without storage.
-  }
+  rememberPwaChangelog() // Clear any earlier intent until takeover succeeds.
   try {
     await new Promise((resolve, reject) => {
       const finish = (error, keepIntent = false) => {

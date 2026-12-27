@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url')
 const { originOf, sameOrigin, sessionReference, instancePartition } = require('./server.cjs')
 const notifications = require('./notifications.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
-const { checkUpdates, download, verifyInstaller } = require('./updates.cjs')
+const { checkUpdates, scheduleUpdate, download, verifyInstaller } = require('./updates.cjs')
 const { desktopBrowser } = require('./browser.cjs')
 const { setupAgent } = require('./agent.cjs')
 const { desktopSetup, useSetupProfile, prepareUpdate } = require('./setup.cjs')
@@ -35,7 +35,7 @@ const testId = Symbol('test')
 let noticeGeneration = 0
 const bundledProfiles = new WeakSet()
 let updateOffer = null, updateCheck = 0, updating = false
-let lastUpdateCheck = 0, pendingUpdateCheck
+let updateTiming = {}
 app.setAppUserModelId(notifications.appId)
 app.enableSandbox()
 
@@ -59,8 +59,8 @@ function closeBanners() {
 }
 
 function clearNotices() {
-  clearTimeout(pendingUpdateCheck)
-  pendingUpdateCheck = null
+  clearTimeout(updateTiming.timer)
+  updateTiming = {}
   updateCheck++
   updateOffer?.setup?.cancel()
   updateOffer = null
@@ -249,29 +249,28 @@ ipcMain.handle('connect-instance', (event, value) => {
   setImmediate(() => open(origin))
   return true
 })
-// Resume and reconnect often arrive together, sometimes just after an offline check.
-function scheduleUpdateCheck() {
-  if (!authenticated || pendingUpdateCheck) return
-  const delay = Math.max(0, lastUpdateCheck + 30000 - Date.now())
-  pendingUpdateCheck = setTimeout(() => checkDesktopUpdate(), delay).unref()
+function scheduleUpdateCheck(revision) {
+  if (app.isPackaged && authenticated) scheduleUpdate(updateTiming, checkDesktopUpdate, revision)
 }
-ipcMain.on('desktop-online', event => { if (trusted(event)) scheduleUpdateCheck() })
+ipcMain.on('desktop-online', (event, revision) => {
+  if (trusted(event)) scheduleUpdateCheck(revision)
+})
 
 async function checkDesktopUpdate(win = window) {
-  clearTimeout(pendingUpdateCheck)
-  pendingUpdateCheck = null
   const active = () => !quitting && authenticated && window === win && win && !win.isDestroyed() &&
     isClient(win.webContents.getURL(), server)
   if (!app.isPackaged || !active() || (updating && updateOffer) || updateOffer?.target.action === 'restart') return
-  lastUpdateCheck = Date.now()
   const check = ++updateCheck
   const current = managed && desktopSetup()
-  const offer = managed && !current ? null : await checkUpdates(win.webContents.session, server, current).catch(() => null)
+  const result = managed && !current ? {} : await checkUpdates(win.webContents.session, server, current)
+    .catch(() => ({ retry: true }))
   if (!active() || check !== updateCheck) return
-  if (offer && offer.target.revision === updateOffer?.target.revision && offer.sha512 === updateOffer.sha512) return
+  const { offer } = result
+  if (offer && offer.target.revision === updateOffer?.target.revision && offer.sha512 === updateOffer.sha512) return result
   updateOffer?.setup?.cancel()
   updateOffer = offer
   win.webContents.send('desktop-update', offer?.target ?? null)
+  return result
 }
 
 // Only the main process selects the verified asset. Never open a renderer-supplied URL.
@@ -354,8 +353,8 @@ ipcMain.on('identity', (event, active, clientId) => {
     prompted = true
     try { fs.writeFileSync(config, JSON.stringify({ server, prompted }), { mode: 0o600 }) } catch {}
     const win = window
-    void setupAgent(win, server, true).then(() => checkDesktopUpdate(win))
-  } else checkDesktopUpdate()
+    void setupAgent(win, server, true).then(() => { if (win === window) scheduleUpdateCheck() })
+  } else scheduleUpdateCheck()
   updateMenu()
 })
 ipcMain.handle('notice-action', async (event, action) => {
@@ -458,6 +457,7 @@ else {
         }
         return location.pathname === '/login' && !!document.querySelector('input[type=password]')
           && typeof window.matoDesktop?.prepareBrowser === 'function' && !window.require && !window.matoDesktop.setupAgent
+          && typeof window.matoDesktop.hintUpdate === 'function'
       })()`)
       app.exit(safe ? 0 : 1)
       return
@@ -476,7 +476,7 @@ else {
     } catch { tray = null }
     if (app.isPackaged) {
       setInterval(scheduleUpdateCheck, 15 * 60 * 1000).unref()
-      powerMonitor.on('resume', scheduleUpdateCheck)
+      powerMonitor.on('resume', () => scheduleUpdateCheck())
     }
     await open(server)
   }).catch(() => app.exit(1))

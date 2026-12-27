@@ -44,6 +44,7 @@ from mato_loop_backend.execution import (
     transfer_tickets,
 )
 from mato_loop_backend.execution.maintenance import (
+    Component,
     InstallationTarget,
     installation_target,
     maintenance_state,
@@ -168,10 +169,10 @@ class ExecutionAgentStatuses(ApiModel):
 
 
 @router.get("/installation-target")
-async def get_installation_target(response: Response) -> InstallationTarget:
-    # Public build metadata lets an unpaired installer select the exact source.
+async def get_installation_target(response: Response, component: Component = "legacy") -> InstallationTarget:
+    # Old installers use one SHA for both downloads; give them a complete bridge release.
     response.headers["Cache-Control"] = "no-store"
-    return installation_target()
+    return installation_target(component)
 
 
 class ExecutionAgentAliasRequest(ApiModel):

@@ -131,18 +131,24 @@ pinned Playwright Chromium and host libraries. Native installation remains expli
 Linux host package installation requires interactive consent. Readiness performs a real
 sandboxed headless launch and screenshot. Missing sandbox support fails closed.
 
-Windows setup runs non-interactively under the Agent account and uses the managed
-`uv.exe` to install the pinned Python packages and matching Chromium without elevation.
-Its setup output uses the same bounded replay API; there is no interactive setup terminal.
-macOS setup uses the same non-interactive, read-only replay flow with private `uv`,
-pinned Python packages and matching arm64 Chromium. It needs neither sudo nor Homebrew.
+The native archive contains the worker source and a locked install recipe, not Playwright,
+Node, Pillow or Chromium. Browser setup downloads the target's uv wheel from PyPI, checks
+its SHA-256 against the packaged lock data and uses it to install private managed CPython
+and hash-checked binary wheels under `tools/browser-env`. No global Python or uv is used.
+The same worker handles headless Chromium and Desktop CDP connections.
+
+When `tools/browser` already exists, native updates run `browser-install` before activation.
+The first migration or a dependency change needs network access. Unchanged environments
+and matching Chromium are reusable offline. Dependency sets coexist and Chromium cleanup
+is disabled during setup so a failed update can return to the previous runtime.
+
+Windows and macOS setup run non-interactively under the Agent account without elevation.
+Setup output uses the bounded replay API; there is no interactive setup terminal.
 macOS workers run as the installing user; TCC protected-folder restrictions still apply.
-Browser support is optional and uses the existing integration, not a separate desktop app.
 Setup inherits only explicit proxy, certificate and Playwright download-host settings
 from the Agent environment; browser workers do not inherit those installation settings.
-Managed Windows updates include the browser dependency group and probe matching Chromium
-before activation when browser support was installed. Targets predating Windows browser
-support remain installable without advertising browser operations.
+Windows source updates include the browser dependency group when installed. Targets
+predating Windows browser support remain installable without advertising browser operations.
 
 Run checks with `./scripts/dev.sh`. The Agent suite verifies real independent browser
 profiles, page streaming, Unicode input and server-side input fencing in the development

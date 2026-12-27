@@ -329,7 +329,8 @@ class InstallerTests(unittest.TestCase):
                 "curl": """echo request >> "$HOME/requests"
 for url; do :; done
 case "$url" in
-  */installation-target) echo "$TARGET" ;;
+  */installation-target[?]component=desktop) echo "$TARGET" ;;
+  */installation-target[?]component=agent) echo "$AGENT_TARGET" ;;
   *.json) echo "$MANIFEST" ;;
   *) while [ "$1" != --output ] && [ "$1" != -o ]; do shift; done
      case "$url" in
@@ -343,8 +344,9 @@ esac""",
                 (tools / name).chmod(0o700)
 
             def setup(*args, rev="a", payload="a", build=2, success=True, handoff=None):
+                component = [] if "--all" in args else ["--desktop"]
                 options = (
-                    ["--setup", *args, "--desktop"] if handoff is None else ["--desktop-update"]
+                    ["--setup", *args, *component] if handoff is None else ["--desktop-update"]
                 )
                 result = subprocess.run(
                     ["sh", script, *options],
@@ -356,6 +358,9 @@ esac""",
                         "XDG_DATA_HOME": str(root.parent),
                         "REV": rev * 40,
                         "PAYLOAD": payload * 40,
+                        "AGENT_TARGET": json.dumps(
+                            {"revision": "c" * 40, "version": "2026-01-01-cccccccc"}
+                        ),
                         "TARGET": json.dumps(
                             {"revision": rev * 40, "version": "2026-01-01-" + rev * 8}
                         ),
@@ -406,7 +411,17 @@ esac""",
             output = setup(rev="b", payload="b", build=3, success=False, handoff="restart\n")
             self.assertEqual(output.splitlines(), ["ready", "verified"])
             self.assertEqual(desktop.read_text().strip(), "a" * 40)
-            setup("update", "--yes", rev="b", payload="b", build=3)
+            # A combined update must leave an already matching Agent on its own SHA.
+            state = {"sourceType": "package", "instanceUrl": args[1], "setupManaged": True}
+            (agent / "install.json").write_text(json.dumps(state, indent=2))
+            (agent / "venv/scripts").mkdir(parents=True)
+            (agent / "venv/revision.txt").write_text("c" * 40)
+            (agent / "bin").mkdir()
+            launcher = agent / "bin/matoloop-agent"
+            launcher.write_text("#!/bin/sh\nexit 1\n")
+            launcher.chmod(0o700)
+            shutil.copyfile(launcher, agent / "venv/scripts/install-matoloop-agent.sh")
+            setup("update", "--all", "--yes", rev="b", payload="b", build=3)
             self.assertEqual(desktop.read_text().strip(), "b" * 40)
             foreign = desktop.parent / "user-file"
             foreign.touch()
@@ -530,6 +545,17 @@ esac""",
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
+            subprocess.run(
+                [
+                    destination / "bin/python",
+                    "-I",
+                    "-c",
+                    "from importlib.util import find_spec; "
+                    "assert not find_spec('playwright') and not find_spec('PIL')",
+                ],
+                check=True,
+            )
+            installer.sync_environment(layout, snapshot, destination, browser=True)
             result = subprocess.run(
                 [
                     destination / "bin/python",

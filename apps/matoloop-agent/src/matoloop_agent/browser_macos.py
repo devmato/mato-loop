@@ -10,10 +10,10 @@ import platform
 import signal
 import sys
 import tomllib
-import traceback
 from pathlib import Path
 
-from .browser import BrowserManager, NativeBrowserRuntime, chromium_install_command
+from .browser import BrowserManager, NativeBrowserRuntime
+from .browser import finish_setup as run_setup
 from .browser_storage import browser_file
 from .errors import AgentError
 
@@ -48,50 +48,31 @@ class MacOSBrowserRuntime(NativeBrowserRuntime):
         }, {}
 
     def setup_environment(self) -> dict[str, str]:
-        environment, _ = self.environment()
-        environment.update(
-            (key, value)
-            for key, value in os.environ.items()
-            if key
-            in {
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-                "NO_PROXY",
-                "SSL_CERT_FILE",
-                "SSL_CERT_DIR",
-                "NODE_EXTRA_CA_CERTS",
-                "UV_NATIVE_TLS",
-                "PLAYWRIGHT_DOWNLOAD_HOST",
-                "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST",
-            }
-        )
+        environment = super().setup_environment()
         environment.update(
             UV_CACHE_DIR=str(self.config.data_dir.parent / "cache" / "uv"),
             UV_PYTHON_INSTALL_DIR=str(self.config.data_dir.parent / "tools" / "python"),
             UV_NO_PROGRESS="1",
-            # Keep previous revisions available until an update can no longer roll back.
-            PLAYWRIGHT_SKIP_BROWSER_GC="1",
         )
         return environment
 
     def storage_directory(self, path: Path, *, create: bool = True) -> None:
         self.directory(path, 0o700, os.getuid(), create=create)
 
-    def runtime_directory(self, path: Path, *, create: bool = True) -> None:
-        self.storage_directory(path, create=create)
+    def source_install_command(self) -> list[str]:
+        # Never mutate a system interpreter or use tools from Homebrew/PATH.
+        if sys.prefix == sys.base_prefix:
+            raise AgentError("browser.setupFailed", "Browser setup requires a private runtime")
+        self.storage_directory(Path(sys.prefix).resolve())
+        data = self.config.data_dir
+        uv = data.parent / "tools/bin/uv"
+        self.storage_directory(uv.parent)
+        if not uv.is_file() or uv.is_symlink() or uv.stat().st_uid != os.getuid():
+            raise AgentError("browser.setupFailed", "Browser setup requires private uv")
+        return [str(uv), "pip", "install", "--python", sys.executable, *browser_packages(data)]
 
-    async def start_setup(self, owner_id: str) -> dict:
-        if not self.supported:
-            raise AgentError("browser.unsupported", "Browser host is unsupported")
-        if self.setup is not None and self.setup.exit_code is None:
-            return await self.status()
-        if self.worker is not None:
-            raise AgentError("browser.busy", "Browser runtime is active")
-        if self.setup_task is not None:
-            await self.setup_task
-        root = self.storage(owner_id)
-        return await self.launch_setup(root, self.setup_environment())
+    async def run_installer(self, command: list[str], env: dict[str, str]) -> int:
+        return await setup_command(command, env)
 
 
 class MacOSBrowserManager(BrowserManager, MacOSBrowserRuntime):
@@ -137,66 +118,10 @@ async def setup_command(command: list[str], environment: dict[str, str]) -> int:
 
 
 async def finish_setup(*, install_packages: bool = False) -> int:
-    from .config import AgentConfig
-
-    data = Path(os.environ["MATOLOOP_BROWSER_DATA_DIR"]).resolve()
-    config = AgentConfig.model_validate({"homeDirectory": data})
-    config._data_directory = data
-    manager = MacOSBrowserManager(config, None)
-    manager.installation = Path(os.environ["MATOLOOP_BROWSER_INSTALLATION"])
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     try:
-        environment = manager.setup_environment()
         os.umask(0o077)
-        root = manager.runtime_root(Path(os.environ["MATOLOOP_BROWSER_ROOT"]).resolve())
-        if install_packages and not getattr(sys, "frozen", False):
-            # Never mutate a system interpreter or use tools from Homebrew/PATH.
-            if sys.prefix == sys.base_prefix:
-                raise AgentError("browser.setupFailed", "Browser setup requires a private runtime")
-            manager.directory(Path(sys.prefix).resolve(), 0o700, os.getuid())
-            uv = data.parent / "tools" / "bin" / "uv"
-            manager.storage_directory(uv.parent)
-            if not uv.is_file() or uv.is_symlink() or uv.stat().st_uid != os.getuid():
-                raise AgentError("browser.setupFailed", "Browser setup requires private uv")
-            print(
-                "Installing browser Python packages in the private Agent environment.", flush=True
-            )
-            if (
-                await setup_command(
-                    [
-                        str(uv),
-                        "pip",
-                        "install",
-                        "--python",
-                        sys.executable,
-                        *browser_packages(data),
-                    ],
-                    environment,
-                )
-                != 0
-            ):
-                raise AgentError("browser.setupFailed", "Browser package installation failed")
-        manager.storage_directory(manager.installation.parent)
-        manager.storage_directory(manager.installation)
-        print("Installing the matching Chromium version.", flush=True)
-        if await setup_command(chromium_install_command(), environment) != 0:
-            raise AgentError("browser.setupFailed", "Browser installation failed")
-        print("Starting the sandboxed browser runtime check.", flush=True)
-        await manager.spawn(root, setup_probe=True)
-        status = await manager.rpc("start")
-        if status["state"] != "ready":
-            raise AgentError(status.get("errorCode") or "browser.notReady", "Browser probe failed")
-        print(f"Chromium: {status['browserVersion']}", flush=True)
-        print(f"Playwright: {status['playwrightVersion']}", flush=True)
-        print("Browser is ready.", flush=True)
-        return 0
-    except Exception:
-        print("Browser setup or startup check failed.", flush=True)
-        traceback.print_exc()
-        return 1
+        return await run_setup(MacOSBrowserManager, install_packages=install_packages)
     finally:
-        try:
-            await manager.close()
-        finally:
-            loop.remove_signal_handler(signal.SIGTERM)
+        loop.remove_signal_handler(signal.SIGTERM)

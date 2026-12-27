@@ -90,7 +90,7 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
     homeDirectory: '/home/user', autoUpdateEnabled: null, sudoCredentialId: null
   }
   const payload = {
-    items: [agent], backendVersion: '2026-10-08-aaaaaaaa', autoUpdateDefault: true,
+    items: [agent], backendVersion: '2026-10-09-cccccccc', autoUpdateDefault: true,
     installationTarget: { version: '2026-10-08-aaaaaaaa', revision: 'a'.repeat(40) }
   }
   api.get.mockImplementation(async url => ({ data: url === '/personal-variables'
@@ -137,10 +137,10 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/execution-agents/computer-1/maintenance', { action: 'update' }, { suppressErrorToast: true }))
   await vi.waitFor(() => expect(document.querySelectorAll('.q-dialog')).toHaveLength(1))
 
-  payload.items = [{ ...agent, alias: 'Notebook aktualisiert', agentVersion: payload.backendVersion }]
+  payload.items = [{ ...agent, alias: 'Notebook aktualisiert', agentVersion: payload.installationTarget.version }]
   await useExecutionAgentStore(pinia).fetchAll()
   click('Übersicht')
-  await vi.waitFor(() => expect(document.querySelector('.q-dialog').textContent).toContain('Gleicher Stand wie MatoLoop'))
+  await vi.waitFor(() => expect(document.querySelector('.q-dialog').textContent).toContain('Versionen stimmen überein'))
   expect(document.querySelector('.q-dialog').textContent).toContain('Notebook aktualisiert')
   click('Einstellungen')
   await vi.waitFor(() => expect(document.querySelector('input[aria-label="Alias (optional)"]').value).toBe('Notebook bearbeitet'))
@@ -206,7 +206,7 @@ it('groups bulk update progress and confirmed results without red interruption t
   ]
   api.get.mockImplementation(async url => ({ data: url.endsWith('pairing-policy')
     ? { defaultDurationSeconds: 1800, maximumDurationSeconds: 86400 }
-    : { items, backendVersion: currentVersion, installationTarget: null } }))
+    : { items, backendVersion: agent.agentVersion, installationTarget: null } }))
   const store = useExecutionAgentStore(mountPage())
   await vi.waitFor(() => expect(store.loaded).toBe(true))
   expect(root.querySelector('header').textContent).not.toContain('Agents aktualisieren')

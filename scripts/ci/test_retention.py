@@ -2,15 +2,12 @@
 
 import json
 import os
-import runpy
 import unittest
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 import retention as r
-
-assets = runpy.run_path(str(Path(__file__).with_name("native-assets.py")))["develop_assets"]
+from components import COMPONENTS, release_assets
 
 
 class RetentionTests(unittest.TestCase):
@@ -36,7 +33,7 @@ class RetentionTests(unittest.TestCase):
                     "draft": False,
                     "immutable": False,
                     "author": {"login": "github-actions[bot]"},
-                    "assets": [{"name": a, "state": "uploaded"} for a in assets(sha)],
+                    "assets": [{"name": a, "state": "uploaded"} for a in release_assets(sha)],
                 }
             )
             for items in self.images.values():
@@ -54,7 +51,7 @@ class RetentionTests(unittest.TestCase):
         return [
             sha
             for _, sha, *_ in r.candidates(
-                self.head, self.versions, self.tags, self.releases, self.images, assets, self.now
+                self.head, self.versions, self.tags, self.releases, self.images, self.now
             )
         ]
 
@@ -121,7 +118,7 @@ class RetentionTests(unittest.TestCase):
             patch.object(r.time, "sleep"),
             patch.object(r.subprocess, "check_output", return_value=json.dumps(config)),
         ):
-            r.prune(self.head, assets, ["--apply"] if apply else [])
+            r.prune(self.head, ["--apply"] if apply else [])
 
     def test_dry_run_and_digest_mismatch_never_delete(self):
         self.run_prune(apply=False)
@@ -132,6 +129,12 @@ class RetentionTests(unittest.TestCase):
         for i, release in enumerate(self.releases):
             release["published_at"] = (self.now - r.AGE + timedelta(minutes=i)).isoformat()
         self.assertEqual(self.plan(), [])
+
+    def test_selective_release_keeps_older_native_target_without_pinning_expired_images(self):
+        refs = dict.fromkeys(COMPONENTS, self.old)
+        self.releases[-1]["assets"] = [{"name": name, "state": "uploaded"} for name in release_assets(self.head, refs)]
+        self.run_prune()
+        self.assertEqual(self.deleted, [f"{r.package_path(name)}/1" for name in r.IMAGES])
 
     def test_recheck_all_packages_before_first_delete(self):
         original = self.api
@@ -153,7 +156,7 @@ class RetentionTests(unittest.TestCase):
             patch.object(r, "api") as api,
         ):
             with self.assertRaisesRegex(SystemExit, "restricted"):
-                r.prune(self.head, assets, ["--apply"])
+                r.prune(self.head, ["--apply"])
             api.assert_not_called()
 
     def test_delete_eligible_images_then_release_then_tag(self):

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
@@ -13,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import __version__
 from mato_loop_backend.api.errors import ApiError
-from mato_loop_backend.build_info import build_revision
+from mato_loop_backend.build_info import build_revision, component_manifest, is_clean_build
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.execution import ExecutionAgentError, execution_agent_connections
 from mato_loop_backend.models import ExecutionAgent
@@ -31,18 +30,29 @@ _auto_update_tasks: set[asyncio.Task] = set()
 _auto_update_retries: dict[UUID, asyncio.Task] = {}
 
 
+Component = Literal["agent", "desktop", "web", "legacy"]
+
+
 class InstallationTarget(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     version: str
 
 
-def installation_target() -> InstallationTarget:
+def installation_target(component: Component = "agent") -> InstallationTarget:
     revision = build_revision()
-    if revision is None or not re.fullmatch(
-        rf"[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-{revision[:8]}", __version__
-    ):
-        raise ApiError(409, "maintenance.targetUnavailable", headers={"Cache-Control": "no-store"})
-    return InstallationTarget(revision=revision, version=__version__)
+    unavailable = ApiError(409, "maintenance.targetUnavailable", headers={"Cache-Control": "no-store"})
+    if not revision or not is_clean_build(revision, __version__):
+        raise unavailable
+    try:
+        manifest = component_manifest()
+        if not manifest:
+            return InstallationTarget(revision=revision, version=__version__)
+        target = InstallationTarget.model_validate(manifest.get(component))
+        if manifest.get("backend") == revision and is_clean_build(target.revision, target.version):
+            return target
+    except (OSError, ValueError):
+        logger.error("Invalid component metadata for %s", component)
+    raise unavailable
 
 
 def maintenance_state(agent: ExecutionAgent) -> dict | None:

@@ -6,6 +6,7 @@ import os
 import struct
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from time import time
 from types import SimpleNamespace
@@ -37,6 +38,7 @@ from matoloop_agent.browser_contracts import (
     BrowserSetupResizeArguments,
     BrowserViewArguments,
 )
+from matoloop_agent.browser_environment import BrowserEnvironment
 from matoloop_agent.browser_storage import (
     TAB_RETENTION_SECONDS,
     read_tabs,
@@ -582,6 +584,69 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["errorCode"], "browser.dependenciesMissing")
         spawn.assert_not_awaited()
 
+    async def test_packaged_update_prepares_worker_before_chromium_and_keeps_rollback(self):
+        data = self.root / "data"
+        data.mkdir()
+        self.manager.config._data_directory = data
+        self.manager.container = False
+        self.manager.installation = self.root / "tools/browser"
+        self.manager.installation.mkdir(parents=True)
+        self.manager.private = Mock(spec=BrowserEnvironment)
+        self.manager.private.command.return_value = ["private-python", "-I"]
+
+        run = AsyncMock(return_value=0)
+        with (
+            patch.object(self.manager, "runtime_directory"),
+            patch.object(self.manager, "run_installer", run),
+        ):
+            await self.manager.install_chromium({})
+        self.manager.private.prepare.assert_awaited_once()
+        run.assert_awaited_once_with(
+            ["private-python", "-I", "-m", "playwright", "install", "--no-shell", "chromium"],
+            {"PLAYWRIGHT_SKIP_BROWSER_GC": "1"},
+        )
+
+    @unittest.skipUnless(os.name == "posix", "POSIX private interpreter links")
+    async def test_private_worker_reuses_only_matching_local_interpreter(self):
+        payload = self.root / "worker.pyz"
+
+        def release(requirements):
+            with zipfile.ZipFile(payload, "w") as bundle:
+                bundle.writestr("requirements.txt", requirements)
+                bundle.writestr("uv.json", '{"hash":"test"}')
+            with patch("matoloop_agent.browser_environment.PAYLOAD", payload):
+                return BrowserEnvironment(self.root / "data")
+
+        first = release("playwright==1.59.0")
+        first.managed.mkdir(parents=True)
+        python = first.managed / "python"
+        python.touch()
+        launcher = first.venv / "bin/python"
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(python)
+        (first.venv / "pyvenv.cfg").write_text(
+            f"home = {first.managed}\ninclude-system-site-packages = false\n"
+        )
+        site = first.venv / "lib/python3.13/site-packages"
+        for package in ("playwright", "PIL", "pydantic"):
+            (site / package).mkdir(parents=True)
+            (site / package / "__init__.py").touch()
+        (site / "playwright/driver").mkdir()
+        (site / "playwright/driver/node").touch()
+        # Container tests run as root, unlike the native installation.
+        with (
+            patch.object(BrowserEnvironment, "directories"),
+            patch.object(BrowserEnvironment, "bootstrap") as download,
+        ):
+            changed = release("playwright==1.60.0")
+            self.assertIsNone(changed.worker_command())
+            previous = release("playwright==1.59.0")
+            await previous.prepare(AsyncMock(), {})
+            download.assert_not_awaited()
+            launcher.unlink()
+            launcher.symlink_to("/bin/sh")
+            self.assertIsNone(previous.worker_command())
+
     async def test_native_status_discards_internal_view_endpoint(self):
         self.manager.container = False
         started = {
@@ -705,11 +770,14 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch("asyncio.create_subprocess_exec", return_value=process),
+            patch.object(NativeBrowserRuntime, "supported", True),
+            patch.object(runtime, "setup_environment", return_value={}),
+            patch.object(runtime, "storage", return_value=self.root),
             patch.object(asyncio.get_running_loop(), "call_later") as schedule,
         ):
             try:
                 with inhibitor.hold():
-                    await runtime.launch_setup(self.root, {})
+                    await runtime.start_setup(str(uuid4()))
                     await waiting.wait()
                 schedule.assert_not_called()
             finally:

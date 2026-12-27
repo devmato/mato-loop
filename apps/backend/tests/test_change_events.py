@@ -38,6 +38,19 @@ def sse_hints(frame):
     return json.loads(next(line.removeprefix("data: ") for line in frame.splitlines() if line.startswith("data: ")))
 
 
+async def test_update_target_does_not_checkpoint_the_initial_reconciliation(monkeypatch):
+    from mato_loop_backend.api.routes import events
+    from mato_loop_backend.execution.maintenance import InstallationTarget
+
+    target = InstallationTarget(revision="b" * 40, version="2026-10-08-bbbbbbbb")
+    monkeypatch.setattr(events, "installation_target", {"desktop": target}.__getitem__)
+    request = Request({"type": "http", "headers": [], "query_string": b"update=desktop"})
+    response = await events.stream_changes(request, SimpleNamespace(id=uuid4(), is_admin=False), AsyncMock())
+    async with aclosing(response.body_iterator) as stream:
+        assert await anext(stream) == f"event: update-target\ndata: {json.dumps(target.model_dump())}\n\n"
+        assert (await anext(stream)).startswith("id: ")
+
+
 class Base(DeclarativeBase):
     pass
 

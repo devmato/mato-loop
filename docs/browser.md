@@ -40,7 +40,7 @@ The headless profile and viewer details below describe the default runtime.
 
 - Configure one personal Browser integration per owned computer under **Einstellungen > Integrationen**.
   Existing adapter availability, integration selection and agent-profile restrictions apply.
-- Playwright and Pillow are installed with the Agent. Browser setup is explicit and installs matching
+- Native browser setup installs Playwright and Pillow in a private environment and installs matching
   Chromium; missing Debian/Ubuntu host packages require interactive consent. Container images
   and managed updates share `container-browser-setup.sh`. Opening a browser never installs software.
   Windows and macOS setup are non-interactive, install into the private Agent directories, and need no elevation.
@@ -51,10 +51,9 @@ The headless profile and viewer details below describe the default runtime.
   but not an Agent process restart. Do not restart an Agent during package installation.
   Windows and macOS expose the same replay buffer as read-only setup output rather than a terminal.
 - Native updates retain browser support when the managed Chromium installation exists, including
-  installations whose Python packages were lost by an earlier update. The staged environment includes
-  the release's browser dependency group and installs and probes matching Chromium before activation.
-  Preparation failure leaves the running release unchanged. Playwright retains Chromium versions
-  referenced by the active and staged environments and removes unused versions on later installs;
+  installations whose Python packages were lost by an earlier update. The staged release reuses
+  matching worker dependencies and probes Chromium before activation. Preparation failure leaves
+  the running release unchanged. Previous environments remain available during rollback;
   additional host packages still require explicit setup consent.
 
 ## Isolation and Lifetime

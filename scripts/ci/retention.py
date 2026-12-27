@@ -8,6 +8,8 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
+from components import references, release_assets
+
 REPO = "devmato/mato-loop"
 API = f"repos/{REPO}"
 IMAGES = (
@@ -53,8 +55,9 @@ def package_path(image):
     return f"users/devmato/packages/container/mato-loop%2F{image}/versions"
 
 
-def native_release(item, sha, assets):
+def native_release(item, sha):
     files = item["assets"]
+    expected = release_assets(sha, references(file["name"] for file in files))
     return (
         item["tag_name"] == f"native-{sha}"
         and item["target_commitish"] == sha
@@ -63,12 +66,12 @@ def native_release(item, sha, assets):
         and item["prerelease"] is True
         and item["draft"] is False
         and item.get("immutable") is False
-        and len(files) == len(assets)
-        and {file["name"] for file in files if file["state"] == "uploaded"} == assets
+        and len(files) == len(expected)
+        and {file["name"] for file in files if file["state"] == "uploaded"} == expected
     )
 
 
-def candidates(head, versions, tags, releases, images, assets, now):
+def candidates(head, versions, tags, releases, images, now):
     # Any other Git tag (including annotated stable tags and operator pins)
     # protects the whole revision, even before its GitHub release exists.
     by_sha = {sha: version for version, sha in versions.items() if sha}
@@ -102,7 +105,7 @@ def candidates(head, versions, tags, releases, images, assets, now):
         version = by_sha.get(sha)
         if not version or version in stable:
             continue
-        if tags.get(tag) != sha or not native_release(item, sha, assets(sha)) or version in native:
+        if tags.get(tag) != sha or not native_release(item, sha) or version in native:
             keep.add(version)
             continue
         native[version] = item
@@ -121,9 +124,24 @@ def candidates(head, versions, tags, releases, images, assets, now):
                 grouped[version][image] = item
                 dates[version] = datetime.fromisoformat(item["created_at"])
         protect_recent(dates)
+    # Protect referenced downloads until the last dependent image is gone.
+    # Keeping its whole image set too would pin an unbounded chain of backends.
+    referenced = set()
+    for item in releases:
+        owner = item["target_commitish"]
+        version = by_sha.get(owner)
+        if version in native and version not in keep and version not in grouped:
+            continue
+        refs = references(file["name"] for file in item["assets"])
+        if refs:
+            referenced.update(refs[key] for key in ("agent", "desktop", "legacy") if refs[key] != owner)
     for version in sorted(published, key=published.get):
         sha = versions[version]
         if version in keep or (f"native-{sha}" in tags and version not in native):
+            continue
+        if sha in referenced:
+            if grouped[version]:
+                yield version, sha, grouped[version], None
             continue
         yield version, sha, grouped[version], native.get(version)
 
@@ -150,13 +168,13 @@ def matches_image(image, digest, version, sha):
     )
 
 
-def check_native(item, sha, assets):
+def check_native(item, sha):
     release = api(f"{API}/releases/{int(item['id'])}")
     ref = api(f"{API}/git/ref/tags/native-{sha}")["object"]
     if (
         ref["type"] != "commit"
         or ref["sha"] != sha
-        or not native_release(release, sha, assets(sha))
+        or not native_release(release, sha)
         or release["updated_at"] != item["updated_at"]
     ):
         raise SystemExit("Native release changed during retention")
@@ -173,7 +191,7 @@ def delete(path):
     time.sleep(1)
 
 
-def prune(head, assets, args):
+def prune(head, args):
     if args not in ([], ["--apply"]):
         raise SystemExit("Usage: native-assets.py prune [--apply]")
     apply = bool(args)
@@ -199,7 +217,7 @@ def prune(head, assets, args):
         r["tag_name"] == f"native-{head}" and r["target_commitish"] == head for r in releases
     ):
         raise SystemExit("Missing current native publication")
-    plan = candidates(head, versions, tags, releases, images, assets, datetime.now(UTC))
+    plan = candidates(head, versions, tags, releases, images, datetime.now(UTC))
     count = 0
     for version, sha, group, release in plan:
         if not all(matches_image(name, item["name"], version, sha) for name, item in group.items()):
@@ -209,7 +227,7 @@ def prune(head, assets, args):
         for path, item in targets.items():
             check_image(path, item, version)
         if release:
-            check_native(release, sha, assets)
+            check_native(release, sha)
         action = "Prune" if apply else "Would prune"
         print(f"{action} {sha}: {list(group)}, native={bool(release)}", flush=True)
         if apply:
@@ -221,7 +239,7 @@ def prune(head, assets, args):
             if release:
                 if git_tags() != tags:
                     raise SystemExit("Git tags changed; keeping the native release")
-                check_native(release, sha, assets)
+                check_native(release, sha)
                 delete(f"{API}/releases/{int(release['id'])}")
                 if git_tags() != tags:
                     raise SystemExit("Git tags changed; leaving the native tag intact")
