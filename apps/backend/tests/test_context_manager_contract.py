@@ -6506,6 +6506,46 @@ async def test_build_discovers_skill_edit_without_rewriting_wire_prefix(monkeypa
     ) == (True, True, True, [json.dumps(before), json.dumps(found)])
 
 
+@pytest.mark.usefixtures("skill_library")
+@pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
+async def test_discovered_wakeup_resumes_the_same_run_without_changing_tools(monkeypatch, serialize, history_key, api_type):
+    from runtime_helpers import _runtime_setup
+
+    from mato_loop_backend.agent import loop, wakeups
+    from mato_loop_backend.agent.runtime import AgentRuntime
+    from mato_loop_backend.providers.base import ToolCall
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    execute = tool_registry._execute_definition
+    db, run, requests, _, events = await _runtime_setup(monkeypatch, [
+        ProviderResult(tool_calls=[ToolCall("find", "search_tools", {"query": "schedule_wakeup"})]),
+        ProviderResult(tool_calls=[ToolCall("wait", "call_tool", {
+            "name": "schedule_wakeup", "arguments": {"delay_seconds": 60, "reason": "Check CI"},
+        })]),
+        ProviderResult(content="CI passed."),
+    ])
+    run.agent_profile_id = BUILD_PROFILE_ID
+    await _enable_runtime_wire_context(monkeypatch, db, run, api_type)
+    monkeypatch.setattr(wakeups, "MAX_WAKEUPS", 1)
+    monkeypatch.setattr(tool_registry, "_execute_definition", execute)
+    wait = loop.wait_for_work
+
+    async def expire(runtime, run_id):
+        assert run_id == run.id and len(requests) == 2
+        wakeups.pending(run_id).deadline -= 60
+        return await wait(runtime, run_id)
+
+    monkeypatch.setattr(loop, "wait_for_work", expire)
+    await asyncio.wait_for(AgentRuntime._execute_loop(db, run), timeout=5)
+    before, found, resumed = [item["prepared_request"].request for item in requests]
+    assert all(schema["name"] != "schedule_wakeup" for schema in before.tools)
+    _assert_wire_append(serialize(before), serialize(found), history_key)
+    _, appended = _assert_wire_append(serialize(found), serialize(resumed), history_key)
+    timer, cleared = [event["wakeup"] for event in events if event["type"] == "run.wakeup"]
+    assert cleared is None and f"Scheduled wakeup {timer['id']} fired" in json.dumps(appended)
+    assert "Wakeup limit reached" in json.dumps(appended)
+
+
 @pytest.mark.parametrize("serialize, history_key, api_type", _WIRE_SERIALIZERS)
 @pytest.mark.parametrize("omit", [False, True])
 async def test_registered_updates_append_on_the_same_anchor_after_reload(serialize, history_key, api_type, omit):

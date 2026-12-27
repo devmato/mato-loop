@@ -1478,6 +1478,24 @@ async def get_run(
     return run_payload(run)
 
 
+@router.post("/{session_id}/runs/{run_id}/wakeup/{wakeup_id}/{action}", status_code=status.HTTP_204_NO_CONTENT)
+async def control_wakeup(
+    session_id: UUID, run_id: UUID, wakeup_id: UUID, action: Literal["resume", "cancel"],
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    from mato_loop_backend.agent import wakeups
+
+    if await _mutable_session(db, session_id, user.id) is None:
+        raise ApiError(404, "session.runNotFound")
+    run = await db.get(AgentRun, run_id)
+    if run is None or run.session_id != session_id or run.parent_run_id is not None:
+        raise ApiError(404, "session.runNotFound")
+    if not await wakeups.control(run_id, wakeup_id, action):
+        raise ApiError(409, "session.runInactive")
+    return Response(status_code=204)
+
+
 @router.post(
     "/{session_id}/runs/{run_id}/cancel",
     status_code=status.HTTP_202_ACCEPTED,

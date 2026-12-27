@@ -173,7 +173,7 @@ async def test_tool_presets_change_only_selected_global_policies(monkeypatch, tr
         "network.search", "network.fetch", "session.read", "session.search", "memory.read", "session.files.read", "session.files.write", "file.provide",
         "session.files.render_html", "media.generate.image", "media.edit.image", "media.generate.speech", "media.generate.audio",
         "media.transcribe.audio", "skills.load", "session.tool_result.read",
-        "shell.job.stop",
+        "shell.job.stop", "agent.wakeup",
     ):
         assert tool_execution_policy(tools, key) == ("ask" if preset == "ask_all" else "auto")
     selected = next(option for option in result["presetOptions"] if option["value"] == preset)

@@ -174,6 +174,17 @@ Gleichartige Tool-Aufrufe erscheinen als aufklappbare Gruppe mit ihrer Anzahl. E
 
 Während einer internen Reparaturrunde bleibt die Aktivitätsanzeige neutral. Gelingt die Korrektur, erscheint der Fehlversuch nicht im Arbeitsverlauf; ungelöste Fehler werden am Laufende sichtbar. Freigaben, Rückfragen und Hinweise auf mögliche Teiländerungen bleiben sofort sichtbar.
 
+### Einen Wecker im laufenden Auftrag steuern
+
+Der Hauptagent kann sich für die nächste Prüfung selbst einen Wecker stellen, zum Beispiel für den Status eines externen Deployments. Im Chat siehst du den Grund und die verbleibende Zeit. Währenddessen können Subagenten weiterarbeiten. Ihre Ergebnisse kommen sofort an und löschen den Wecker nicht.
+
+- **Jetzt fortsetzen** zieht die Prüfung vor, ohne laufende Arbeit zu unterbrechen.
+- **Wecker abbrechen** entfernt nur den Wecker. Der Stoppknopf beendet dagegen den ganzen Lauf.
+
+Pro Lauf kann der Agent höchstens zwölfmal aufwachen. Er kann jeweils einen Wecker für eine Minute bis eine Stunde stellen. Du kannst den Tab schließen. Ein Profilwechsel im Lauf oder ein Backend-Neustart beendet den Wecker. Für regelmäßige Aufgaben nutze [Automationen](automationen.md).
+
+Im Agentenprofil **Allgemein** ist das Tool **Automatisch fortsetzen** standardmäßig deaktiviert.
+
 ## Rückfragen und delegierte Aufgaben
 
 Strukturierte Rückfragen erscheinen direkt im Chat. **Weiter** navigiert, **Fertig** sendet auch unvollständige Antworten. Bei mehreren Fragen leert **Überspringen** nur die aktuelle Antwort und wechselt zur nächsten Frage. Übersprungene Fragen bleiben unbeantwortet; auch eine vorgegebene Standardantwort wird nicht übernommen. Bei der letzten Frage sendet **Überspringen und senden** die übrigen Antworten; vorherige Antworten bleiben erhalten. Bei einer einzelnen Frage verwirft **Ablehnen** den Entwurf. Mit **Jetzt senden** kannst du stattdessen nachfragen oder die Richtung ändern. Geheimnisse gehören nur in [geschützte Eingabefelder](variablen-und-secrets.md).

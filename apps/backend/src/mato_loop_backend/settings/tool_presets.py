@@ -42,6 +42,7 @@ AUTOMATIC_ACTION_GROUPS = {
     "Skills laden": ("skills.load",),
     "Tool-Ergebnisse dieser Session nachlesen": ("session.tool_result.read",),
     "Shell-Hintergrundjobs dieser Session stoppen": ("shell.job.stop",),
+    "Aktuelle Aufgabe automatisch fortsetzen": ("agent.wakeup",),
     "Computer anzeigen": ("execution_agent.list",),
 }
 AUTOMATIC_CAPABILITIES = frozenset(capability for group in AUTOMATIC_ACTION_GROUPS.values() for capability in group)

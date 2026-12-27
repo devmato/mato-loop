@@ -1678,9 +1678,11 @@ class AgentRuntime:
             raise
         finally:
             one_time_secrets.clear()
+            from mato_loop_backend.agent import wakeups
             from mato_loop_backend.agent.subagents import cancel_children
             from mato_loop_backend.skill_resources import release_computers
 
+            await wakeups.clear(run.id)
             cleanup = asyncio.gather(cancel_children(cls, run.id), release_computers(run))
             while not cleanup.done():
                 try:

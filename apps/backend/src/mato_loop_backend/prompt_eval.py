@@ -4145,6 +4145,17 @@ CASES = (
         output_limit=1_024,
     ),
     PromptCase(
+        id="chat_timed_followup",
+        kind="general",
+        user="Warte in diesem Auftrag fünf Minuten, bevor du den externen CI-Status erneut prüfst. Keine Automation anlegen.",
+        system_options={"agent_profile": build_profile()},
+        tools=("schedule_wakeup", "create_automation", "shell_run"),
+        expected_tool="schedule_wakeup",
+        expected_arguments={"delay_seconds": 300},
+        expected_tool_call_count=1,
+        output_limit=1_024,
+    ),
+    PromptCase(
         id="shell_background_waits_for_host_result",
         kind="general",
         user="Führe `sleep 20; printf 'BUILD-OK\\n'` aus und nenne mir danach den Exit-Code und die Ausgabe.",

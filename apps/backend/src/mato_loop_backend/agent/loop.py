@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.agent.run_support as agent_run_support
+from mato_loop_backend.agent import wakeups
 from mato_loop_backend.agent.adaptive import apply_run_target, virtual_model_id, virtual_target
 from mato_loop_backend.agent.context import (
     ContextManager,
@@ -74,7 +75,7 @@ from mato_loop_backend.agent.subagents import (
     has_children,
     integration_ceiling_ids,
     stop_children_waiting_for_instruction,
-    wait_for_children,
+    wait_for_work,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
 from mato_loop_backend.agent.turn_context import TurnCounts, build_turn_context
@@ -310,6 +311,8 @@ async def execute_loop_body(
         if had_draft:
             await run_events.publish(run.id, {"type": "message.continued"})
 
+    wakeups_fired = 0
+    wakeup_hint = ""
     last_tool_result_at: float | None = None
     counts = TurnCounts()
     while True:
@@ -332,6 +335,8 @@ async def execute_loop_body(
             else:
                 changed = await cls._apply_continuation_profile(db, run)
             if changed:
+                await wakeups.clear(run.id)
+                wakeup_hint = ""
                 if input_message is not None:
                     input_metadata = (input_message.provider_data or {}).get("_matoloop", {})
                 agent_profile_id = run.agent_profile_id
@@ -363,6 +368,10 @@ async def execute_loop_body(
             tool_call_limit is not None and tool_calls_used >= tool_call_limit
         )
         tool_execution_stopped = tool_budget_exhausted or tool_repair_finalization
+        if tool_execution_stopped:
+            await wakeups.clear(run.id)
+        elif timer := wakeups.pending(run.id):
+            wakeups_fired, wakeup_hint = await timer.advance(run.id, wakeups_fired)
         if tool_budget_exhausted:
             memory_write_pending = False
             openscad_render_pending = False
@@ -531,9 +540,10 @@ async def execute_loop_body(
             render_pending=openscad_render_pending,
             configured_webfetch_provider=configured_webfetch_provider,
             tool_budget_exhausted=tool_budget_exhausted,
+            wakeup_available=wakeups_fired < wakeups.MAX_WAKEUPS,
             end_turn_available=(
                 shell_delivery_allowed and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
-                and openscad_source_review_pending is None and not has_children(run.id)
+                and openscad_source_review_pending is None and not has_children(run.id) and not wakeups.pending(run.id)
                 and run.execution_agent_id is not None and chat_session.session_type == "chat"
                 and chat_session.parent_session_id is None and run.parent_run_id is None and not run.automation_origin
                 and await has_pending_shell_result(db, run, records)
@@ -774,6 +784,8 @@ async def execute_loop_body(
                 available_dispatch_names=turn_tools.dispatch_names,
                 round_context="\n\n".join(filter(None, (
                     disabled_hint,
+                    wakeup_hint,
+                    "Wakeup limit reached for this run. Do not reschedule." if wakeups_fired >= wakeups.MAX_WAKEUPS else None,
                     _TOOL_REPAIR_FINALIZATION_HINT if tool_repair_finalization else tool_budget_prompt(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                     ),
@@ -1109,19 +1121,18 @@ async def execute_loop_body(
             research_source_titles=research_source_titles,
             hold_response=hold_response,
         )
+        wakeup_hint = ""
         if continued:
             continuation_context_stale = True
             continue
         if rejected_final_response:
             raise AgentRunError("agent.repeatedToolCall" if tool_repair_finalization else "agent.toolCallLimitReached")
         if not normalized_calls:
-            if has_children(run.id):
-                await agent_run_support._publish_run_phase(
-                    run.id, "processing_tool", tool="task", activityLabel="Subagenten arbeiten",
-                )
+            if has_children(run.id) or wakeups.pending(run.id):
                 if tool_execution_stopped:
                     await stop_children_waiting_for_instruction(cls, run.id)
-                await wait_for_children(cls, run.id)
+                if not await wait_for_work(cls, run.id):
+                    return
                 continue
             await agent_run_support._publish_run_phase(run.id, "finalizing")
             if projection.prepare_idle:
@@ -1137,6 +1148,7 @@ async def execute_loop_body(
             return
 
         # ponytail: finish the issued batch before a redirected stop; explicit stops stay immediate.
+        previous_wakeup = wakeups.pending(run.id)
         cls._tool_active_runs.add(run.id)
         try:
             batch = await execute_tool_batch(
@@ -1244,3 +1256,9 @@ async def execute_loop_body(
                 raise AgentRunError("agent.repeatedToolCall")
             # Keep the offer stable; the harness rejects any further calls before execution.
             tool_repair_finalization = True
+        timer = wakeups.pending(run.id)
+        if (timer and timer is not previous_wakeup and len(normalized_calls) == 1
+                and not budget_finalization and not tool_repair_finalization):
+            last_tool_result_at = None
+            if not await wait_for_work(cls, run.id):
+                return

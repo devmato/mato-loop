@@ -147,6 +147,12 @@ export function agentRunPresentation({
     || transcript?.unmatchedApprovals?.find(belongsToRun)
   const question = toolItems.find((item) => belongsToRun(item.question))?.question
     || transcript?.unmatchedQuestions?.find(belongsToRun)
+  if (!stopping && !approval && !question && activity?.wakeup && activity.phase === 'processing_tool'
+    && (activity.tool === 'schedule_wakeup' || (activity.tool === 'task' && !activity.toolCallId))) {
+    // The countdown carries the wait label instead of a second, synthetic tool row.
+    const label = activity.activityLabel || 'Agent wartet'
+    return { ...hidden, showActivity: true, label, announcement: label, wakeupLabel: label }
+  }
   if (
     !stopping
     && !approval

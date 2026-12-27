@@ -26,6 +26,14 @@ The transcript separates different agent runs even if no user message occurs bet
 
 Elevated shell retry detection includes the selected agent and effective sudo reference, including automatically reused references. Newly supplied authentication allows the same command to be retried; unchanged authentication or input for another agent does not reset failed-call protection. A `process.sudoAuthFailed` response discards the matching temporary sudo reference so protected input can collect a correction. Other process errors retain it, and stored personal variables are never deleted by this recovery.
 
+## Timed follow-ups
+
+In an ordinary main chat, the discovery tool `schedule_wakeup` sets or replaces one run-local deadline (60–3600 seconds and a short reason). Calling it alone waits after the tool result, without an extra model call. `stop: true` clears the deadline and continues. Use background completion events instead of polling managed jobs or children.
+
+The parent waits on the same signal as child updates and direct messages, with a monotonic timeout. An early child result does not consume the deadline. A due wakeup, including **Jetzt fortsetzen**, reaches the next model step through round guidance, never as user input or approval. It cannot interrupt work or expire questions. **Wecker abbrechen** cancels only the matching timer. The `run.wakeup` event is replayed in the live snapshot; no timer survives a run ending, a profile switch or a backend restart.
+
+Each call counts against the current tool budget. Even unlimited profiles allow at most 12 fired wakeups per run. Use [automations](architecture.md#automations) for independent schedules.
+
 ## Background shell jobs
 
 An admitted `shell_run` in a regular chat can return a job ID while the same process keeps running, including when it uses protected environment references. Explicit background starts, user actions on the tool entry, and the personal foreground-wait timer all use the same transition. The timer defaults to 120 seconds; saved values and opt-out are preserved. Elevated commands and commands outside regular chats stay in the foreground. Execution-agent binding and command approval still apply.

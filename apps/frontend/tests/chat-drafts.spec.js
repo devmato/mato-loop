@@ -3275,6 +3275,24 @@ describe('chat drafts', () => {
     expect(chat.current.pinned).toBe(true)
   })
 
+  it('resumes a replayed wakeup without clearing its replacement', async () => {
+    global.EventSource = EventSourceMock
+    const chat = useChatStore()
+    chat.current = { id: 'session-1', messages: [] }
+    chat.selectedSessionId = 'session-1'
+    api.get.mockResolvedValue({ data: chat.current })
+    api.post.mockResolvedValueOnce({ status: 204 })
+    chat.watchRun('session-1', 'run-1')
+    const source = EventSourceMock.instances[0]
+    const wakeup = { id: 'first', dueAt: '2026-07-19T12:05:00Z', reason: 'Status prüfen' }
+    source.emit('run.snapshot', { events: [{ type: 'run.wakeup', runId: 'run-1', wakeup }] })
+    const request = chat.controlWakeup('first', 'resume')
+    source.emit('run.wakeup', { runId: 'run-1', wakeup: { ...wakeup, id: 'second' } })
+    await request
+    expect(api.post).toHaveBeenCalledWith('/sessions/session-1/runs/run-1/wakeup/first/resume')
+    expect(chat.activity.wakeup.id).toBe('second')
+  })
+
   it('keeps the run active and reconnects after a transient SSE error', async () => {
     vi.useFakeTimers()
     global.EventSource = EventSourceMock

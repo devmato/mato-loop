@@ -932,6 +932,30 @@ async def test_later_child_pause_is_delivered_once_without_detaching_the_child(m
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_parent_timer_survives_early_child_and_fires_while_sibling_works(monkeypatch):
+    from mato_loop_backend.agent import wakeups
+
+    parent = uuid4()
+    first = subagents.ChildTask(uuid4(), uuid4(), "First", asyncio.create_task(asyncio.sleep(0)))
+    sibling = subagents.ChildTask(uuid4(), uuid4(), "Other", asyncio.create_task(asyncio.Event().wait()))
+    monkeypatch.setitem(subagents._children, parent, {child.run_id: child for child in (first, sibling)})
+    monkeypatch.setattr(AgentRuntime, "_continuation_wakeups", {})
+    try:
+        await wakeups.schedule(parent, 60, "Check CI")
+        timer = wakeups.pending(parent)
+        assert await asyncio.wait_for(subagents.wait_for_work(AgentRuntime, parent), 1)
+        assert first.task.done() and wakeups.pending(parent) is timer
+        subagents.forget_children(parent, [first])
+        timer.deadline = asyncio.get_running_loop().time() + 0.01
+        assert await asyncio.wait_for(subagents.wait_for_work(AgentRuntime, parent), 1)
+        assert not sibling.task.done() and timer.remaining() == 0
+    finally:
+        await wakeups.clear(parent)
+        run_events.discard(parent)
+        sibling.task.cancel()
+        await asyncio.gather(sibling.task, return_exceptions=True)
+
+
 @pytest.mark.parametrize("switch", [False, True, "independent"])
 async def test_active_parent_receives_child_questions_and_resumes_same_run(monkeypatch, delegated_runtime, switch):
     from mato_loop_backend.tools.contracts import ToolCallSuperseded
@@ -968,19 +992,19 @@ async def test_active_parent_receives_child_questions_and_resumes_same_run(monke
     monkeypatch.setitem(AgentRuntime._tasks, parent.id, asyncio.current_task())
     try:
         first, sibling = await asyncio.wait_for(start_pair(delegate), timeout=1)
-        await asyncio.wait_for(subagents.wait_for_children(AgentRuntime, parent.id), timeout=1)
+        await asyncio.wait_for(subagents.wait_for_work(AgentRuntime, parent.id), timeout=1)
         db = databases[0]
         if switch:
             await switch_parent_model(parent, session, db)
         await subagents.deliver_updates(db, parent, session)
 
-        idle = asyncio.create_task(subagents.wait_for_children(AgentRuntime, parent.id))
+        idle = asyncio.create_task(subagents.wait_for_work(AgentRuntime, parent.id))
         await asyncio.sleep(0)
         AgentRuntime.finish_continuation(parent.id, asyncio.Event(), accepted=True)
         await asyncio.wait_for(idle, timeout=1)
         assert await AgentRuntime._await_continuations(parent.id)
 
-        idle = asyncio.create_task(subagents.wait_for_children(AgentRuntime, parent.id))
+        idle = asyncio.create_task(subagents.wait_for_work(AgentRuntime, parent.id))
         release_sibling.set()
         await asyncio.wait_for(idle, timeout=1)
         await subagents.deliver_updates(db, parent, session)

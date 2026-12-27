@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent import run_support
+from mato_loop_backend.agent import run_support, wakeups
 from mato_loop_backend.agent.activity import reasoning_activity_label
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
@@ -301,6 +301,7 @@ async def persist_model_response(
         or openscad_source_review_pending is not None or starts_memory_workflow
         or bool(rejected_batch_code)
     )
+    waiting = not calls and (has_children(run.id) or wakeups.pending(run.id) is not None)
     message_warnings = list(visible_response.warnings)
     if completion_cause is not None:
         message_warnings.append(completion_cause)
@@ -317,7 +318,7 @@ async def persist_model_response(
         **({"completionCause": completion_cause} if completion_cause else {}),
         "performance": performance,
         **({"warnings": message_warnings} if message_warnings else {}),
-        **({"continuationSegment": True} if not calls and has_children(run.id) else {}),
+        **({"continuationSegment": True} if waiting else {}),
     }
     public_reasoning = (
         None if hide_tool_round else run_support._public_reasoning_payload(result.reasoning)
@@ -345,7 +346,7 @@ async def persist_model_response(
     )
     db.add(assistant)
     await db.flush()
-    if not calls and not has_children(run.id):
+    if not calls and not waiting:
         run.result_message_id = assistant.id
         await runtime._finalize_run_files(db, run, tolerate_conflict=rejected_final_response)
     await EpisodeIndexService.enqueue(db, assistant)
@@ -363,7 +364,7 @@ async def persist_model_response(
         visible_response.reset()
         await runtime._resume_continuation(db, run, visible_response)
         return assistant, True
-    if not calls and not has_children(run.id):
+    if not calls and not waiting:
         runtime._cancellable_runs.discard(run.id)
     visible_response.reset()
     if hold_response and not calls and assistant.content:

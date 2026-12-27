@@ -2054,6 +2054,38 @@ async def test_active_run_cancellation_is_requested_without_waiting(monkeypatch,
     assert result["status"] == "running"
 
 
+@pytest.mark.parametrize("action", ["resume", "cancel"])
+async def test_wakeup_control_targets_only_the_current_timer(action, monkeypatch):
+    from mato_loop_backend.agent import subagents, wakeups
+    from mato_loop_backend.api.routes.sessions import control_wakeup
+    from mato_loop_backend.events import run_events
+
+    user = _user()
+    session = ChatSession(id=uuid4(), user_id=user.id, title="Test")
+    run = AgentRun(id=uuid4(), session_id=session.id, status="running")
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [session, False] * 2
+    db.get.return_value = run
+    monkeypatch.setattr(AgentRuntime, "_continuation_wakeups", {})
+    try:
+        await wakeups.schedule(run.id, 60, "First")
+        old = wakeups.pending(run.id)
+        await wakeups.schedule(run.id, 120, "Second")
+        with pytest.raises(ApiError) as stale:
+            await control_wakeup(session.id, run.id, old.id, action, user, db)
+        assert stale.value.status_code == 409
+        current = wakeups.pending(run.id)
+        waiting = asyncio.create_task(subagents.wait_for_work(AgentRuntime, run.id))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        response = await control_wakeup(session.id, run.id, current.id, action, user, db)
+        assert await asyncio.wait_for(waiting, 1) is (action == "resume")
+        assert response.status_code == 204 and current.action == action
+    finally:
+        await wakeups.clear(run.id)
+        run_events.discard(run.id)
+
+
 async def test_terminal_run_cancel_is_idempotent(monkeypatch) -> None:
     user = _user()
     session_id = uuid4()

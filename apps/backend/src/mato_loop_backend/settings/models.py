@@ -452,6 +452,7 @@ def general_profile() -> AgentProfile:
         description="Standardagent für Sessions ohne ausgewähltes Profil.",
         instructions="Follow the user's request and the selected persona.",
         assistant_context="automatic",
+        tool_availability={"schedule_wakeup": False},
         session_write_paths=None,
     )
 

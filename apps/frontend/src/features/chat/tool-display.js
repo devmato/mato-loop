@@ -5,6 +5,7 @@ import { cleanUrlForDisplay } from 'src/shared/url-display'
 const TOOL_DISPLAY = {
   task: { label: 'Subagent starten', icon: 'account_tree' },
   task_stop: { label: 'Subagent stoppen', icon: 'stop_circle' },
+  schedule_wakeup: { label: 'Automatisch fortsetzen', icon: 'alarm' },
   question: { label: 'Rückfrage stellen', icon: 'help_outline' },
   read: { label: 'Lese Datei', icon: 'description' },
   glob: { label: 'Dateien suchen', icon: 'folder_open' },

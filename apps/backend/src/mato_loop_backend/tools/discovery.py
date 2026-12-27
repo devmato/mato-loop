@@ -266,7 +266,7 @@ def offer_integration_tools(
     instances = {str(item.id): item for item in settings.instances if item.enabled}
     has_search = "search_tools" in toolset.tools
     if not defer_builtins or not has_search or delegated:
-        toolset = toolset.without("render_html")
+        toolset = toolset.without("render_html", "schedule_wakeup")
     # A stable schema does not activate a memory or notification workflow.
     direct_names = native_names if native_names is not None else toolset.tools.keys()
     if defer_builtins:

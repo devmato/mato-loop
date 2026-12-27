@@ -283,6 +283,41 @@ async def test_sonobin_permissions_preserve_loaded_user(monkeypatch, save):
         assert result["inherited"]["public"]["resources"][0]["label"] == "Aufnahmen auflisten"
 
 
+@pytest.mark.parametrize("arguments", [
+    {}, {"delay_seconds": 60}, {"delay_seconds": 60, "reason": "  "},
+    {"delay_seconds": 60, "reason": "x" * 241}, {"delay_seconds": "60", "reason": "check"},
+    {"delay_seconds": 59, "reason": "check"}, {"delay_seconds": 3601, "reason": "check"},
+    {"stop": "true"}, {"stop": True, "delay_seconds": 60, "reason": "check"}, {"stop": True, "run_id": str(uuid4())},
+])
+def test_wakeup_rejects_invalid_or_cross_run_requests(arguments):
+    with pytest.raises(ValidationError):
+        tool_registry._definitions["schedule_wakeup"].validate_arguments(arguments)
+
+
+@pytest.mark.parametrize("stop", [True, False])
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+async def test_wakeup_requires_current_permission_on_this_run(monkeypatch, stop, decision):
+    from mato_loop_backend.agent import wakeups
+    from mato_loop_backend.tools.context import ToolContext
+
+    schedule = AsyncMock(return_value={"wakeup": None})
+    monkeypatch.setattr(wakeups, "schedule", schedule)
+    authorize = AsyncMock(return_value=decision)
+    context = ToolContext(db=None, run_id=uuid4(), session=None, tool_call=None, root_files=None,
+                          integration_settings=IntegrationSettings(), ask_handler=authorize)
+    tool = tool_registry._definitions["schedule_wakeup"]
+    args = tool.validate_arguments({"stop": True} if stop else {"delay_seconds": 3600, "reason": "check"})
+    result = await tool.handler(args, context)
+    request = authorize.await_args_list[0].args[0]
+    assert (request.capability, request.resource_scope) == ("agent.wakeup", str(context.run_id))
+    authorize.assert_awaited_once_with(request)
+    if decision == "deny":
+        schedule.assert_not_awaited()
+        assert result.metadata["errorCode"] == "permission.denied"
+    else:
+        schedule.assert_awaited_once_with(context.run_id, None if stop else 3600, None if stop else "check")
+
+
 async def test_builtin_access_overrides_can_be_changed_and_removed(monkeypatch):
     user = UserAccount(id=uuid4(), username="admin", password_hash="hash", is_admin=True)
     documents = {(AgentProfilesSettings, None): AgentProfilesSettings(builtin_access_overrides={

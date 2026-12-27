@@ -35,7 +35,9 @@ from mato_loop_backend.settings.models import (
     IntegrationSettings,
     ModelConfig,
     ToolSettings,
+    build_profile,
     general_profile,
+    plan_profile,
 )
 from mato_loop_backend.tools.catalog import tool_registry
 from mato_loop_backend.tools.contracts import ToolResult
@@ -200,7 +202,7 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     run = AgentRun(id=uuid4(), session_id=session.id, parent_run_id=uuid4())
     profile = general_profile()
 
-    def select(*records, tool_names=("search_tools", "tasks_list_accounts", "change_directory")):
+    def select(*records, tool_names=("search_tools", "tasks_list_accounts", "change_directory", "schedule_wakeup")):
         return select_turn_tools(
             run, session, model=ModelConfig(provider_id=uuid4(), model_id="test"), ai_settings=AiSettings(),
             tool_settings=ToolSettings(), integration_settings=settings, project=None, skill_state=SimpleNamespace(catalog={}),
@@ -211,7 +213,7 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
         )
 
     initial = select()
-    assert "change_directory" not in initial.available_names
+    assert {"change_directory", "schedule_wakeup"}.isdisjoint(initial.available_names)
     assert not initial.toolset.tools["search_tools"].definition.prompt_fragments
     search = initial.toolset.tools["search_tools"].definition.handler
     found = await search(SearchToolsArguments(query="tasks_list_accounts"),
@@ -223,6 +225,37 @@ async def test_delegated_dispatch_requires_current_ceiling_not_retained_discover
     restricted = select(discovery(found), tool_names=("search_tools",))
     assert restricted.schemas == compacted.schemas
     assert restricted.dispatch_toolset is None and "call_tool" not in restricted.offered_names
+
+
+@pytest.mark.parametrize("profile, override, automation, expected", [
+    (general_profile(), None, False, False),
+    (general_profile(), True, False, True),
+    (plan_profile(), None, False, True),
+    (build_profile(), None, False, True),
+    (build_profile(), False, False, False),
+    (build_profile(), None, True, False),
+])
+async def test_wakeup_is_discovery_only_for_enabled_interactive_chats(profile, override, automation, expected):
+    name = "schedule_wakeup"
+    session = ChatSession(id=uuid4(), session_type="chat")
+    settings = ToolSettings(tool_availability=profile.tool_availability)
+    if override is not None:
+        settings.tool_availability[name] = override
+    turn = select_turn_tools(
+        AgentRun(id=uuid4(), session_id=session.id, automation_origin=automation), session,
+        model=ModelConfig(provider_id=uuid4(), model_id="test"), ai_settings=AiSettings(),
+        tool_settings=settings, integration_settings=IntegrationSettings(), project=None, skill_state=SimpleNamespace(catalog={}),
+        active_profile=profile, ceiling=None, delegated=False, memory_read_enabled=False, memory_write_enabled=False,
+        web_fetch_enabled=False, memory_write_pending=False, source_review_pending=None, render_pending=False,
+        tool_budget_exhausted=False,
+    )
+    assert name not in {schema["name"] for schema in turn.schemas} | turn.offered_names
+    assert (name in turn.dispatch_toolset.tools) is expected
+    search = turn.toolset.tools["search_tools"].definition.handler
+    result = await search(SearchToolsArguments(query=name), None)
+    assert [tool["callVia"] for tool in json.loads(result.content)["tools"] if tool["name"] == name] == (
+        ["call_tool"] if expected else []
+    )
 
 
 @pytest.mark.parametrize("available", [True, False])

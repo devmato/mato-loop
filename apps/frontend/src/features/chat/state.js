@@ -170,6 +170,7 @@ export function emptyActivity(revision = 0) {
   return {
     phase: 'idle',
     startedAt: null,
+    wakeup: null,
     activeDurationMs: null,
     activeDurationUpdatedAt: null,
     activeTimingRevision: null,

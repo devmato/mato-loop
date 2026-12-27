@@ -17,7 +17,15 @@ const STREAM_UPDATE_INTERVAL_MS = 50
 const quiet = { suppressErrorToast: true }
 
 export const streamActions = {
+    async controlWakeup(wakeupId, action) {
+      const { runSessionId: sessionId, runId } = this
+      if (!this.running || !sessionId || !runId || this.current?.id !== sessionId || this.current.readOnly
+        || this.selectedSessionId !== sessionId || this.activity.wakeup?.id !== wakeupId) return
+      await api.post(`/sessions/${sessionId}/runs/${runId}/wakeup/${wakeupId}/${action}`)
+      if (this.runId === runId && this.activity.wakeup?.id === wakeupId) this.activity.wakeup = null
+    },
     watchRun(sessionId, runId, run = {}) {
+      this.activity.wakeup = null
       this.streamUserMessageId = null
       this.streamModelSelection = null
       if (this.current?.id === sessionId && this.current.latestRunId !== runId) {
@@ -123,6 +131,7 @@ export const streamActions = {
         if (this.eventSource !== source) return
         const payload = JSON.parse(event.data)
         resetStreamText()
+        this.activity.wakeup = null
         this.streamUserMessageId = null
         this.streamReasoning = null
         this.streamContextSummary = null
@@ -145,6 +154,11 @@ export const streamActions = {
         }).catch(() => {})
         void this.refreshPendingInputs()
         if (useSubagentStore().parentId === sessionId) void useSubagentStore().loadChildren()
+      })
+      source.addEventListener('run.wakeup', (event) => {
+        if (this.eventSource !== source) return
+        const payload = JSON.parse(event.data)
+        if (payload.runId === runId) this.activity.wakeup = payload.wakeup
       })
       source.addEventListener('run.timing', (event) => {
         if (this.eventSource !== source) return
@@ -525,6 +539,7 @@ export const streamActions = {
         this.streamResearchSources = []
         this.streamReasoning = null
         this.streamContextSummary = null
+        this.activity.wakeup = null
         if (finished) return
         this.running = !this.cancelRequested
         if (!this.cancelRequested) this.setActivity('reconnecting')

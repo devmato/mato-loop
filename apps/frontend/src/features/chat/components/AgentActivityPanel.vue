@@ -60,12 +60,19 @@
       />
     </div>
     <SubagentRows v-if="historyExpanded" class="work-history__children" :children="unmatchedSubagents" />
+    <RunWakeup
+      v-if="running && !readOnly && activity?.wakeup"
+      :key="activity.wakeup.id"
+      :wakeup="activity.wakeup"
+      :label="presentation.wakeupLabel"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, ref } from 'vue'
 import AgentActivityEntry from 'src/features/chat/components/AgentActivityEntry.vue'
+import RunWakeup from 'src/features/chat/components/RunWakeup.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
 import TurnDuration from 'src/features/chat/components/TurnDuration.vue'
 import {
