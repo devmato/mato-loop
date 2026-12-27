@@ -20,6 +20,7 @@ import mato_loop_backend.tools.session_state as tools_session_state
 import mato_loop_backend.tools.sessions as tools_sessions
 import mato_loop_backend.tools.shell_job as tools_shell_job
 import mato_loop_backend.tools.skills as tools_skills
+import mato_loop_backend.tools.usage as tools_usage
 import mato_loop_backend.tools.wakeup as tools_wakeup
 import mato_loop_backend.tools.web as tools_web
 from mato_loop_backend.integrations.registry import (
@@ -136,6 +137,7 @@ tool_registry = ToolRegistry(
         tools_media.GENERATE_SPEECH,
         tools_media.GENERATE_AUDIO,
         tools_sessions.SESSION_READ,
+        tools_usage.GET_USAGE,
         tools_sessions.SESSION_TOOL_RESULT_READ,
         tools_shell_job.SHELL_JOB,
         tools_sessions.SESSION_BROWSE,

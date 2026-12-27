@@ -8,6 +8,10 @@ MatoLoop speichert je Modellversuch Nutzer, Zeitpunkt, Provider, Modell, Zweck u
 
 Session-Löschung entfernt die Verbrauchsdaten nicht; beim Löschen des Benutzerkontos werden sie gelöscht. Bildgenerierung, separate Sprachdienste, Realtime und Embeddings sind nicht vollständig erfasst. Token sind keine Kosten und erlauben keinen direkten Vergleich unterschiedlicher Modelle. Budgets werden nicht durchgesetzt.
 
+Frag im Chat zum Beispiel: „Wie viele Tokens hat diese Session verbraucht und wie viel Kontingent ist noch übrig?“ Der Agent soll `get_usage` nur auf deine Bitte oder auf Anweisung im aktiven Agentenprofil aufrufen. Das Tool zeigt das geschätzte Eingabebudget der letzten Modellanfrage und den gemeldeten Verbrauch abgeschlossener Modellaufrufe der Session. Direkte Subagenten sind in der Summe enthalten; die bis zu zehn zuletzt aktiven werden zusätzlich einzeln ausgewiesen.
+
+Falls verfügbar und für dich sichtbar, erhält der Agent auch den letzten gespeicherten Kontingentstand des aktiven Providers mit Messzeitpunkt. Das Tool fragt den Provider nicht erneut ab und lässt abgelaufene Limitfenster weg.
+
 ## Provider verwalten
 
 **Administration > Provider** öffnet zunächst **Einstellungen** mit dem Schalter für persönliche Provider. Unter **Verwaltung** legen Administratoren gemeinsame Verbindungen an und verwalten deren Modelle. **Einstellungen > Provider** verwaltet ausschließlich deine eigenen Provider, auch für Administratoren. Deaktivierte persönliche Konfiguration bleibt gespeichert; gemeinsame Modelle bleiben verfügbar.

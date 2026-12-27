@@ -14,9 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.auth.credentials import load_credential
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.db.session import AsyncSessionFactory
-from mato_loop_backend.models import Credential, ProviderQuotaRecord
+from mato_loop_backend.models import Credential, ProviderQuotaRecord, UserAccount
+from mato_loop_backend.settings.models import LlmProviderConfig
 
 QUOTA_FRESHNESS = timedelta(seconds=30)
 _LIMIT = 128
@@ -62,6 +64,20 @@ def publish_quota_change(owner_id: UUID | None, provider_id: UUID, *, connection
     if owner_id is None:
         resource = f"shared_{resource}"
     change_events.publish(owner_id, {(resource, provider_id)}, admin_only=owner_id is None)
+
+
+async def visible_quota_connection(
+    db: AsyncSession, provider: LlmProviderConfig, user: UserAccount,
+) -> QuotaConnection | None:
+    if not provider.enabled or provider.credential_id is None:
+        return None
+    if provider.owner_id is None:
+        if not user.is_admin:
+            return None
+    elif provider.owner_id != user.id:
+        return None
+    credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id, populate_existing=True)
+    return QuotaConnection.from_credential(provider.id, credential) if credential is not None else None
 
 
 async def read_quota(db: AsyncSession, connection: QuotaConnection) -> QuotaSnapshot | None:

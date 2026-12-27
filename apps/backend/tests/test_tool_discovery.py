@@ -275,13 +275,14 @@ async def test_browser_discovery_respects_effective_availability(available):
 @pytest.mark.parametrize("serialize", [_chat_body, _responses_body])
 @pytest.mark.parametrize("name", [
     "customize_matoloop", "memory_browse", "memory_write", "request_session_permissions", "session_handoff", "project_create", "render_html",
+    "get_usage",
 ])
 async def test_builtin_search_appends_schema_and_rechecks_profile_on_replay(serialize, name):
     profile = general_profile()
     initial = offer([], profile, defer_builtins=True, memory=True)
     assert name not in initial.tools
     result = await initial.tools["search_tools"].definition.handler(
-        SearchToolsArguments(query=name), None,
+        SearchToolsArguments(query="Tokenverbrauch" if name == "get_usage" else name), None,
     )
     assert list(result.metadata["toolDiscovery"]["tools"]) == [name]
     record = discovery(result)

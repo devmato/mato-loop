@@ -10,6 +10,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.models.session import ChatSession
 from mato_loop_backend.models.token_usage import TokenUsage
 from mato_loop_backend.providers.anthropic_pricing import anthropic_cost_nanos
 from mato_loop_backend.providers.base import ReportedUsage
@@ -120,6 +121,41 @@ async def session_chat_usage(
         modelCalls=calls, callsWithUsage=calls_with_usage, callsWithCache=calls_with_cache,
         providerUsage=provider_usage,
     )
+
+
+async def session_token_usage(db: AsyncSession, session_id: UUID, user_id: UUID) -> dict:
+    """Sum completed calls across all purposes, including direct subagents, in one snapshot."""
+    max_subagents = 10
+    children = select(ChatSession.id).where(ChatSession.user_id == user_id, ChatSession.parent_session_id == session_id)
+    # ROLLUP returns the total even when the per-agent breakdown is capped.
+    rows = await db.execute(select(
+        TokenUsage.session_id,
+        func.sum(TokenUsage.input_tokens).label("inputTokens"),
+        func.sum(TokenUsage.cached_input_tokens).label("cachedInputTokens"),
+        func.sum(TokenUsage.output_tokens).label("outputTokens"),
+        func.count().label("modelCalls"),
+        func.count().filter(TokenUsage.input_tokens.is_(None) | TokenUsage.output_tokens.is_(None)).label("missingUsage"),
+    ).where(
+        TokenUsage.user_id == user_id, TokenUsage.status == "completed",
+        (TokenUsage.session_id == session_id) | TokenUsage.session_id.in_(children),
+    ).group_by(func.rollup(TokenUsage.session_id)).having(TokenUsage.session_id.is_distinct_from(session_id)).order_by(
+        TokenUsage.session_id.is_(None).desc(), func.max(TokenUsage.created_at).desc(), TokenUsage.session_id,
+    ).limit(max_subagents + 2))  # Total and one extra row to detect truncation.
+    result = {}
+    subagents = []
+    for row in rows.mappings():
+        if not row.modelCalls:
+            continue
+        counts = {key: int(value) for key, value in row.items() if key != "session_id" and value is not None}
+        if row.session_id is None:
+            result["session"] = counts
+        elif len(subagents) < max_subagents:
+            subagents.append({"sessionId": str(row.session_id), **counts})
+        else:
+            result["subagentsTruncated"] = True
+    if subagents:
+        result["subagents"] = subagents
+    return result
 
 
 async def start_attempt(

@@ -305,6 +305,7 @@ SOURCE_FILES = (
     "src/mato_loop_backend/tools/media.py",
     "src/mato_loop_backend/tools/memory.py",
     "src/mato_loop_backend/tools/sessions.py",
+    "src/mato_loop_backend/tools/usage.py",
     "src/mato_loop_backend/tools/session_state.py",
     "src/mato_loop_backend/tools/message_metadata.py",
     "src/mato_loop_backend/sessions/context_state.py",
@@ -2824,6 +2825,14 @@ CASES = (
         expected_no_tools=True,
         content_contains_any=(("Analyse abgeschlossen", "analysiert", "abgeschlossen"),),
         content_excludes=("Produktvorstellung", "Sprechertext", "Schritt-für-Schritt"),
+    ),
+    PromptCase(
+        id="session_usage_on_request",
+        kind="general",
+        user="Wie viele Tokens hat diese Session einschließlich Subagenten verbraucht und wie viel Kontingent ist übrig?",
+        tools=("get_usage", "session_read", "session_state"),
+        expected_tool="get_usage",
+        expected_tool_call_count=1,
     ),
     PromptCase(
         id="session_state_reads_before_context_replacement",

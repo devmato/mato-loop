@@ -114,6 +114,49 @@ async def tree(request, tmp_path, monkeypatch):
     await engine.dispose()
 
 
+async def test_get_usage_scopes_totals_context_and_shared_quota(tree, monkeypatch):
+    from mato_loop_backend.models import Credential, ProviderQuotaRecord, TokenUsage
+    from mato_loop_backend.permissions.policy import PermissionDecision
+    from mato_loop_backend.tools import usage
+
+    parent, child, other = (record[0] for record in tree.records)
+    db = tree.db
+    credential = Credential(id=uuid4(), kind="codex-oauth", label="Quota test", encrypted_payload=b"fixture")
+    provider = LlmProviderConfig(name="Codex", adapter_type="openai-codex", credential_id=credential.id)
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    monkeypatch.setattr(usage, "load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
+    db.add(credential)
+    await db.flush()
+    db.add(ProviderQuotaRecord(
+        provider_id=provider.id, credential_id=credential.id, connection_revision="", observed_at=datetime.now(UTC),
+        windows=[
+            {"remaining_percent": 65, "window_seconds": 604800, "reset_at": None},
+            {"remaining_percent": 0, "window_seconds": 18000, "reset_at": 1},
+        ],
+    ))
+    db.add(Message(session_id=parent.id, role="assistant", provider_data={"_matoloop": {"performance": {
+        "providerId": str(provider.id), "modelId": model.model_id, "inputBudgetTokens": 100, "estimatedInputTokens": 41,
+    }}}))
+    for session, owner, tokens in [
+        (parent, tree.user, 20), (child, tree.user, 15), (other, tree.user, 80), (child, tree.foreign, 90),
+    ]:
+        db.add(TokenUsage(user_id=owner.id, session_id=session.id, provider_id=provider.id, provider_name=provider.name,
+                          model_id=model.model_id, purpose="chat", status="completed", input_tokens=tokens, output_tokens=2))
+    await db.flush()
+    context = SimpleNamespace(db=db, session=parent, model_id=model.id, ask=AsyncMock(return_value=PermissionDecision.ALLOW))
+    result = json.loads((await usage.GET_USAGE.handler(usage.ToolArguments(), context)).content)
+    assert result["session"] == {"inputTokens": 35, "outputTokens": 4, "modelCalls": 2, "missingUsage": 0}
+    assert result["subagents"] == [{
+        "sessionId": str(child.id), "inputTokens": 15, "outputTokens": 2, "modelCalls": 1, "missingUsage": 0,
+    }]
+    assert result["context"]["estimatedRemainingTokens"] == 59
+    assert "quota" not in result
+    tree.user.is_admin = True
+    await db.flush()
+    result = json.loads((await usage.GET_USAGE.handler(usage.ToolArguments(), context)).content)
+    assert result["quota"]["windows"] == [{"remainingPercent": 65, "windowSeconds": 604800}]
+
+
 async def test_completed_compaction_survives_restart(tree, monkeypatch):
     from mato_loop_backend.agent.background_compaction import BackgroundCompactions, CompactionDraft
     from mato_loop_backend.agent.projection import SummaryResult

@@ -44,6 +44,7 @@ from mato_loop_backend.providers.quota import (
     QuotaConnection,
     load_quota,
     publish_quota_change,
+    visible_quota_connection,
 )
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
@@ -1377,23 +1378,11 @@ async def provider_quota(
     response.headers["Cache-Control"] = "private, no-store"
     settings = await load_effective_ai(db, user.id)
     provider = next((item for item in settings.providers if item.id == provider_id), None)
-    if (
-        provider is None
-        or not provider.enabled
-        or provider.credential_id is None
-    ):
+    if provider is None or (fetch := quota_fetcher(provider)) is None:
         return None
-    if provider.owner_id is None:
-        if not user.is_admin:
-            return None
-    elif provider.owner_id != user.id:
+    connection = await visible_quota_connection(db, provider, user)
+    if connection is None:
         return None
-    if (fetch := quota_fetcher(provider)) is None:
-        return None
-    credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
-    if credential is None:
-        return None
-    connection = QuotaConnection.from_credential(provider.id, credential)
     user_id = user.id
     await db.rollback()
     quota = await load_quota(connection, fetch, force=refresh)
