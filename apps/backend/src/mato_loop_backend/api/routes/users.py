@@ -99,6 +99,7 @@ class UserPreferencesRequest(BaseModel):
     composer_status_enabled: bool = Field(default=False, alias="composerStatusEnabled", strict=True)
     chat_events_enabled: bool = Field(default=True, alias="chatEventsEnabled", strict=True)
     in_app_notifications_enabled: StrictBool = Field(default=False, alias="inAppNotificationsEnabled")
+    in_app_notifications_mobile: StrictBool = Field(default=False, alias="inAppNotificationsMobile")
     in_app_notification_seconds: InAppNotificationSeconds = Field(default=30, alias="inAppNotificationSeconds")
     in_app_requests_persistent: StrictBool = Field(default=True, alias="inAppRequestsPersistent")
     session_tabs_position: Literal["top", "bottom"] = Field(default="bottom", alias="sessionTabsPosition")
@@ -124,6 +125,7 @@ def _user_preferences_payload(settings: UserPreferences) -> dict:
         "composerStatusEnabled": settings.composer_status_enabled,
         "chatEventsEnabled": settings.chat_events_enabled,
         "inAppNotificationsEnabled": settings.in_app_notifications_enabled,
+        "inAppNotificationsMobile": settings.in_app_notifications_mobile,
         "inAppNotificationSeconds": settings.in_app_notification_seconds,
         "inAppRequestsPersistent": settings.in_app_requests_persistent,
         "sessionsPosition": settings.sessions_position,

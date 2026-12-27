@@ -19,6 +19,21 @@ const DESKTOP_PUSH_KEY = 'matoLoopDesktopPush:'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 let activeServiceWorkerRegistration = null
 
+// Keep server counts in mutation order, including clicks from outside the inbox.
+const mutations = new WeakMap()
+function serialized(mutate) {
+  return function (...args) {
+    const state = this.$state
+    const previous = mutations.get(state)
+    const run = () => mutate.apply(this, args)
+    const request = (previous ? previous.catch(() => {}).then(run) : run()).finally(() => {
+      if (mutations.get(state) === request) mutations.delete(state)
+    })
+    mutations.set(state, request)
+    return request
+  }
+}
+
 function pushSupported() {
   return !device && !desktopBridge() && typeof window !== 'undefined'
     && window.isSecureContext !== false
@@ -69,6 +84,7 @@ async function serviceWorkerRegistration() {
 export const useInAppNotificationStore = defineStore('in-app-notifications', {
   state: () => ({
     items: [],
+    previewIds: new Set(),
     nextCursor: null,
     unreadCount: 0,
     loading: false,
@@ -140,12 +156,15 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
         this.loading = true
         this.loadFailed = false
         try {
+          const previewId = [...this.previewIds].slice(0, 100)
           const { data } = await api.get('/notifications', {
             timeout: 30_000,
             ...config,
-            params: { ...config.params, pageSize: PAGE_SIZE }
+            params: { ...config.params, pageSize: PAGE_SIZE, ...(previewId.length && { previewId }) },
+            ...(previewId.length && { paramsSerializer: { indexes: null } })
           })
           if (revision !== this.revision) return
+          for (const id of data.inactivePreviews || []) this.previewIds.delete(id)
           this.items = Array.isArray(data.items) ? data.items : []
           this.nextCursor = data.nextCursor || null
           this.unreadCount = Number(data.unreadCount) || 0
@@ -204,13 +223,13 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
         void this.fetchLatest({ suppressErrorToast: true }).catch(() => {})
       }
     },
-    async markRead(id) {
-      if (this.markingId || this.markingAll || this.deletingId) return
+    markRead: serialized(async function (id) {
       const current = this.items.find((item) => item.id === id)
       if (current?.readAt && !['session.response', 'approval.requested', 'question.requested'].includes(current.kind)) return current
       this.markingId = id
       try {
         const { data } = await api.post(`/notifications/${id}/read`)
+        this.previewIds.delete(id)
         this.revision += 1
         this.loading = false
         const index = this.items.findIndex((item) => item.id === id)
@@ -223,20 +242,21 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
       } finally {
         this.markingId = null
       }
-    },
-    async markAllRead() {
-      if (!this.unreadCount || this.markingId || this.markingAll || this.deletingId) return
+    }),
+    markAllRead: serialized(async function () {
+      if (!this.unreadCount) return
+      const previews = [...this.previewIds]
       this.markingAll = true
       try {
         const { data } = await api.post('/notifications/read-all')
+        for (const id of previews) this.previewIds.delete(id)
         this.unreadCount = Number(data.unreadCount) || 0
         await this.fetchLatest()
       } finally {
         this.markingAll = false
       }
-    },
-    async remove(id) {
-      if (this.deletingId || this.markingId || this.markingAll) return
+    }),
+    remove: serialized(async function (id) {
       this.deletingId = id
       try {
         const { data } = await withRemovalNotice(() => api.delete(`/notifications/${id}`), {
@@ -245,11 +265,12 @@ export const useInAppNotificationStore = defineStore('in-app-notifications', {
         this.revision += 1
         this.loading = false
         this.items = this.items.filter((item) => item.id !== id)
+        this.previewIds.delete(id)
         this.unreadCount = Number(data.unreadCount) || 0
       } finally {
         this.deletingId = null
       }
-    },
+    }),
     async reconcilePush(config = {}) {
       if (device || desktopBridge() || this.pushLoading) return
       this.pushLoading = true

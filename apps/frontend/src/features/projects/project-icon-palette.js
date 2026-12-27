@@ -11,6 +11,13 @@ export const projectIconPalette = [
   { value: 'slate', label: 'Schiefergrau', light: '#475569', dark: '#cbd5e1' }
 ]
 
+export function projectIconInitials({ name, iconInitials }) {
+  if (iconInitials) return iconInitials
+  const words = name.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2').match(/[\p{L}\p{N}]+/gu) || []
+  const letters = words.length > 1 ? words.slice(0, 2).map(word => [...word][0]) : [...(words[0] || '')].slice(0, 2)
+  return [...letters.join('').toUpperCase()].slice(0, 2).join('') || '·'
+}
+
 export function projectIconTone(index, color) {
   const selected = projectIconPalette.find(item => item.value === color)
   return selected ?? (index == null ? undefined : projectIconPalette[index % projectIconPalette.length])

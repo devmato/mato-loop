@@ -19,9 +19,18 @@ export const sessionTabTarget = (tab) => ({
 })
 
 const hasDirtyControlCenter = () => useAutomationStore().dirty || useWorkspaceStore().hasDirtyEditors
+const usageKey = owner => `matoloop:tab-project-usage:${owner}`
+
+function readProjectUsage(owner) {
+  try {
+    const usage = JSON.parse(window.localStorage.getItem(usageKey(owner)) || '{}')
+    return Object.fromEntries(Object.entries(usage).filter(([, time]) => Number.isSafeInteger(time) && time > 0))
+  } catch { return {} }
+}
 
 export const useSessionTabsStore = defineStore('session-tabs', {
   state: () => ({ items: [], summaries: {}, summaryVersions: {}, summaryRevision: 0, readingPositions: {}, owner: null, loaded: false, loading: false, loadRequest: null, queuedWorkspaceRefresh: null,
+    projectUsage: {},
     followLatestRequest: null, lastVisitedKey: null, visitClock: 0, controlCenterOpen: false, deferredControlCenterClose: false, confirmed: { sessionTabs: [], controlCenterOpen: false }, pending: null, saving: null, revision: 0, generation: 0 }),
   actions: {
     async setOwner(owner) {
@@ -31,7 +40,23 @@ export const useSessionTabsStore = defineStore('session-tabs', {
       this.generation = generation
       this.summaryRevision = summaryRevision
       this.owner = owner
-      if (owner) await this.fetchWorkspace()
+      if (owner) {
+        this.projectUsage = readProjectUsage(owner)
+        await this.fetchWorkspace()
+      }
+    },
+    rememberProjects(tabs) {
+      // The server only retains usage for open tabs. Keep timestamps, never titles or drafts.
+      let changed = false
+      for (const { projectId, lastUsedAt } of tabs) {
+        if (!projectId || !lastUsedAt || lastUsedAt <= (this.projectUsage[projectId] || 0)) continue
+        this.projectUsage[projectId] = lastUsedAt
+        changed = true
+      }
+      if (!changed || !this.owner) return
+      try {
+        window.localStorage.setItem(usageKey(this.owner), JSON.stringify(this.projectUsage))
+      } catch { /* The in-memory order still works without browser storage. */ }
     },
     fetchWorkspace(config) {
       if (!this.owner) return Promise.resolve()
@@ -75,6 +100,7 @@ export const useSessionTabsStore = defineStore('session-tabs', {
         return { ...tab, key, addedAt: tab.addedAt || index + 1, lastUsedAt: Math.max(tab.lastUsedAt ?? 0, localUsage.get(key) ?? 0) }
       })
       if (!equalJson(this.items, items)) this.items = items
+      this.rememberProjects(items)
       const open = data.controlCenterOpen === true
       this.deferredControlCenterClose = !open && this.controlCenterOpen && hasDirtyControlCenter()
       if (!this.deferredControlCenterClose) this.controlCenterOpen = open
@@ -83,6 +109,15 @@ export const useSessionTabsStore = defineStore('session-tabs', {
       if (!this.deferredControlCenterClose || hasDirtyControlCenter()) return
       this.deferredControlCenterClose = false
       this.controlCenterOpen = false
+    },
+    updateSessionMetadata(id, patch) {
+      // Background tabs can be absent from every sidebar list.
+      const tab = this.items.find(tab => tab.sessionId === id)
+      if (!tab) return
+      if (patch.title) tab.title = patch.title
+      if (Object.hasOwn(patch, 'projectId')) tab.projectId = patch.projectId
+      const metadata = this.summaries[id] ? patch : { id, title: tab.title, projectId: tab.projectId, ...patch }
+      this.applySummaryUpdates([id], { [id]: metadata })
     },
     applySummaryUpdates(ids, summaries) {
       let next = this.summaries
@@ -189,6 +224,7 @@ export const useSessionTabsStore = defineStore('session-tabs', {
         const promoted = keep && existing.preview
         Object.assign(existing, { title, projectId, preview: existing.preview && !keep })
         if (markUsed) existing.lastUsedAt = Math.max(existing.lastUsedAt ?? 0, this.visitClock)
+        this.rememberProjects([existing])
         if (promoted) this.persistTabs()
         else if (markUsed) {
           const { sessionId, projectId, lastUsedAt } = existing
@@ -201,6 +237,7 @@ export const useSessionTabsStore = defineStore('session-tabs', {
         title: context.title || 'Neue Session', preview: !keep, addedAt: this.visitClock, lastUsedAt: this.visitClock
       }
       const preview = this.items.findIndex(item => item.preview)
+      this.rememberProjects([tab])
       if (preview >= 0 && !keep) {
         delete this.readingPositions[this.items[preview].key]
         this.items.splice(preview, 1, tab)

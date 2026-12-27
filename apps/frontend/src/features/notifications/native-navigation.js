@@ -16,6 +16,19 @@ export function handleWebPushClick(event, router) {
   port.postMessage('ready')
 }
 
+// Inbox, live cards and desktop clicks acknowledge only a successfully opened target.
+export async function openAndRead(router, path, notifications, id, isCurrent = () => true) {
+  if (path && await openNativeNotification(router, path) !== 'opened') return false
+  if (id && isCurrent()) {
+    try {
+      await notifications.markRead(id)
+    } catch {
+      // Navigation succeeded. Keep the unread item available for retry.
+    }
+  }
+  return true
+}
+
 export async function openNativeNotification(router, path) {
   if (typeof path !== 'string' || !/^\/(?![/\\])/.test(path)) return 'cancelled'
   const target = router.resolve(path)

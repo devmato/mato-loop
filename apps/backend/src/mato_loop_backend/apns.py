@@ -401,6 +401,7 @@ class NativePushService:
             }
             if sync:
                 headers.update({"apns-push-type": "background", "apns-priority": "5",
+                                "apns-expiration": str(int(time.time()) + 15 * 60),
                                 "apns-collapse-id": "matoloop-state"})
             async with CurlSession(
                 http_version=CurlHttpVersion.V2_PRIOR_KNOWLEDGE, allow_redirects=False,

@@ -994,6 +994,7 @@ export const sessionsActions = {
     },
     async renameSession(id, title) {
       const { data } = await api.patch(`/sessions/${id}`, { title })
+      useSessionTabsStore().updateSessionMetadata(id, { title: data.title || title })
       this.updateCachedSession(id, (session) => ({ ...session, ...data }))
       if (this.current?.id === id) this.current = { ...this.current, ...data }
     },
@@ -1021,8 +1022,7 @@ export const sessionsActions = {
         }
       }
       this.removeCachedSession(id, { preserveTab: true })
-      const tab = useSessionTabsStore().items.find(tab => tab.sessionId === id)
-      if (tab) Object.assign(tab, { projectId: targetProjectId, title: data.title || tab.title })
+      useSessionTabsStore().updateSessionMetadata(id, { projectId: targetProjectId, ...(data.title && { title: data.title }) })
       const targetList = this.sessionLists[sessionScopeKey(targetProjectId)]
       if (targetList?.loadRequest) {
         try {
@@ -1044,6 +1044,7 @@ export const sessionsActions = {
     },
     async setSessionPinned(id, pinned) {
       const { data } = await api.patch(`/sessions/${id}`, { pinned })
+      useSessionTabsStore().updateSessionMetadata(id, { pinned: data.pinned ?? pinned })
       this.updateCachedSession(id, (session) => ({ ...session, ...data }))
       if (this.current?.id === id) this.current = { ...this.current, ...data }
     },

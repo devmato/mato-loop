@@ -210,9 +210,10 @@ describe('in-app notification store', () => {
     expect(store.unreadCount).toBe(1)
   })
 
-  it('serializes read mutations', async () => {
+  it('serializes read mutations without losing a second click', async () => {
     let resolveRead
-    api.post.mockReturnValue(new Promise((resolve) => { resolveRead = resolve }))
+    api.post.mockReturnValueOnce(new Promise((resolve) => { resolveRead = resolve }))
+      .mockResolvedValueOnce({ data: { notification: null, unreadCount: 0 } })
     const store = useInAppNotificationStore()
     store.items = [
       { id: 'notification-1', readAt: null },
@@ -221,18 +222,17 @@ describe('in-app notification store', () => {
     store.unreadCount = 2
     const first = store.markRead('notification-1')
 
-    await store.markRead('notification-2')
+    const second = store.markRead('notification-2')
+    expect(api.post).toHaveBeenCalledTimes(1)
     resolveRead({
       data: {
         notification: { id: 'notification-1', readAt: '2026-08-14T10:00:00Z' },
         unreadCount: 1
       }
     })
-    await first
-
-    expect(api.post).toHaveBeenCalledTimes(1)
-    expect(store.items[1].readAt).toBeNull()
-    expect(store.unreadCount).toBe(1)
+    await Promise.all([first, second])
+    expect(api.post).toHaveBeenLastCalledWith('/notifications/notification-2/read')
+    expect(store.unreadCount).toBe(0)
   })
 
   it('reloads after bulk read, removing responses and preserving newer unread arrivals', async () => {

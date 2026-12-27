@@ -20,8 +20,12 @@ import UserNotifications
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         guard userInfo["sync"] as? Bool == true,
               let id = (userInfo["subscriptionId"] as? String).flatMap(UUID.init(uuidString:)),
-              application.isProtectedDataAvailable, Push.shared.accepts(subscription: id) else { return .noData }
-        return await Push.shared.reconcile(id) ? .newData : .failed
+              let task = Push.shared.refreshState(for: id, immediate: true) else { return .noData }
+        return await task.value ? .newData : .failed
+    }
+
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        Push.shared.resumeRefresh()
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -110,7 +114,8 @@ import UserNotifications
     private var token: String?
     private var serial: Task<Void, Never>?
     private var disconnecting = false
-    private var refresh: Task<Void, Never>?
+    private var refresh: Task<Bool, Never>?
+    private var refreshPending = false
     private var generation = 0
     private struct Registration: Codable {
         let id: UUID
@@ -164,6 +169,7 @@ import UserNotifications
         guard enabled, !disconnecting else { return }
         acceptingTokens = permission == "granted"
         if acceptingTokens {
+            refreshState(immediate: true)
             if !registered { status = "" }
             UIApplication.shared.registerForRemoteNotifications()
         } else {
@@ -236,7 +242,8 @@ import UserNotifications
                     status = "Apple Push ist aktiv. Für Vorschauen und Aktionen ist ein Serverupdate nötig."
                     return
                 }
-                if PushPreview.key(for: id) != key {
+                let needsKey = PushPreview.key(for: id) != key
+                if needsKey {
                     do { try PushPreview.save(key: key, subscription: id) }
                     catch {
                         PushPreview.clear()
@@ -245,7 +252,8 @@ import UserNotifications
                     }
                 }
                 status = "Verschlüsselte Vorschauen und Direktaktionen sind aktiv."
-                refreshState()
+                if needsKey { refreshState() }
+                else { resumeRefresh() }
             } catch {
                 guard version == generation, enabled, !disconnecting, self.token == token else { return }
                 confirmed = false
@@ -282,6 +290,8 @@ import UserNotifications
 
     func cookieLost() {
         refresh?.cancel()
+        refresh = nil
+        refreshPending = false
         confirmed = false
         registration = nil
         pending = nil
@@ -299,10 +309,9 @@ import UserNotifications
               let instance = InstanceStore.current else { return }
         var body: [String: Any] = ["subscription": subscription.uuidString, "refs": refs, "ticket": ticket, "action": action]
         if let text { body["text"] = text }
-        refresh?.cancel()
         do {
             _ = try await APIClient(origin: instance.origin).post(serverPath + "/action", body: body)
-            await reconcile(subscription)
+            _ = await refreshState(for: subscription, immediate: true)?.value
         } catch {
             guard accepts(subscription: subscription) else { return }
             // A timeout may follow acceptance. Never replay a decision or a message.
@@ -314,17 +323,34 @@ import UserNotifications
         }
     }
 
-    func refreshState() {
-        guard let id = registration?.id, accepts(subscription: id) else { return }
-        refresh?.cancel()
-        refresh = Task {
-            try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { await reconcile(id) }
-        }
+    func resumeRefresh() {
+        if refreshPending && refresh == nil { refreshState(immediate: true, retry: false) }
     }
 
+    // Merge bursts before starting, then allow one follow-up for changes during the request.
+    // A background callback waits for one request only, not a chain of network timeouts.
     @discardableResult
-    fileprivate func reconcile(_ id: UUID) async -> Bool {
+    func refreshState(for subscription: UUID? = nil, immediate: Bool = false, retry: Bool = true) -> Task<Bool, Never>? {
+        guard enabled, !disconnecting, let id = registration?.id, subscription == nil || subscription == id else { return nil }
+        refreshPending = true
+        guard UIApplication.shared.isProtectedDataAvailable, accepts(subscription: id) else { return nil }
+        if let refresh { return refresh }
+        refresh = Task {
+            if !immediate { try? await Task.sleep(for: .milliseconds(350)) }
+            // Registration may have rotated while a local refresh was queued.
+            guard !Task.isCancelled, let current = registration?.id else { return false }
+            refreshPending = false
+            let success = await reconcile(current)
+            guard !Task.isCancelled else { return false }
+            refresh = nil
+            if refreshPending { refreshState() }
+            else if !success { refreshPending = retry || !UIApplication.shared.isProtectedDataAvailable }
+            return success
+        }
+        return refresh
+    }
+
+    private func reconcile(_ id: UUID) async -> Bool {
         struct State: Decodable { let unread: Int; let active: Set<UUID> }
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()

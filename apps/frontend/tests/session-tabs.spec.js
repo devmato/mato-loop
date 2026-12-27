@@ -7,6 +7,7 @@ import { Quasar } from 'quasar'
 import { quasarOptions } from './quasar-options'
 import { useSessionTabsStore } from '../src/features/chat/session-tabs-store'
 import { useSessionTabs } from '../src/features/chat/useSessionTabs'
+import { useSidebarSessions } from '../src/features/chat/useSidebarSessions'
 import { useUserPreferencesStore } from '../src/features/settings/user-preferences-store'
 import { useAutomationStore } from 'stores/automations'
 import { useWorkspaceStore } from 'stores/workspace'
@@ -53,6 +54,7 @@ async function mount({ restoring = false } = {}) {
     return () => h(SessionTabs, { enabled: navigation.enabled.value, tabs, activeKey: navigation.activeKey.value, onOpen: navigation.openSessionTab })
   } })
   app.use(pinia).use(router).use(Quasar, quasarOptions)
+  app.provide('sessionActions', useSidebarSessions({ chat, route, router }))
   app.mount(root)
   return { chat, tabs, settings, router, route, navigation }
 }
@@ -103,7 +105,7 @@ it('keeps a preview by double click and avoids duplicates through explicit open'
   expect(tabs.items.map(tab => [tab.key, tab.preview])).toEqual([['a', false]])
 })
 
-it('opens a kept project draft from the plus button without replacing the preview', async () => {
+it('waits for Enter in the project chooser before opening a kept draft alongside the preview', async () => {
   const { chat, tabs, settings, router, route } = await mount()
   useProjectStore().items = [{ id: b.projectId, name: 'MatoLoop' }]
   settings.sessionTabsEnabled = true
@@ -116,7 +118,52 @@ it('opens a kept project draft from the plus button without replacing the previe
     chat.current = null
   })
   root.querySelector('.session-tabs__actions button').click()
+  await vi.waitFor(() => expect(document.activeElement.getAttribute('aria-label')).toBe('Projekt suchen'))
+  expect(tabs.items.map(tab => tab.key)).toEqual(['b'])
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   await vi.waitFor(() => expect(tabs.items.map(tab => [tab.key, tab.preview])).toEqual([['b', true], ['draft:project', false]]))
+})
+
+it('orders closed projects by last use, filters by badge and resets selection after Escape', async () => {
+  const { tabs, settings, router } = await mount()
+  useProjectStore().items = [
+    { id: 'beta', name: 'Beta' }, { id: 'alpha', name: 'Alpha', iconInitials: 'XZ' },
+    { id: 'project', name: 'MatoLoop' }, { id: 'z', name: 'Zulu' }
+  ]
+  settings.sessionTabsEnabled = true
+  await nextTick()
+  tabs.visit(b, { keep: true })
+  tabs.close(b.id)
+  tabs.visit({ id: 'c', projectId: 'z' }, { keep: true })
+  tabs.close('c')
+  const plus = root.querySelector('.session-tabs__actions button')
+  const selected = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent
+  const press = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  const search = async text => {
+    document.activeElement.value = text
+    document.activeElement.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+  plus.click()
+  await vi.waitFor(() => expect(document.activeElement.tagName).toBe('INPUT'))
+  expect([...document.querySelectorAll('[role="option"]')].map(item => item.getAttribute('aria-label')))
+    .toEqual(['Ohne Projekt', 'Zulu', 'MatoLoop', 'Alpha', 'Beta'])
+  await search('ml')
+  expect(selected()).toContain('MatoLoop')
+  await search('xz')
+  expect(selected()).toContain('Alpha')
+  await search('missing')
+  press('Enter')
+  expect(document.body.textContent).toContain('Kein Projekt gefunden')
+  press('Escape')
+  await vi.waitFor(() => expect(document.activeElement).toBe(plus))
+  plus.click()
+  await vi.waitFor(() => expect(document.activeElement.tagName).toBe('INPUT'))
+  await vi.waitFor(() => expect(selected()).toBe('Ohne Projekt'))
+  press('ArrowDown')
+  await nextTick()
+  press('Enter')
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ new: '1', project: 'z' }))
 })
 
 it('retains the active tab when navigation is cancelled', async () => {
@@ -140,6 +187,11 @@ it('copies a project link from a background tab rather than the current route', 
   const tab = root.querySelector('[role="tab"][aria-label="Beta"]')
   tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
   await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
+  const menu = document.querySelector('.q-menu').textContent
+  expect(menu).not.toContain('In neuem Tab öffnen')
+  for (const label of ['Anheften', 'Umbenennen', 'Verschieben', 'Archivieren', 'Löschen', 'Geschlossenen Tab wieder öffnen']) {
+    expect(menu).toContain(label)
+  }
   const item = [...document.querySelectorAll('.q-menu .q-item')].find(el => el.textContent.includes('Session-Link kopieren'))
   item.click()
   expect(writeText).toHaveBeenCalledWith(`${location.origin}/?project=project&session=b`)
@@ -249,9 +301,9 @@ it('highlights an open question before the summary loads and until it is answere
   await nextTick()
   questions.add({ id: 'question', sessionId: 'b', status: 'pending' })
   await nextTick()
-  const highlightedTab = () => root.querySelector('.session-tabs__highlighted [role="tab"][aria-label="Beta · MatoLoop, 1 offene Anfrage"]')
+  const highlightedTab = () => root.querySelector('.session-tabs__highlighted [role="tab"][aria-label="Beta · MatoLoop, Offene Rückfrage"]')
   const status = highlightedTab()?.querySelector('.session-tabs__status [role="status"]')
-  const beforeSummary = [status?.getAttribute('aria-label'), status?.parentElement.previousElementSibling?.textContent.trim()]
+  const beforeSummary = [status?.textContent.trim(), status?.parentElement.previousElementSibling?.textContent.trim()]
   tabs.summaries = { b: { ...b, activeRunStatus: 'waiting_input' } }
   chat.current = b
   route.query = { session: 'b' }
@@ -260,7 +312,7 @@ it('highlights an open question before the summary loads and until it is answere
   api.post.mockResolvedValueOnce({})
   await questions.answer('question', {})
   await nextTick()
-  expect([beforeSummary, whileOpen, root.querySelector('.session-tabs__highlighted')]).toEqual([['1 offene Anfrage', 'Beta'], true, null])
+  expect([beforeSummary, whileOpen, root.querySelector('.session-tabs__highlighted')]).toEqual([['help_outline', 'Beta'], true, null])
 })
 
 it('highlights a session tab only while its answer is unread', async () => {

@@ -2,7 +2,7 @@ import { api } from 'src/boot/axios'
 import { randomUuid } from 'src/utils/random-id'
 import { device } from 'src/mobile/client'
 import { parsePushPayload, pushTargetPath } from './push'
-import { openNativeNotification } from './native-navigation'
+import { openAndRead } from './native-navigation'
 
 export function desktopBridge() {
   if (device || typeof window === 'undefined' || window.top !== window) return null
@@ -39,8 +39,8 @@ export function listenForDesktopPush(router, notifications) {
       return
     }
     try {
-      if (await openNativeNotification(router, entry.path) !== 'opened') return
-      if (entry.notificationId && entry.owner === notifications.desktopPushOwner) await notifications.markRead(entry.notificationId)
+      await openAndRead(router, entry.path, notifications, entry.notificationId,
+        () => !disposed && entry.owner === notifications.desktopPushOwner)
     } catch {
       // The inbox stays available when navigation or acknowledgement fails.
     }

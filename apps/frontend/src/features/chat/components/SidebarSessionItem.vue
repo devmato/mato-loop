@@ -39,9 +39,9 @@
             v-if="showPin && !$q.screen.lt.md" icon="push_pin" class="session-list-item__pin-button"
             :class="{ 'session-list-item__pin-button--pinned': session.pinned }"
             :color="session.pinned ? 'primary' : ($q.dark.isActive ? 'grey-5' : 'grey-7')"
-            :loading="pinning"
+            :loading="pinningSessionId === session.id"
             :aria-label="session.pinned ? `${session.title} nicht mehr anheften` : `${session.title} anheften`"
-            @click="emit('toggle-pin', session)"
+            @click="toggleSessionPinned(session)"
           />
           <SidebarActionMenu
             v-model="menuOpen"
@@ -51,11 +51,7 @@
             list-class="session-actions-menu"
           >
             <slot name="menu">
-              <SessionMenuItems
-                :session="session" :show-pin="showPin && $q.screen.lt.md" :pinning="pinning"
-                @toggle-pin="emit('toggle-pin', $event)" @rename="emit('rename', $event)"
-                @move="emit('move', $event)" @archive="emit('archive', $event)" @delete="emit('delete', $event)"
-              />
+              <SessionMenuItems :session="session" :show-pin="showPin && $q.screen.lt.md" />
             </slot>
           </SidebarActionMenu>
         </div>
@@ -70,7 +66,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { formatAbsoluteDateTime, formatCompactAge } from 'src/utils/date-time'
 import { sessionSidebarStatus } from '../session-groups'
 import { useChatStore } from '../store'
@@ -88,13 +84,13 @@ const props = defineProps({
   caption: { type: String, default: '' },
   status: { type: Object, default: null },
   showPin: { type: Boolean, default: true },
-  pinning: Boolean,
   draggable: { type: Boolean, default: true }
 })
 const menuOpen = defineModel('menuOpen', { type: Boolean, default: false })
 const chat = useChatStore()
 const { openKeptSession } = useSessionTabNavigation()
-const emit = defineEmits(['open', 'rename', 'move', 'archive', 'delete', 'toggle-pin', 'drag-start', 'drag-end'])
+const { pinningSessionId, toggleSessionPinned } = inject('sessionActions')
+const emit = defineEmits(['open', 'drag-start', 'drag-end'])
 const timestamp = computed(() => props.session.lastUserMessageAt || props.session.createdAt)
 const indicator = computed(() => props.status || sessionSidebarStatus(
   props.session, 0, 0, chat.sessionHasPendingSend(props.session.id, props.session.projectId)

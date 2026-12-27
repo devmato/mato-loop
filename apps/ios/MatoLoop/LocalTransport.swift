@@ -287,11 +287,15 @@ final class MatoDevice: CAPPlugin, CAPBridgedPlugin {
                   let status = try JSONSerialization.jsonObject(with: data) as? [String: Any], status["authenticated"] as? Bool == false {
             try instance.updateLogin(nil)
         }
-        if (200..<300).contains(http.statusCode), remote.path != "/api/notifications/presence",
-           remote.path == "/api/notifications" || (!read && (
-            remote.path.hasSuffix("/read") || remote.path.hasPrefix("/api/notifications/") ||
-            remote.path.hasPrefix("/api/approvals/") || remote.path.hasPrefix("/api/questions/"))) {
-            Push.shared.refreshState()
+        if (200..<300).contains(http.statusCode) {
+            let path = remote.path
+            if path == "/api/notifications" || (!read && path != "/api/notifications/presence" && (
+                path.hasSuffix("/read") || path.hasPrefix("/api/notifications/") ||
+                path.hasPrefix("/api/approvals/") || path.hasPrefix("/api/questions/"))) {
+                Push.shared.refreshState()
+            } else {
+                Push.shared.resumeRefresh()
+            }
         }
         var headers = ["Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"]
         for name in ["Content-Type", "Content-Disposition", "ETag", "Accept-Ranges", "Content-Range", "Retry-After"] {

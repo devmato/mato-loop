@@ -1,7 +1,7 @@
 <template>
   <q-dialog v-model="renameOpen" :transition-duration="0">
     <q-card class="session-rename-dialog app-surface">
-      <q-form @submit.prevent="emit('rename')">
+      <q-form @submit.prevent="renameSession">
         <q-card-section>
           <div class="text-h6">Session umbenennen</div>
         </q-card-section>
@@ -104,32 +104,26 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-const props = defineProps({
-  renaming: Boolean,
-  movingSession: Boolean,
-  moveSourceSession: { type: Object, default: null },
-  projectOptions: { type: Array, required: true },
-  requiredRule: { type: Function, required: true }
-})
-const emit = defineEmits(['rename', 'move'])
-const renameOpen = defineModel('renameOpen', { type: Boolean, required: true })
-const renameTitle = defineModel('renameTitle', { type: String, required: true })
-const moveOpen = defineModel('moveOpen', { type: Boolean, required: true })
-const moveProjectId = defineModel('moveProjectId', { type: String, default: null })
+
+const {
+  renameDialogOpen: renameOpen, renameTitle, renaming, renameSession,
+  moveDialogOpen: moveOpen, moveProjectId, movingSession, moveSourceSession, projectOptions, moveSession
+} = inject('sessionActions')
+const requiredRule = value => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const creatingProject = ref(false)
 const projectName = ref('')
 const applyProjectDefaults = ref(true)
 const projectNameInput = ref(null)
 const newProjectAction = ref(null)
-const moveSourceProjectId = computed(() => props.moveSourceSession?.projectId || null)
+const moveSourceProjectId = computed(() => moveSourceSession.value?.projectId || null)
 const canMove = computed(() => creatingProject.value ? !!projectName.value.trim() : moveProjectId.value !== moveSourceProjectId.value)
 const targetProject = computed(() => canMove.value && moveProjectId.value && !creatingProject.value
-  ? props.projectOptions.find(({ value }) => value === moveProjectId.value)?.project : null)
+  ? projectOptions.value.find(({ value }) => value === moveProjectId.value)?.project : null)
 const changes = computed(() => {
   const project = targetProject.value
-  const session = props.moveSourceSession
+  const session = moveSourceSession.value
   if (!project || !session) return []
   const details = []
   if (project.defaultSessionTemplateId) details.push('Die Session-Vorlage des Zielprojekts wird angewendet.')
@@ -166,8 +160,8 @@ async function showExistingProjects() {
 }
 
 function submitMove() {
-  if (props.movingSession || !canMove.value) return
-  emit('move', creatingProject.value
+  if (movingSession.value || !canMove.value) return
+  moveSession(creatingProject.value
     ? { newProjectName: projectName.value.trim() }
     : { applyProjectDefaults: !!targetProject.value && applyProjectDefaults.value })
 }

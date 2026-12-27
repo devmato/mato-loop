@@ -12,7 +12,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useProjectStore } from 'stores/projects'
-import { projectIconTone } from './project-icon-palette'
+import { projectIconInitials, projectIconTone } from './project-icon-palette'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -22,12 +22,7 @@ const props = defineProps({
   expanded: { type: Boolean, default: null }
 })
 
-const initials = computed(() => {
-  if (props.iconInitials) return props.iconInitials
-  const words = props.name.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2').match(/[\p{L}\p{N}]+/gu) || []
-  const letters = words.length > 1 ? words.slice(0, 2).map(word => [...word][0]) : [...(words[0] || '')].slice(0, 2)
-  return [...letters.join('').toUpperCase()].slice(0, 2).join('') || '·'
-})
+const initials = computed(() => projectIconInitials(props))
 const projects = useProjectStore()
 const tone = computed(() => projectIconTone(
   props.projectId ? projects.iconOrder.get(props.projectId) : projects.items.length,

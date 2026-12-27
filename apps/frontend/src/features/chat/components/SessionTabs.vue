@@ -40,24 +40,29 @@
           </span>
         </template>
         <template #menu>
-          <q-menu touch-position context-menu>
-            <q-list dense>
-              <SessionCopyItems v-if="tab.sessionId" :session-id="tab.sessionId" :project-id="tab.projectId" />
+          <AppMenu touch-position context-menu :offset="[0, 0]">
+            <q-list dense class="session-actions-menu">
+              <template v-if="tab.sessionId">
+                <SessionCopyItems v-if="tab.session.archived || tab.session.readOnly" :session-id="tab.sessionId" :project-id="tab.projectId" />
+                <SessionMenuItems v-else :session="tab.session" in-tab show-pin />
+                <q-separator class="q-my-xs" />
+              </template>
               <template v-if="projectOrder">
                 <q-item clickable v-close-popup :disable="!canMove(index, -1)" @click="move(index, -1)"><q-item-section>Nach links verschieben</q-item-section></q-item>
                 <q-item clickable v-close-popup :disable="!canMove(index, 1)" @click="move(index, 1)"><q-item-section>Nach rechts verschieben</q-item-section></q-item>
               </template>
               <q-item clickable v-close-popup :disable="!lastClosed" @click="emit('open', lastClosed)"><q-item-section>Geschlossenen Tab wieder öffnen</q-item-section></q-item>
             </q-list>
-          </q-menu>
+          </AppMenu>
         </template>
       </AppClosableTab>
     </q-tabs>
     <q-btn v-if="hiddenCount" flat dense no-wrap class="session-tabs__more" :style="{ width: `${moreWidth}px` }"
-      :aria-label="`Offene Tabs anzeigen, ${hiddenCount} ausgeblendet${hiddenRequest ? ', offene Anfrage' : ''}`">
-      +{{ hiddenCount }}<q-icon name="expand_more" size="16px" />
+      :aria-label="`Offene Tabs anzeigen, ${hiddenCount} ausgeblendet${hiddenRequest ? ', offene Anfrage' : ''}${hiddenUnread ? ', ungelesene Antwort' : ''}`">
+      {{ hiddenCount }}<q-icon name="expand_more" size="16px" />
       <q-badge v-if="hiddenRequest" class="session-tabs__request" floating rounded color="warning" />
-      <AppMenu anchor="bottom right" self="top right">
+      <q-badge v-if="hiddenUnread" class="session-tabs__unread" floating rounded color="primary" />
+      <AppMenu :anchor="position === 'top' ? 'bottom right' : 'top right'" :self="position === 'top' ? 'top right' : 'bottom right'">
         <q-list dense>
           <q-item v-for="tab in displayTabs" :key="tab.key" clickable v-close-popup :active="tab.key === activeKey" @click="select(tab.key)">
             <q-item-section v-if="tab.project" side><ProjectIcon v-bind="projectProps(tab.project)" /></q-item-section>
@@ -70,36 +75,21 @@
     </q-btn>
     <div class="session-tabs__actions relative-position col-auto q-px-xs">
       <q-resize-observer :debounce="0" @resize="actionsWidth = $event.width" />
-      <q-btn-dropdown split dense flat no-caps size="12px" icon="add" dropdown-icon="expand_more"
-        toggle-aria-label="Projekt für neue Session wählen" :disable-main-btn="!!activeProjectId && !activeProject" :title="newLabel" @click="newTab(activeProjectId)">
-        <template #label>
-          <span class="app-sr-only">{{ newLabel }}</span>
-          <ProjectIcon v-if="activeProject" v-bind="projectProps(activeProject)" />
-          <span class="session-tabs__project-name ellipsis q-ml-xs" aria-hidden="true">{{ activeProjectId ? activeProject?.name || 'Projekt' : 'Neuer Chat' }}</span>
-        </template>
-        <q-list dense>
-          <q-item clickable v-close-popup @click="newTab(null)"><q-item-section>Ohne Projekt</q-item-section></q-item>
-          <q-item v-for="project in projects.items" :key="project.id" clickable v-close-popup :active="project === activeProject" @click="newTab(project.id)">
-            <q-item-section side><ProjectIcon v-bind="projectProps(project)" /></q-item-section>
-            <q-item-section>{{ project.name }}</q-item-section>
-          </q-item>
-          <template v-if="lastClosed">
-            <q-separator />
-            <q-item clickable v-close-popup @click="emit('open', lastClosed)"><q-item-section>Geschlossenen Tab wieder öffnen</q-item-section></q-item>
-          </template>
-        </q-list>
-      </q-btn-dropdown>
+      <SessionTabChooser :key="tabs.generation" :position="position" :active-project-id="activeProjectId"
+        :project-usage="tabs.projectUsage" :last-closed="lastClosed" @open="emit('open', $event)" />
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ClosePopup, QBadge, QBtn, QBtnDropdown, QIcon, QTabs, QMenu, QList, QItem, QItemSection, QResizeObserver, QSeparator } from 'quasar'
+import { ClosePopup, QBadge, QBtn, QIcon, QTabs, QList, QItem, QItemSection, QResizeObserver, QSeparator } from 'quasar'
 import AppClosableTab from 'src/shared/ui/AppClosableTab.vue'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import SessionStatusIndicator from './SessionStatusIndicator.vue'
 import SessionCopyItems from './SessionCopyItems.vue'
+import SessionMenuItems from './SessionMenuItems.vue'
+import SessionTabChooser from './SessionTabChooser.vue'
 import ProjectIcon from 'src/features/projects/ProjectIcon.vue'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useTabReorder } from 'src/shared/ui/useTabReorder'
@@ -130,26 +120,36 @@ const minTabWidth = 120
 const moreWidth = 56
 const projectProps = project => ({ projectId: project.id, name: project.name, iconInitials: project.iconInitials, iconColor: project.iconColor })
 const projectDisplay = computed(() => new Map(projects.items.map((project, index) => [project.id, { project, index }])))
-const displayTabs = computed(() => props.tabs.items.map(tab => {
+const displayTabs = computed(() => props.tabs.items.filter(tab => !chat.removingSessionIds.has(tab.sessionId)).map(tab => {
   const current = chat.current?.id === tab.sessionId ? chat.current : null
   const summary = chat.findCachedSession(tab.sessionId) || props.tabs.summaries?.[tab.sessionId]
-  const session = current || summary
-  const title = sessionDisplayTitle(session?.title || tab.title, tab.sessionId, chat.personalChatSessionId)
-  const projectId = session && Object.hasOwn(session, 'projectId') ? session.projectId : tab.projectId
+  const session = current || summary || { id: tab.sessionId, title: tab.title, projectId: tab.projectId }
+  const title = sessionDisplayTitle(session.title || tab.title, tab.sessionId, chat.personalChatSessionId)
+  const projectId = Object.hasOwn(session, 'projectId') ? session.projectId : tab.projectId
   const entry = projectDisplay.value.get(projectId)
   const project = entry?.project
   const projectName = project?.name || ''
   const projectRank = projectId ? (entry?.index ?? projectDisplay.value.size) : -1
   const runStatus = summary ? summary.activeRunStatus : current?.activeRun?.status
   const pending = runStatus === 'waiting_input' ? questions : runStatus === 'waiting_approval' ? approvals : null
+  const approvalCount = approvals.forSession(tab.sessionId).length
+  const questionCount = questions.forSession(tab.sessionId).length
+  const unread = (summary || current)?.hasUnreadMessages
   // A loaded pending list wins over a waiting status from an older summary.
   const status = sessionSidebarStatus(
     { activeRunStatus: pending?.loaded && !pending.loadFailed ? 'running' : runStatus },
-    approvals.forSession(tab.sessionId).length, questions.forSession(tab.sessionId).length,
+    approvalCount, questionCount,
     chat.sessionHasPendingSend(tab.sessionId, tab.projectId)
-  ) || ((summary || current)?.hasUnreadMessages ? { kind: 'unread', label: 'Ungelesene Antwort' } : null)
-  const highlighted = status?.kind === 'unread' || status?.kind === 'approval'
-  return { ...tab, projectId, projectRank, project, title, label: projectName ? `${title} · ${projectName}` : title, status, highlighted }
+  ) || (unread ? { kind: 'unread', label: 'Ungelesene Antwort' } : null)
+  const request = status?.kind === 'approval'
+  if (request && !approvalCount && (questionCount || runStatus === 'waiting_input')) {
+    status.kind = 'question'
+    status.label = questionCount > 1 ? `${questionCount} offene Rückfragen` : 'Offene Rückfrage'
+  } else if (request && !questionCount) {
+    status.label = approvalCount > 1 ? `${approvalCount} offene Freigaben` : 'Freigabe erforderlich'
+  }
+  const highlighted = status?.kind === 'unread' || request
+  return { ...tab, session, projectId, projectRank, project, title, label: projectName ? `${title} · ${projectName}` : title, status, highlighted, request, unread }
 }).sort((a, b) => projectOrder.value
   ? a.projectRank - b.projectRank || (a.projectId || '').localeCompare(b.projectId || '')
   : (a.addedAt ?? 0) - (b.addedAt ?? 0)))
@@ -166,8 +166,6 @@ const activeProjectId = computed(() => {
   if (active) return active.projectId
   return chat.current?.id === props.activeKey ? chat.current.projectId : router.currentRoute.value.query.project
 })
-const activeProject = computed(() => projectDisplay.value.get(activeProjectId.value)?.project)
-const newLabel = computed(() => activeProjectId.value ? `Neue Session in ${activeProject.value?.name || 'Projekt'}` : 'Neue Session ohne Projekt')
 const visibleTabs = computed(() => {
   const list = displayTabs.value
   const available = barWidth.value - actionsWidth.value
@@ -179,16 +177,15 @@ const visibleTabs = computed(() => {
   const visible = recent.slice(0, active ? count - 1 : count)
   return list.filter(tab => tab === active || visible.includes(tab))
 })
-const hiddenCount = computed(() => displayTabs.value.length - visibleTabs.value.length)
-const hiddenRequest = computed(() => displayTabs.value.some(tab => tab.status?.kind === 'approval' && !visibleTabs.value.includes(tab)))
+const hiddenTabs = computed(() => displayTabs.value.filter(tab => !visibleTabs.value.includes(tab)))
+const hiddenCount = computed(() => hiddenTabs.value.length)
+const hiddenRequest = computed(() => hiddenTabs.value.some(tab => tab.request))
+const hiddenUnread = computed(() => hiddenTabs.value.some(tab => tab.unread))
 const lastClosed = ref(null)
 watch(() => props.tabs.generation, () => { lastClosed.value = null })
 watch(() => props.tabs.items.map(tab => tab.key), keys => {
   if (keys.includes(lastClosed.value?.key)) lastClosed.value = null
 })
-function newTab(projectId = null) {
-  emit('open', { sessionId: null, projectId })
-}
 function canMove(index, offset) {
   const list = visibleTabs.value
   return projectOrder.value && list[index + offset] && list[index + offset].projectId === list[index].projectId
@@ -225,7 +222,6 @@ async function close(tab) {
 
 <style scoped>
 .session-tabs {
-  container-type: inline-size;
   min-height: 32px;
   --app-tab-active-edge: 2px;
   min-width: 0;
@@ -250,11 +246,8 @@ async function close(tab) {
 
 .session-tabs__tab.app-closable-tab--active { background: var(--app-hover); }
 .session-tabs__actions, .session-tabs__more { -webkit-app-region: no-drag; }
-.session-tabs__more .session-tabs__request { top: 3px; right: 2px; min-height: 7px; padding: 0 3.5px; }
-.session-tabs__project-name { max-width: 120px; }
-@container (max-width: 450px) {
-  .session-tabs__project-name { display: none; }
-}
+.session-tabs__more :is(.session-tabs__request, .session-tabs__unread) { top: 3px; right: 2px; min-height: 7px; padding: 0 3.5px; }
+.session-tabs__more .session-tabs__request + .session-tabs__unread { right: 11px; }
 @media (hover: hover) and (pointer: fine) {
   .session-tabs__tab:not(.app-closable-tab--active):not(:hover):not(:focus-within) :deep(.app-closable-tab__close) {
     position: absolute;

@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 from datetime import UTC, datetime, timedelta
@@ -162,10 +163,32 @@ async def test_focus_during_registration_lookup_blocks_only_automatic_push(monke
     target = WebPushSessionTarget(type="session", sessionId=uuid4())
     await apns.NativePushService.send(delivery, target, ios_session=target.session_id)
     assert client.post.await_count == int(manual_test) + 1
+    now = int(apns.time.time())
     await apns.NativePushService.send(delivery, None, sync=True)
     sent = client.post.await_args.kwargs
     assert (sent["headers"]["apns-push-type"], sent["headers"]["apns-priority"]) == ("background", "5")
+    assert sent["headers"]["apns-collapse-id"] == "matoloop-state"
+    assert now + 900 <= int(sent["headers"]["apns-expiration"]) <= int(apns.time.time()) + 900
     assert sent["json"] == {"aps": {"content-available": 1}, "subscriptionId": str(delivery.subscription_ids[0]), "sync": True}
+
+
+async def test_sync_bursts_leave_one_trailing_hint_after_cooldown(monkeypatch):
+    owner = uuid4()
+    send = AsyncMock(return_value=apns.NativePushResult(attempted=1))
+    monkeypatch.setattr(apns.NativePushService, "prepare_delivery", AsyncMock(return_value=object()))
+    monkeypatch.setattr(apns.NativePushService, "send", send)
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if send.await_count == 1:
+            for _ in range(5):
+                notifications.NotificationService.schedule_push_sync(owner)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    notifications.NotificationService.schedule_push_sync(owner)
+    await notifications._push_syncs[owner]
+    assert (send.await_count, waits) == (2, [3, 1200, 1200])
 
 
 async def test_native_delivery_keeps_distinct_session_targets_without_web_push(monkeypatch):

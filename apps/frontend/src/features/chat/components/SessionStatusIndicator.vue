@@ -1,7 +1,7 @@
 <template>
   <span class="session-status-indicator row items-center justify-center" role="status" :aria-label="status.label">
-    <template v-if="status.kind === 'approval'">
-      <q-icon name="pending_actions" color="warning" size="16px" />
+    <template v-if="status.kind === 'approval' || status.kind === 'question'">
+      <q-icon :name="status.kind === 'question' ? 'help_outline' : 'pending_actions'" color="warning" size="16px" />
       <q-badge v-if="status.count > 1" floating rounded color="warning" text-color="dark" :label="status.count" />
     </template>
     <ActivityIndicator v-else-if="status.kind === 'active'" class="text-primary" :size="16" pulsing />

@@ -76,7 +76,8 @@ body.q-ios-padding .app-shell::after {
   overscroll-behavior: contain;
 
   &:has(.notice-preview) {
-    max-height: calc(85dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: min(56dvh, 32rem);
+    grid-auto-rows: max-content;
   }
 
   // Dialog errors must not be hidden behind the portalled modal.

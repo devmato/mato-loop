@@ -433,8 +433,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
       const payload = JSON.parse(event.data)
       if (!appIsFocused()) {
         desktopPush?.show(payload)
-      } else if (owner === inAppOwner.value && payload?.version === 1
-        && payload.notification?.target?.sessionId && payload.notification.target.sessionId !== displayedSessionId.value) {
+      } else if (owner === inAppOwner.value && payload?.version === 1 && payload.notification?.target?.sessionId) {
         showPreview(payload.notification)
       }
     })

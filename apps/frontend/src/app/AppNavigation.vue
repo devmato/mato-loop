@@ -154,16 +154,10 @@
                   :now="sidebarNow"
                   :active-session-id="routeSessionId"
                   :statuses="sessionStatuses"
-                  :pinning-session-id="pinningSessionId"
                   nested
                   @open="openSession"
-                  @rename="openRenameDialog"
-                  @move="openMoveDialog"
                   @drag-start="startSessionDrag"
                   @drag-end="endSessionDrag"
-                  @delete="removeSession"
-                  @archive="archiveSession"
-                  @toggle-pin="toggleSessionPinned"
                   @load-more="loadMoreSessions(project.id)"
                   @retry-more="retrySessionPagination(project.id)"
                   @retry="loadProjectSessions(project.id, true)"
@@ -199,16 +193,10 @@
               :now="sidebarNow"
               :active-session-id="routeSessionId"
               :statuses="sessionStatuses"
-              :pinning-session-id="pinningSessionId"
               show-groups
               @open="openSession"
-              @rename="openRenameDialog"
-              @move="openMoveDialog"
               @drag-start="startSessionDrag"
               @drag-end="endSessionDrag"
-              @delete="removeSession"
-              @archive="archiveSession"
-              @toggle-pin="toggleSessionPinned"
               @load-more="loadMoreSessions(null)"
               @retry-more="retrySessionPagination(null)"
               @retry="loadStandaloneSessions(true)"
@@ -275,19 +263,6 @@
     :project="projectDialogTarget"
     @created="onProjectCreated"
   />
-  <SessionDialogs
-    v-model:rename-open="renameDialogOpen"
-    v-model:rename-title="renameTitle"
-    v-model:move-open="moveDialogOpen"
-    v-model:move-project-id="moveProjectId"
-    :renaming="renaming"
-    :moving-session="movingSession"
-    :move-source-session="moveSourceSession"
-    :project-options="projectOptions"
-    :required-rule="requiredRule"
-    @rename="renameSession"
-    @move="moveSession"
-  />
 </template>
 
 <script setup>
@@ -312,20 +287,16 @@ import SidebarActionMenu from 'src/features/chat/components/SidebarActionMenu.vu
 import AutomationMenuItems from 'src/features/automations/AutomationMenuItems.vue'
 import SidebarSessionList from 'src/features/chat/components/SidebarSessionList.vue'
 import SidebarSessionItem from 'src/features/chat/components/SidebarSessionItem.vue'
-import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'
 import { useProjectNavigation } from 'src/features/projects/useProjectNavigation'
 import { useHomeStore } from 'src/features/home/store'
 import { noteHomeClick } from 'src/utils/performance-diagnostics'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useProjectReorder } from 'src/features/projects/useProjectReorder'
-import { useSidebarSessions } from 'src/features/chat/useSidebarSessions'
-import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
 import { useAuthStore } from 'stores/auth'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
-import { useQuestionStore } from 'stores/questions'
 import { useSearchStore } from 'stores/search'
 import { useProjectStore } from 'stores/projects'
 import { useWorkspaceStore } from 'stores/workspace'
@@ -347,10 +318,8 @@ const chat = useChatStore()
 const controlCenter = useControlCenterStore()
 const { restoreSplit } = inject('controlCenterLayout', {})
 const workspace = useWorkspaceStore()
-const approvals = useApprovalStore()
 const automations = useAutomationStore()
 const notifications = useInAppNotificationStore()
-const questions = useQuestionStore()
 const search = useSearchStore()
 const projects = useProjectStore()
 const sidebarScrollArea = ref(null)
@@ -369,19 +338,12 @@ let clockTimer
 const openAutomationMenuId = ref(null)
 const accountDialogOpen = ref(false)
 const {
-  projectOptions, standaloneSessionList, sessionStatuses,
-  renameDialogOpen, renameTitle, renaming, pinningSessionId,
-  moveDialogOpen, moveSourceSession, moveProjectId, movingSession,
-  sessionDropTarget, openRenameDialog, projectSessionList, loadProjectSessions,
+  standaloneSessionList, sessionStatuses,
+  sessionDropTarget, projectSessionList, loadProjectSessions,
   loadStandaloneSessions, startSessionDrag, endSessionDrag, dragSessionOver,
-  leaveSessionDropTarget, dropSession, openMoveDialog, moveSession,
-  renameSession, toggleSessionPinned, openNewSession, openSession,
-  openSearchProject, openSearchSession, loadMoreSessions,
-  retrySessionPagination, removeSession, archiveSession
-} = useSidebarSessions({
-  chat, projects, approvals, questions, workspace, controlCenter, automations,
-  route, router, $q, confirm, drawerOpen, selectedProjectId, restoreSplit, confirmDiscardedEdit: props.confirmDiscardedEdit
-})
+  leaveSessionDropTarget, dropSession, openNewSession, openSession,
+  openSearchProject, openSearchSession, loadMoreSessions, retrySessionPagination
+} = inject('sessionActions')
 const {
   projectsSectionOpen, expandedProjects, openProjectActionMenuId,
   projectDialogOpen, projectDialogTarget,
@@ -392,7 +354,7 @@ const {
   notifications, router, $q, confirm, selectedProjectId,
   confirmDiscardedEdit: props.confirmDiscardedEdit, openNewSession
 })
-defineExpose({ removeSession, deleteProject })
+defineExpose({ deleteProject })
 const userInitials = computed(() => {
   const localPart = (auth.username || '').trim().split('@')[0]
   const parts = localPart.split(/[\s._-]+/).filter(Boolean)
@@ -414,10 +376,6 @@ function automationSession(automation) {
       ? automation.lastActivityAt : lastMessageAt,
     activeRunStatus: automation.effectiveState?.activeRunStatus
   }
-}
-
-function requiredRule(value) {
-  return Boolean(String(value || '').trim()) || 'Pflichtfeld'
 }
 
 async function openAutomation(automation) {

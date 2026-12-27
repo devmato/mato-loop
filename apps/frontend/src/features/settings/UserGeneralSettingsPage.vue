@@ -39,9 +39,9 @@
     <q-card flat class="app-surface q-mt-md">
       <q-card-section>
         <h3 class="text-subtitle1 text-weight-medium q-my-none q-mb-sm"><q-icon name="notifications" color="primary" class="q-mr-sm" />Benachrichtigungen</h3>
-        <q-toggle v-model="inAppNotificationsEnabled" label="In-App-Benachrichtigungen aktivieren" :disable="disabled" />
+        <AppSelect v-model="notificationMode" outlined emit-value map-options label="In-App-Benachrichtigungen" :options="notificationModeOptions" :disable="disabled" />
         <p class="text-body2 app-muted q-mb-none q-mt-sm">MatoLoop blendet Antworten, Rückfragen und Freigabeanfragen aus anderen Chats ein. Die Einstellung gilt für dein Konto.</p>
-        <div v-if="inAppNotificationsEnabled" class="q-ml-md q-mt-md">
+        <div v-if="draft.inAppNotificationsEnabled" class="q-ml-md q-mt-md">
           <AppSelect v-model="inAppNotificationSeconds" outlined emit-value map-options label="Anzeigedauer" :options="notificationDurationOptions" :disable="disabled" />
           <q-toggle v-model="inAppRequestsPersistent" class="q-mt-md" label="Offene Anfragen eingeblendet lassen" :disable="disabled" />
           <p class="text-body2 app-muted q-mb-none q-mt-sm">Rückfragen und Freigabeanfragen bleiben unabhängig von der Anzeigedauer sichtbar, bis du die Benachrichtigung schließt oder die Anfrage erledigt ist.</p>
@@ -99,9 +99,14 @@ const language = ref(null)
 const messageSize = ref('standard')
 const composerStatusEnabled = ref(false)
 const chatEventsEnabled = ref(true)
-const inAppNotificationsEnabled = ref(settings.inAppNotificationsEnabled)
+const notificationMode = ref(savedNotificationMode())
 const inAppNotificationSeconds = ref(settings.inAppNotificationSeconds)
 const inAppRequestsPersistent = ref(settings.inAppRequestsPersistent)
+const notificationModeOptions = [
+  { label: 'Aus', value: 'off' },
+  { label: 'Nur Desktop', value: 'desktop' },
+  { label: 'Desktop und Mobilgeräte', value: 'all' }
+]
 const notificationDurationOptions = [
   ...[10, 20, 30, 60].map(value => ({ label: `${value} Sekunden`, value })),
   { label: 'Unbegrenzt', value: 0 }
@@ -125,8 +130,8 @@ const disabled = computed(() => settings.loading || settings.saving || !settings
 const draft = computed(() => ({
   preferredLanguage: language.value, messageSize: messageSize.value, composerStatusEnabled: composerStatusEnabled.value,
   chatEventsEnabled: chatEventsEnabled.value, sessionsPosition: sessionsPosition.value, sessionsPageSize: sessionsPageSize.value,
-  inAppNotificationsEnabled: inAppNotificationsEnabled.value, inAppNotificationSeconds: inAppNotificationSeconds.value,
-  inAppRequestsPersistent: inAppRequestsPersistent.value,
+  inAppNotificationsEnabled: notificationMode.value !== 'off', inAppNotificationsMobile: notificationMode.value === 'all',
+  inAppNotificationSeconds: inAppNotificationSeconds.value, inAppRequestsPersistent: inAppRequestsPersistent.value,
   sessionTabsEnabled: sessionTabsEnabled.value, sessionTabsPosition: sessionTabsPosition.value, sessionTabsOrder: sessionTabsOrder.value,
   sessionTabsLimit: sessionTabsEnabled.value ? sessionTabsLimit.value : settings.sessionTabsLimit,
   trashEnabled: trashEnabled.value, trashRetentionDays: trashEnabled.value ? trashRetentionDays.value : settings.trashRetentionDays
@@ -160,12 +165,16 @@ async function save() {
     $q.notify({ type: 'positive', message: 'Grundeinstellungen gespeichert.' })
   } catch { /* Central API toast. */ }
 }
+function savedNotificationMode() {
+  if (!settings.inAppNotificationsEnabled) return 'off'
+  return settings.inAppNotificationsMobile ? 'all' : 'desktop'
+}
 function reset() {
   language.value = settings.preferredLanguage
   messageSize.value = settings.messageSize
   composerStatusEnabled.value = settings.composerStatusEnabled
   chatEventsEnabled.value = settings.chatEventsEnabled
-  inAppNotificationsEnabled.value = settings.inAppNotificationsEnabled
+  notificationMode.value = savedNotificationMode()
   inAppNotificationSeconds.value = settings.inAppNotificationSeconds
   inAppRequestsPersistent.value = settings.inAppRequestsPersistent
   sessionsPosition.value = settings.sessionsPosition

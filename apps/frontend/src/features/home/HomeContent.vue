@@ -33,7 +33,7 @@
             </q-item-section>
             <q-item-section side class="q-pl-sm" @click.stop @keydown.stop @keyup.stop>
               <SidebarActionMenu class="home-activity-row__menu" :model-value="openSessionMenuId === session.id" @update:model-value="openSessionMenuId = $event ? session.id : null" :aria-label="`Aktionen für ${session.title}`" list-class="session-actions-menu">
-                <SessionMenuItems :session="session" show-pin :pinning="pinningSessionId === session.id" @toggle-pin="toggleSessionPinned" @rename="openRenameDialog" @move="openMoveDialog" @archive="archiveSession" @delete="removeSession" />
+                <SessionMenuItems :session="session" show-pin />
               </SidebarActionMenu>
             </q-item-section>
           </q-item>
@@ -62,30 +62,18 @@
         </q-list>
       </section>
     </div>
-    <SessionDialogs
-      v-model:rename-open="renameDialogOpen" v-model:rename-title="renameTitle"
-      v-model:move-open="moveDialogOpen" v-model:move-project-id="moveProjectId"
-      :renaming="renaming" :moving-session="movingSession" :move-source-session="moveSourceSession"
-      :project-options="projectOptions" :required-rule="requiredRule" @rename="renameSession" @move="moveSession"
-    />
   </section>
 </template>
 
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useQuasar } from 'quasar'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
 import ActivityIndicator from 'src/shared/ui/ActivityIndicator.vue'
 import SidebarActionMenu from 'src/features/chat/components/SidebarActionMenu.vue'
 import SessionMenuItems from 'src/features/chat/components/SessionMenuItems.vue'
-import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'
 import AutomationMenuItems from 'src/features/automations/AutomationMenuItems.vue'
-import { useSidebarSessions } from 'src/features/chat/useSidebarSessions'
 import { useChatStore } from 'src/features/chat/store'
-import { useControlCenterStore } from 'stores/control-center'
-import { useWorkspaceStore } from 'stores/workspace'
-import { useConfirm } from 'src/composables/confirm'
 import { useApprovalStore } from 'stores/approvals'
 import { useAutomationStore } from 'stores/automations'
 import { useProjectStore } from 'stores/projects'
@@ -103,24 +91,10 @@ const automations = useAutomationStore()
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
 const profile = useUserProfileStore()
-const route = useRoute()
 const router = useRouter()
-const $q = useQuasar()
-const { confirm } = useConfirm()
-const confirmDiscardedEdit = inject('confirmDiscardedEdit')
+const { openSession } = inject('sessionActions')
 const openSessionMenuId = ref(null)
 const openAutomationMenuId = ref(null)
-const {
-  projectOptions, renameDialogOpen, renameTitle, renaming, pinningSessionId,
-  moveDialogOpen, moveSourceSession, moveProjectId, movingSession,
-  openRenameDialog, openMoveDialog, moveSession, renameSession, toggleSessionPinned,
-  removeSession, archiveSession, openSession
-} = useSidebarSessions({
-  chat, projects, approvals, questions, workspace: useWorkspaceStore(),
-  controlCenter: useControlCenterStore(), automations, route, router, $q, confirm,
-  drawerOpen: ref(false), selectedProjectId: computed(() => route.query.project || null), confirmDiscardedEdit
-})
-const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const ready = (store) => store.loaded && !store.loadFailed
 const greeting = computed(() => {
   const name = profile.loaded && [profile.preferredName, profile.fullName]

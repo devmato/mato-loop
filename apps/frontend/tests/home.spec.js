@@ -9,6 +9,7 @@ vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
 const mocks = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('src/boot/axios', () => ({ api: { get: mocks.get, post: mocks.get } }))
 import HomeContent from '../src/features/home/HomeContent.vue'
+import { useSidebarSessions } from '../src/features/chat/useSidebarSessions'
 import ComputerChoiceStrip from '../src/features/chat/components/ComputerChoiceStrip.vue'
 import { useExecutionAgentStore } from '../src/features/computers/store'
 import { useProjectStore } from '../src/features/projects/store'
@@ -124,8 +125,8 @@ it('shows effective status, keeps cached sessions on failure and offers a retry 
   await router.push('/home')
   root = document.createElement('div'); document.body.append(root)
   app = createApp({ render: () => h(QLayout, null, () => h(QPageContainer, null, () => h(RouterView))) })
-  app.provide('confirmDiscardedEdit', async () => true)
   app.use(pinia).use(router).use(Quasar, { components: { QBadge, QBanner, QBtn, QCard, QCardActions, QCardSection, QDialog, QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QList, QMenu, QSeparator, QSkeleton, QSpinnerGrid, QTooltip }, directives: { ClosePopup, Ripple } })
+  app.provide('sessionActions', useSidebarSessions({ chat: useChatStore(), router, route: router.currentRoute.value, $q: app.config.globalProperties.$q }))
   app.mount(root)
 
   await nextTick()

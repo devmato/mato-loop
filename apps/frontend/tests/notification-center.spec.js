@@ -73,21 +73,81 @@ async function mountCenter(dark = false, component = NotificationCenterApp) {
 describe('notification center', () => {
   it('replies to the original notification without navigating or expiring during input', async () => {
     const { instance, router } = await mountCenter(false, NotificationToasts)
+    const chat = useChatStore()
+    chat.setDraft('Nicht mitsenden', { sessionId: 'other' })
     vi.useFakeTimers()
-    await instance.show({ title: 'Antwort', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
+    await instance.show({ title: 'Neue Antwort: Projekt', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
       target: { type: 'session', sessionId: 'other' } })
+    expect(root.textContent).not.toContain('Neue Antwort:')
+    expect(root.querySelector('textarea')).toBeNull()
+    const toggle = root.querySelector('.notice-preview [aria-expanded]')
+    expect(toggle.textContent).toContain('Antworten')
+    toggle.click()
+    await nextTick()
     const field = root.querySelector('textarea')
+    expect(field.value).toBe('')
     field.value = 'Weiter'
     field.dispatchEvent(new Event('input'))
+    toggle.click()
     await nextTick()
     await vi.advanceTimersByTimeAsync(31000)
-    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    toggle.click()
+    await nextTick()
+    root.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await vi.advanceTimersByTimeAsync(1)
     expect(api.post).toHaveBeenCalledExactlyOnceWith('/notifications/desktop/action', {
       refs: ['notice'], ticket: 'fixture', action: 'reply', text: 'Weiter'
     }, expect.anything())
     expect(router.currentRoute.value.query).toEqual({})
+    expect(chat.drafts.sessionMessages.other).toBe('Nicht mitsenden')
     expect(root.querySelector('textarea')).toBeNull()
+  })
+
+  it.each([
+    { draft: undefined, failed: false }, { draft: 'Vorhanden', failed: false }, { draft: undefined, failed: true }
+  ])('preserves the reply on navigation (draft: $draft, failed: $failed)', async ({ draft, failed }) => {
+    const { instance, router } = await mountCenter(false, NotificationToasts)
+    const dialog = app.config.globalProperties.$q.dialog = vi.fn()
+    const chat = useChatStore()
+    if (draft) chat.setDraft(draft, { sessionId: 'other' })
+    await instance.show({ title: 'Projekt', category: 'ML_MESSAGE', ref: 'notice', ticket: 'fixture',
+      target: { type: 'session', sessionId: 'other' } })
+    root.querySelector('.notice-preview [aria-expanded]').click()
+    await nextTick()
+    const field = root.querySelector('textarea')
+    field.value = 'Weiter'
+    field.dispatchEvent(new Event('input'))
+    if (failed) {
+      api.post.mockRejectedValueOnce(new Error('Timeout'))
+      const enter = () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      enter()
+      await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).not.toBeNull())
+      enter()
+    }
+    root.querySelector('.notice-link').click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe('other'))
+    chat.liveTranscriptSessionId = 'other'
+    await vi.waitFor(() => expect(root.querySelector('.notice-preview')).toBeNull())
+    expect(api.post).toHaveBeenCalledTimes(failed ? 1 : 0)
+    if (draft || failed) {
+      expect(chat.drafts.sessionMessages.other).toBe(draft)
+      expect(dialog.mock.calls[0][0].prompt).toMatchObject({ model: 'Weiter', readonly: true })
+    } else expect(chat.drafts.sessionMessages.other).toBe('Weiter')
+  })
+
+  it('groups replies without losing the older unread one on remote acknowledgement', async () => {
+    const { instance } = await mountCenter(false, NotificationToasts)
+    const target = { type: 'session', sessionId: 'other' }
+    for (const id of ['first', 'second']) {
+      await instance.show({ title: id, category: 'ML_MESSAGE', ref: id, notificationId: id, target })
+    }
+    expect(root.querySelectorAll('.notice-link')).toHaveLength(1)
+    expect(root.textContent).toContain('second(2)')
+    response = { items: [], unreadCount: 1, nextCursor: 'more', inactivePreviews: ['second'] }
+    await useInAppNotificationStore().fetchLatest()
+    expect(root.textContent).toContain('first')
+    root.querySelector('.app-notice__dismiss').click()
+    expect(api.post).not.toHaveBeenCalled()
   })
 
   it('resumes the remaining preview time after closing approval details', async () => {
@@ -119,10 +179,20 @@ describe('notification center', () => {
       const questions = useQuestionStore()
       await Promise.all([showing, questions.fetchPending()])
       await vi.waitFor(() => expect(root.textContent).toContain('Wann?'))
+      expect(root.querySelector('textarea')).toBeNull()
+      const toggle = root.querySelector('.notice-preview [aria-expanded]')
+      expect(toggle.textContent).toContain('Beantworten')
+      toggle.click()
+      const field = await vi.waitUntil(() => root.querySelector('textarea'))
+      field.value = 'Heute'
+      field.dispatchEvent(new Event('input'))
+      toggle.click()
+      await nextTick()
       root.querySelector('.notice-link').click()
       await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'other', question: 'q' }))
       useChatStore().liveTranscriptSessionId = 'other'
       await vi.waitFor(() => expect(root.querySelector('.notice-link')).toBeNull())
+      expect(questions.drafts.q.answers.when).toEqual(['Heute'])
     } finally {
       focus.mockRestore()
       visibility.mockRestore()

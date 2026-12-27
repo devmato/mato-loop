@@ -11,6 +11,7 @@
     :style="route.name === 'chat' ? { minHeight: 0 } : undefined"
   >
     <AppNavigation ref="navigation" v-model="drawerOpen" :width="drawerWidth" :confirm-discarded-edit="confirmDiscardedEdit" />
+    <SessionDialogs />
 
     <div v-if="showFloatingControls" class="app-floating-controls" aria-label="Schnellaktionen">
       <q-btn
@@ -67,13 +68,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AppNavigation from 'src/app/AppNavigation.vue'
 import ControlCenterPanel from 'src/app/control-center/ControlCenterPanel.vue'
 import { useShellSync } from 'src/app/useShellSync'
+import { mobile } from 'src/mobile/client'
 import NotificationToasts from 'src/features/notifications/NotificationToasts.vue'
 import { useAutomationStore } from 'stores/automations'
 import { useChatStore } from 'src/features/chat/store'
+import { useSidebarSessions } from 'src/features/chat/useSidebarSessions'
+import SessionDialogs from 'src/features/chat/components/SessionDialogs.vue'
+import { useApprovalStore } from 'stores/approvals'
+import { useQuestionStore } from 'stores/questions'
+import { useProjectStore } from 'stores/projects'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -87,10 +94,6 @@ defineOptions({ name: 'MainLayout' })
 const $q = useQuasar()
 const drawerWidth = 288
 const navigation = ref(null)
-provide('deleteActions', {
-  sessions: (session, options = { permanent: true }) => navigation.value?.removeSession(session, options),
-  projects: (project, options = { permanent: true }) => navigation.value?.deleteProject(project, options)
-})
 const route = useRoute()
 const chat = useChatStore()
 provide(fileCommentComposerKey, shallowRef(null))
@@ -168,12 +171,24 @@ const controlCenterLabel = computed(() => notifications.unreadCount
   ? `Benachrichtigungen im Control Center öffnen, ${notifications.unreadCount} ungelesen`
   : 'Control Center öffnen')
 const toasts = ref(null)
-const inAppOwner = computed(() => preferences.inAppNotificationsEnabled ? chat.draftOwnerUserId : null)
+const inAppOwner = computed(() => preferences.inAppNotificationsEnabled
+  && (preferences.inAppNotificationsMobile || !(mobile || $q.platform.is.mobile)) ? chat.draftOwnerUserId : null)
 useShellSync({
   drawerOpen, controlCenterVisible, inAppOwner,
   showPreview: notice => toasts.value?.show(notice)
 })
-provide('confirmDiscardedEdit', confirmDiscardedEdit)
+const sessionActions = useSidebarSessions({
+  chat, projects: useProjectStore(), approvals: useApprovalStore(), questions: useQuestionStore(),
+  workspace, controlCenter, automations, route, router: useRouter(), $q, confirm, drawerOpen, restoreSplit, confirmDiscardedEdit
+})
+provide('sessionActions', sessionActions)
+provide('deleteActions', {
+  sessions: (session, options = { permanent: true }) => sessionActions.removeSession(session, options),
+  projects: (project, options = { permanent: true }) => navigation.value?.deleteProject(project, options)
+})
+watch(() => sessionTabs.generation, () => {
+  sessionActions.renameDialogOpen.value = sessionActions.moveDialogOpen.value = false
+})
 
 function openNavigation() {
   drawerOpen.value = true

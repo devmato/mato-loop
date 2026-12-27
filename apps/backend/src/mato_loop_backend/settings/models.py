@@ -2313,6 +2313,7 @@ class UserPreferences(SettingsDocument):
     composer_status_enabled: bool = False
     chat_events_enabled: bool = True
     in_app_notifications_enabled: bool = False
+    in_app_notifications_mobile: StrictBool = False
     in_app_notification_seconds: InAppNotificationSeconds = 30
     in_app_requests_persistent: StrictBool = True
     session_tabs_enabled: bool = False

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, h, ref } from 'vue'
+import { createApp, ref } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Quasar, QDialog, QCard, QForm, QCardSection, QInput, QSelect, QBtn, QBanner, QCheckbox, QCardActions, QItem, QItemSection, QItemLabel, QIcon, ClosePopup } from 'quasar'
 import SessionDialogs from '../src/features/chat/components/SessionDialogs.vue'
@@ -17,12 +17,12 @@ it('shows an opt-out for defaults and creates a project in the same dialog', asy
   const move = vi.fn()
   root = document.createElement('div')
   document.body.append(root)
-  app = createApp({ render: () => h(SessionDialogs, {
-    renameOpen: false, renameTitle: '', moveOpen: true, moveProjectId: projectId.value, movingSession: moving.value,
-    moveSourceSession: { projectId: 'source', workspaceMode: 'worktree' },
-    projectOptions: [target, { label: 'Ohne Projekt', value: null }], requiredRule: () => true,
-    onMove: move
-  }) })
+  app = createApp(SessionDialogs)
+  app.provide('sessionActions', {
+    renameDialogOpen: ref(false), moveDialogOpen: ref(true), moveProjectId: projectId, movingSession: moving,
+    moveSourceSession: ref({ projectId: 'source', workspaceMode: 'worktree' }),
+    projectOptions: ref([target, { label: 'Ohne Projekt', value: null }]), moveSession: move
+  })
   app.use(Quasar, {
     components: { QDialog, QCard, QForm, QCardSection, QInput, QSelect, QBtn, QBanner, QCheckbox, QCardActions, QItem, QItemSection, QItemLabel, QIcon },
     directives: { ClosePopup }

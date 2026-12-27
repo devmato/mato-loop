@@ -19,7 +19,7 @@ const emptySidebarList = Object.freeze({
 
 export function useSidebarSessions({
   chat, projects, approvals, questions, workspace, controlCenter, automations,
-  route, router, $q, confirm, drawerOpen, selectedProjectId, confirmDiscardedEdit, restoreSplit
+  route, router, $q, confirm, drawerOpen, confirmDiscardedEdit, restoreSplit
 }) {
   const projectOptions = computed(() => [
     { label: 'Ohne Projekt', value: null },
@@ -53,7 +53,7 @@ export function useSidebarSessions({
     renameDialogOpen.value = true
   }
 
-  function chatQuery(sessionId = null, projectId = selectedProjectId.value, extra = {}) {
+  function chatQuery(sessionId, projectId, extra = {}) {
     return {
       ...(projectId ? { project: projectId } : {}),
       ...(sessionId ? { session: sessionId } : {}),
@@ -393,6 +393,6 @@ export function useSidebarSessions({
     leaveSessionDropTarget, dropSession, openMoveDialog, moveSession,
     renameSession, toggleSessionPinned, openNewSession, openSession,
     openSearchProject, openSearchSession, loadMoreSessions,
-    retrySessionPagination, removeSession, archiveSession, chatQuery
+    retrySessionPagination, removeSession, archiveSession
   }
 }

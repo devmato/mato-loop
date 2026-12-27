@@ -531,9 +531,13 @@ async def test_notification_list_returns_cursor_target_and_global_unread_count(m
     )
     monkeypatch.setattr(NotificationService, "unread_count", AsyncMock(return_value=7))
 
-    result = await list_notifications(user, AsyncMock(spec=AsyncSession), page_size=1)
+    dismissed = uuid4()
+    monkeypatch.setattr(NotificationService, "unread_ids", AsyncMock(return_value={overflow.id}))
+    result = await list_notifications(user, AsyncMock(spec=AsyncSession), page_size=1,
+                                      preview_ids={first.id, overflow.id, dismissed})
     payload = result.model_dump(mode="json", by_alias=True)
 
+    assert payload["inactivePreviews"] == [str(dismissed)]
     assert payload["unreadCount"] == 7
     assert payload["nextCursor"]
     assert payload["items"][0]["target"] == {

@@ -33,6 +33,7 @@ const { chat, confirm, notifications, projects, pending, quasar, routeUpdate, te
     confirm: vi.fn(),
     notifications: {
       unreadCount: 0,
+      previewIds: new Set(),
       fetchLatest: vi.fn().mockResolvedValue(),
       markPresent: vi.fn().mockResolvedValue(),
       reconcilePush: vi.fn().mockResolvedValue()
@@ -327,7 +328,9 @@ it('delivers local alerts immediately after focus loss, not while the desktop is
   }
 })
 
-it('shows live previews only for other chats in the focused account and clears them on opt-out', async () => {
+it.each([false, true])('shows other chats only on enabled devices and clears previews on opt-out (mobile=%s)', async isMobile => {
+  const mobile = vi.spyOn(mobileClient, 'mobile', 'get').mockReturnValue(isMobile)
+  const settings = useUserPreferencesStore()
   const notices = document.createElement('div')
   notices.className = 'app-notices'
   document.body.append(notices)
@@ -335,10 +338,16 @@ it('shows live previews only for other chats in the focused account and clears t
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   try {
     expect(EventSource.instances.at(-1).listeners['desktop-push']).toBeUndefined()
-    Object.assign(useChatStore(), { draftOwnerUserId: 'owner', current: { id: 'standalone' }, liveTranscriptSessionId: 'standalone' })
+    // Scrolling into history must not enable previews for the open chat.
+    Object.assign(useChatStore(), { draftOwnerUserId: 'owner', current: { id: 'standalone' }, liveTranscriptSessionId: null })
     useRoute().query = { session: 'standalone' }
-    useUserPreferencesStore().inAppNotificationsEnabled = true
+    settings.inAppNotificationsEnabled = true
     await nextTick()
+    if (isMobile) {
+      expect(EventSource.instances.at(-1).listeners['desktop-push']).toBeUndefined()
+      settings.inAppNotificationsMobile = true
+      await nextTick()
+    }
     const source = EventSource.instances.at(-1)
     expect(source.url).toContain('desktopOwner=owner')
     const send = sessionId => source.listeners['desktop-push']({ data: JSON.stringify({ version: 1, notification: {
@@ -346,17 +355,26 @@ it('shows live previews only for other chats in the focused account and clears t
     } }) })
     send('standalone')
     send('project-session')
-    focus.mockReturnValue(false)
+    if (isMobile) visibility.mockReturnValue('hidden')
+    else focus.mockReturnValue(false)
     send('background')
+    visibility.mockReturnValue('visible')
     focus.mockReturnValue(true)
     await nextTick()
     expect([...notices.querySelectorAll('.notice-link')].map(link => link.textContent)).toEqual(['project-session'])
-    useUserPreferencesStore().inAppNotificationsEnabled = false
+    useRoute().query = { session: 'project-session' }
+    await nextTick()
+    expect(notices.querySelector('.notice-link')).toBeNull()
+    send('standalone')
+    await nextTick()
+    settings.inAppNotificationsEnabled = false
     await nextTick()
     send('old-stream')
     expect(notices.querySelector('.notice-link')).toBeNull()
   } finally {
     notices.remove()
+    mobile.mockRestore()
+    settings.inAppNotificationsEnabled = settings.inAppNotificationsMobile = false
     Object.assign(useChatStore(), { draftOwnerUserId: null, liveTranscriptSessionId: null })
     quasar.notify.mockReset()
     focus.mockRestore()

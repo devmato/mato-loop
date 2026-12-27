@@ -40,24 +40,11 @@ const props = defineProps({
   now: { type: Number, default: Date.now },
   activeSessionId: { type: String, default: null },
   statuses: { type: Map, default: () => new Map() },
-  pinningSessionId: { type: String, default: null },
   scrollTarget: { type: [String, Object], default: '#app-navigation-drawer .session-scroll-area > .scroll' },
   nested: Boolean,
   showGroups: Boolean
 })
-const emit = defineEmits([
-  'open',
-  'rename',
-  'move',
-  'drag-start',
-  'drag-end',
-  'delete',
-  'archive',
-  'toggle-pin',
-  'load-more',
-  'retry-more',
-  'retry'
-])
+const emit = defineEmits(['open', 'drag-start', 'drag-end', 'load-more', 'retry-more', 'retry'])
 const openActionMenuSessionId = ref(null)
 const focusedSessionId = ref(null)
 const draggedSessionId = ref(null)
@@ -134,7 +121,6 @@ function renderRow(row, retained = false) {
     now: props.now,
     active: props.activeSessionId === session.id,
     status: props.statuses.get(session.id),
-    pinning: props.pinningSessionId === session.id,
     menuOpen: openActionMenuSessionId.value === session.id,
     'aria-posinset': row.position,
     'aria-setsize': props.list.items.length,
@@ -150,11 +136,6 @@ function renderRow(row, retained = false) {
           && (event.relatedTarget === null || event.relatedTarget === focusedRowElement?.parentElement))) clearFocus()
     },
     onOpen: (value) => emit('open', value),
-    onRename: (value) => emit('rename', value),
-    onMove: (value) => emit('move', value),
-    onArchive: (value) => emit('archive', value),
-    onDelete: (value) => emit('delete', value),
-    onTogglePin: (value) => emit('toggle-pin', value),
     onDragStart: (event) => {
       draggedSessionId.value = session.id
       emit('drag-start', event, session)

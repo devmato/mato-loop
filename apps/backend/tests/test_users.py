@@ -44,7 +44,8 @@ async def test_language_preference_is_owner_bound_and_preserves_other_preference
     result = await user_routes.update_user_preferences(user_routes.UserPreferencesRequest(preferredLanguage="de-DE"), user, db)
     assert (result, settings.dark_mode, load.await_args.kwargs, save.await_args.kwargs) == (
         {"preferredLanguage": "de-DE", "messageSize": "standard", "composerStatusEnabled": False, "chatEventsEnabled": True, "sessionsPosition": "belowProjects",
-         "inAppNotificationsEnabled": False, "inAppNotificationSeconds": 30, "inAppRequestsPersistent": True,
+         "inAppNotificationsEnabled": False, "inAppNotificationsMobile": False,
+         "inAppNotificationSeconds": 30, "inAppRequestsPersistent": True,
          "sessionsPageSize": 8, "sessionTabsEnabled": True,
          "sessionTabsPosition": "bottom", "sessionTabsOrder": "project",
          "sessionTabsLimit": 10, "trashEnabled": False, "trashRetentionDays": 30, "shellAutoBackground": True,
@@ -67,6 +68,7 @@ async def test_sessions_position_round_trip_preserves_language(monkeypatch, posi
         "composerStatusEnabled": False,
         "chatEventsEnabled": True,
         "inAppNotificationsEnabled": False,
+        "inAppNotificationsMobile": False,
         "inAppNotificationSeconds": 30,
         "inAppRequestsPersistent": True,
         "sessionsPageSize": 8,
@@ -97,6 +99,7 @@ async def test_session_tabs_preference_round_trip(monkeypatch, enabled, position
     assert updated["composerStatusEnabled"] == loaded["composerStatusEnabled"] == enabled
     assert updated["chatEventsEnabled"] == loaded["chatEventsEnabled"] == enabled
     assert updated["inAppNotificationsEnabled"] == loaded["inAppNotificationsEnabled"] == enabled
+    assert loaded["inAppNotificationsMobile"] is False
 
 
 @pytest.mark.parametrize("saved,expected", [(None, 10), (100, 20)])
@@ -133,6 +136,7 @@ def test_message_size_preference_rejects_unknown_values():
 
 
 @pytest.mark.parametrize("fields", [
+    {"inAppNotificationsMobile": "true"},
     {"inAppNotificationSeconds": 15}, {"inAppNotificationSeconds": False},
     {"inAppNotificationSeconds": "30"}, {"inAppRequestsPersistent": 1},
 ])
@@ -145,13 +149,17 @@ async def test_partial_preference_updates_preserve_display_settings():
     user, db = _user(), AsyncMock(spec=AsyncSession)
     db.scalar.return_value = SettingRecord(key=UserPreferences.settings_key, user_id=user.id, data={})
     await user_routes.update_user_preferences(
-        user_routes.UserPreferencesRequest(messageSize="small", inAppNotificationSeconds=0, inAppRequestsPersistent=False),
+        user_routes.UserPreferencesRequest(
+            messageSize="small", inAppNotificationsEnabled=True, inAppNotificationsMobile=True,
+            inAppNotificationSeconds=0, inAppRequestsPersistent=False,
+        ),
         user, db,
     )
     await user_routes.update_user_preferences(
         user_routes.UserPreferencesRequest(shellAutoBackground=False, shellBackgroundAfterSeconds=45), user, db,
     )
     settings = await user_routes.get_user_preferences(user, db)
+    assert settings["inAppNotificationsMobile"] is True
     assert (settings["inAppNotificationSeconds"], settings["inAppRequestsPersistent"]) == (0, False)
     assert (settings["messageSize"], settings["shellAutoBackground"], settings["shellBackgroundAfterSeconds"]) == (
         "small", False, 45,

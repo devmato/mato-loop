@@ -58,7 +58,6 @@ from mato_loop_backend.sessions.presence import (
     PUSH_IDLE_SECONDS,
     mark_user_present,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import SettingsStore, WebPushSettings
 from mato_loop_backend.web_push import (
     VapidKeyStore,
@@ -103,6 +102,7 @@ class NotificationListResponse(BaseModel):
     items: list[NotificationResponse]
     next_cursor: str | None = Field(alias="nextCursor")
     unread_count: int = Field(alias="unreadCount")
+    inactive_previews: list[UUID] = Field(default_factory=list, alias="inactivePreviews")
 
 
 class NotificationReadResponse(BaseModel):
@@ -483,10 +483,7 @@ async def push_state(
     active = set()
     if payload.refs:
         active = await pending_ids(db, login.user_id, payload.refs)
-        active.update(await db.scalars(select(Notification.id).outerjoin(ChatSession).where(
-            Notification.id.in_(payload.refs), Notification.user_id == login.user_id, Notification.read_at.is_(None),
-            Notification.session_id.is_(None) | ~deleted_session_clause(),
-        )))
+        active.update(await NotificationService.unread_ids(db, login.user_id, payload.refs))
     return PushState(unread=await NotificationService.unread_count(db, login.user_id), active=list(active))
 
 
@@ -580,6 +577,7 @@ async def list_notifications(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     cursor: str | None = None,
+    preview_ids: Annotated[set[UUID] | None, Query(alias="previewId", max_length=100)] = None,
 ) -> NotificationListResponse:
     decoded_cursor = _decode_cursor(cursor, user.id) if cursor else None
     if await MemoryService.reconcile_approvals(db, owner_id=user.id):
@@ -588,8 +586,16 @@ async def list_notifications(
         db, user.id, page_size=page_size, cursor=decoded_cursor
     )
     page = rows[:page_size]
+    # A missing preview on the first page may just have moved beyond the cursor.
+    inactive = set()
+    if preview_ids:
+        unread = {item.id for item in page if item.read_at is None}
+        if len(rows) > page_size and (missing := preview_ids - unread):
+            unread.update(await NotificationService.unread_ids(db, user.id, missing))
+        inactive = preview_ids - unread
     return NotificationListResponse(
         items=[_notification_payload(item) for item in page],
+        inactivePreviews=list(inactive),
         nextCursor=(
             _encode_cursor(user.id, page[-1].created_at, page[-1].id)
             if len(rows) > page_size

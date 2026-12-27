@@ -699,12 +699,17 @@ class NotificationService:
 
         async def sync():
             try:
+                await asyncio.sleep(3)
                 while user_id in _sync_needed:
-                    await asyncio.sleep(3)
                     _sync_needed.discard(user_id)
                     delivery = await NativePushService.prepare_delivery(user_id)
                     if delivery:
-                        await NativePushService.send(delivery, None, sync=True)
+                        result = await NativePushService.send(delivery, None, sync=True)
+                        # One fan-out covers every device on this account. Keep at most one
+                        # pending hint during the cooldown; visible alerts never wait here.
+                        if result.attempted:
+                            del delivery
+                            await asyncio.sleep(20 * 60)
             finally:
                 _push_syncs.pop(user_id, None)
 
@@ -786,6 +791,13 @@ class NotificationService:
                 )
             ).all()
         )
+
+    @staticmethod
+    async def unread_ids(db: AsyncSession, user_id: UUID, ids: set[UUID]) -> set[UUID]:
+        return set(await db.scalars(select(Notification.id).outerjoin(ChatSession).where(
+            Notification.id.in_(ids), Notification.user_id == user_id, Notification.read_at.is_(None),
+            Notification.session_id.is_(None) | ~deleted_session_clause(),
+        )))
 
     @staticmethod
     async def unread_count(db: AsyncSession, user_id: UUID) -> int:
