@@ -116,7 +116,7 @@ Mit einem Gesprächsmodell kannst du dich direkt unterhalten, kurze Szenen spiel
 
 Du kannst eine Abfrage mit einem Auftrag verbinden: „Prüfe, ob in diesem Chat etwas läuft. Falls nicht, recherchiere die Preise für Sonnensegel.“ Das Gesprächsmodell formuliert auch Rückfragen und Statusmeldungen. Bei einer Bestätigung bleiben die Aktion, das Ziel und die Auswahlmöglichkeiten verbindlich. Wenn MatoLoop die Freigabe nicht sicher vorlesen kann, prüfe sie im Chat.
 
-Im Verlauf erkennst du gesprochene Aufträge an **Sprachchat** neben der Uhrzeit. Der Agent erhält den erkannten Wortlaut. Er soll unzusammenhängende Gesprächsreste übergehen, aber Korrekturen und Einschränkungen wie „nur entwerfen, nicht senden“ beachten.
+Fehlt eine Information, kannst du sagen: „Schau bitte nach.“ Der Agent im aktuellen Chat kann dafür seine zugelassenen Erinnerungen, Chats und Dienste nutzen. Im Verlauf erkennst du gesprochene Aufträge an **Sprachchat** neben der Uhrzeit. Der Agent erhält den erkannten Wortlaut. Er soll unzusammenhängende Gesprächsreste übergehen, aber Korrekturen und Einschränkungen wie „nur entwerfen, nicht senden“ beachten.
 
 Bezieht sich ein Auftrag auf das Gespräch, etwa „Mach daraus eine Einkaufsliste“, kann das Gesprächsmodell passende Stellen aus dem kurzen Verlauf dieses Chats auswählen. Diese Textstellen werden mit dem Auftrag gespeichert und an den Arbeitsagenten übergeben. Klappe **Gesprächskontext** unter deiner Nachricht auf, um die Auswahl zu prüfen. Das gilt auch für Ergänzungen während der Arbeit und für Realtime Voice.
 
@@ -128,7 +128,7 @@ Nummern von Quellenlinks und Listenpunkten lässt MatoLoop beim Sprechen möglic
 
 Sag zum Beispiel „Lies mir den Text vor“ oder „Erzähl mir eine Geschichte“, um den Text ohne Zusammenfassung zu hören. MatoLoop liest längere Texte in Abschnitten vor. Du kannst jederzeit unterbrechen. Fehlt das Gesprächsmodell oder scheitert die Umformulierung, verwendet MatoLoop den vorlesbaren Originaltext ohne Codeblöcke und Links. Geschützte Inhalte werden nicht ersatzweise vorgelesen.
 
-Der interne Sprachstack berücksichtigt den Geräuschpegel deiner Umgebung. Erkennt MatoLoop ein Störgeräusch oder ein Gespräch im Hintergrund als solches, bleibt deine ausstehende Antwort erhalten. Andere Stimmen, ein Echo oder eine Maschine können trotzdem für eine Frage gehalten werden. Wenn du die Wiedergabe unterbrichst, kann der Chat mehr Text enthalten, als du gehört hast.
+Der interne Sprachstack pausiert die Wiedergabe, sobald er Sprache erkennt. Bei einem erkannten Nebengespräch oder Störgeräusch beginnt der unterbrochene Abschnitt noch einmal. Hör dir unterbrochene Freigabefragen vor dem Antworten erneut vollständig an. Andere Stimmen, ein Echo oder eine Maschine können trotzdem für eine Frage gehalten werden. Wenn du die Wiedergabe unterbrichst, kann der Chat mehr Text enthalten, als du gehört hast.
 
 Whisper über Lemonade kann kurze Schreibhinweise zu Namen, Wohnort, Session, Agenten, Modellen und Antwortoptionen erhalten. Dazu gehören auch der aktuelle Projektname und bis zu fünf zuletzt aktualisierte, aktive Projektnamen. Verwende unter **Über mich** nur den Ortsnamen, keine vollständige Adresse. Bei Freigaben und Bestätigungen oder wenn die Pseudonymisierung den Hinweis verändert, entfällt er. Sprachnachrichten bleiben davon unberührt.
 

@@ -378,8 +378,6 @@ class LiveConnection:
             return False
         if self.turn is turn:
             return True  # A follow-up never takes the floor a second time.
-        if self.internal and self.playback:
-            await self.internal.interrupt()
         self.accept_turn(turn)
         if trace and not isinstance(tool, preferences.Preferences):
             await self.trace_decision(db, text, tool, source)
@@ -458,7 +456,9 @@ class LiveConnection:
         playback = self.playback
         if not playback or playback.interrupted:
             return
-        if playback.approval:
+        if playback.approval and self.internal:
+            self.repeat_approval = (playback.approval, '')
+        elif playback.approval:
             self.notified_approvals.discard(playback.approval.approval_id)
         elif playback.origin in {'question', 'confirmation'} and (self.question or self.confirmation):
             self.pending_reply = navigation.Reply(playback.text, playback.origin)
@@ -1226,6 +1226,9 @@ class VoiceCoordinator:
         if controller.non_speech(text):
             live.diagnostic('voice.route', turnId=str(turn.id), action='ignore', source='host')
             return ""
+        # A PCM interruption clears playback before the overlapping answer arrives.
+        if live.internal and live.pending_reply and (live.question or live.confirmation):
+            return ''
         if live.question and (turn.started_at < live.consent_at or live.playback and live.playback.origin == 'question'):
             return ''
         if (turn.started_at < live.consent_at or live.playback and live.playback.origin in {'approval', 'confirmation'}) and (

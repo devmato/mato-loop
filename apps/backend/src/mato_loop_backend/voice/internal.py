@@ -130,10 +130,13 @@ class InternalVoice:
             if len(levels) < required or (playing and sum(p >= 500 ** 2 for p in levels) < 5):
                 return
             self._started_during_playback = playing
-            # VAD does not establish address, even during private prompts.
             self.live.user_speaking = True
             self._frames = list(self._preroll)
             self._preroll.clear()
+            if self.live.playback:
+                # Yield audio now. Only an addressed turn displaces the unfinished reading.
+                self.live.replay_prompt()
+                await self.interrupt()
             return
         self._frames.append(frame)
         self._quiet = 0 if speech else self._quiet + 1

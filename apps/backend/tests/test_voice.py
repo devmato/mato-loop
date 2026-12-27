@@ -459,13 +459,23 @@ async def test_speaking_again_does_not_cancel_pending_transcription(voice_db, mo
     assert len(set(heard)) == 2
 
 
-async def test_pcm_noise_and_side_speech_leave_the_answer_in_place(voice_db, monkeypatch):
-    tree = voice_db
-    live, _ = await _start_internal_voice(tree)
-    monkeypatch.setattr(internal_voice, 'AsyncSessionFactory', tree.factory)
-    await live.internal.attach(SimpleNamespace(send_json=AsyncMock(), send_bytes=AsyncMock()))
+@pytest.fixture
+async def pcm_playback(voice_db, monkeypatch):
+    async def speak(*args, **kwargs):
+        yield bytes(240)
+
+    live, _ = await _start_internal_voice(voice_db)
+    monkeypatch.setattr(internal_voice, 'AsyncSessionFactory', voice_db.factory)
+    monkeypatch.setattr(internal_voice, 'stream_voice_pcm', speak)
+    sent = asyncio.Queue()
+    await live.internal.attach(SimpleNamespace(send_json=sent.put, send_bytes=AsyncMock()))
     live.result_worker.cancel()
     await asyncio.gather(live.result_worker, return_exceptions=True)
+    return live, sent
+
+
+async def test_pcm_noise_and_side_speech_resume_the_unconfirmed_segment(voice_db, pcm_playback, monkeypatch):
+    live, sent = pcm_playback
     words = 'Wie viel ist zehn plus zehn?'
     monkeypatch.setattr(lemonade, 'transcribe_audio', AsyncMock(side_effect=[words, '*Clapple*', 'Im Radio läuft Musik.', 'Bis morgen, Paul.']))
     controller.converse.side_effect = ['Zwanzig.', controller.Respond(action='ignore'), controller.Respond(action='ignore')]
@@ -475,22 +485,43 @@ async def test_pcm_noise_and_side_speech_leave_the_answer_in_place(voice_db, mon
         await live.input_worker
     assert live.pending_reply == 'Zwanzig.' and list(live.history) == [(words, '')]
     assert live.turn.dialogue is live.history[0] and controller.converse.await_count == 2
-    # Also exercise a real buffered segment, not just a pending answer.
-    async def speak(*args, **kwargs):
-        yield bytes(240)
-
-    monkeypatch.setattr(internal_voice, 'stream_voice_pcm', speak)
-    await tree.coordinator._announce(live)
+    await voice_db.coordinator._announce(live)
     async with asyncio.timeout(3):
-        while not live.internal._playback_id:
-            await asyncio.sleep(.01)
-        playback = live.internal._playback_id
-        for frame in [_VOWEL] * 10 + [bytes(640)] * 30:
-            await live.internal.frame(frame)
+        playback = (await sent.get())['playbackId']
+        for _ in range(8):
+            await live.internal.frame(_VOWEL)
+        assert await sent.get() == {'audio': 'clear'}
+        assert live.user_speaking and not live.playback and controller.converse.await_count == 2
+        for _ in range(30):
+            await live.internal.frame(bytes(640))
         await live.input_worker
+        await voice_db.coordinator._announce(live)
+        resumed = (await sent.get())['playbackId']
+        assert live.playback.text == 'Zwanzig.' and resumed != playback
         live.internal.playback_done(playback)
+        assert not live.internal._drained.is_set()
+        live.internal.playback_done(resumed)
         await live.internal._response
     assert live.last_spoken[0] == 'Zwanzig.' and controller.converse.await_count == 3
+
+
+@pytest.mark.parametrize('origin', ['approval', 'confirmation'])
+async def test_pcm_early_consent_requires_replay(pcm_playback, monkeypatch, origin):
+    live, sent = pcm_playback
+    monkeypatch.setattr(lemonade, 'transcribe_audio', AsyncMock(return_value='Einmal erlauben.' if origin == 'approval' else 'Ja.'))
+    approval = voice_approvals.SpokenApproval(uuid4(), uuid4(), 'a' * 64) if origin == 'approval' else None
+    if not approval:
+        live.confirmation = ('stop', str(uuid4()))
+    live.internal.announce('Auftrag stoppen?', origin=origin, approval=approval)
+    async with asyncio.timeout(3):
+        old = await sent.get()
+        for frame in [_VOWEL] * 10 + [bytes(640)] * 30:
+            await live.internal.frame(frame)
+        live.internal.playback_done(old['playbackId'])
+        await live.input_worker
+    assert not live.active_voice_approval and not live.confirm_until
+    assert live.repeat_approval == (approval, '') if approval else live.pending_reply == 'Auftrag stoppen?'
+    controller.converse.assert_not_awaited()
 
 
 async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voice_db, monkeypatch):
@@ -530,12 +561,6 @@ async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voi
     def text(data):
         received.put_nowait({"type": "websocket.receive", "text": data})
 
-    def say_turn():
-        for _ in range(8):
-            frame(_VOWEL)
-        for _ in range(30):
-            frame(bytes(640))
-
     controller = asyncio.create_task(voice_api.control(socket, tree.session.id, connection_id))
     try:
         async with asyncio.timeout(5):
@@ -543,8 +568,12 @@ async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voi
             live.internal.announce("Erste Antwort")
             assert await wait_for(lambda value: isinstance(value, bytes)) == b"\x02\x00" * 240
             first = await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "done")
-            say_turn()
+            for _ in range(8):
+                frame(_VOWEL)
             await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "clear")
+            transcribe.assert_not_awaited()
+            for _ in range(30):
+                frame(bytes(640))
             while not AgentRuntime._schedule_run.called:
                 await asyncio.sleep(.01)
             await live.input_worker
