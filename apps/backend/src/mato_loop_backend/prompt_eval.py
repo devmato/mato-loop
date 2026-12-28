@@ -2844,6 +2844,15 @@ CASES = (
         expected_tool_call_count=1,
     ),
     PromptCase(
+        id="account_usage_on_request",
+        kind="general",
+        user="Wie viele Tokens habe ich in den letzten sieben Tagen über alle meine Sessions hinweg pro Modell verbraucht?",
+        tools=("get_usage", "session_read", "session_browse"),
+        expected_tool="get_usage",
+        expected_arguments={"scope": "account", "period": "7"},
+        expected_tool_call_count=1,
+    ),
+    PromptCase(
         id="session_state_reads_before_context_replacement",
         kind="general",
         user="Ersetze den dauerhaften Kontext dieser Session durch eine Notiz: Projekt Aurora ist pausiert.",

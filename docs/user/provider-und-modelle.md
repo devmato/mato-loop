@@ -12,7 +12,9 @@ Session-Löschung entfernt die Verbrauchsdaten nicht; beim Löschen des Benutzer
 
 Frag im Chat zum Beispiel: „Wie viele Tokens hat diese Session verbraucht und wie viel Kontingent ist noch übrig?“ Der Agent soll `get_usage` nur auf deine Bitte oder auf Anweisung im aktiven Agentenprofil aufrufen. Das Tool zeigt das geschätzte Eingabebudget der letzten Modellanfrage und den gemeldeten Verbrauch abgeschlossener Modellaufrufe der Session. Direkte Subagenten sind in der Summe enthalten; die bis zu zehn zuletzt aktiven werden zusätzlich einzeln ausgewiesen.
 
-Falls verfügbar und für dich sichtbar, erhält der Agent auch den letzten gespeicherten Kontingentstand des aktiven Providers mit Messzeitpunkt. Das Tool fragt den Provider nicht erneut ab und lässt abgelaufene Limitfenster weg.
+Für eine Auswertung über alle Sessions frag zum Beispiel: „Wie viele Tokens habe ich in den letzten 7 Tagen je Modell verbraucht?“ Bei `scope=account` fragt MatoLoop standardmäßig nach deiner Freigabe. Eine Session-Freigabe gilt nur für den gewählten Zeitraum: die letzten 7, 30 (Standard) oder 365 Tage oder den gesamten erfassten Verlauf. Der Agent erhält nur deine eigenen Summen, auch wenn du Administrator bist. Die Aufschlüsselung zeigt bis zu 50 Kombinationen aus Provider, Modell und Zweck mit den meisten Aufrufen. Die Gesamtsumme umfasst auch die übrigen Aufrufe.
+
+Bei beiden Abfragen erhält der Agent, soweit für dich sichtbar, den letzten gespeicherten Kontingentstand des aktiven Providers mit Messzeitpunkt. Bei einem instanzweit verbundenen Provider sehen nur Administratoren dieses gemeinsame Kontingent. Es ist kein persönlicher Verbrauchswert. Das Tool fragt den Provider nicht erneut ab und lässt abgelaufene Limitfenster weg.
 
 ## Provider verwalten
 

@@ -145,17 +145,33 @@ async def test_get_usage_scopes_totals_context_and_shared_quota(tree, monkeypatc
                           model_id=model.model_id, purpose="chat", status="completed", input_tokens=tokens, output_tokens=2))
     await db.flush()
     context = SimpleNamespace(db=db, session=parent, model_id=model.id, ask=AsyncMock(return_value=PermissionDecision.ALLOW))
-    result = json.loads((await usage.GET_USAGE.handler(usage.ToolArguments(), context)).content)
+
+    async def report(**arguments):
+        return json.loads((await usage.GET_USAGE.handler(usage.GET_USAGE.validate_arguments(arguments), context)).content)
+
+    result = await report()
+    assert context.ask.await_args.args[0].capability == "session.read"
     assert result["session"] == {"inputTokens": 35, "outputTokens": 4, "modelCalls": 2, "missingUsage": 0}
     assert result["subagents"] == [{
         "sessionId": str(child.id), "inputTokens": 15, "outputTokens": 2, "modelCalls": 1, "missingUsage": 0,
     }]
     assert result["context"]["estimatedRemainingTokens"] == 59
     assert "quota" not in result
+    result = await report(scope="account")
+    assert result["period"] == "30" and result["account"]["inputTokens"] == 115
+    assert not {"session", "context", "subagents", "quota"}.intersection(result)
+    db.add(TokenUsage(user_id=tree.user.id, provider_id=provider.id, provider_name=provider.name,
+                      model_id=model.model_id, purpose="memory", status="completed", input_tokens=100,
+                      cached_input_tokens=75, output_tokens=5, created_at=datetime.now(UTC) - timedelta(days=10)))
     tree.user.is_admin = True
     await db.flush()
-    result = json.loads((await usage.GET_USAGE.handler(usage.ToolArguments(), context)).content)
+    result = await report()
     assert result["quota"]["windows"] == [{"remainingPercent": 65, "windowSeconds": 604800}]
+    recent = await report(scope="account", period="7")
+    assert recent["account"]["inputTokens"] == 115 and recent["quota"]["shared"] is True
+    result = await report(scope="account", period="all")
+    assert (result["account"]["inputTokens"], result["account"]["cacheHitPercentage"]) == (215, 75)
+    assert {row["purpose"]: row["inputTokens"] for row in result["breakdown"]} == {"chat": 115, "memory": 100}
 
 
 async def test_completed_compaction_survives_restart(tree, monkeypatch):

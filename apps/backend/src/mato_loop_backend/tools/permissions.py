@@ -69,7 +69,7 @@ async def builtin_permissions(arguments, context: ToolContext, name: str):
     if name == "get_usage":
         from mato_loop_backend.tools.usage import usage_permission
 
-        return (usage_permission(context),)
+        return (usage_permission(arguments, context),)
     if name == "message_metadata":
         from mato_loop_backend.tools.message_metadata import message_metadata_permissions
 

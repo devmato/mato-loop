@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
-from sqlalchemy import case, func, select
+from pydantic.alias_generators import to_camel
+from sqlalchemy import case, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
@@ -88,15 +90,77 @@ class SessionChatUsage(BaseModel):
     providerUsage: UsageTotal | None = None
 
 
+def _cache_reported():
+    # Compute both sides of the rate from the same calls, including explicit misses.
+    return (
+        (TokenUsage.input_tokens >= 0) & (TokenUsage.cached_input_tokens >= 0)
+        & (TokenUsage.cached_input_tokens <= TokenUsage.input_tokens)
+    )
+
+
+def usage_count_columns():
+    """Use the same attempt and missing-data semantics in settings and account reports."""
+    return (
+        func.count().label("attempts"),
+        func.count().filter(TokenUsage.status != "completed").label("incomplete"),
+        func.count().filter(or_(
+            TokenUsage.status != "completed",
+            TokenUsage.input_tokens.is_(None),
+            TokenUsage.output_tokens.is_(None),
+        )).label("missing"),
+        func.count().filter(TokenUsage.input_tokens.is_(None)).label("missing_input"),
+        func.count().filter(TokenUsage.output_tokens.is_(None)).label("missing_output"),
+        func.sum(TokenUsage.input_tokens).label("input_tokens"),
+        func.sum(TokenUsage.output_tokens).label("output_tokens"),
+        func.sum(TokenUsage.total_tokens).label("total_tokens"),
+        func.sum(TokenUsage.cached_input_tokens).label("cached_input_tokens"),
+        func.sum(TokenUsage.cache_write_input_tokens).label("cache_write_input_tokens"),
+        func.sum(TokenUsage.reasoning_tokens).label("reasoning_tokens"),
+    )
+
+
+async def account_token_usage(db: AsyncSession, user_id: UUID, days: int | None) -> dict:
+    """Return the owner's full total and bounded detail from the same snapshot."""
+    limit = 50
+    dimensions = (TokenUsage.provider_name, TokenUsage.provider_id, TokenUsage.model_id, TokenUsage.purpose)
+    cache = _cache_reported()
+    statement = select(
+        *dimensions, *usage_count_columns(), func.count(TokenUsage.total_tokens).label("reported_totals"),
+        func.count().filter(cache).label("calls_with_cache"),
+        func.sum(TokenUsage.cached_input_tokens).filter(cache).label("hits"),
+        func.sum(TokenUsage.input_tokens).filter(cache).label("measured"),
+    ).where(TokenUsage.user_id == user_id)
+    if days is not None:
+        statement = statement.where(TokenUsage.created_at >= datetime.now(UTC) - timedelta(days=days))
+    # First row is the total, last extra row only detects truncation.
+    statement = statement.group_by(func.grouping_sets(tuple_(), tuple_(*dimensions))).order_by(
+        TokenUsage.provider_id.is_(None).desc(), func.count().desc(), *dimensions,
+    ).limit(limit + 2)
+    rows = (await db.execute(statement)).mappings().all()
+
+    def summary(row):
+        values = {
+            to_camel(key): str(value) if isinstance(value, (str, UUID)) else int(value)
+            for key, value in row.items() if value is not None and key not in {"hits", "measured", "reported_totals"}
+        }
+        if row.reported_totals != row.attempts:
+            values.pop("totalTokens", None)
+        if row.measured:
+            values["cacheHitPercentage"] = int(100 * row.hits // row.measured)
+        return values
+
+    return {
+        "account": summary(rows[0]),
+        "breakdown": [summary(row) for row in rows[1:limit + 1]],
+        "breakdownTruncated": len(rows) > limit + 1,
+    }
+
+
 async def session_chat_usage(
     db: AsyncSession, session_id: UUID, user_id: UUID, *, model: ModelConfig | None = None,
     metric: UsageMetric | None = None,
 ) -> SessionChatUsage:
-    # Compute both sides of the rate from the same calls, including explicit misses.
-    cache_reported = (
-        (TokenUsage.input_tokens >= 0) & (TokenUsage.cached_input_tokens >= 0)
-        & (TokenUsage.cached_input_tokens <= TokenUsage.input_tokens)
-    )
+    cache_reported = _cache_reported()
     statement = select(
         func.sum(TokenUsage.input_tokens),
         func.sum(TokenUsage.output_tokens),

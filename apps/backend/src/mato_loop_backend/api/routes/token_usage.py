@@ -7,13 +7,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import TokenUsage, UserAccount
-from mato_loop_backend.providers.usage import UsageMetric, UsageTotal, provider_usage_metric
+from mato_loop_backend.providers.usage import (
+    UsageMetric,
+    UsageTotal,
+    provider_usage_metric,
+    usage_count_columns,
+)
 from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.settings.effective import load_effective_ai
 from mato_loop_backend.settings.models import AiProviderSettings
@@ -78,21 +83,7 @@ async def _usage(
         select(
             TokenUsage.user_id, UserAccount.username, TokenUsage.provider_id, TokenUsage.provider_name,
             TokenUsage.model_id, TokenUsage.purpose,
-            func.count().label("attempts"),
-            func.count().filter(TokenUsage.status != "completed").label("incomplete"),
-            func.count().filter(or_(
-                TokenUsage.status != "completed",
-                TokenUsage.input_tokens.is_(None),
-                TokenUsage.output_tokens.is_(None),
-            )).label("missing"),
-            func.count().filter(TokenUsage.input_tokens.is_(None)).label("missing_input"),
-            func.count().filter(TokenUsage.output_tokens.is_(None)).label("missing_output"),
-            func.sum(TokenUsage.input_tokens).label("input_tokens"),
-            func.sum(TokenUsage.output_tokens).label("output_tokens"),
-            func.sum(TokenUsage.total_tokens).label("total_tokens"),
-            func.sum(TokenUsage.cached_input_tokens).label("cached_input_tokens"),
-            func.sum(TokenUsage.cache_write_input_tokens).label("cache_write_input_tokens"),
-            func.sum(TokenUsage.reasoning_tokens).label("reasoning_tokens"),
+            *usage_count_columns(),
         )
         .join(UserAccount, UserAccount.id == TokenUsage.user_id)
         .group_by(

@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mato_loop_backend.agent.context import ContextManager
@@ -65,6 +66,25 @@ async def test_usage_tracks_each_retry(monkeypatch, accounting_fails):
         ]
 
 
+async def test_account_usage_requires_separate_period_bound_approval():
+    from mato_loop_backend.permissions.policy import PermissionDecision
+    from mato_loop_backend.permissions.resolution import tool_execution_policy
+    from mato_loop_backend.settings import ToolExecutionPolicy, ToolSettings
+    from mato_loop_backend.tools.permissions import builtin_permissions
+    from mato_loop_backend.tools.usage import GET_USAGE
+
+    context = SimpleNamespace(session=ChatSession(id=uuid4(), user_id=uuid4()), ask=AsyncMock(return_value=PermissionDecision.DENY))
+    args = GET_USAGE.validate_arguments({"scope": "account"})
+    request, = await builtin_permissions(args, context, GET_USAGE.name)
+    assert request.capability == "usage.read" and tool_execution_policy(ToolSettings(), request.capability) == ToolExecutionPolicy.ASK
+    assert request.resource_scope == f"{context.session.user_id}:30"
+    assert (await GET_USAGE.handler(args, context)).is_error
+    context.ask.assert_awaited_once_with(request)
+    for invalid in ({"period": "7"}, {"scope": "account", "user_id": str(uuid4())}):
+        with pytest.raises(ValidationError):
+            GET_USAGE.validate_arguments(invalid)
+
+
 async def test_usage_routes_enforce_ownership_and_admin():
     user_id = uuid4()
     db = AsyncMock()
@@ -104,6 +124,15 @@ async def test_usage_aggregates_only_owner_and_reports_missing(request):
             assert [(r.user_id, r.input_tokens, r.output_tokens, r.missing) for r in rows] == [
                 (owner.id, 12, 5, 1),
             ]
+            second = uuid4()
+            db.add(TokenUsage(user_id=owner.id, provider_id=second, provider_name="test", model_id="test",
+                              purpose="chat", status="completed", input_tokens=8, output_tokens=1, total_tokens=9))
+            await db.flush()
+            report = await usage_service.account_token_usage(db, owner.id, None)
+            assert {row["providerId"]: row["inputTokens"] for row in report["breakdown"]} == {
+                str(provider_id): 12, str(second): 8,
+            }
+            assert report["account"]["missing"] == 1 and "totalTokens" not in report["account"]
             await db.rollback()
     finally:
         await engine.dispose()
