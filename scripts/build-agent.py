@@ -98,6 +98,7 @@ def browser_payload(work: Path, packages: list[dict]) -> None:
         "browser_contracts",
         "browser_storage",
         "protocol",
+        "strict_json",
         "errors",
         "windows_paths",
     ]
@@ -112,6 +113,28 @@ def browser_payload(work: Path, packages: list[dict]) -> None:
         for module in modules:
             path = f"matoloop_agent/{module}.py"
             bundle.write(PROJECT / "src" / path, path)
+
+    # Missing worker modules must fail the build even when the full Agent imports fine.
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--isolated",
+            "--frozen",
+            "--only-group",
+            "browser-worker",
+            "--python",
+            "3.13",
+            "python",
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from matoloop_agent.browser_worker import main",
+            work / "worker.pyz",
+        ],
+        cwd=PROJECT,
+        check=True,
+    )
 
 
 def freeze(work: Path, package: Path) -> None:
