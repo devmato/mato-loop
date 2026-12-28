@@ -280,14 +280,14 @@ class InternalVoice:
                     target = await steering.conversation_target(db, live)
                     await db.commit()
                     try:
-                        if target and reading.update_prompt:
-                            target['instructions'] = reading.update_prompt
+                        if target and reading.announcement:
+                            target['instructions'] = controller.ANNOUNCEMENT
                         summary = await controller.summarize(db, text=text, **target) if target else ''
                     except ProviderError:
                         summary = ''
                     if live.user_speaking:
                         return  # Keep the original reading until there is room to speak.
-                    if not summary and reading.update_prompt == controller.OPTIONAL_UPDATE:
+                    if reading.announcement and (not summary or len(summary) > 160 or summary == controller._UNSPEAKABLE):
                         live.reading = None
                         return
                     text = summary or 'Die Zusammenfassung ist nicht verfügbar. Die Details stehen im Chat.'

@@ -47,13 +47,15 @@ async def work_summary(db: AsyncSession, user_id: UUID) -> str:
     )
 
 
-async def find_sessions(db, user_id, title='', *, project_id=None, exclude=None, limit=10, since=None):
-    query = select(ChatSession).where(
+def session_query(user_id, title='', *, project_id=None, exclude=None, since=None):
+    activity = service.recent_activity(user_id).label('activity')
+    query = select(ChatSession.id, ChatSession.title, Project.name, activity).outerjoin(Project, Project.id == ChatSession.project_id).where(
         ChatSession.user_id == user_id, ChatSession.session_type == 'chat', ChatSession.parent_session_id.is_(None),
-        ~deleted_session_clause(), ~archived_session_clause(),
+        ChatSession.delete_at.is_(None), ChatSession.archived_at.is_(None), Project.delete_at.is_(None), Project.archived_at.is_(None),
+        ChatSession.project_id.is_(None) | (Project.user_id == user_id),
     )
     if project_id:
-        query = query.join(Project, Project.id == ChatSession.project_id).where(Project.user_id == user_id, Project.id == project_id)
+        query = query.where(Project.id == project_id)
     if title:
         direct = ChatSession.title.icontains(title, autoescape=True)
         contained = func.strpos(func.lower(title), func.lower(ChatSession.title)) > 0
@@ -61,10 +63,14 @@ async def find_sessions(db, user_id, title='', *, project_id=None, exclude=None,
             (func.lower(ChatSession.title) == func.lower(title)).desc(), direct.desc())
     elif exclude:
         query = query.where(ChatSession.id != exclude)
-    activity = service.recent_activity(user_id)
     if since is not None:
         query = query.where(activity >= since)
-    rows = (await db.scalars(query.order_by(activity.desc(), ChatSession.id.desc()).limit(limit))).all()
+    return query.order_by(activity.desc(), ChatSession.id.desc())
+
+
+async def find_sessions(db, user_id, title='', *, project_id=None, exclude=None, limit=10, since=None):
+    query = session_query(user_id, title, project_id=project_id, exclude=exclude, since=since)
+    rows = (await db.scalars(query.with_only_columns(ChatSession).limit(limit))).all()
     if not title:
         return rows
     exact = [row for row in rows if row.title.casefold() == title.casefold()]

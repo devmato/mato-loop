@@ -44,7 +44,7 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     assert request["tool_choice"] == "auto"
     assert {tool['name']: set(tool['parameters']['properties']) for tool in request['tools']} == {
         'session_send': {'target', 'title', 'project', 'cue', 'relation', 'verbatim'},
-        'session_read': {'target', 'title', 'project', 'view'},
+        'session_read': {'target', 'title', 'project', 'view', 'number'},
         'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create', 'standalone', 'start_work', 'profile'},
         'preferences': {'action', 'value', 'effort'},
         'sessions': {'view', 'title', 'project', 'project_number'}, 'notifications': {'action'},

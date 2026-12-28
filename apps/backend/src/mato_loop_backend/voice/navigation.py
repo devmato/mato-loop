@@ -67,7 +67,7 @@ def changed(live, target: ChatSession) -> None:
                         'projectId': str(target.project_id) if target.project_id else None})
 
 
-async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expected_title=None) -> None:
+async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expected_title=None, from_list=False) -> None:
     from mato_loop_backend.voice.service import owned_chat, resolve
 
     if live.phase in {'starting', 'ended', 'closing'}:
@@ -76,7 +76,8 @@ async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expec
         changed(live, await owned_chat(db, session_id, live.user_id))
         return
     target = await coordinator.prepare_chat(db, session_id, live.user_id)
-    if expected_title is not None and (target.title != expected_title or (
+    title = context.clean(target.title, 80) if from_list else target.title
+    if expected_title is not None and (title != expected_title or (
             len(live.projects) == 1 and live.projects[0].id != target.project_id)):
         raise SessionServiceError(409, 'session.notFound')
     _, _, _, binding, _ = await resolve(db, target, live.model_id)
@@ -144,13 +145,11 @@ async def notices(db, live, *, requested: bool = False) -> str:
         refs.append(replace(row, title=label))
         update = {'session': label, 'kind': row.kind}
         updates.append(update)
-        if row.message_id:
+        if requested and row.message_id:
             facts, result, _ = await context.work(db, live, row.session_id)
             if facts['status'] in service.ACTIVE_RUN_STATUSES or (result and row.message_id != result):
                 update.update(earlierAnswer=True, currentStatus=facts['status'], step=facts.get('step'))
-                if not requested:
-                    continue
-        if row.message_id or row.kind == 'agent.notice' or (requested and row.kind in NOTICE_BODY_KINDS):
+        if requested and (row.message_id or row.kind in NOTICE_BODY_KINDS):
             spoken = await notice_content(db, live, row)
             if spoken and spoken != controller._UNSPEAKABLE:
                 update['report'] = await controller.summary_source(spoken, pseudonymize=True, limit=5000 // len(rows))
@@ -191,7 +190,8 @@ async def notices(db, live, *, requested: bool = False) -> str:
     data = {'updates': updates, 'more': more}
     if live.discussed:
         data['discussed'] = live.discussed.title
-    return Reply(json.dumps(data, ensure_ascii=False), 'notification', summarize=True, progress=progress, sources=tuple(refs))
+    return Reply(json.dumps(data, ensure_ascii=False), 'notification', summarize=True,
+                 progress=None if requested else progress, sources=tuple(refs))
 
 
 async def notice_content(db, live, ref):
@@ -329,33 +329,9 @@ def selection(live, turn):
     return (menu.tool, menu.text, choice) if choice else outcome('cancelled')
 
 
-def list_outcome(refs, *, full=False, **data):
+def list_outcome(refs, **data):
     kind = 'projects' if isinstance(refs[0], ProjectSearchResult) else 'sessions'
-    if len(refs) > 3 and not full:
-        return outcome('offer_list', kind=kind, count=len(refs), exact=True, **data)
-    return outcome('list', kind=kind, count=len(refs), labels=[_name(ref) or 'Ohne Titel' for ref in refs], exact=full, **data)
-
-
-async def listed_reply(db, live):
-    # Use the same order even if activity changed since the overview.
-    from mato_loop_backend.voice.service import owned_chat
-
-    if live.references and live.references[0].kind == 'listed':
-        try:
-            for ref in live.references:
-                await owned_chat(db, ref.session_id, live.user_id)
-        except SessionServiceError:
-            live.references = ()
-            return 'Die Liste hat sich geändert. Bitte frag noch einmal danach.'
-        return list_outcome(live.references, full=True)
-    if live.projects and not live.references:
-        rows = await db.execute(select(Project.id, Project.name).where(
-            Project.user_id == live.user_id, Project.id.in_([p.id for p in live.projects]),
-            Project.archived_at.is_(None), Project.delete_at.is_(None),
-        ))
-        if dict(rows.all()) == {p.id: p.name for p in live.projects}:
-            return list_outcome(live.projects, full=True)
-    return outcome('list_unavailable')
+    return outcome('list', kind=kind, count=len(refs), labels=[_name(ref) or 'Ohne Titel' for ref in refs], **data)
 
 
 def similar(query, candidates):
@@ -544,10 +520,13 @@ def _work_binding(chat):
 
 async def chat_target(db, live, tool, text, project, title):
     listing = isinstance(tool, controller.Sessions)
-    recent = listing and tool.view == 'recent'
     project_id = project.id if project else None
-    exclude = live.session_id if recent or not project else None
-    items = await controls.find_sessions(db, live.user_id, title, project_id=project_id, exclude=exclude, limit=1 if recent else 10)
+    if listing and tool.view == 'recent':
+        recent = await context.recent_sessions(db, live, project_id)
+        live.references = tuple(recent)
+        await live.trace_lookup_result('sessions', matches=[r.title for r in recent])
+        return outcome('recent', recentSessions=list(recent.values()))
+    items = await controls.find_sessions(db, live.user_id, title, project_id=project_id, exclude=None if project else live.session_id)
     if title and not items and not project and isinstance(tool, controller.Switch):
         # A bare name prefers a matching chat, then an exact project, then suggestions.
         project = await project_target(db, live, tool, text, fallback=title)
@@ -559,7 +538,7 @@ async def chat_target(db, live, tool, text, project, title):
     if title and not items:
         candidates = await controls.find_sessions(db, live.user_id, project_id=project_id, limit=100)
         items = similar(title, candidates)[:10]
-    kind = 'listed' if listing and not recent else 'addressed'
+    kind = 'listed' if listing else 'addressed'
     refs = tuple(SessionNotice(None, kind, context.clean(item.title, 80), item.id, None) for item in items)
     # Reverse substring and similarity hits are suggestions, never authorized destinations.
     suggestion = bool(title and refs and title.casefold() not in items[0].title.casefold())
@@ -570,10 +549,6 @@ async def chat_target(db, live, tool, text, project, title):
         return outcome('no_chat_match', project=project.name if project else '', askForName=not listing)
     if not listing:
         return refs[0] if title and not suggestion and len(refs) == 1 else menu_prompt(live, refs, tool, text)
-    if recent:
-        live.discussed = refs[0]
-        facts, _, _ = await context.work(db, live, refs[0].session_id, record=live.observed)
-        return status(facts, refs[0].title)
     exact = title and questions.phrase(items[0].title) == questions.phrase(title)
     if exact and len(refs) == 1:
         return await found_chat(db, live, refs[0])
@@ -593,13 +568,12 @@ async def destination(db, live, tool, text, *, selected: SessionNotice | Project
     view = tool.view if isinstance(tool, controller.Sessions) else None
     target = getattr(tool, 'target', None)
     title = tool.title
-    if target == 'discussed' and not (selected or create or title or tool.project):
+    position = getattr(tool, 'number', None)
+    if target == 'discussed' and not (selected or create or title or tool.project or position):
         return live.discussed or outcome('need_chat_name')
     if view == 'current':
         chat = await db.get(ChatSession, live.session_id)
         return outcome('current_chat', chat=context.clean(chat.title, 80) or 'Ohne Titel')
-    if view == 'listed':
-        return await listed_reply(db, live)
     if view == 'work':
         rows = await controls.work_rows(db, live.user_id, ChatSession.parent_session_id.is_(None), limit=10)
         return outcome('work' if rows else 'no_active_or_recent_tasks', lastHours=24, trusted=not rows,
@@ -609,16 +583,17 @@ async def destination(db, live, tool, text, *, selected: SessionNotice | Project
     project = selected or listed(live.projects, number, tool.project)
     if number and not project:
         return outcome('need_project_name')
-    if ((switching or (view == 'sessions' and title)) and not (create or project or tool.project)
-            and live.references and live.references[0].kind == 'listed'):
-        if chat := listed(live.references, getattr(tool, 'number', None), title):
-            if switching:
+    refs = live.references or (live.turn.positions if position and not live.projects else ())
+    if ((switching or position or (view == 'sessions' and title)) and not (create or project or tool.project)
+            and refs and refs[0].kind == 'listed'):
+        if chat := listed(refs, position, title):
+            if not view:
                 return chat
             await live.trace_lookup_result('sessions', matches=[chat.title], retained=True)
             return await found_chat(db, live, chat)
         if title and len(live.projects) == 1:
             project, = live.projects
-    if switching and tool.number:
+    if position:
         return outcome('need_chat_name')
     if project or tool.project or view == 'projects' or create:
         project = await project_target(db, live, tool, text, project)

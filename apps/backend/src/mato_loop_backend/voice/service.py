@@ -190,6 +190,7 @@ async def _credential_revision(db: AsyncSession, provider: LlmProviderConfig) ->
 @dataclass(slots=True)
 class SpeechTurn:
     id: UUID = field(default_factory=uuid4)
+    positions: tuple[SessionNotice, ...] = field(default=(), repr=False)
     operation_id: UUID | None = None
     started_at: float = field(default_factory=time.monotonic)
     stopped_at: float | None = None
@@ -241,11 +242,8 @@ class Reading:
     trace: Callable[[str], None] | None = field(default=None, repr=False)
 
     @property
-    def update_prompt(self) -> str | None:
-        if self.progress is None:
-            return None
-        optional = self.sources and all(ref.kind == 'progress' for ref in self.sources)
-        return controller.OPTIONAL_UPDATE if optional else controller.UPDATE
+    def announcement(self) -> bool:
+        return self.progress is not None
 
 
 @dataclass(slots=True)
@@ -339,7 +337,6 @@ class LiveConnection:
     repeat_approval: tuple[SpokenApproval, str] | None = field(default=None, repr=False)
     pending_reply: navigation.Reply | None = field(default=None, repr=False)
     last_spoken: tuple[str, tuple[SessionNotice, ...]] = field(default=('', ()), repr=False)
-    list_offer: str = field(default='', repr=False)
     feedback: Feedback | None = field(default=None, repr=False)
     playback: Playback | None = None
     turn: SpeechTurn = field(default_factory=SpeechTurn)
@@ -370,7 +367,6 @@ class LiveConnection:
         self.pause_reading(force=False)
         self.discard_ack('new_turn')
         self.pending_reply = None
-        self.list_offer = ''
 
     async def accept_decision(self, db, turn, text, tool, source, *, trace: bool) -> bool:
         if isinstance(tool, (controller.Respond, questions.Turn)) and tool.action == 'ignore':
@@ -378,6 +374,9 @@ class LiveConnection:
             return False
         if self.turn is turn:
             return True  # A follow-up never takes the floor a second time.
+        # An ordinal refers to the previous order, never to the freshly ranked chats.
+        if tool != 'reply':
+            turn.positions = self.turn.positions if getattr(tool, 'number', None) else ()
         self.accept_turn(turn)
         if trace and not isinstance(tool, preferences.Preferences):
             await self.trace_decision(db, text, tool, source)
@@ -446,6 +445,8 @@ class LiveConnection:
         playback.started = self.audio_buffer_pending = True
         if playback.reading and not playback.interrupted:
             playback.reading.started = True
+            if playback.reading.announcement:
+                self.references = playback.reading.sources
         self.phase = 'speaking'
         self.diagnostic('voice.audio_started', **playback.timing(),
                         requestToAudioMs=round((time.monotonic() - playback.requested_at) * 1000),
@@ -475,6 +476,9 @@ class LiveConnection:
         reading = playback.reading
         if not reading or reading is not self.reading:
             return
+        if reading.announcement and (playback.interrupted or not playback.drained):
+            self.reading = None
+            return
         if playback.interrupted:
             return  # A real transcript pauses the reading; rejected noise leaves it queued.
         if not playback.started or not playback.drained:
@@ -489,7 +493,6 @@ class LiveConnection:
         if reading.exact and reading.message_id in self.missed_results:
             self.missed_results.remove(reading.message_id)
         if reading.progress is not None:
-            self.references = reading.sources
             self.observed.update(reading.progress)
         if reading.dialogue:
             for index, pair in enumerate(self.history):
@@ -505,6 +508,8 @@ class LiveConnection:
     def pause_reading(self, *, force: bool = True) -> None:
         if (reading := self.reading) and (force or reading.started):
             self.reading = None
+            if reading.announcement:
+                return
             self.paused_reading = reading
             if reading.message_id:
                 self.result_receipts[reading.message_id] = 'deferred'
@@ -521,11 +526,11 @@ class LiveConnection:
         self.quiet_waits = False
         self.pending_reply = None
         self.last_spoken = '', ()
-        self.list_offer = ''
         self.run_turns.clear()
         self.cancel_preparation()
         self.reading = self.paused_reading = self.held_reading = None
         self.discussed = None
+        self.turn.positions = ()
 
     def schedule_ack(self, cue: str) -> None:
         if not cue or self.quiet_waits:
@@ -855,6 +860,8 @@ class VoiceCoordinator:
             live.turns.setdefault(item_id, (SpeechTurn(), None))
             live.user_speaking = True
             live.phase = "listening"
+            if live.playback and live.playback.reading and live.playback.reading.announcement:
+                await self.interrupt(live, speech=True)
         elif kind == "input_audio_buffer.speech_stopped":
             item_id = event.get('item_id') or next(reversed(live.turns), None)
             if item_id not in live.turns:
@@ -931,7 +938,10 @@ class VoiceCoordinator:
                     raise SessionServiceError(502, 'voice.protocolError')
                 if not route and any(item.get("type") == "function_call" for item in response.get("output", [])):
                     raise SessionServiceError(502, "voice.protocolError")
-                if response.get("status") not in {"completed", "cancelled"}:
+                if (response.get('status') == 'incomplete' and playback.reading and playback.reading.announcement
+                        and (response.get('status_details') or {}).get('reason') == 'max_output_tokens'):
+                    playback.interrupted = True
+                elif response.get("status") not in {"completed", "cancelled"}:
                     raise SessionServiceError(502, "provider.requestFailed")
                 live.response_active = False
                 playback.interrupted |= response["status"] == "cancelled"
@@ -958,7 +968,7 @@ class VoiceCoordinator:
                 elif live.native and not playback.interrupted and (route or playback.reading and playback.reading.summarize):
                     playback.text = controller.conversation_speech(routing.audio_transcript(response))
                     if not playback.text:
-                        if (not playback.started and playback.reading and playback.reading.update_prompt == controller.OPTIONAL_UPDATE
+                        if (not playback.started and playback.reading and playback.reading.announcement
                                 and response.get('output') == []):
                             live.reading = None
                             live.end_playback()
@@ -1100,7 +1110,7 @@ class VoiceCoordinator:
                             options = dict(schema=questions.Turn, instructions=questions.INSTRUCTIONS)
                         else:
                             session = await db.get(ChatSession, live.session_id)
-                            orientation = await steering.orientation(db, session, await delegation.current_run(db, session.id), live)
+                            orientation = await steering.orientation(db, session, await delegation.current_run(db, session.id), live, turn=turn)
                         if orientation is not None:
                             await db.commit()
                             await live.native.prune(live)
@@ -1316,7 +1326,7 @@ class VoiceCoordinator:
                 if not target:
                     live.accept_turn(turn)
                     return 'Mir fehlt ein verfügbares Gesprächsmodell. Ich habe keinen Auftrag gestartet.'
-                snapshot = await steering.orientation(db, session, run, live, text)
+                snapshot = await steering.orientation(db, session, run, live, text, turn=turn)
             elif not isinstance(hint, (controller.VoiceTool, preferences.Preferences)) and not (snapshot and isinstance(hint, str)):
                 hint = controller.Rejected(reason='invalid_hint')
             source = 'audio' if hint else 'transcript'
@@ -1453,11 +1463,11 @@ class VoiceCoordinator:
 
     async def _addressed(self, db, live, session, run, ref, tool, text, operation_id):
         if isinstance(tool, controller.Switch):
-            await navigation.switch(self, db, live, ref.session_id)
+            await navigation.switch(self, db, live, ref.session_id, expected_title=ref.title if ref.kind == 'listed' else None, from_list=True)
             return outcome('opened', chat=ref.title)
         local = ref.session_id == session.id
         target = session if local else await owned_chat(db, ref.session_id, live.user_id, lock=True)
-        if target.parent_session_id:
+        if target.parent_session_id or (ref.kind == 'listed' and context.clean(target.title, 80) != ref.title):
             raise SessionServiceError(404, 'session.notFound')
         if not local:
             _, _, _, binding, _ = await resolve(db, target, live.model_id)
@@ -1541,11 +1551,11 @@ class VoiceCoordinator:
                 live.diagnostic('voice.rejected', turnId=str(live.turn_id), reason='invalid_wording')
                 live.confirmation = live.question = approval = None
                 origin, text = 'error', 'Die Sprachausgabe ist fehlgeschlagen. Bitte prüfe den Chat.'
-            elif facts['event'] == 'offer_list':
-                live.list_offer = text
         if summary and live.native:
             text = await controller.summary_source(str(text), pseudonymize=live.pseudonymize)
             if not text or text == controller._UNSPEAKABLE:
+                if progress is not None:
+                    return True
                 text, summary, message_id, progress = controller._UNSPEAKABLE, False, None, None
         reading = continuing
         if reading:
@@ -1619,9 +1629,11 @@ class VoiceCoordinator:
             await live.send_control({'type': 'playback.trace', 'playbackId': playback.trace_id})
         # A playback is never a continuation of an earlier model call.
         summarize = live.native and playback.reading and playback.reading.summarize
+        announcement = summarize and playback.reading.announcement
         await live.send({"type": "response.create", "response": {
             "conversation": "none", "output_modalities": ["audio"], "tools": [], "tool_choice": "none",
-            "instructions": (playback.reading.update_prompt or controller.UPDATE) if summarize else READ_ALOUD,
+            "instructions": controller.ANNOUNCEMENT if announcement else controller.UPDATE if summarize else READ_ALOUD,
+            **({'max_output_tokens': 128} if announcement else {}),
             "metadata": {"matoloop_phase": "speech"},
             'input': [routing.message(text)],
         }})
@@ -1859,9 +1871,10 @@ class VoiceCoordinator:
                 )):
                     return not ack.due or await self._acknowledge(db, live, ack)
                 live.discard_ack('finished' if active != ack.run_id else 'paused')
-            if not active or active != live.current_request or active in live.superseded:
-                if task := await delegation.next_result(db, live):
-                    return await self._deliver_result(db, live, task)
+            if active and active == live.current_request and active not in live.superseded:
+                return True  # Leave background updates pending until the requested result has played.
+            if task := await delegation.next_result(db, live):
+                return await self._deliver_result(db, live, task)
             if live.notices_pending or live.milestones:
                 since, steps = live.notice_since, live.milestones.copy()
                 notice = await navigation.notices(db, live)

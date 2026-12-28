@@ -159,8 +159,6 @@ async def voice_db(request, monkeypatch, tmp_path):
         if 'facts' not in data:
             return await dialogue(db, live, instructions, **data)
         data = data['facts']
-        if data.get('event') == 'offer_list':
-            return f"{data['count']} Treffer. Alle vorlesen?"
         return ((data.get('chat') or '') + ' ' + data.get('question', 'Welche Option?')).strip()
 
     monkeypatch.setattr(voice.steering, 'dialogue', wording)
@@ -503,6 +501,36 @@ async def test_pcm_noise_and_side_speech_resume_the_unconfirmed_segment(voice_db
         live.internal.playback_done(resumed)
         await live.internal._response
     assert live.last_spoken[0] == 'Zwanzig.' and controller.converse.await_count == 3
+
+
+async def test_interrupted_pcm_notice_is_not_replayed_after_ignored_speech(voice_db, pcm_playback, monkeypatch):
+    live, sent = pcm_playback
+    async with voice_db.factory() as db:
+        chat = ChatSession(user_id=live.user_id, title='Coding')
+        db.add(chat)
+        await db.flush()
+        message = Message(session_id=chat.id, role='assistant', content='Der Build ist grün.')
+        db.add(message)
+        await db.commit()
+    source = voice.SessionNotice(None, 'session.response', chat.title, chat.id, message.id)
+    notice = voice.navigation.Reply('Coding', 'notification', summarize=True, progress={}, sources=(source,))
+    monkeypatch.setattr(lemonade, 'transcribe_audio', AsyncMock(return_value='Okay, passt schon, das reicht.'))
+    controller.converse.return_value = controller.Respond(action='ignore')
+    controller.summarize.side_effect = ['Ein Text. ' * 60, 'In Coding gibt es eine neue Antwort.']
+    await voice_db.coordinator._speak(live, notice, origin='notification')
+    await live.internal._response
+    assert not live.reading and sent.empty()
+    await voice_db.coordinator._speak(live, notice, origin='notification')
+    async with asyncio.timeout(3):
+        assert (await sent.get())['audio'] == 'done'
+        for frame in [_VOWEL] * 10 + [bytes(640)] * 30:
+            await live.internal.frame(frame)
+        assert (await sent.get())['audio'] == 'clear'
+        await live.input_worker
+    await voice_db.coordinator._announce(live)
+    assert not live.playback and not live.reading and not live.paused_reading and live.references == (source,)
+    reply = await voice_db.coordinator.submit(live, 'detail', 'Was steht da?', hint=controller.Read(target='referenced', view='result'))
+    assert reply == message.content and reply.message_id == message.id
 
 
 @pytest.mark.parametrize('origin', ['approval', 'confirmation'])
@@ -1121,16 +1149,27 @@ async def test_native_topic_change_reroutes_original_audio_without_private_promp
     AgentRuntime._schedule_run.assert_not_called()
 
 
-@pytest.mark.parametrize('action', ['addressed', 'ignore', 'timeout'])
-async def test_native_barge_in_waits_for_addressed_speech_during_playback(monkeypatch, action):
+@pytest.mark.parametrize('action', ['addressed', 'ignore', 'timeout', 'announcement'])
+async def test_native_barge_in_waits_for_addressed_speech_except_announcements(monkeypatch, action):
     coordinator, live, _ = _result_announcement_setup(monkeypatch, 0)
     live.native = voice.native.RealtimeRouter()
-    await coordinator._speak(live, 'Laufende Antwort.')
+    if action == 'announcement':
+        notice = voice.navigation.Reply('Coding', 'notification', summarize=True, progress={})
+        await coordinator._speak(live, notice, origin='notification')
+    else:
+        await coordinator._speak(live, 'Laufende Antwort.')
     await coordinator.event(live, {'type': 'response.created', 'response': {
         'id': 'playing', 'metadata': {'matoloop_phase': 'speech'},
     }})
     await coordinator.event(live, {'type': 'output_audio_buffer.started', 'response_id': 'playing'})
     await coordinator.event(live, {'type': 'input_audio_buffer.speech_started', 'item_id': 'overlap'})
+    if action == 'announcement':
+        assert live.playback.interrupted and live.socket.send_json.await_args.args[0]['type'] == 'output_audio_buffer.clear'
+        await coordinator.event(live, {'type': 'output_audio_buffer.cleared', 'response_id': 'playing'})
+        await coordinator.event(live, {'type': 'response.done', 'response': {'id': 'playing', 'status': 'cancelled'}})
+        await live.input_worker
+        assert not live.reading and not live.playback
+        return
     await coordinator.event(live, {'type': 'conversation.item.input_audio_transcription.delta',
                                    'item_id': 'overlap', 'delta': 'Halt'})
     await coordinator.event(live, {'type': 'input_audio_buffer.speech_stopped', 'item_id': 'overlap'})
@@ -1406,11 +1445,56 @@ async def test_live_voice_switch_is_owner_bound_and_keeps_model_and_old_run(voic
     assert live.session_id == tree.session.id
 
 
+async def test_recent_voice_chats_are_scoped_ranked_and_refreshable(voice_db):
+    tree = voice_db
+    async with tree.factory() as db:
+        project = Project(user_id=tree.user.id, name='Urlaub')
+        db.add(project)
+        await db.flush()
+        now = datetime.now(UTC)
+        chats = [ChatSession(user_id=tree.user.id, title=f'Plan {i}', project_id=project.id,
+                             created_at=now - timedelta(minutes=i)) for i in range(11)]
+        db.add_all([*chats, ChatSession(user_id=tree.user.id, title='Archiv', archived_at=now)])
+        await db.flush()
+        db.add(AgentRun(session_id=chats[0].id, status='running'))
+        await db.commit()
+    live, _ = await begin(tree)
+    controller.converse.return_value = 'Plan null, Plan eins und acht weitere.'
+    await tree.coordinator.submit(live, 'ask', 'In welchen Sessions waren wir jetzt gerade aktiv?')
+    recent = model_input()['session']['recentSessions']
+    assert [r['title'] for r in recent] == [chat.title for chat in chats[:10]]
+    assert recent[0]['status'] == 'running' and recent[0]['project'] == 'Urlaub' and recent[0]['lastActivity']
+    async with tree.factory() as db:
+        lookup = controller.Read(target='current', title='Plan 10')
+        assert (await voice.navigation.destination(db, live, lookup, 'Wie läuft Plan 10?')).session_id == chats[-1].id
+        db.add(Message(session_id=chats[-1].id, role='user', content='Nicht in der Übersicht'))
+        await db.commit()
+    controller.converse.return_value = controller.Read(target='referenced', number=2)
+    status = await tree.coordinator.submit(live, 'position', 'Wie läuft die zweite?')
+    assert model_input()['session']['recentSessions'][0]['title'] == chats[-1].title
+    assert status.facts['chat'] == chats[1].title
+    result = await tree.coordinator.submit(live, 'refresh', 'Noch einmal prüfen.', hint=controller.Sessions(view='recent'))
+    assert [r['title'] for r in result.facts['recentSessions']] == [chat.title for chat in [chats[-1], *chats[:9]]]
+    assert 'Nicht in der Übersicht' not in result and live.session_id == tree.session.id
+    async with tree.factory() as db:
+        (await db.get(ChatSession, chats[-1].id)).archived_at = datetime.now(UTC)
+        (await db.get(ChatSession, chats[0].id)).title = chats[1].title
+        await db.commit()
+    controller.converse.return_value = 'Die Liste hat sich geändert.'
+    await tree.coordinator.submit(live, 'stale', 'Lies alle vor.')
+    assert 'chatList' not in model_input()['session'] and chats[-1].title not in str(model_input()['session']['recentSessions'])
+    reply = await tree.coordinator.submit(live, 'ambiguous', 'Öffne die zweite.', hint=controller.Switch(target='referenced', number=2))
+    assert reply.facts['event'] == 'need_chat_name' and live.session_id == tree.session.id
+    AgentRuntime._schedule_run.assert_not_called()
+
+
 @pytest.mark.parametrize('native', [False, True])
 async def test_spoken_list_keeps_order_across_preview_readback_and_selection(voice_db, monkeypatch, native):
     tree = voice_db
     async with tree.factory() as db:
-        db.add_all(ChatSession(user_id=tree.user.id, title=t) for t in ['Budget', 'Hallo.', 'Urlaub?', 'Hallo.', 'Planung'])
+        titles = ['Budget', 'Reiseplanung für ' + 'Südamerika ' * 7, 'Urlaub?', 'Hallo.', 'Hallo.']
+        now = datetime.now(UTC)
+        db.add_all(ChatSession(user_id=tree.user.id, title=t, created_at=now - timedelta(minutes=i)) for i, t in enumerate(titles))
         await db.commit()
     live, _ = await begin(tree)
     live.result_worker.cancel()
@@ -1418,38 +1502,38 @@ async def test_spoken_list_keeps_order_across_preview_readback_and_selection(voi
     live.debug = True
     monkeypatch.setattr(voice, 'diagnostic_access_active', AsyncMock(return_value=True))
     model = controller.ProviderService.complete
-    await tree.coordinator.accept_transcript(live, 'list', 'Welche Sessions gibt es?', hint=controller.Sessions(view='sessions'))
+    controller.converse.reset_mock(return_value=True)
+    model.side_effect = [controller.ProviderResult(tool_calls=[controller.ToolCall('list', 'sessions', {'view': 'sessions'})]),
+                         controller.ProviderResult(content='Fünf Treffer. Alle vorlesen?')]
+    await tree.coordinator.accept_transcript(live, 'list', 'Welche Sessions gibt es?')
     original = live.references
     assert len(original) == 5
-    model.assert_not_awaited()
+    assert json.loads(model.await_args.kwargs['messages'][-1]['content'])['labels'] == [r.title for r in original]
+    model.reset_mock()
     await tree.coordinator._announce(live)
     spoken = tree.socket.send_json.call_args.args[0]['response']['input'][0]['content'][0]['text']
-    assert spoken == live.list_offer and '5 Treffer' in spoken
+    assert spoken == 'Fünf Treffer. Alle vorlesen?'
     trace, = [c.kwargs['payload'] for c in voice.schedule_diagnostic_event.call_args_list if c.args[1] == 'voice.tts_input']
     assert trace['origin'] == 'navigation' and trace['turnId'] == str(live.turn_id) and trace['text'] == spoken
     await finish_playback(tree.coordinator, live)
     if native:
         live.native, live.chat_model_id = voice.native.RealtimeRouter(), None
     tree.socket.send_json.reset_mock()
-    controller.converse.return_value = controller.Sessions(view='listed')
+    full = ', '.join(r.title for r in original)
+    controller.converse.return_value = full
     await say(tree, live, 'all', 'Ja, bitte.')
     if native:
-        request = tree.socket.send_json.await_args.args[0]['response']
-        response = {'id': 'all', 'metadata': request['metadata']}
-        await tree.coordinator.event(live, {'type': 'response.created', 'response': response})
-        call = {'type': 'function_call', 'id': 'all_items', 'call_id': 'call_all', 'name': 'sessions',
-                'arguments': json.dumps({'view': 'listed'})}
-        await tree.coordinator.event(live, {'type': 'response.done', 'response': {
-            **response, 'status': 'completed', 'output': [call],
-        }})
-        await live.input_worker
+        data = json.loads(live.native.snapshot.text)['session']
+        await native_answer(tree, live, 'all', full)
+        assert live.last_spoken[0] == full
     else:
-        assert model_input()['session']['fullListOffered']
-    full = live.pending_reply
+        data = model_input()['session']
+        assert live.pending_reply == full
+    assert data['chatList'] == [r.title for r in original]
+    assert 'listed' not in controller.Sessions.model_json_schema()['properties']['view']['enum']
     AgentRuntime._schedule_run.assert_not_called()
-    assert live.references == original and '..' not in full and '?.' not in full
+    assert live.references == original
     model.assert_not_awaited()
-    assert full.facts['labels'] == [r.title for r in original]
     await tree.coordinator.submit(live, 'choose', 'Den zweiten.', hint=controller.Switch(target='current', number=2))
     assert live.session_id == original[1].session_id
 
@@ -1784,7 +1868,7 @@ async def test_progress_is_observed_only_after_playback_and_not_repeated(voice_d
             await asyncio.sleep(.01)
     await tree.coordinator._announce(live)
     assert chat.id not in live.observed and 'Integration prüfen' in live.playback.text
-    assert tree.socket.send_json.await_args.args[0]['response']['instructions'] == controller.OPTIONAL_UPDATE
+    assert tree.socket.send_json.await_args.args[0]['response']['instructions'] == controller.ANNOUNCEMENT
     await tree.coordinator.event(live, {'type': 'response.created', 'response': {
         'id': 'quiet', 'metadata': {'matoloop_phase': 'speech'},
     }})
@@ -1871,12 +1955,11 @@ async def test_notice_follow_up_sends_original_words_without_switch_or_duplicate
             while result.id not in live.pending_results:
                 await asyncio.sleep(.01)
         await tree.coordinator._announce(live)
-        assert json.loads(live.playback.text)['updates'] == [
-            {'session': 'Coding', 'kind': 'session.response', 'report': result.content},
-        ]
-        await finish_playback(tree.coordinator, live, transcript='In Coding: Der Build ist grün.')
+        assert json.loads(live.playback.text)['updates'] == [{'session': 'Coding', 'kind': 'session.response'}]
+        assert tree.socket.send_json.await_args.args[0]['response']['max_output_tokens'] == 128
+        await finish_playback(tree.coordinator, live, transcript='In Coding gibt es eine neue Antwort.')
         assert await tree.coordinator.submit(live, 'repeat', 'Wiederhole das.', hint=controller.Respond(action='repeat')) == (
-            'In Coding: Der Build ist grün.'
+            'In Coding gibt es eine neue Antwort.'
         )
         await tree.coordinator._announce(live)
         assert not live.playback
@@ -2519,6 +2602,25 @@ def _result_announcement_setup(monkeypatch, count):
     ))
     coordinator._task_result = AsyncMock(return_value="Completed")
     return coordinator, live, tasks
+
+
+async def test_weather_request_takes_priority_over_background_notice(monkeypatch):
+    coordinator, live, tasks = _result_announcement_setup(monkeypatch, 1)
+    task, = tasks
+    live.bind_request(task.run_id, voice.SpeechTurn(request='Check mal das Wetter.'), controller.Send(target='current'))
+    live.notices_pending = True
+    notices = AsyncMock(return_value='Neue Antwort.')
+    monkeypatch.setattr(voice.navigation, 'notices', notices)
+    monkeypatch.setattr(voice, 'pending_interaction', AsyncMock(return_value=None))
+    monkeypatch.setattr(voice, 'active_session_task', AsyncMock(side_effect=[task, None, None]))
+    await coordinator._announce(live)
+    assert not live.playback and live.notices_pending
+    await coordinator._announce(live)
+    assert live.playback.run_id == task.run_id
+    notices.assert_not_awaited()
+    await finish_playback(coordinator, live)
+    await coordinator._announce(live)
+    notices.assert_awaited_once()
 
 
 async def test_manual_interrupt_between_segments_does_not_close_connection(monkeypatch):

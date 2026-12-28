@@ -83,9 +83,9 @@ socket URL stays fixed. Other endpoints keep their own selection. Unread notices
 for other owned chats wait for quiet boundaries and pending choices. Eligible
 questions and approvals take priority between speech segments. Keep the remaining
 reading until the interaction ends. A new completed checklist step with a next
-step can trigger a brief progress update; individual tools do not. A single
-completed response or agent notice can include a short excerpt from the source
-without a model call. For long answers prefer the opening and closing sentences.
+step can trigger a brief progress update; individual tools do not. While a
+spoken request is running, defer automatic announcements until its result.
+Use only event metadata for those announcements, not the underlying answers.
 Repeat uses the last spoken response, not the last model exchange. It excludes
 consent prompts and listening cues and is cleared on switch. Focus suppresses hints without
 marking notifications read or queuing a spoken backlog.
@@ -205,6 +205,7 @@ acknowledged playback of waiting remarks as conversation context, not
 as task results or repeatable readings. Do not treat newly written answers as played speech.
 On internal speech onset, clear buffered PCM immediately without cancelling
 work. Keep the unconfirmed segment for replay unless the caller takes the floor.
+Interrupted automatic announcements never replay, even after ignored speech.
 Replay interrupted prompts before accepting an answer. A decision must start after playback completes, even
 when its transcript arrives later. Speak as one assistant across chats, naming
 the affected chat when necessary. Never change quotes or claim unverified work.
@@ -230,8 +231,11 @@ Typed slash commands use normal command handling. Natural language in Teams
 and Telegram is never rewritten into a command. Without a usable conversation
 target, explain the problem instead of treating raw transcripts as work.
 
-The host retains exact references; the model sees sanitized titles, the kind and
-work status of a reference, the number of notices or the titles of a requested list.
+The host retains exact references. The voice snapshot includes up to ten other
+recent chats (sanitized title, project, status and last activity) and notice
+metadata. Query the same owner-scoped ranking for each conversation snapshot
+and explicit `sessions(view=recent)` refresh. Keep only the order for positional
+follow-ups, never infer destinations by parsing the assistant's words.
 Keep the last discussed target separate from an intervening notice. Read live
 work before archived answers, even for an unqualified result lookup. Only an
 explicit request for an older answer selects `previous` during active work.
@@ -263,17 +267,16 @@ status and confirmation-bound preferences for the rest of the turn.
 Isolate exact readings, pending decisions and asynchronous
 work from the tool loop. Invalid calls cannot run. Do not turn model failures into requests for
 the caller to repeat themselves. Read exact choices unchanged. For longer
-lists offer a full reading in the original order. The conversation model can
-accept a played offer with `sessions(view=listed)` or ignore unrelated speech.
-Any other accepted request consumes the offer. Readback rechecks access and uses the
-retained order. Choices and full readings require every label in order.
+lists offer a full reading in the original order. On acceptance, read the
+revalidated chat or project list from the snapshot without a separate tool call.
+Keep the original order for selection, independent of changes in activity.
 Interpret selections against the actual spoken prompt. Use the same scoped work
 snapshot for current and discussed sessions, with the current request, decision
 state, step, last answer attribution and changes since the last query. A committed
 result wakes active voice listeners independently of push delivery. Preserve
 explicit suppression and recheck the owner, main chat and message identity.
-Group updates as data for one response. Routine progress may stay silent; only
-confirmed output updates spoken references. Do not mark individual steps in a
+Group updates into one short sentence. Routine progress may stay silent. Retain
+references from audio start, but only record progress after playback. Do not mark individual steps in a
 grouped summary as heard. Retain up to 128 result IDs on this connection for
 explicit missed-event queries, including during focus. Never auto-replay the
 focus backlog. Page older results by timestamp and identity. Full readings use the source.

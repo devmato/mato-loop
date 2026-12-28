@@ -11,6 +11,8 @@ from mato_loop_backend.agent.activity import run_activity_label
 from mato_loop_backend.agent.todos import todo_snapshot
 from mato_loop_backend.events import run_events
 from mato_loop_backend.models import AgentRun, ChatSession, Message, Project
+from mato_loop_backend.notifications import SessionNotice
+from mato_loop_backend.sessions.controls import session_query
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES
 from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
 from mato_loop_backend.settings.effective import (
@@ -37,14 +39,32 @@ def summary(session: ChatSession) -> dict:
     return value
 
 
+async def recent_sessions(db, live, project_id=None):
+    query = session_query(live.user_id, project_id=project_id, exclude=live.session_id)
+    status = select(AgentRun.status).where(
+        AgentRun.session_id == ChatSession.id, AgentRun.parent_run_id.is_(None),
+    ).order_by(AgentRun.status.in_(ACTIVE_RUN_STATUSES).desc(), AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1)
+    rows = await db.execute(query.add_columns(status.scalar_subquery()).limit(10))
+    return {SessionNotice(None, 'listed', label, key, None): dict(
+        title=label, project=clean(project, 80), status=state or 'idle', lastActivity=at.isoformat(timespec='seconds'),
+    ) for key, title, project, at, state in rows if (label := clean(title, 80))}
+
+
 async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | None, live) -> dict:
     data = {'session': clean(session.title, 160), 'status': run.status if run else 'idle'}
     references, connected_at = live.references, live.connected_at
     discussed = live.discussed
     if references and references[0].kind == 'listed':
-        data['listed'] = [ref.title for ref in references]
+        query = session_query(session.user_id).with_only_columns(ChatSession.id, ChatSession.title).order_by(None)
+        rows = await db.execute(query.where(ChatSession.id.in_([r.session_id for r in references])))
+        if {key: clean(title, 80) for key, title in rows} == {r.session_id: r.title for r in references}:
+            data['chatList'] = [ref.title for ref in references]
+        else:
+            live.references = ()
     elif references:
         data['notices'] = sum(r.id is not None for r in references)
+        if len(references) > 1:
+            data['updates'] = [{'title': r.title, 'kind': r.kind} for r in references]
         if len(references) == 1:
             ref, = references
             facts, _, _ = await work(db, live, ref.session_id)
