@@ -180,7 +180,7 @@ async def vocabulary(db, session, profile, ai) -> str:
     identity = await load_effective_agent_identity(db, session.user_id)
     profiles = await load_effective_agent_profiles(db, session.user_id, include_integrations=False)
     names = [p.name for p in profiles.profiles if p.enabled and session_agent_allowed(session, p.id)]
-    words = [identity.display_name, *names[:5]]
+    words = [identity.display_name]
     # An explicitly selected voice stack is a helper for this purpose, not a change to chat visibility.
     for fact in (profile.preferred_name, profile.full_name, profile.primary_residence):
         value = fact.private_only or fact.both or fact.public_only
@@ -188,7 +188,8 @@ async def vocabulary(db, session, profile, ai) -> str:
             words.append(value)
     if session.project_id:
         words.append(await db.scalar(select(Project.name).where(Project.id == session.project_id, Project.user_id == session.user_id)))
-    words.extend(await project_names(db, session.user_id, 5))
+    words.extend(await project_names(db, session.user_id, 10))
+    words.extend(names[:5])
     words.extend([session.title, *(model.name or model.model_id for model in ai.models if model.enabled)][:6])
     words.append(summary(session).get('overview'))
     tokens = dict.fromkeys(term for index, word in enumerate(words) if word for term in re.findall(

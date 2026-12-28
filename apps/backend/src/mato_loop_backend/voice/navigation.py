@@ -68,6 +68,7 @@ def changed(live, target: ChatSession) -> None:
 
 
 async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expected_title=None, from_list=False) -> None:
+    from mato_loop_backend.voice.gpt_live import GptLiveVoice
     from mato_loop_backend.voice.service import owned_chat, resolve
 
     if live.phase in {'starting', 'ended', 'closing'}:
@@ -111,6 +112,8 @@ async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expec
         await coordinator.interrupt(live)
     changed(live, target)
     live.result_wakeup.set()
+    if isinstance(live.internal, GptLiveVoice):
+        await live.internal.changed(target.title)
 
 
 async def notices(db, live, *, requested: bool = False) -> str:
@@ -569,7 +572,8 @@ async def destination(db, live, tool, text, *, selected: SessionNotice | Project
     target = getattr(tool, 'target', None)
     title = tool.title
     position = getattr(tool, 'number', None)
-    if target == 'discussed' and not (selected or create or title or tool.project or position):
+    number = getattr(tool, 'project_number', None)
+    if target == 'discussed' and not (selected or create or title or tool.project or position or number):
         return live.discussed or outcome('need_chat_name')
     if view == 'current':
         chat = await db.get(ChatSession, live.session_id)
@@ -579,7 +583,6 @@ async def destination(db, live, tool, text, *, selected: SessionNotice | Project
         return outcome('work' if rows else 'no_active_or_recent_tasks', lastHours=24, trusted=not rows,
                        tasks=[{'chat': context.clean(row.title, 120), 'status': row.status} for row in rows])
 
-    number = getattr(tool, 'project_number', None)
     project = selected or listed(live.projects, number, tool.project)
     if number and not project:
         return outcome('need_project_name')

@@ -1,5 +1,6 @@
 import AVFoundation
 import Capacitor
+import OSLog
 import UIKit
 
 @objc(MatoVoice)
@@ -7,7 +8,7 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
     let identifier = "MatoVoice"
     let jsName = "MatoVoice"
     let pluginMethods: [CAPPluginMethod] = ["prepare", "start", "send", "setMuted", "stop", "state",
-                                           "startRecording", "stopRecording", "cancelRecording"].map {
+                                           "startRecording", "stopRecording", "readRecording", "cancelRecording"].map {
         CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)
     }
 
@@ -25,7 +26,8 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var timeout: Task<Void, Never>?
     @MainActor private var attached: String?
     @MainActor private var recording: VoiceRecording?
-    @MainActor private var pendingStop: CAPPluginCall?
+    @MainActor private var pendingRead: CAPPluginCall?
+    private let log = Logger(subsystem: "MatoLoop", category: "VoiceRecording")
     static let loginChanged = Notification.Name("MatoLoop.voice.loginChanged")
 
     @MainActor init(instance: Instance) {
@@ -38,6 +40,7 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
         center.addObserver(self, selector: #selector(resetPage), name: Self.loginChanged, object: nil)
         center.addObserver(self, selector: #selector(resetPage), name: UIApplication.willTerminateNotification, object: nil)
         center.addObserver(self, selector: #selector(deliverRecording), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        center.addObserver(self, selector: #selector(deliverRecording), name: UIScene.didActivateNotification, object: nil)
         VoiceCall.clearOrphans()
     }
 
@@ -70,8 +73,8 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
     @MainActor private func discardRecording() {
         recording?.discard()
         recording = nil
-        pendingStop?.reject("recorder.failed")
-        pendingStop = nil
+        pendingRead?.reject("recorder.failed")
+        pendingRead = nil
     }
 
     @objc func startRecording(_ call: CAPPluginCall) {
@@ -84,7 +87,10 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
             self.recording = message
             message.onEnd = { [weak self, weak message] reason in
                 guard let self, let message, self.recording === message else { return }
-                if reason == .error { self.discardRecording() }
+                if reason == .error {
+                    self.log.error("Voice message capture failed")
+                    self.discardRecording()
+                }
                 if self.local { self.notifyListeners("recordingEnded", data: ["recordingId": id, "reason": reason.rawValue]) }
             }
             Task { @MainActor in
@@ -101,6 +107,7 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
                     try message.start(in: scene)
                     call.resolve()
                 } catch {
+                    self.log.error("Voice message start failed: \((error as NSError).code, privacy: .public)")
                     self.discardRecording()
                     call.reject("recorder.failed")
                 }
@@ -110,23 +117,42 @@ final class MatoVoice: CAPPlugin, CAPBridgedPlugin {
 
     @objc func stopRecording(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            guard let message = self.recording, message.id == call.getString("recordingId"), self.pendingStop == nil
+            guard let message = self.recording, message.id == call.getString("recordingId"), self.pendingRead == nil
             else { call.reject("recorder.failed"); return }
             guard message.started else { self.discardRecording(); call.reject("recorder.failed"); return }
+            // stop() closes the file. Interruptions do not guarantee a recorder delegate callback.
             message.finish()
-            self.pendingStop = call
+            call.resolve()
+        }
+    }
+
+    @objc func readRecording(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let message = self.recording, message.id == call.getString("recordingId"), self.pendingRead == nil
+            else { call.reject("recorder.failed"); return }
+            self.pendingRead = call
             self.deliverRecording()
         }
     }
 
     // Locking can race the interruption callback. Neither WAV nor login is readable until unlock.
     @MainActor @objc private func deliverRecording() {
-        guard let call = pendingStop, UIApplication.shared.isProtectedDataAvailable else { return }
-        pendingStop = nil
-        defer { discardRecording() }
-        guard let recording, local, SessionCookie.read(instance) == recording.cookie,
-              let result = try? recording.wavBase64() else { call.reject("recorder.failed"); return }
-        call.resolve(["wavBase64": result])
+        guard let call = pendingRead, UIApplication.shared.isProtectedDataAvailable,
+              webView?.window?.windowScene?.activationState == .foregroundActive else { return }
+        guard let recording, local, SessionCookie.read(instance) == recording.cookie else {
+            log.error("Voice message retrieval no longer authorized")
+            discardRecording()
+            return
+        }
+        do {
+            let chunk = try recording.readPCM()
+            pendingRead = nil
+            if chunk.done { discardRecording() }
+            call.resolve(["pcmBase64": chunk.base64, "done": chunk.done])
+        } catch {
+            log.error("Voice message export failed: \((error as NSError).code, privacy: .public)")
+            discardRecording()
+        }
     }
 
     @objc func cancelRecording(_ call: CAPPluginCall) {

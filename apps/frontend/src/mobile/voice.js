@@ -29,15 +29,31 @@ export function createNativeCapture(maxDurationMs, onEnded) {
     },
     async stop() {
       detach()
-      const { wavBase64 } = await voicePlugin.stopRecording({ recordingId }).catch(async error => {
+      try {
+        await voicePlugin.stopRecording({ recordingId })
+        const chunks = []
+        let size = 0
+        while (!cancelled) {
+          const { pcmBase64, done } = await voicePlugin.readRecording({ recordingId })
+          if (cancelled) return null
+          if (typeof pcmBase64 !== 'string' || typeof done !== 'boolean') throw new Error('recorder.invalid')
+          const data = atob(pcmBase64)
+          size += data.length
+          if (data.length % 2 || size > maxDurationMs * 32 || (!data.length && !done)) throw new Error('recorder.invalid')
+          const bytes = new Uint8Array(data.length)
+          for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i)
+          chunks.push(bytes)
+          if (done) {
+            if (!size) throw new Error('recorder.empty')
+            return new Blob(chunks)
+          }
+        }
+        return null
+      } catch (error) {
+        if (cancelled) return null
         await cancel()
         throw error
-      })
-      if (!wavBase64) throw new Error('recorder.empty')
-      const data = atob(wavBase64)
-      const bytes = new Uint8Array(data.length)
-      for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i)
-      return bytes
+      }
     },
     cancel
   }

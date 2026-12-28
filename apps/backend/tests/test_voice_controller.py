@@ -128,7 +128,19 @@ async def test_project_echo_requires_one_bound_project(target):
         if len(names) == 1:
             assert route == controller.Switch(target='current', create=True, project='Mondgarten')
         else:
-            assert isinstance(route, controller.Rejected)
+            assert route == controller.Rejected(reason='unbound_project')
+
+
+@pytest.mark.parametrize('context,label,expected', [
+    ({'projects': ['A', 'B', 'C', 'D', 'E', 'F', 'MatoLoop', 'H', 'I', 'J']}, {'project': 'MatoLoop'},
+     controller.Switch(target='current', project_number=7)),
+    ({'chatList': ['Budget', 'MatoLoop']}, {'title': 'MatoLoop'}, controller.Switch(target='current', number=2)),
+    ({'chatList': ['MatoLoop', 'Matoloop']}, {'title': 'MatoLoop'}, controller.Rejected(reason='unbound_chat')),
+])
+async def test_navigation_binds_only_unique_list_labels_across_transcription_variants(target, context, label, expected):
+    complete, config = target
+    complete.return_value = ProviderResult(tool_calls=[ToolCall('a', 'session_switch', {'target': 'current', **label})])
+    assert await ask(config, 'MATO-Lop.', context=context) == expected
 
 
 @pytest.mark.parametrize('action', ['ignore', 'request_stop'])

@@ -41,9 +41,16 @@ from mato_loop_backend.api.routes.providers import (
 from mato_loop_backend.models import ChatSession
 from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.adaptive_config import resolve_targets
+from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel, _responses_body
-from mato_loop_backend.providers.realtime.settings import resolve_internal_stack
+from mato_loop_backend.providers.realtime.settings import (
+    endpoint_for_model,
+    is_live_model,
+    live_chat_target,
+    realtime_models,
+    resolve_internal_stack,
+)
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.settings_service import (
     ProviderSettingsService,
@@ -846,6 +853,89 @@ async def test_sync_adds_updates_and_removes_missing_discovered_models(monkeypat
     assert defaults.default_model_id is None
     assert provider.models_last_synced_at is not None
     assert result["models"][-1]["modelId"] == "opaque/vendor:model@1"
+
+
+async def test_openai_voice_sync_and_explicit_live_destination(monkeypatch):
+    provider = LlmProviderConfig(
+        name="OpenAI", adapter_type="openai-compatible", credential_id=uuid4(),
+        config={"base_url": "https://api.openai.com/v1", "api_type": "responses"},
+    )
+    chat = ModelConfig(provider_id=provider.id, model_id="chat")
+    old = ModelConfig(provider_id=provider.id, model_id="gpt-live-1.2", origin=ModelOrigin.DISCOVERED)
+    custom = ModelConfig(
+        provider_id=provider.id, model_id="gpt-live-1", origin=ModelOrigin.DISCOVERED,
+        capabilities=set(), discovery_metadata={"capabilities_overridden": True},
+    )
+    settings = AiSettings(providers=[provider], models=[chat, old, custom], default_model_id=chat.id)
+    _mock_settings(monkeypatch, settings)
+    db = _db()
+    discovered = [DiscoveredModel(id=name) for name in (old.model_id, custom.model_id, "gpt-realtime-2.1")]
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, discovered)
+    realtime = settings.models[-1]
+    assert old.capabilities == realtime.capabilities == {ModelCapability.REALTIME_AUDIO}
+    assert not old.supports_tools and not custom.capabilities and not realtime.enabled
+    assert not list(realtime_models(settings))  # No implicit delegation to the default model.
+    with pytest.raises(ProviderError):
+        endpoint_for_model(provider, old)
+    with pytest.raises(ApiError, match="provider.modelCapabilityUnavailable"):
+        await run_model_test(old.id, db)
+    binding = {"chatModelId": str(chat.id)}
+    await update_model(old.id, ModelRequest(model_id=old.model_id, config=binding, trust_level="private"), db)
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, discovered)
+    live = settings.models[1]
+    assert live_chat_target(settings, provider, live) == (chat, provider)
+    configured = _settings_payload(settings)
+    assert configured["models"][1]["config"] == binding
+    kinds = configured["providers"][0]["openaiVoiceKinds"]
+    assert kinds["gpt-live-1.1"] == "live" and kinds[realtime.model_id] == "realtime"
+    redacted = _settings_payload(settings, include_configuration=False)
+    assert "openaiVoiceKinds" not in redacted["providers"][0]
+    public = redacted["models"][1]
+    assert "config" not in public and public["effectiveTrustLevel"] == "public"
+    assert public["executableCapabilities"] == ["realtime_audio"] and not public["agentAvailable"]
+    chat.enabled = False
+    assert not model_reference_available(settings, "realtime_model_id", live.id)
+    realtime.enabled = True
+    assert model_reference_available(settings, "realtime_model_id", realtime.id)
+    assert endpoint_for_model(provider, realtime).adapter == "openai-realtime"
+    realtime.supports_tools = False
+    assert not list(realtime_models(settings))
+
+
+@pytest.mark.parametrize("base_url,model_id", [
+    ("https://api.openai.com.invalid/v1", "gpt-live-1.1"),
+    ("https://local/v1", "gpt-realtime-2.1"),
+    ("https://api.openai.com/v1", "gpt-live-transcribe"),
+    ("https://api.openai.com/v1", "gpt-realtime-translate"),
+])
+def test_openai_voice_requires_official_conversational_model(base_url, model_id):
+    provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", credential_id=uuid4(), config={"base_url": base_url})
+    settings = AiSettings(providers=[provider])
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, [DiscoveredModel(id=model_id)])
+    model, = settings.models
+    assert not is_live_model(provider, model) and ModelCapability.REALTIME_AUDIO not in model.capabilities
+    assert model_id not in _settings_payload(settings)["providers"][0].get("openaiVoiceKinds", {})
+    model.enabled, model.capabilities = True, {ModelCapability.REALTIME_AUDIO}
+    assert not list(realtime_models(settings))
+
+
+async def test_live_requires_scoped_chat_and_voice_credential(monkeypatch):
+    provider = LlmProviderConfig(
+        name="OpenAI", adapter_type="openai-compatible", config={"base_url": "https://api.openai.com/v1/"},
+    )
+    other = LlmProviderConfig(name="Personal", adapter_type="openai-compatible", owner_id=uuid4())
+    chat = ModelConfig(provider_id=other.id, model_id="chat")
+    settings = AiSettings(providers=[provider, other], models=[chat])
+    _mock_settings(monkeypatch, settings)
+    payload = ModelRequest(model_id="gpt-live-1.1", config={"chatModelId": str(chat.id)})
+    with pytest.raises(ApiError) as rejected:
+        await create_manual_model(provider.id, payload, _db())
+    assert rejected.value.code == "provider.configurationInvalid"
+    other.owner_id = None
+    await create_manual_model(provider.id, payload, _db())
+    assert not list(realtime_models(settings))
+    provider.credential_id = uuid4()
+    assert model_reference_available(settings, "realtime_model_id", settings.models[-1].id)
 
 
 @pytest.mark.parametrize("mode", ["new", "following", "overridden", "legacy", "manual"])

@@ -55,31 +55,17 @@ def _wav(pcm: bytes) -> bytes:
     return out.getvalue()
 
 
-class InternalVoice:
-    """Audio transport for ordinary chat runs."""
+class PcmChannel:
+    """Authenticated microphone and playback channel shared by PCM transports."""
 
-    def __init__(
-        self, coordinator: VoiceCoordinator, live: LiveConnection,
-        asr: InternalTarget, tts: InternalTarget, voice: str,
-    ) -> None:
+    continuous = False
+
+    def __init__(self, coordinator: VoiceCoordinator, live: LiveConnection) -> None:
         self.coordinator = coordinator
         self.live = live
-        self.asr, self.tts = asr, tts
-        self.voice = voice
         self.socket: WebSocket | None = None
         self._send_lock = asyncio.Lock()
-        self._preroll: deque[_Frame] = deque(maxlen=15)
-        self._frames: list[_Frame] = []
-        self._started_during_playback = False
-        self._quiet = 0
-        self._vad = webrtcvad.Vad(_VAD_MODE)
-        self._background = 0.0
-        self._last_frame = 0.0
-        self._response: asyncio.Task[None] | None = None
-        self._segments = deque()
-        self._playback_id: str | None = None
-        self._drained: asyncio.Event | None = None
-        self._last_question = ""
+        self._receipt: tuple[str, Callable[[], None]] | None = None
 
     async def attach(self, socket: WebSocket) -> None:
         async with AsyncSessionFactory() as db:
@@ -97,6 +83,43 @@ class InternalVoice:
                 await self.socket.send_bytes(payload)
             else:
                 await self.socket.send_json(payload)
+
+    async def request_drain(self, done: Callable[[], None], trace_id: str | None = None) -> None:
+        key = trace_id or uuid4().hex
+        self._receipt = key, done
+        await self.send({'audio': 'done', 'playbackId': key})
+
+    def playback_done(self, playback_id: str) -> None:
+        if self._receipt and self._receipt[0] == playback_id:
+            _, done = self._receipt
+            self._receipt = None
+            done()
+
+    def flush_when_idle(self):
+        """Continuous audio has no turn buffer. Chained audio overrides this to flush on mute."""
+
+
+class InternalVoice(PcmChannel):
+    """Audio transport for ordinary chat runs."""
+
+    def __init__(
+        self, coordinator: VoiceCoordinator, live: LiveConnection,
+        asr: InternalTarget, tts: InternalTarget, voice: str,
+    ) -> None:
+        super().__init__(coordinator, live)
+        self.asr, self.tts = asr, tts
+        self.voice = voice
+        self._preroll: deque[_Frame] = deque(maxlen=15)
+        self._frames: list[_Frame] = []
+        self._started_during_playback = False
+        self._quiet = 0
+        self._vad = webrtcvad.Vad(_VAD_MODE)
+        self._background = 0.0
+        self._last_frame = 0.0
+        self._response: asyncio.Task[None] | None = None
+        self._segments = deque()
+        self._drained: asyncio.Event | None = None
+        self._last_question = ""
 
     async def frame(self, pcm: bytes) -> None:
         if len(pcm) != MIC_FRAME_BYTES:
@@ -196,10 +219,6 @@ class InternalVoice:
                 pcm += more
             await self._transcribe(pcm, turn)
 
-    def playback_done(self, playback_id: str) -> None:
-        if playback_id == self._playback_id and self._drained is not None:
-            self._drained.set()
-
     def reset_input(self) -> None:
         self._segments.clear()
         worker = self.live.input_worker
@@ -234,8 +253,8 @@ class InternalVoice:
         self._frames.clear()
         self._preroll.clear()
 
-    def announce(self, text: str, *, approval: SpokenApproval | None = None, origin: str = "task_result",
-                 run_id: UUID | None = None, on_segment: Callable[[str], None] | None = None) -> None:
+    async def announce(self, text: str, *, approval: SpokenApproval | None = None, origin: str = "task_result",
+                       run_id: UUID | None = None, on_segment: Callable[[str], None] | None = None) -> None:
         self._last_question = ""
         self.live.phase = "thinking"
         self.live.response_active = True
@@ -324,8 +343,7 @@ class InternalVoice:
                         await self.send(frame)
                         playback_end = max(playback_end, loop.time()) + len(frame) / _PCM_BYTES_PER_SECOND
             self._drained = asyncio.Event()
-            self._playback_id = playback.trace_id if playback and playback.trace_id else uuid4().hex
-            await self.send({"audio": "done", "playbackId": self._playback_id})
+            await self.request_drain(self._drained.set, playback.trace_id if playback else None)
             async with asyncio.timeout(max(0, playback_end - loop.time()) + 5):
                 await self._drained.wait()
             if playback:
@@ -349,7 +367,7 @@ class InternalVoice:
         if playback:
             playback.interrupted = not playback.drained
             live.end_playback()
-        self._playback_id = self._drained = None
+        self._receipt = self._drained = None
         live.response_active = live.audio_buffer_pending = False
         if live.phase not in {"closing", "ended"}:
             live.phase = "listening"

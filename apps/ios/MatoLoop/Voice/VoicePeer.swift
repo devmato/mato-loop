@@ -3,14 +3,11 @@ import LiveKitWebRTC
 
 /// Single-use, audio-only media path. Signalling and all conversation controls stay with MatoLoop.
 @MainActor final class VoicePeer: NSObject, LKRTCPeerConnectionDelegate {
-    // The platform-default driver ignores advanced ducking. The AudioEngine driver lets
-    // VoiceSession manage AVAudioSession and gates both hardware directions before SDP.
+    // VoiceSession manages AVAudioSession. Gate both hardware directions before SDP.
     private static let factory: LKRTCPeerConnectionFactory = {
         LKRTCInitializeSSL()
-        let factory = LKRTCPeerConnectionFactory(audioDeviceModuleType: .audioEngine, bypassVoiceProcessing: false,
-                                                 encoderFactory: nil, decoderFactory: nil, audioProcessingModule: nil)
-        factory.audioDeviceModule.isAdvancedDuckingEnabled = true
-        return factory
+        return LKRTCPeerConnectionFactory(audioDeviceModuleType: .audioEngine, bypassVoiceProcessing: false,
+                                          encoderFactory: nil, decoderFactory: nil, audioProcessingModule: nil)
     }()
 
     private static func enableAudio(_ enabled: Bool) -> Bool {

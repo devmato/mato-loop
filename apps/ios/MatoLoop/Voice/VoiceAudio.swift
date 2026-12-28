@@ -13,9 +13,8 @@ import AVFoundation
     func activate(recordingMessage: Bool = false) throws {
         guard Self.owner === self, !active else { throw VoiceError.busy }
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetooth, .defaultToSpeaker]
-        if recordingMessage { options.insert(.duckOthers) }
-        try session.setCategory(.playAndRecord, mode: recordingMessage ? .default : .voiceChat, options: options)
+        try session.setCategory(.playAndRecord, mode: recordingMessage ? .default : .voiceChat,
+                                options: [.allowBluetooth, .defaultToSpeaker])
         active = true
         try session.setActive(true)
     }
@@ -122,7 +121,6 @@ private final class VoiceCapture {
         let input = engine.inputNode
         guard input.inputFormat(forBus: 0).channelCount > 0 else { throw VoiceError.microphone }
         try input.setVoiceProcessingEnabled(true)
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .default)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: output)
         engine.prepare()

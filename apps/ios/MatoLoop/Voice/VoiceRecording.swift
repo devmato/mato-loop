@@ -10,6 +10,7 @@ import UIKit
     private let durationMS: Int
     private let url: URL
     private var recorder: AVAudioRecorder?
+    private var reader: AVAudioFile?
     private var deadline: Task<Void, Never>?
     private(set) var started = false
     var onEnd: ((End) -> Void)?
@@ -94,31 +95,30 @@ import UIKit
 
     func discard() {
         finish()
+        reader = nil
         session.release() // Also release a reservation cancelled during the permission prompt.
         try? FileManager.default.removeItem(at: url)
     }
 
-    func wavBase64() throws -> String {
-        // Canonical 44-byte WAV header, even if the recorder wrote extra chunks or padded its last buffer.
-        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
-        guard file.processingFormat.sampleRate == 16_000, file.processingFormat.channelCount == 1,
-              file.length > 0 else { throw VoiceError.invalid }
-        let frames = AVAudioFrameCount(min(file.length, Int64(durationMS * 16)))
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)
+    // Only the recorder's own closed file is readable. Keep each JSON reply at most 128 KiB of Base64.
+    func readPCM() throws -> (base64: String, done: Bool) {
+        guard started, recorder == nil else { throw VoiceError.invalid }
+        if reader == nil {
+            reader = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: false)
+        }
+        guard let file = reader, file.processingFormat.sampleRate == 16_000,
+              file.processingFormat.channelCount == 1 else { throw VoiceError.invalid }
+        let limit = min(file.length, Int64(durationMS * 16))
+        let position = file.framePosition
+        guard position >= 0, position < limit,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                            frameCapacity: AVAudioFrameCount(min(49_152, limit - position)))
         else { throw VoiceError.invalid }
-        try file.read(into: buffer, frameCount: frames)
-        guard buffer.frameLength == frames, let samples = buffer.int16ChannelData?[0] else { throw VoiceError.invalid }
-        let size = frames * 2
-        var wav = Data("RIFF".utf8)
-        wav.reserveCapacity(44 + Int(size))
-        func append<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { wav.append(contentsOf: $0) } }
-        append(size + 36)
-        wav.append(contentsOf: "WAVEfmt ".utf8)
-        append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
-        append(UInt32(16_000)); append(UInt32(32_000)); append(UInt16(2)); append(UInt16(16))
-        wav.append(contentsOf: "data".utf8)
-        append(size)
-        wav.append(contentsOf: UnsafeRawBufferPointer(start: samples, count: Int(size)))
-        return wav.base64EncodedString()
+        try file.read(into: buffer)
+        // A short read isn't a failed recording. The frontend sizes the WAV from actual samples.
+        if buffer.frameLength == 0, position > 0 { return ("", true) }
+        guard buffer.frameLength > 0, let samples = buffer.int16ChannelData?[0] else { throw VoiceError.invalid }
+        let bytes = withExtendedLifetime(buffer) { Data(bytes: samples, count: Int(buffer.frameLength) * 2) }
+        return (bytes.base64EncodedString(), file.framePosition >= limit)
     }
 }

@@ -430,14 +430,17 @@ describe('Realtime microphone and media lifecycle', () => {
     } finally { voice.disposeLocal(); app.unmount() }
   })
 
-  it('starts internal PCM natively and restores a CarPlay call without opening the web microphone', async () => {
+  it.each(['internal-realtime', 'openai-compatible'])('starts %s PCM natively and restores CarPlay without the web microphone', async adapterType => {
+    native.stop.mockClear()
+    native.prepare.mockClear()
     platform.mobile = true
     const pinia = createPinia()
     setActivePinia(pinia)
     const app = createApp(VoicePanel).use(pinia).component('QBtn', { render: () => null })
     const voice = useVoiceStore()
-    useProviderStore().$patch({ modelDefaults: { realtimeModelId: 'voice' }, models: [{ id: 'voice', providerId: 'p' }],
-      providers: [{ id: 'p', adapterType: 'internal-realtime' }] })
+    useProviderStore().$patch({ modelDefaults: { realtimeModelId: 'voice' },
+      models: [{ id: 'voice', providerId: 'p', voiceTransport: adapterType === 'openai-compatible' ? 'pcm' : undefined }],
+      providers: [{ id: 'p', adapterType }] })
     api.post.mockResolvedValueOnce({ data: { connectionId: 'live', transport: 'pcm' } })
     const dispose = observeNativeVoice(voice, { currentRoute: { value: { name: 'chat' } } })
     const listeners = Object.fromEntries(native.addListener.mock.calls)

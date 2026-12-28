@@ -209,6 +209,53 @@ const internalInventory = {
 }
 const internalConfig = { asr_model_id: 'asr', chat_model_id: 'chat', tts_model_id: 'tts', voice: 'alloy' }
 
+const openAI = {
+  ...direct, config: { baseUrl: 'https://api.openai.com/v1', apiType: 'responses' },
+  openaiVoiceKinds: { 'manual-live': 'live', 'gpt-live-1.1': 'live', 'gpt-realtime-2': 'realtime' }
+}
+const delegationLabel = 'Gesprächsmodell für delegierte Aufgaben'
+
+it('requires an explicit direct chat target for manual GPT-Live without a separate transcription model', async () => {
+  const { createModel } = await mountDialog(ModelConfigDialog, { provider: openAI }, internalInventory)
+  await fill('Modell-ID', 'manual-live')
+  expect(field('Transkriptionsmodell')).toBeUndefined()
+  await fill('Live-Stimme', 'nuri')
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(field(delegationLabel).textContent).toContain('Wähle ein verfügbares Modell.'))
+  expect(createModel).not.toHaveBeenCalled()
+  await selectOption(delegationLabel, 'Streaming Chat', { excluded: ['Nur Text', 'Virtueller Chat', 'Batch Chat'] })
+  save('Modell hinzufügen')
+  await vi.waitFor(() => expect(createModel).toHaveBeenCalledWith(openAI.id, expect.objectContaining({
+    capabilities: ['realtime_audio'], realtime_voice: 'nuri', config: { chatModelId: 'chat' }, supports_tools: false
+  })))
+  expect(createModel.mock.calls[0][1]).not.toHaveProperty('realtime_transcription_model')
+})
+
+it('retains the selected delegation target when editing a synchronized GPT-Live voice', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: openAI,
+    model: { id: 'live', modelId: 'gpt-live-1.1', origin: 'discovered', enabled: true,
+      capabilities: ['realtime_audio'], config: { chatModelId: 'chat' } }
+  }, internalInventory)
+  await fill('Live-Stimme', 'juni')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('live', expect.objectContaining({
+    realtime_voice: 'juni', config: { chatModelId: 'chat' }
+  })))
+})
+
+it('edits an older GPT-Realtime chat fallback as voice with transcription on the OpenAI API', async () => {
+  const { updateModel } = await mountDialog(ModelConfigDialog, {
+    provider: openAI,
+    model: { id: 'rt', modelId: 'gpt-realtime-2', enabled: true, capabilities: ['chat'] }
+  })
+  await fill('Transkriptionsmodell', 'gpt-4o-transcribe')
+  save('Änderungen speichern')
+  await vi.waitFor(() => expect(updateModel).toHaveBeenCalledWith('rt', expect.objectContaining({
+    capabilities: ['realtime_audio'], realtime_transcription_model: 'gpt-4o-transcribe', supports_tools: true
+  })))
+})
+
 it('adds a named Internal Realtime model using eligible existing models and no client-generated ID', async () => {
   const { createModel } = await mountDialog(ModelConfigDialog, { provider: internalProvider }, internalInventory)
   expect(field('Modell-ID')).toBeUndefined()

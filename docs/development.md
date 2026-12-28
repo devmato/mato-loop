@@ -216,7 +216,7 @@ voice functions, not the agent's tool catalog.
 For voice acceptance, prepare the worktree database with `./scripts/dev.sh db upgrade head`
 and run `./scripts/dev.sh test backend --voice-db`. These tests use simulated
 providers. Repeat the following on an isolated test account with each configured
-audio path (internal stack and native Realtime). Use different phrasings and
+audio path (internal stack, classic Realtime and GPT-Live). Use different phrasings and
 real microphone input, including a second speaker. Check audible output, tool
 selection, the actual session/run records and playback receipts independently.
 
@@ -225,7 +225,9 @@ selection, the actual session/run records and playback receipts independently.
 2. Keep three chats active. Distinguish the open chat, the discussed chat and
    a third chat's result. Check that follow-ups reach the intended run.
 3. Create standalone and project chats with an initial task. Reject a wrong
-   project suggestion. No chat or work may start before confirmation.
+   project suggestion. No chat or work may start before confirmation. Try
+   “Meito-Loop” followed by “MatoLoop” and an ordinal in a retained list.
+   Verify the selected project, not just the spoken response.
 4. Discuss a task, correct it and delegate it to a new chat. Check the original
    instruction and authorized excerpts. Do not copy unrelated dialogue.
 5. Select an allowed profile, work model and reasoning effort. Verify an
@@ -247,12 +249,20 @@ selection, the actual session/run records and playback receipts independently.
     when a visible desktop chat suppressed the push notification.
 13. Work hands-free for an hour with AirPods and a locked iPhone. Check audio
     routing, mute, session changes, background replies, loss of control and teardown.
-    Start music in another app first. Compare volume during local and remote
-    speech, long pauses, a proactive update and after disconnect. Remove the
+    Start music in another app first. Check interruption and whether the
+    player resumes after disconnect. Remove the
     headset and interrupt with a call; check for unintended speaker output or
     microphone restart. Separately record a message with music playing. Check
     stop, cancellation, interruption, failure and the five-minute limit, audio
-    recovery, WAV preview and normal sending. Compare with the web recorder.
+    recovery, WAV preview, direct send, sending from a draft and automatic
+    transcription. Compare with the web recorder.
+
+For GPT-Live, use a test API project with approved billing. Verify an ordinary
+conversation without a separate controller call. Delegate a task and interrupt
+while it runs. Match the delegation ID to the caller's words, the single run
+and its result. Compare real transcript and PCM timing for a protected prompt;
+check that incomplete delivery cannot authorize anything. Verify final usage
+after hanging up. Use synthetic data, not a customer's recording.
 
 For long conversations on each transport, cross two `voice.compacted`
 boundaries. Correct an early constraint, change topics and delegate. Compare
@@ -260,7 +270,7 @@ the original wording and the delivered context, not just the spoken recap.
 Switch sessions and verify that inherited sources cannot be forwarded. Check
 compaction failure without substituting a working model or replaying effects.
 
-In a parked car, test both voice paths with a locked iPhone. Reject the old
+In a parked car, test each voice path with a locked iPhone. Reject the old
 grant, decline the new opt-in, then explicitly enable it on the phone. Check
 chat creation, switching, background results, a harmless one-time approval
 and an action requiring the phone. Verify that revocation after a switch,

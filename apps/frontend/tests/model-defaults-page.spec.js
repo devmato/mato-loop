@@ -30,6 +30,8 @@ it('edits and resets profile overrides while retaining the standard models', asy
       { id: 'auto', name: 'Auto', providerId: 'adaptive', enabled: true, supportsTools: true },
       { id: 'text', name: 'Text', providerId: 'provider', enabled: true, supportsTools: false },
       { id: 'decision', name: 'Decision', providerId: 'provider', enabled: true, capabilities: ['decision'] },
+      { id: 'live', name: 'GPT-Live', providerId: 'provider', enabled: true, supportsTools: false, agentAvailable: false,
+        capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'] },
       ...[['images', ['image_generation']], ['edits', ['image_editing']], ['videos', ['video_generation']]]
         .map(([id, capabilities]) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, capabilities }))
     ]
@@ -71,6 +73,11 @@ it('edits and resets profile overrides while retaining the standard models', asy
   const videoField = page.fields.find((field) => field.key === 'videoGenerationModelId')
   expect(page.options(videoField).map((option) => option.value)).toEqual([null, 'videos'])
   page.form.videoGenerationModelId = 'videos'
+  const voice = [...root.querySelectorAll('.q-field')].find(field => field.textContent.includes('Echtzeit-Sprachmodus'))
+  voice.querySelector('[role="combobox"]').click()
+  const live = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('GPT-Live')))
+  live.click()
+  await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
   const memoryField = [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Memory / Dreaming'))
   expect(memoryField.parentElement.textContent).toContain('Effektiv: Hoch')
   page.setDreamingChoice({ modelId: 'default', reasoningEffort: 'high' })
@@ -79,7 +86,7 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(api.put.mock.calls[0][1]).toMatchObject({
     defaultModelId: 'default', subagentModelId: 'auto', subagentInheritance: null, titleGenerationModelId: 'title',
     dreamingModelId: 'default', dreamingReasoningEffort: 'high',
-    imageGenerationModelId: 'images', imageEditingModelId: 'edits', videoGenerationModelId: 'videos',
+    imageGenerationModelId: 'images', imageEditingModelId: 'edits', videoGenerationModelId: 'videos', realtimeModelId: 'live',
     profileModels: { plan: { modelId: 'profile', reasoningEffort: 'high' } }
   })
 

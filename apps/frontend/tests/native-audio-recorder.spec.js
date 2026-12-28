@@ -3,7 +3,7 @@ import { createAudioRecorder, encodePcmWav, recorderErrorMessage } from '../src/
 
 const plugin = vi.hoisted(() => ({
   addListener: vi.fn(), startRecording: vi.fn().mockResolvedValue(),
-  stopRecording: vi.fn(), cancelRecording: vi.fn().mockResolvedValue()
+  stopRecording: vi.fn().mockResolvedValue(), readRecording: vi.fn(), cancelRecording: vi.fn().mockResolvedValue()
 }))
 const remove = vi.fn().mockResolvedValue()
 plugin.addListener.mockResolvedValue({ remove })
@@ -15,8 +15,10 @@ vi.mock('@capacitor/core', () => ({
 afterEach(() => vi.clearAllMocks())
 
 it.each(['limit', 'interrupted'])('retains the native WAV once after %s, even during navigation', async reason => {
-  const wav = encodePcmWav(new Float32Array([0.75]), 16_000)
-  plugin.stopRecording.mockResolvedValueOnce({ wavBase64: btoa(String.fromCharCode(...new Uint8Array(wav))) })
+  const wav = encodePcmWav(new Float32Array([-1, 0, 0.75]), 16_000)
+  plugin.readRecording
+    .mockResolvedValueOnce({ pcmBase64: btoa('\x00\x80\x00\x00'), done: false })
+    .mockResolvedValueOnce({ pcmBase64: btoa('\xff\x5f'), done: true })
   const onAutoStopped = vi.fn()
   const recorder = createAudioRecorder({ onAutoStopped })
   await recorder.startRecording()
@@ -34,6 +36,20 @@ it.each(['limit', 'interrupted'])('retains the native WAV once after %s, even du
   expect(recorder.limitReached.value).toBe(reason === 'limit')
   expect(onAutoStopped).toHaveBeenCalledExactlyOnceWith(file)
   expect(await file.arrayBuffer()).toEqual(wav)
+})
+
+it('discards a partial native transfer when the draft is cancelled during retrieval', async () => {
+  const last = Promise.withResolvers()
+  plugin.readRecording
+    .mockResolvedValueOnce({ pcmBase64: btoa('\x00\x80'), done: false })
+    .mockReturnValueOnce(last.promise)
+  const recorder = createAudioRecorder()
+  await recorder.startRecording()
+  const file = recorder.stopRecording()
+  await vi.waitFor(() => expect(plugin.readRecording).toHaveBeenCalledTimes(2))
+  await recorder.cancelRecording()
+  last.resolve({ pcmBase64: btoa('\x00\x00'), done: true })
+  await expect(file).resolves.toBeNull()
 })
 
 it('cancels a pending permission request and ignores its late start and events', async () => {

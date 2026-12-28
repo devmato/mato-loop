@@ -43,7 +43,7 @@ Der Agent kann QR-Codes lokal und ohne Bildgenerator als scannbare PNG-Datei erz
 
 Tippe auf die Mikrofontaste und erlaube dem Browser oder der App den Mikrofonzugriff. Beim Stoppen hängt MatoLoop die Aufnahme an deinen Entwurf. Sie endet spätestens nach fünf Minuten. Du kannst sie anhören, entfernen oder weitere Aufnahmen hinzufügen. Scheitert das Anhängen an den Grenzen, kannst du **Anhängen**, **Herunterladen** oder **Verwerfen** wählen.
 
-Auf dem iPhone und iPad nimmt die App direkt über iOS auf. Läuft schon Musik, soll sie während der Aufnahme leiser werden und danach wieder die vorherige Lautstärke erreichen. Bei einer Unterbrechung kann die App den aufgenommenen Teil für deinen Entwurf sichern. Prüfe ihn vor dem Senden. Im Browser und in der PWA bestimmt der Browser das Audioverhalten.
+Auf dem iPhone und iPad nimmt die App direkt über iOS auf. Andere Audiowiedergaben können dabei pausieren. Bei einer Unterbrechung kann die App den aufgenommenen Teil für deinen Entwurf sichern. Entsperre dazu das Gerät und öffne die App wieder. Prüfe den Entwurf vor dem Senden. Im Browser und in der PWA bestimmt der Browser das Audioverhalten.
 
 Während der Aufnahme hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet und gibt ihn beim Stoppen oder Abbrechen wieder frei. Unterstützt der Browser dies nicht oder lehnt das Gerät es ab, bleibt die Aufnahme nutzbar. Manuelles Sperren oder ein Appwechsel kann die Aufnahme weiterhin unterbrechen; das Wachhalten ermöglicht keine garantierte Hintergrundaufnahme.
 
@@ -67,7 +67,7 @@ Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich
 
 ## Echtzeit-Sprachgespräche
 
-Richte einen [Realtime-Provider](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) oder einen [internen Sprachstack](provider-und-modelle.md#internen-sprachstack-einrichten) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost`. Externe Realtime-Dienste nutzen WebRTC, der interne Stack nutzt Web Audio.
+Richte [GPT-Live oder GPT-Realtime über OpenAI API](provider-und-modelle.md#openai-api), einen [Realtime-Provider](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) oder einen [internen Sprachstack](provider-und-modelle.md#internen-sprachstack-einrichten) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost`. Klassische Realtime-Dienste nutzen WebRTC, GPT-Live und der interne Stack nutzen Web Audio.
 
 Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an die Transkription und gegebenenfalls das audiofähige Gesprächsmodell. Es lässt sich nicht textlich pseudonymisieren. **Mit der Modellauswahl gibst du die für das Gespräch nötigen Daten auch für öffentliche Sprachdienste frei.** Dazu können private Profilangaben, Sessioninhalte und Freigabefragen gehören. Die Rechte des arbeitenden Agenten ändern sich nicht. Im Chat bleiben Arbeitsaufträge und Antworten erhalten, aber keine Audioaufnahme. Für die Aufbewahrung beim Provider gelten dessen Einstellungen. Transkription, Gesprächssteuerung, Agentenarbeit und Vorlesen können Kosten verursachen.
 
@@ -80,7 +80,7 @@ Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an die Trans
 
 Im Vordergrund hält MatoLoop den Bildschirm nach Möglichkeit eingeschaltet. Browser und Betriebssystem können einen Tab im Hintergrund anhalten. In der [iPhone-App](anmeldung-und-oberflaeche.md) startet das Gespräch im Vordergrund. Warte auf **Ich höre zu**, bevor du das iPhone sperrst. Bei internem Sprachstack und WebRTC übernimmt die App die Audioverbindung unabhängig von der Webansicht. Nach einem Verbindungsabbruch musst du das Gespräch selbst neu starten.
 
-Die iOS-App lässt andere Audiowiedergaben zu und bittet iOS, Musik vor allem beim Sprechen abzusenken. Wie laut die Musik in Gesprächspausen ist und wie sie mit aktivem Mikrofon klingt, hängt auch von Kopfhörern und Wiedergabe-App ab.
+Die iOS-App regelt die Lautstärke anderer Apps nicht selbst. iOS kann Musik während eines Anrufs oder einer Aufnahme pausieren. MatoLoop gibt danach die Audiositzung frei. Ob die Musik weiterläuft, entscheiden iOS und deine Wiedergabe-App.
 
 In langen Gesprächen kann MatoLoop ältere Dialoge im Hintergrund zusammenfassen. Dazu erhält das konfigurierte Verdichtungsmodell Gesprächsanteile als Text. Ohne diese Auswahl kann der interne Sprachstack sein Gesprächsmodell verwenden, externe Echtzeitsprache aber nicht dein Arbeitsmodell. Die Verdichtung kann zusätzliche Modellkosten verursachen. Die Zusammenfassung gilt nur für die laufende Verbindung. Fehlen frühere Details, wiederhole sie vor einem Auftrag. Eine Zusammenfassung ist keine Freigabe.
 
@@ -132,7 +132,7 @@ Sag zum Beispiel „Lies mir den Text vor“ oder „Erzähl mir eine Geschichte
 
 Der interne Sprachstack pausiert die Wiedergabe, sobald er Sprache erkennt. Bei einem erkannten Nebengespräch oder Störgeräusch beginnt der unterbrochene Abschnitt einer angeforderten Antwort noch einmal. Hör dir unterbrochene Freigabefragen vor dem Antworten erneut vollständig an. Andere Stimmen, ein Echo oder eine Maschine können trotzdem für eine Frage gehalten werden. Wenn du die Wiedergabe unterbrichst, kann der Chat mehr Text enthalten, als du gehört hast.
 
-Whisper über Lemonade kann kurze Schreibhinweise zu Namen, Wohnort, Session, Agenten, Modellen und Antwortoptionen erhalten. Dazu gehören auch der aktuelle Projektname und bis zu fünf zuletzt aktualisierte, aktive Projektnamen. Verwende unter **Über mich** nur den Ortsnamen, keine vollständige Adresse. Bei Freigaben und Bestätigungen oder wenn die Pseudonymisierung den Hinweis verändert, entfällt er. Sprachnachrichten bleiben davon unberührt.
+Whisper über Lemonade kann kurze Schreibhinweise zu Namen, Wohnort, Session, Agenten, Modellen und Antwortoptionen erhalten. Dazu gehören auch der aktuelle Projektname und bis zu zehn zuletzt aktualisierte, aktive Projektnamen. Verwende unter **Über mich** nur den Ortsnamen, keine vollständige Adresse. Bei Freigaben und Bestätigungen oder wenn die Pseudonymisierung den Hinweis verändert, entfällt er. Sprachnachrichten bleiben davon unberührt.
 
 Beim Verlassen der Chatseite, Schließen des Tabs oder Abmelden endet das Browsergespräch. Nach einem Verbindungsabbruch prüfe zuerst im Chat, ob dein letzter Auftrag angekommen ist. Starte das Gespräch bewusst neu. Das Mikrofon verbindet sich nicht automatisch wieder.
 
@@ -140,7 +140,7 @@ Beim Verlassen der Chatseite, Schließen des Tabs oder Abmelden endet das Browse
 
 Arbeit übernimmt der normale Session-Agent mit seinem Modell, Profil, Verlauf, Arbeitsverzeichnis und Werkzeugen. Für Subagenten gelten dieselben Einstellungen wie im Textchat. Du kannst während der Arbeit weiterreden.
 
-Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle ein Arbeitsmodell und wiederhole den Auftrag. Für externe Gespräche brauchst du ein Realtime-Modell mit Werkzeugunterstützung. MatoLoop weicht nicht auf das Arbeitsmodell aus.
+Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle ein Arbeitsmodell und wiederhole den Auftrag. Klassische Realtime-Modelle brauchen Werkzeugunterstützung. Bei GPT-Live übernimmt das ausdrücklich gewählte Gesprächsmodell die delegierte Sprachsteuerung. MatoLoop weicht nicht auf das Arbeitsmodell aus.
 
 Eine Automation kann in derselben Session laufen, während du sprichst. Sprachbefehle zum Ergänzen, Freigeben oder Stoppen gelten nicht für die Automation. Ist die Session belegt, sagt MatoLoop dir, dass kein neuer Auftrag gestartet wurde. Wiederhole ihn später; er wird nicht automatisch nachgeholt.
 

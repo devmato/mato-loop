@@ -7,12 +7,12 @@ export function nativeVoiceAvailable() {
   return mobile && Boolean(plugin)
 }
 
-// Skip peer creation for the internal default. The server still selects the actual transport.
-function internalDefault() {
+// Skip peer creation for PCM. The server still selects the actual transport.
+function pcmDefault() {
   const providers = useProviderStore()
   const id = providers.modelDefaults.realtimeModelId || providers.capabilityOptions('realtime_audio')[0]?.value
   const model = (providers.availableModels || providers.models).find(item => item.id === id)
-  return (providers.availableProviders || providers.providers).some(provider =>
+  return model?.voiceTransport === 'pcm' || (providers.availableProviders || providers.providers).some(provider =>
     provider.id === model?.providerId && provider.adapterType === 'internal-realtime')
 }
 
@@ -23,7 +23,7 @@ export function createNativeVoiceClient({ negotiate, onError, connectionId }) {
     async start(sessionId) {
       attemptId = randomUuid()
       try {
-        const { sdpOffer } = await plugin.prepare({ sessionId, attemptId, webrtc: !internalDefault() })
+        const { sdpOffer } = await plugin.prepare({ sessionId, attemptId, webrtc: !pcmDefault() })
         if (abort.signal.aborted) return
         const result = await negotiate(sessionId, sdpOffer ? { sdp_offer: sdpOffer } : {}, abort.signal)
         if (abort.signal.aborted) return

@@ -99,6 +99,14 @@ In der Chat-Statuszeile siehst du die geschätzten API-Kosten der Session für d
 
 MatoLoop schätzt den Betrag in US-Dollar aus den hier erfassten Tokenzahlen und den hinterlegten [OpenAI-Standardpreisen](https://developers.openai.com/api/docs/pricing/). Die Schätzung berücksichtigt gemeldete Cache-Treffer, Cache-Schreibvorgänge und modellabhängige Preise für lange Anfragen. Sie ist keine Rechnung. Anfragen ohne bekannte Modellpreise oder ausreichende Verbrauchsdaten fehlen in der Summe und werden als unvollständig ausgewiesen. Für ChatGPT-Abos und andere kompatible Server gelten diese Preise nicht.
 
+Für [Sprachgespräche](anhaenge-und-medien.md#echtzeit-sprachgesprache) brauchst du keinen zweiten Provider:
+
+1. Synchronisiere die Modelle deiner Verbindung **OpenAI API**. Öffne das gewünschte Sprachmodell und aktiviere es. Welche Modelle du nutzen kannst, hängt vom Zugriff deines API-Projekts ab.
+2. **GPT-Live** (z. B. `gpt-live-1.2`): Wähle unter **Gesprächsmodell für delegierte Aufgaben** ein verfügbares Chatmodell mit Streaming und Werkzeugaufrufen. Das kann ein lokales Modell sein. Trage unter **Live-Stimme** eine unterstützte Stimme ein, für Deutsch etwa `nuri`, `juni` oder `flitz`. Für **GPT-Realtime** wählst du stattdessen **Realtime-Stimme** und **Transkriptionsmodell**.
+3. Speichere das Modell und wähle es unter **Standardmodelle > Echtzeit-Sprachmodus**. Fehlt GPT-Live dort, prüfe auch das ausgewählte Gesprächsmodell.
+
+**Datenschutz und Kosten:** GPT-Live erhält dein Mikrofon-Audio über MatoLoop und führt das Gespräch ohne separate Transkription oder Sprachausgabe. Bei einer Übergabe erhält das ausgewählte Gesprächsmodell Transkript und Kontext. Der normale Session-Agent bearbeitet Arbeitsaufträge. Die Gesprächsdauer kann auch in Pausen Kosten verursachen. Stummschalten beendet die Verbindung nicht. Beende das Gespräch, wenn du fertig bist.
+
 ### MiniMax
 
 1. Wähle **Provider hinzufügen > MiniMax** und trage deinen API-Key ein. Für neue Verbindungen ist **Anthropic Messages** voreingestellt. **Chat Completions** und **Responses API** verwenden einen anderen Pfad beim selben Anbieter. Die Vorlage passt die URL beim Wechsel an. Eine vorhandene Verbindung mit `https://api.minimax.io/v1` kannst du weiterverwenden, ohne das Protokoll zu wechseln.
@@ -132,7 +140,7 @@ Bei `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` un
 
 Das Modell schlägt nur vor, ob MatoLoop antworten, einen Beitrag ignorieren oder deinen Auftrag weitergeben soll. Für Aufträge verwendet MatoLoop das endgültige Transkript, keinen vom Modell formulierten Auftrag. Das Realtime-Modell kann weder Tools ausführen noch Freigaben erteilen. Wenn die native Auswertung ausfällt oder zu lange dauert, startet MatoLoop aus dem ungeklärten Beitrag keinen Auftrag. Starte das Gespräch dann neu.
 
-Bei Diensten ohne native Audioauswertung nutzt MatoLoop das beim Start gewählte direkte Chatmodell. Ist dort **MatoLoop Adaptive** gewählt, gehen normale Äußerungen direkt an den Session-Agenten. Unerwartete autonome Antworten können das Gespräch beenden.
+Bei fehlender nativer Audioauswertung wechselt MatoLoop nicht automatisch auf dein Arbeitsmodell. Unerwartete autonome Antworten können das Gespräch beenden.
 
 Das Mikrofon-Audio geht direkt an den Realtime-Dienst und kann nicht textlich pseudonymisiert werden. Der Dienst erhält außerdem den vorzulesenden Text und bei direkter Audioauswertung begrenzten Gesprächs- und Sessionkontext. Für Transkription, Modellaufrufe und Wiedergabe können Kosten anfallen. MatoLoop speichert keine Audioaufnahme. Für die Aufbewahrung beim Provider gelten dessen Einstellungen.
 

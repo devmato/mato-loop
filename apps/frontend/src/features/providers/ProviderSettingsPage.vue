@@ -375,7 +375,8 @@ import {
   modelCanExecuteCapability,
   modelCapabilityLabel,
   modelSupportsCapability,
-  normalizeModelCapabilities
+  normalizeModelCapabilities,
+  openAIVoiceKind
 } from 'src/features/providers/models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
@@ -583,7 +584,8 @@ function activeModelCount(provider) {
 function configuredModelUnavailable(model, provider) {
   if (!provider.enabled || !model.enabled) return false
   if (isAdaptive(provider)) return model.agentAvailable === false
-  return isRealtime(provider) && !modelCanExecuteCapability(model, 'realtime_audio')
+  const voice = isRealtime(provider) || (openAIVoiceKind(provider, model.modelId) && modelSupportsCapability(model, 'realtime_audio'))
+  return voice && !modelCanExecuteCapability(model, 'realtime_audio')
 }
 
 function modelOriginLabel(model, provider) {

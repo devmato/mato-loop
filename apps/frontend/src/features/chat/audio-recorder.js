@@ -23,23 +23,15 @@ function resample(samples, inputSampleRate, outputSampleRate) {
   return output
 }
 
-export function encodePcmWav(samples, inputSampleRate, outputSampleRate = TARGET_SAMPLE_RATE) {
-  if (!(samples instanceof Float32Array) || samples.length === 0) {
-    throw new Error('recorder.empty')
-  }
-  if (!Number.isFinite(inputSampleRate) || inputSampleRate <= 0) {
-    throw new Error('recorder.invalidSampleRate')
-  }
-  const pcm = resample(samples, inputSampleRate, outputSampleRate)
-  const buffer = new ArrayBuffer(44 + pcm.length * 2)
-  const view = new DataView(buffer)
+function pcmWavHeader(byteLength, outputSampleRate = TARGET_SAMPLE_RATE) {
+  const view = new DataView(new ArrayBuffer(44))
   const writeText = (offset, value) => {
     for (let index = 0; index < value.length; index += 1) {
       view.setUint8(offset + index, value.charCodeAt(index))
     }
   }
   writeText(0, 'RIFF')
-  view.setUint32(4, 36 + pcm.length * 2, true)
+  view.setUint32(4, 36 + byteLength, true)
   writeText(8, 'WAVE')
   writeText(12, 'fmt ')
   view.setUint32(16, 16, true)
@@ -50,7 +42,21 @@ export function encodePcmWav(samples, inputSampleRate, outputSampleRate = TARGET
   view.setUint16(32, 2, true)
   view.setUint16(34, 16, true)
   writeText(36, 'data')
-  view.setUint32(40, pcm.length * 2, true)
+  view.setUint32(40, byteLength, true)
+  return new Uint8Array(view.buffer)
+}
+
+export function encodePcmWav(samples, inputSampleRate, outputSampleRate = TARGET_SAMPLE_RATE) {
+  if (!(samples instanceof Float32Array) || samples.length === 0) {
+    throw new Error('recorder.empty')
+  }
+  if (!Number.isFinite(inputSampleRate) || inputSampleRate <= 0) {
+    throw new Error('recorder.invalidSampleRate')
+  }
+  const pcm = resample(samples, inputSampleRate, outputSampleRate)
+  const buffer = new ArrayBuffer(44 + pcm.length * 2)
+  new Uint8Array(buffer).set(pcmWavHeader(pcm.length * 2, outputSampleRate))
+  const view = new DataView(buffer)
   for (let index = 0; index < pcm.length; index += 1) {
     const value = Math.max(-1, Math.min(1, pcm[index]))
     view.setInt16(44 + index * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true)
@@ -177,6 +183,7 @@ export function createAudioRecorder({
   let disposed = false
   let active = null
   let stoppingPromise = null
+  let nativeTransfer = null
 
   function release(resources) {
     resources.wakeLock.release()
@@ -194,9 +201,12 @@ export function createAudioRecorder({
     release(resources)
     durationMs.value = limitReached.value ? maxDurationMs : Math.min(maxDurationMs, now() - resources.startedAt)
 
+    if (mobile) nativeTransfer = resources.capture
     stoppingPromise = (async () => {
-      const wav = await resources.capture.stop()
-      return new File([wav], `sprachnachricht-${new Date().toISOString().replace(/[:.]/g, '-')}.wav`, {
+      const audio = await resources.capture.stop()
+      if (!audio) return null
+      const parts = mobile ? [pcmWavHeader(audio.size), audio] : [audio]
+      return new File(parts, `sprachnachricht-${new Date().toISOString().replace(/[:.]/g, '-')}.wav`, {
         type: 'audio/wav'
       })
     })()
@@ -205,6 +215,7 @@ export function createAudioRecorder({
       return await stoppingPromise
     } finally {
       stoppingPromise = null
+      nativeTransfer = null
       finalizing.value = false
     }
   }
@@ -281,6 +292,8 @@ export function createAudioRecorder({
     if (resources) {
       release(resources)
       await resources.capture.cancel()
+    } else if (nativeTransfer) {
+      await nativeTransfer.cancel()
     }
   }
 

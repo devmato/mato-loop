@@ -101,12 +101,43 @@ personal chat even after switching. Only the authenticated socket can follow
 an owned chat switch. Apply the ordinary voice rules for playback, requests,
 approvals and delegation; never infer speaker identity from the device grant.
 
-The settings UI exposes one Realtime provider with an Azure/OpenAI-compatible service choice,
+The OpenAI API preset identifies supported conversational GPT-Realtime and
+GPT-Live IDs on the official endpoint during sync and manual configuration.
+The provider settings response supplies the same ID map for manual entry;
+the client does not maintain a second model list.
+Reuse its scoped credential. Never infer support from a name prefix on a custom
+URL. Existing manual capability overrides survive discovery. The separate
+Realtime provider still offers an Azure/OpenAI-compatible service choice,
 separate from ordinary Chat Completions/Responses transports. Persisted
 `azure-openai-realtime` and `openai-realtime` adapter types retain their distinct
 authentication and endpoint validation. Existing connections use the same form
 without changing their stored service, credentials or model references; the service
 cannot be changed when editing a connection.
+
+GPT-Live uses [client delegation](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=client)
+on a server-owned `/v1/live/sessions` WebSocket with `store: false`. Open it
+only after authenticated PCM attachment. Interpolate 16 kHz microphone samples
+to 24 kHz; relay 24 kHz replies on the existing client channel. Send silence
+while muted. No chained ASR, TTS or classic Realtime response commands run.
+Use the latest cumulative usage seconds and distinguish unconfirmed shutdown.
+Muting the microphone does not stop provider billing.
+
+Direct dialogue stays with GPT-Live. Only a client delegation triggers the
+shared voice controller, using the explicit `config.chatModelId` target and
+the caller's transcript through the delegation offset. Only wait for late
+fragments if the caller's transcript has not reached that offset. A standalone
+`sessions` query can request `read_aloud` to return the verified facts directly
+to GPT-Live. Queries for further checks or conditional work keep the correlated
+tool loop. Protected prompts still require exact delivery. Bind the target and
+credential revision to the connection. Correlate results to the delegation
+on the original speech turn, including work that finishes after another request.
+Keep the ordinary operation IDs, revisions and authorization checks. Use
+thinking appends for data and commentary for spoken results. Append receipts
+do not establish playback. Live has no end-of-audio event: a quiet boundary
+requests a single-use client drain receipt shared with chained PCM. For protected prompts additionally require
+matching words, enough PCM for the transcript interval and no overlapping
+caller speech. Leave unverified decisions to the chat.
+
 The credential-free `internal-realtime` provider can contain multiple named virtual
 Realtime models. Each stores its own transcription, direct chat, synthesis and
 voice bindings in model configuration. The provider uses the same leased
@@ -122,10 +153,10 @@ transports process input separately from the playback event loop. Internal
 chat models must support streaming and tool calls.
 The stack's optional reasoning effort is validated against that chat model and
 bound to the conversation controller only. An unset effort uses the model default, not the
-text chat's override. Live transcription uses the voice-message language
+text chat's override. Chained transcription uses the voice-message language
 preference but retains the stack's ASR target and timeout. Lemonade Whisper can
 receive bounded spelling hints from the last short played question, names,
-residence, available profiles and models, the current project and up to five
+residence, available profiles and models, the current project and up to ten
 recently updated active project names, title and summary, or current
 answer options. There is no Memory lookup. Skip hints for approvals, control
 selections and when destination pseudonymization changes the prompt.
@@ -152,8 +183,8 @@ Configuration uses the existing encrypted, instance/personal credential scopes.
 Azure may return a call location under `/v1/realtime/calls/` despite the
 `/openai/v1` request base. Both Azure path forms are accepted only on the configured
 origin; controller authentication always uses the configured resource endpoint.
-Entra ID, preview APIs, automatic model discovery and an STT/agent/TTS fallback
-are not implemented.
+The separate Realtime provider does not implement Entra ID, preview APIs,
+automatic model discovery or an STT/agent/TTS fallback.
 
 The backend negotiates SDP with a short-lived credential that never reaches the
 browser. Browser WebRTC carries raw audio directly to the selected provider.
@@ -177,9 +208,10 @@ recorded as a visible failure rather than claimed as remote success.
 Authentication invalidation disposes local media and connection state without awaiting
 authenticated HTTP teardown; backend control loss still terminates the call.
 
-Use the internal stack's exact chat target or the native Realtime deployment.
+Use the internal stack's exact chat target, the explicit GPT-Live delegation
+target or the native Realtime deployment.
 Never route an external transcript to the session's working model as a fallback.
-Both transports share one conversation contract. Supply
+All transports share one conversation contract. Supply
 current state as data, not competing instructions for each active condition.
 Keep recent dialogue verbatim within the speech budget; bound oversized
 previews and mark omissions. Only the last eight entries can include standalone
@@ -242,9 +274,14 @@ follow-ups, never infer destinations by parsing the assistant's words.
 Keep the last discussed target separate from an intervening notice. Read live
 work before archived answers, even for an unqualified result lookup. Only an
 explicit request for an older answer selects `previous` during active work.
-A follow-up can target that chat
-without changing the current chat. Named targets must occur in the transcript.
-Only the host resolves IDs, preferring exact titles. The `projects` view of
+A follow-up can target that chat without changing the current chat. Both voice
+models interpret short names, corrections and ordinals in the context of the
+previous request and question. Use one-based `project_number` for the retained
+project list and `number` for the previous chat list. When spelling differs
+from the transcript, a unique label in the retained list can stand for its
+position in navigation, not a new search or work request. A single bound
+project can still be reused for confirmed chat creation. New names must come
+from the current utterance. Only the host resolves IDs. The `projects` view of
 `sessions` queries owned active projects independently of chats and includes
 empty projects. The connection keeps up to ten project references separately
 from the active chat and chat references. The model sees names and can refer
@@ -329,7 +366,7 @@ path are used. The raw transcript, command checks and permission checks are
 unchanged. The controller's separate requests are
 accounted as `voice_controller` and `voice_summary`.
 
-External VAD item IDs order completed transcripts and suppress duplicate events.
+Classic Realtime VAD item IDs order completed transcripts and suppress duplicate events.
 Use semantic VAD for native calls on the OpenAI API endpoint and server VAD
 on compatible deployments. Neither automatically starts or interrupts a response.
 During native playback, check overlapping audio with a silent, action-free

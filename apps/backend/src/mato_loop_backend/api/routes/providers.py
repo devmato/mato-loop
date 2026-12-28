@@ -49,8 +49,14 @@ from mato_loop_backend.providers.quota import (
 from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
     INTERNAL_ADAPTER_TYPE,
+    OPENAI_API_BASE,
+    OPENAI_VOICE_KINDS,
     InternalVoiceConfig,
+    LiveVoiceConfig,
     endpoint_for,
+    is_live_model,
+    is_openai_voice_provider,
+    openai_voice_kind,
     realtime_models,
 )
 from mato_loop_backend.providers.service import ProviderService
@@ -317,12 +323,16 @@ class ModelRequest(ModelRuntimeRequest):
     model_id: str = Field(min_length=1, max_length=300)
     name: str | None = Field(default=None, max_length=300)
     enabled: bool | None = None
+    config: LiveVoiceConfig | None = None
 
     def settings_values(self, *, update: bool = False) -> dict[str, Any]:
-        exclude = {"enabled"}
+        exclude = {"enabled", "config"}
         if self.context_window_mode is None:
             exclude.add("context_window_mode")
-        return self.model_dump(exclude=exclude, exclude_unset=update)
+        values = self.model_dump(exclude=exclude, exclude_unset=update)
+        if self.config is not None:
+            values["config"] = self.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        return values
 
 
 class AdaptiveModelRequest(ApiRequest):
@@ -398,6 +408,8 @@ def _provider_config_payload(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _model_config_payload(provider: LlmProviderConfig, model: ModelConfig) -> dict[str, Any]:
+    if is_live_model(provider, model):
+        return {"config": {"chatModelId": model.config.get("chatModelId")}}
     if provider.adapter_type == "adaptive":
         return {"config": model.config}
     if provider.adapter_type == INTERNAL_ADAPTER_TYPE:
@@ -449,6 +461,8 @@ def _settings_payload(
                 "hasCredential": provider.credential_id is not None,
                 "supportsAccountQuota": quota_fetcher(provider) is not None,
                 "supportsUsageAccounting": provider_usage_metric(provider) is not None,
+                **({"openaiVoiceKinds": OPENAI_VOICE_KINDS.copy()}
+                   if include_configuration and is_openai_voice_provider(provider) else {}),
                 "config": (
                     _provider_config_payload(provider.config)
                     if include_configuration and provider.adapter_type != INTERNAL_ADAPTER_TYPE
@@ -487,6 +501,7 @@ def _settings_payload(
                 "discoveryMetadata": model.discovery_metadata,
                 "capabilities": sorted(item.value for item in model.capabilities),
                 "realtimeVoice": model.realtime_voice,
+                **({'voiceTransport': 'pcm' if realtime[model.id] else 'webrtc'} if model.id in realtime else {}),
                 "realtimeTranscriptionModel": model.realtime_transcription_model,
                 "executableCapabilities": sorted(
                     capability.value
@@ -532,6 +547,7 @@ def _settings_payload(
                     if providers_by_id[model.provider_id].adapter_type == "adaptive" and not effective
                     else (realtime[model.id].trust if realtime.get(model.id) else TrustLevel.PUBLIC)
                     if providers_by_id[model.provider_id].adapter_type == INTERNAL_ADAPTER_TYPE
+                    or is_live_model(providers_by_id[model.provider_id], model)
                     else effective_model_trust(providers_by_id[model.provider_id], model)
                 ).value if model_trust_enabled else TrustLevel.PRIVATE.value,
                 "pseudonymizationEnabled": model.pseudonymization_enabled,
@@ -558,6 +574,7 @@ async def _settings_response(
     effective = None
     if user_id is not None and isinstance(settings, UserAiSettings) and (
         include_available or any(item.adapter_type in {"adaptive", INTERNAL_ADAPTER_TYPE} for item in settings.providers)
+        or any("chatModelId" in item.config for item in settings.models)
     ):
         effective = await load_effective_ai(db, user_id)
     response = _settings_payload(
@@ -594,7 +611,7 @@ async def _save_openai_provider(
             if previous != base_url and not same_account_endpoint(provider, base_url):
                 # Only the two official MiniMax paths share a key across Messages deployments.
                 if ("messages" in (provider.config.get("api_type"), payload.api_type)
-                        or "https://api.openai.com/v1" in (previous, base_url)
+                        or OPENAI_API_BASE in (previous, base_url)
                         or previous in MINIMAX_URLS or base_url in MINIMAX_URLS):
                     raise ApiError(400, "provider.configurationInvalid", field="api_key")
         config["api_type"] = payload.api_type
@@ -1127,13 +1144,17 @@ async def create_manual_model(
             enabled=payload.enabled,
         ))
         return await _settings_response(db, settings, owner_id)
+    values = payload.settings_values()
+    if isinstance(payload, ModelRequest) and "capabilities" not in payload.model_fields_set:
+        if openai_voice_kind(_provider(settings, provider_id), payload.model_id):
+            values["capabilities"] = {ModelCapability.REALTIME_AUDIO}
     await _apply_settings(
         ProviderSettingsService.create_manual_model(
             db,
             settings,
             owner_id,
             provider_id,
-            payload.settings_values(),
+            values,
             payload.enabled,
         )
     )

@@ -31,8 +31,12 @@ from mato_loop_backend.providers.realtime.settings import (
     ADAPTER_TYPES,
     INTERNAL_ADAPTER_TYPE,
     InternalVoiceConfig,
+    is_live_model,
+    live_chat_target,
+    openai_voice_kind,
     realtime_models,
     resolve_internal_stack,
+    supports_classic_realtime,
 )
 from mato_loop_backend.security import scoped_credentials
 from mato_loop_backend.settings import (
@@ -283,7 +287,11 @@ async def clear_invalid_model_defaults(
             value = getattr(document, field)
             if field in {"default_model_id", "subagent_model_id"} and value not in retired_ids:
                 continue
-            if value in candidate_ids and not model_reference_available(settings, field, value):
+            if value not in candidate_ids:
+                continue
+            # A personal voice model can explicitly bind a shared chat target.
+            inventory = await _reference_inventory(db, settings) if field == "realtime_model_id" else settings
+            if not model_reference_available(inventory, field, value):
                 setattr(document, field, None)
                 if field == "default_model_id":
                     document.reasoning_effort = None
@@ -397,7 +405,7 @@ async def _validate_adaptive(
     *, values: dict[str, Any],
 ) -> None:
     if owner.adapter_type != "adaptive":
-        if "config" in values:
+        if "config" in values and openai_voice_kind(owner, values.get("model_id", "")) != "live":
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
         capabilities = values.get("capabilities", set())
         if ModelCapability.DECISION in capabilities and (
@@ -415,6 +423,22 @@ async def _validate_adaptive(
         resolve_bindings(inventory, owner, routes)
     except ValueError as exc:
         raise ProviderSettingsError("provider.configurationInvalid", field="config") from exc
+
+
+async def _validate_realtime_model(
+    db: AsyncSession, settings: AiSettingsDocument, owner: LlmProviderConfig, value: ModelConfig,
+) -> None:
+    if owner.adapter_type not in ADAPTER_TYPES and ModelCapability.REALTIME_AUDIO not in value.capabilities:
+        if is_live_model(owner, value) and value.config:
+            raise ProviderSettingsError("provider.configurationInvalid", field="config")
+        return
+    live = is_live_model(owner, value)
+    if value.capabilities != {ModelCapability.REALTIME_AUDIO} or not (live or supports_classic_realtime(owner, value)):
+        raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
+    if live:
+        value.supports_tools = value.supports_parallel_tool_calls = False
+        if value.config and live_chat_target(await _reference_inventory(db, settings), owner, value) is None:
+            raise ProviderSettingsError("provider.configurationInvalid", field="config")
 
 
 class ProviderSettingsService:
@@ -776,6 +800,15 @@ class ProviderSettingsService:
             if item.provider_id == provider_config.id
         }
         for external_id, discovered_model in discovered_by_id.items():
+            voice_kind = openai_voice_kind(provider_config, external_id)
+            if voice_kind:
+                # OpenAI's model list supplies IDs, not task capabilities. Never synthesize access.
+                discovered_model = discovered_model.model_copy(update={
+                    "capabilities": {ModelCapability.REALTIME_AUDIO},
+                    "supports_tools": voice_kind == "realtime" and discovered_model.metadata.get("supports_tools") is not False,
+                    "supports_parallel_tool_calls": False,
+                    "native_for_chat_provider": False,
+                })
             discovery_metadata = discovered_model.metadata
             adapter_type = provider_config.adapter_type
             discovered_context = _discovered_context_window(discovery_metadata, adapter_type)
@@ -871,6 +904,9 @@ class ProviderSettingsService:
                 value.availability = ModelAvailability.AVAILABLE
                 value.last_seen_at = synced_at
                 previous_capabilities = value.discovery_metadata.get("discovered_capabilities")
+                if voice_kind and previous_capabilities is None:
+                    # Previously, ID-only entries inherited the generic chat fallback.
+                    previous_capabilities = [ModelCapability.CHAT]
                 current_capabilities = discovery_metadata.get("discovered_capabilities")
                 if (
                     provider_config.adapter_type == "openai-compatible"
@@ -901,6 +937,10 @@ class ProviderSettingsService:
                     if ModelCapability.CHAT not in value.capabilities and ModelCapability.CHAT in discovered_model.capabilities:
                         value.supports_streaming = True
                     value.capabilities = discovered_model.capabilities
+                    if voice_kind:
+                        value.supports_streaming = value.supports_parallel_tool_calls = False
+                        if voice_kind == "live":
+                            value.supports_tools = False
                 value.discovery_metadata = discovery_metadata
                 value.discovered_context_window_tokens = discovered_context
                 value.resolve_context_window(adapter_type)
@@ -916,7 +956,7 @@ class ProviderSettingsService:
                         value.input_modalities.add(ModelInputModality.IMAGE)
                 if (
                     provider_config.adapter_type == "lemonade"
-                    or discovered_model.metadata.get("capabilities_authoritative") is True
+                    or (not voice_kind and discovered_model.metadata.get("capabilities_authoritative") is True)
                 ):
                     value.capabilities = discovered_model.capabilities
                     supports_parallel = discovered_model.metadata.get(
@@ -970,11 +1010,6 @@ class ProviderSettingsService:
             raise ProviderSettingsError("provider.modelCapabilityUnavailable")
         if owner.adapter_type == INTERNAL_ADAPTER_TYPE:
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
-        if owner.adapter_type in ADAPTER_TYPES and (
-            set(values.get("capabilities", {ModelCapability.CHAT})) != {ModelCapability.REALTIME_AUDIO}
-            or not values.get("supports_tools", True)
-        ):
-            raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
         _ensure_unique_model_id(
             settings, provider_id=provider_id, model_id=values["model_id"]
         )
@@ -984,6 +1019,7 @@ class ProviderSettingsService:
                 enabled=enabled if enabled is not None else True,
                 **values,
         )
+        await _validate_realtime_model(db, settings, owner, value)
         value.resolve_context_window(owner.adapter_type)
         settings.models.append(value)
         await cls.save(db, settings, owner_id)
@@ -1031,10 +1067,9 @@ class ProviderSettingsService:
             and ModelCapability.DECISION in current.capabilities | validated.capabilities
         ):
             raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
-        if model_provider.adapter_type in ADAPTER_TYPES and (
-            validated.capabilities != {ModelCapability.REALTIME_AUDIO} or not validated.supports_tools
-        ):
-            raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
+        if is_live_model(model_provider, current) and not is_live_model(model_provider, validated):
+            validated.config = {}
+        await _validate_realtime_model(db, settings, model_provider, validated)
         if (
             model_provider.adapter_type == "openai-compatible"
             and current.origin == ModelOrigin.DISCOVERED
