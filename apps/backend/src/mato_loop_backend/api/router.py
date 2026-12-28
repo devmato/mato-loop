@@ -53,6 +53,7 @@ from mato_loop_backend.api.routes.tool_settings import router as tool_settings_r
 from mato_loop_backend.api.routes.trash import router as trash_router
 from mato_loop_backend.api.routes.user_profile import router as user_profile_router
 from mato_loop_backend.api.routes.users import router as users_router
+from mato_loop_backend.api.routes.vfs import router as vfs_router
 from mato_loop_backend.api.routes.voice import router as voice_router
 from mato_loop_backend.api.routes.webhooks import router as managed_webhook_router
 from mato_loop_backend.api.routes.workspace import router as workspace_router
@@ -109,6 +110,7 @@ api_router.include_router(skills_router, tags=["skills"])
 api_router.include_router(approvals_router, tags=["approvals"])
 api_router.include_router(questions_router, tags=["questions"])
 api_router.include_router(workspace_router, tags=["workspace"])
+api_router.include_router(vfs_router, tags=["workspace"])
 api_router.include_router(tool_settings_router, tags=["tools"])
 api_router.include_router(token_usage_router, tags=["token-usage"])
 api_router.include_router(terminals_router, tags=["terminals"])

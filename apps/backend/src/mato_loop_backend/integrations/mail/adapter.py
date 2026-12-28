@@ -181,13 +181,19 @@ class MailComposeArguments(MailIntegrationArguments):
         return value
 
 
+_ATTACHMENT_PATHS = (
+    "For root=files, use paths relative to its working directory, absolute personal paths, "
+    "or /Sessions/current/ paths. Use root=computer for the selected computer."
+)
+
+
 class MailCreateDraftArguments(MailComposeArguments):
     mailbox: str | None = Field(default=None, min_length=1, max_length=1_000)
-    attachments: tuple[FileReference, ...] = Field(default=(), max_length=16)
+    attachments: tuple[FileReference, ...] = Field(default=(), max_length=16, description=_ATTACHMENT_PATHS)
 
 
 class MailAttachArguments(MailTokenArguments):
-    attachments: tuple[FileReference, ...] = Field(min_length=1, max_length=16)
+    attachments: tuple[FileReference, ...] = Field(min_length=1, max_length=16, description=_ATTACHMENT_PATHS)
 
 
 class MailUpdateDraftArguments(MailComposeArguments):
@@ -576,18 +582,23 @@ async def _outgoing_files(
     references: tuple[FileReference, ...], context: Any, limits: InstanceLimits,
 ) -> tuple[OutgoingAttachment, ...]:
     from mato_loop_backend.files import access
-    from mato_loop_backend.files.service import validate_upload_filename
+    from mato_loop_backend.files.service import RootFileError, validate_upload_filename
 
     if len(references) > limits.max_attachments_per_message:
         raise MailError("integration.attachmentTooLarge", field="attachments")
     remaining = min(MAX_MESSAGE_BYTES, limits.max_message_upload_bytes)
     files = []
     for reference in references:
-        path = access.file_path(context, reference.root, reference.path)
-        if await access.active_file_is_dirty(context, reference.root, path):
-            raise MailError("file.activeDirty", field="attachments")
-        name = validate_upload_filename(PurePosixPath(path).name, max_bytes=None)
-        data = await access.read_bytes(context, reference.root, path, limit=min(limits.max_upload_bytes, remaining))
+        source = access.bound_input(context, reference.root, reference.path)
+        name = validate_upload_filename(PurePosixPath(source.path).name, max_bytes=None)
+        try:
+            data = await source.read(
+                context, limit=min(limits.max_upload_bytes, remaining), check_dirty=True,
+            )
+        except RootFileError as exc:
+            if exc.code == "file.activeDirty":
+                raise MailError(exc.code, field="attachments") from exc
+            raise
         remaining -= len(data)
         mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         # File bytes are opaque; structural MIME types would parse them as nested parts.
@@ -835,7 +846,7 @@ async def mail_delete_message(arguments: MailTokenArguments, context: Any):
     return await _delete(arguments, context)
 
 
-def _file_permissions(arguments: Any, context: Any, operation: str):
+async def _file_permissions(arguments: Any, context: Any, operation: str):
     from mato_loop_backend.files import access
     from mato_loop_backend.files.service import RootFileError
 
@@ -853,12 +864,16 @@ def _file_permissions(arguments: Any, context: Any, operation: str):
             action = _FILESYSTEM_WRITE if download else _FILESYSTEM_READ
         else:
             action = _SESSION_FILES_WRITE if download else _SESSION_FILES_READ
-        path = access.file_path(context, file.root, file.path)
+        source = None if download else await access.bind_input(
+            context, file.root, file.path, capability=action.capability,
+            action_kind=operation, action_label="Datei für E-Mail-Anhang lesen",
+        )
+        path = source.path if source is not None else access.file_path(context, file.root, file.path)
         if path in {".", "/"}:
             raise RootFileError("file.invalidPath", "A file path is required")
-        requests.append(access.filesystem_permission(
+        requests.append(source.request if source is not None else access.filesystem_permission(
             context, root=file.root, path=path, capability=action.capability,
-            action_kind=operation, action_label="E-Mail-Anhang speichern" if download else "Datei für E-Mail-Anhang lesen",
+            action_kind=operation, action_label="E-Mail-Anhang speichern",
         ))
     return tuple(requests)
 
@@ -1004,7 +1019,7 @@ async def _permission(capability: str, operation: str, arguments: Any, context: 
             ),
             PermissionDisplayItem("Von", message.summary.sender),
         )
-    file_requests = _file_permissions(arguments, context, operation)
+    file_requests = await _file_permissions(arguments, context, operation)
     requests = (replace(
         request,
         display_items=display_items,
@@ -1139,7 +1154,7 @@ MAIL_SHARED_TOOLS = (
     ),
     _tool(
         "mail_attach_files",
-        "Add files from session storage or the selected computer to an existing draft. "
+        "Add files from root=files or the selected computer to an existing draft. "
         "Keep existing attachments, recipients and body. Use the returned messageToken for subsequent actions on the updated draft.",
         MailAttachArguments,
         mail_attach_files,

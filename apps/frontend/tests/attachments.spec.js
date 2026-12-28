@@ -226,6 +226,18 @@ describe('persisted attachments', () => {
     ])
   })
 
+  it('offers only a message-bound download for a live personal file', () => {
+    const address = `/api/workspace/files/provided/${rootId}/${executionAgentId}/0/download`
+    const action = {
+      operation: 'provide', kind: 'file', root: 'vfs', rootIdentity: 'a'.repeat(64),
+      path: '/photos/image.png', filename: 'image.png', downloadUrl: address
+    }
+    const result = { fileActions: [action, { ...action, downloadUrl }, { ...action, rootIdentity: rootId }] }
+    const items = supportedAttachments(providedFileAttachments(toolFileActions(result)))
+    expect(items).toMatchObject([{ kind: 'file', filename: 'image.png', safeUrl: null, downloadUrl: address }])
+    expect(toolOpenFileActions({ name: 'provide_file' }, result)).toEqual([])
+  })
+
   it('keeps provided archives and oversized images as downloads', () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440000'
     const base = {

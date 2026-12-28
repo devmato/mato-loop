@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from itertools import islice
 from typing import Any, Literal
@@ -19,6 +20,7 @@ from mato_loop_backend.agent.run_timing import run_timing_payload
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.execution.paths import is_absolute_path
 from mato_loop_backend.files.service import RootFileError, RootFileService
+from mato_loop_backend.files.vfs import _RESERVED, _parts
 from mato_loop_backend.media.attachments import attachment_presentation, is_pdf_preview
 from mato_loop_backend.media.processing import claimed_audio_format
 from mato_loop_backend.message_content import canonical_assistant_content
@@ -45,7 +47,7 @@ class _StoredFileAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     operation: Literal["write", "create", "edit", "delete", "mkdir", "copy", "move", "provide"]
-    root: str = Field(pattern=r"^(session|workspace)$")
+    root: Literal["session", "workspace", "vfs"]
     root_identity: str | None = Field(
         default=None, alias="rootIdentity", min_length=1, max_length=1_000
     )
@@ -69,6 +71,18 @@ class _StoredFileAction(BaseModel):
 
     @model_validator(mode="after")
     def validate_paths(self) -> _StoredFileAction:
+        if self.root == "vfs":
+            parts = _parts(self.path, absolute=True)
+            if (
+                self.operation != "provide" or self.kind != "file" or self.size_bytes is not None
+                or not re.fullmatch(r"[a-f0-9]{64}", self.root_identity or "")
+                or not parts or parts[0].casefold() in _RESERVED or self.filename != parts[-1]
+                or self.model_fields_set != {
+                    "operation", "kind", "root", "root_identity", "path", "filename", "size_bytes"
+                }
+            ):
+                raise ValueError("Invalid personal file reference")
+            return self
         service = RootFileService(UUID(int=0))
         if self.file_id is not None and (self.root != "session" or str(UUID(self.file_id)) != self.file_id):
             raise ValueError("file identity must be a canonical session file UUID")

@@ -6,9 +6,9 @@ import errno
 import hashlib
 import json
 import zipfile
-from dataclasses import replace
+from io import SEEK_END
 from pathlib import PurePosixPath
-from typing import Annotated, BinaryIO, Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -18,99 +18,43 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.api import file_content
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.workspace_service import (
-    _AGENT_ERROR_CODES as _AGENT_ERROR_CODES,
-)
-from mato_loop_backend.api.workspace_service import (
-    _MANAGER_ERROR_CODES as _MANAGER_ERROR_CODES,
-)
-from mato_loop_backend.api.workspace_service import (
-    _SHA256_RE as _SHA256_RE,
-)
-from mato_loop_backend.api.workspace_service import (
-    FileScope as FileScope,
-)
-from mato_loop_backend.api.workspace_service import (
-    _agent_context as _agent_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _agent_entry as _agent_entry,
-)
-from mato_loop_backend.api.workspace_service import (
-    _agent_request as _agent_request,
-)
-from mato_loop_backend.api.workspace_service import (
-    _agent_stat as _agent_stat,
-)
-from mato_loop_backend.api.workspace_service import (
-    _clear_context_grants as _clear_context_grants,
-)
-from mato_loop_backend.api.workspace_service import (
-    _clear_file_grants as _clear_file_grants,
-)
-from mato_loop_backend.api.workspace_service import (
-    _context_error as _context_error,
-)
-from mato_loop_backend.api.workspace_service import (
-    _execution_error as _execution_error,
-)
-from mato_loop_backend.api.workspace_service import (
-    _file_context as _file_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _FileContext as _FileContext,
-)
-from mato_loop_backend.api.workspace_service import (
-    _is_same_or_descendant as _is_same_or_descendant,
-)
-from mato_loop_backend.api.workspace_service import (
-    _join_path as _join_path,
-)
-from mato_loop_backend.api.workspace_service import (
-    _list_context as _list_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _normalize_agent_path as _normalize_agent_path,
-)
-from mato_loop_backend.api.workspace_service import (
-    _open_context as _open_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _read_context as _read_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _replace_text_context as _replace_text_context,
-)
-from mato_loop_backend.api.workspace_service import (
-    _require_agent_operations as _require_agent_operations,
-)
-from mato_loop_backend.api.workspace_service import (
-    _root_entry_payload as _root_entry_payload,
-)
-from mato_loop_backend.api.workspace_service import (
-    _stream_file as _stream_file,
+    _SHA256_RE,
+    FileScope,
+    _agent_context,
+    _agent_request,
+    _clear_context_grants,
+    _context_error,
+    _file_context,
+    _FileContext,
+    _join_path,
+    _normalize_agent_path,
+    _prepare_mutation,
+    _require_agent_operations,
+    _stream_file,
 )
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import (
-    EXPORT_TIMEOUT_SECONDS,
     MAX_TRANSFER_BYTES,
-    ExecutionAgentError,
     ExecutionClient,
     ExecutionClientError,
     TransferError,
     execution_agent_connections,
-    stage_file,
     stream_ticket,
     transfer_tickets,
 )
+from mato_loop_backend.execution.client import ExecutionResult
 from mato_loop_backend.execution.paths import parent as computer_parent
+from mato_loop_backend.files.adapters import SessionStorageAdapter, StorageAdapter, copy_file
 from mato_loop_backend.files.archives import (
     ArchiveEntry,
     ArchivePage,
     FileArchiveError,
     create_zip_archive,
 )
+from mato_loop_backend.files.computer import ComputerStorage
 from mato_loop_backend.files.service import (
     MAX_EDITABLE_TEXT_BYTES,
     FileRoot,
@@ -118,6 +62,7 @@ from mato_loop_backend.files.service import (
     RootFileService,
     validate_upload_filename,
 )
+from mato_loop_backend.files.vfs import MAX_VFS_BYTES, rebase_directories
 from mato_loop_backend.integrations.openscad.adapter import (
     OpenScadConfig,
     OpenScadRenderArguments,
@@ -143,37 +88,17 @@ router = APIRouter(prefix="/workspace")
 _validate_svg = validate_svg
 
 MAX_TEXT_PREVIEW_BYTES = MAX_EDITABLE_TEXT_BYTES
-_IMAGE_PREVIEW_BYTES = MAX_SAFE_SVG_BYTES
 _STL_PREVIEW_BYTES = MAX_FILE_ATTACHMENT_BYTES
-_IMAGE_SUFFIXES = {".gif", ".jpeg", ".jpg", ".png", ".webp"}
-_MARKDOWN_SUFFIXES = {".md", ".markdown"}
-_AUDIO_MIME_TYPES = {
-    ".mp3": "audio/mpeg",
-    ".wav": "audio/wav",
-    ".ogg": "audio/ogg",
-    ".oga": "audio/ogg",
-    ".m4a": "audio/mp4",
-    ".aac": "audio/aac",
-    ".flac": "audio/flac",
-    ".opus": "audio/ogg",
-}
+_IMAGE_SUFFIXES = file_content.IMAGE_SUFFIXES
+_MARKDOWN_SUFFIXES = file_content.MARKDOWN_SUFFIXES
+_AUDIO_MIME_TYPES = file_content.AUDIO_MIME_TYPES
 _VIDEO_MIME_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
 }
-_FILE_RESPONSE_HEADERS = {
-    "Cache-Control": "private, no-store",
-    "Cross-Origin-Resource-Policy": "same-origin",
-    "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
-    "X-Content-Type-Options": "nosniff",
-}
-_SVG_RESPONSE_HEADERS = {
-    **_FILE_RESPONSE_HEADERS,
-    "Content-Security-Policy": (
-        "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
-    ),
-}
+_FILE_RESPONSE_HEADERS = file_content.FILE_RESPONSE_HEADERS
+_SVG_RESPONSE_HEADERS = file_content.SVG_RESPONSE_HEADERS
 
 
 class CreateDirectoryRequest(BaseModel):
@@ -465,14 +390,14 @@ async def set_git_review_mark(
 
 
 class RenameEntryRequest(BaseModel):
-    path: str = Field(min_length=1, max_length=1_200)
+    path: str = Field(min_length=1, max_length=4_096)
     name: str = Field(min_length=1, max_length=255)
 
 
 class UpdateFileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(strict=True, min_length=1, max_length=1_200)
+    path: str = Field(strict=True, min_length=1, max_length=4_096)
     content: str = Field(strict=True)
     expected_revision: str = Field(strict=True, pattern=r"^[0-9a-f]{64}$")
 
@@ -524,23 +449,12 @@ class OpenScadFileRenderRequest(BaseModel):
 class CopyMoveEntryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(min_length=1, max_length=1_200)
-    destination: str = Field(min_length=1, max_length=1_200)
+    path: str = Field(min_length=1, max_length=4_096)
+    destination: str = Field(min_length=1, max_length=4_096)
     destination_scope: FileScope
     destination_session_id: UUID | None = None
     destination_execution_agent_id: UUID | None = None
     destination_current_directory: str | None = Field(default=None, max_length=4_096)
-
-
-def _transfer_spec(
-    request: Request, agent_id: UUID, ticket_id: UUID, token: str
-) -> dict[str, str]:
-    del request
-    try:
-        url = execution_agent_connections.transfer_url(agent_id, ticket_id)
-    except ExecutionAgentError as exc:
-        raise ApiError(503, exc.code) from exc
-    return {"url": url, "token": token}
 
 
 def _bearer_token(authorization: str | None) -> str:
@@ -646,87 +560,54 @@ async def put_workspace_transfer(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-async def _agent_export(
-    context: _FileContext,
-    path: str,
-    request: Request,
-    *,
-    max_bytes: int,
-) -> tuple[BinaryIO, int, str]:
-    normalized = _normalize_agent_path(path)
-    entry = await _agent_stat(context, normalized)
-    if entry["kind"] != "file":
-        raise ApiError(400, "file.notAFile")
-    size = entry["size"]
-    if not isinstance(size, int) or size > max_bytes:
-        raise ApiError(413, "file.tooLarge")
-    assert context.agent_id is not None
-    grant, ticket = transfer_tickets.create_upload(context.agent_id, size=size)
-    try:
-        result = await _agent_request(
-            context,
-            "filesystem.export",
-            {
-                "path": normalized,
-                "transfer": _transfer_spec(
-                    request, context.agent_id, grant.ticket_id, grant.token
-                ),
-            },
-            timeout=EXPORT_TIMEOUT_SECONDS,
-        )
-        result_size = result.get("size")
-        result_sha256 = result.get("sha256")
-        if (
-            result_size != ticket.actual_size
-            or result_sha256 != ticket.actual_sha256
-            or not isinstance(result_size, int)
-            or not isinstance(result_sha256, str)
-            or not _SHA256_RE.fullmatch(result_sha256)
-            or ticket.content is None
-        ):
-            raise ApiError(502, "executionAgent.protocolError")
-        return ticket.content, result_size, result_sha256
-    except BaseException:
-        if ticket.content is not None:
-            ticket.content.close()
-        raise
-    finally:
-        transfer_tickets.revoke(grant.ticket_id)
+class _WorkspaceClient(ExecutionClient):
+    """Use the normal transfer client while enforcing HTTP workspace rights and error mapping."""
+
+    def __init__(self, context: _FileContext):
+        assert context.agent_id is not None
+        super().__init__(context.agent_id, context.agent_operations, context.current_directory)
+        self.context = context
+
+    async def request(self, operation: str, arguments: dict, result_model: type[ExecutionResult],
+                      *, timeout: float | None = None) -> ExecutionResult:
+        options = {"timeout": timeout} if timeout is not None else {}
+        result = await _agent_request(self.context, operation, arguments, **options)
+        try:
+            return result_model.model_validate(result, extra="forbid")
+        except ValidationError as exc:
+            raise ApiError(502, "executionAgent.protocolError") from exc
 
 
-async def _agent_text_preview(
-    context: _FileContext, path: str, request: Request, *, max_bytes: int
-) -> tuple[str, str]:
-    normalized = _normalize_agent_path(path)
+def _native_storage(context: _FileContext) -> ComputerStorage | SessionStorageAdapter:
+    if context.agent_id is not None:
+        return ComputerStorage(_WorkspaceClient(context))
+    if context.root_files is None:
+        raise ApiError(400, "file.invalidRoot")
+    return SessionStorageAdapter(context.root_files)
+
+
+def _storage(context: _FileContext) -> StorageAdapter:
+    return context.tree if context.tree is not None else _native_storage(context)
+
+
+async def _agent_revision(context: _FileContext, path: str) -> str:
     result = await _agent_request(
         context,
         "filesystem.read",
-        {"path": normalized, "offset": 1, "limit": 1, "maxLineLength": 1},
+        {"path": _normalize_agent_path(path), "offset": 1, "limit": 1, "maxLineLength": 1},
     )
     revision = result.get("sha256")
     if not isinstance(revision, str) or not _SHA256_RE.fullmatch(revision):
         raise ApiError(502, "executionAgent.protocolError")
-    handle, _, digest = await _agent_export(
-        context, normalized, request, max_bytes=max_bytes
-    )
-    try:
-        data = handle.read(max_bytes + 1)
-    finally:
-        handle.close()
-    if digest != revision:
-        raise ApiError(409, "file.changed")
-    try:
-        return data.decode("utf-8", errors="strict"), revision
-    except UnicodeDecodeError as exc:
-        raise ApiError(400, "file.invalidEncoding") from exc
+    return revision
 
 
 @router.get("/entries")
 async def list_entries(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-    path: str = Query(default="."),
-    offset: int = Query(default=0, ge=0),
+    path: str = ".",
+    offset: Annotated[int, Query(ge=0)] = 0,
     scope: FileScope = FileScope.FILESYSTEM,
     session_id: UUID | None = None,
     current_directory: str | None = None,
@@ -743,44 +624,9 @@ async def list_entries(
         execution_agent_id=execution_agent_id,
     )
     try:
-        if context.agent_id is not None:
-            normalized = _normalize_agent_path(path)
-            result = await _agent_request(
-                context,
-                "filesystem.list",
-                {"path": normalized, "offset": offset, "limit": 1_000},
-            )
-            raw_entries = result.get("entries")
-            has_more = result.get("hasMore")
-            next_offset = result.get("nextOffset")
-            if (
-                not isinstance(raw_entries, list)
-                or not isinstance(has_more, bool)
-                or next_offset is not None
-                and (not isinstance(next_offset, int) or isinstance(next_offset, bool))
-            ):
-                raise ApiError(502, "executionAgent.protocolError")
-            entries = [_agent_entry(entry) for entry in raw_entries]
-            for entry in entries:
-                expected_parent = computer_parent(entry["path"])
-                if expected_parent != normalized:
-                    raise ApiError(502, "executionAgent.protocolError")
-            return {
-                "path": normalized,
-                "entries": entries,
-                "hasMore": has_more,
-                "nextOffset": next_offset,
-            }
-        entries, has_more, next_offset = await asyncio.to_thread(
-            _list_context, context, path, offset
-        )
-        return {
-            "path": path,
-            "entries": entries,
-            "hasMore": has_more,
-            "nextOffset": next_offset,
-        }
-    except RootFileError as exc:
+        path = context.normalize_path(path)
+        return {"path": path, **await _storage(context).list(path, offset)}
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
 
 
@@ -793,38 +639,26 @@ async def create_directory(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     context = await _file_context(
         scope,
         session_id,
         user,
         db,
+        root_identity=root_identity,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
         for_update=session_id is not None,
     )
     try:
-        if context.agent_id is not None:
-            path = _normalize_agent_path(
-                _join_path(payload.parent, validate_upload_filename(payload.name))
-            )
-            await _clear_file_grants(db, user, context, (path,))
-            await db.commit()
-            result = await _agent_request(
-                context, "filesystem.mkdir", {"path": path, "parents": False}
-            )
-            if result.get("path") != path:
-                raise ApiError(502, "executionAgent.protocolError")
-            return {
-                "name": PurePosixPath(path).name,
-                "path": path,
-                "kind": "directory",
-            }
-        assert context.root_files is not None and context.root is not None
-        path = _join_path(payload.parent, payload.name)
-        await asyncio.to_thread(context.root_files.create_directory, context.root, path)
-        return {"name": payload.name, "path": path, "kind": "directory"}
-    except RootFileError as exc:
+        name = validate_upload_filename(payload.name)
+        path = context.normalize_path(_join_path(payload.parent, name))
+        if context.root_files is None:
+            await _prepare_mutation(db, user, context, path)
+        await _storage(context).mkdir(path)
+        return {"name": name, "path": path, "kind": "directory"}
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
 
 
@@ -834,74 +668,43 @@ async def upload_file(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     file: Annotated[UploadFile, File()],
     request: Request = None,
-    parent: str = Query(default="."),
+    parent: str = ".",
     scope: FileScope = FileScope.FILESYSTEM,
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     context = await _file_context(
         scope,
         session_id,
         user,
         db,
+        root_identity=root_identity,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
         for_update=session_id is not None,
     )
     max_upload_bytes = context.instance_limits.max_upload_bytes
     try:
-        if context.agent_id is not None:
-            if request is None:
-                raise ApiError(500, "internal.unexpected")
-            path = _normalize_agent_path(
-                _join_path(parent, validate_upload_filename(file.filename))
-            )
-            await _clear_file_grants(db, user, context, (path,))
-            await db.commit()
-            staged, size, digest = await asyncio.to_thread(
-                stage_file, file.file, max_bytes=max_upload_bytes
-            )
-            assert context.agent_id is not None
-            grant, _ = transfer_tickets.create_download(
-                context.agent_id, staged, size=size, sha256=digest
-            )
-            try:
-                result = await _agent_request(
-                    context,
-                    "filesystem.import",
-                    {
-                        "path": path,
-                        "transfer": _transfer_spec(
-                            request, context.agent_id, grant.ticket_id, grant.token
-                        ),
-                        "size": size,
-                        "sha256": digest,
-                        "overwrite": False,
-                    },
-                )
-                if (
-                    result.get("path") != path
-                    or result.get("size") != size
-                    or result.get("sha256") != digest
-                ):
-                    raise ApiError(502, "executionAgent.protocolError")
-            finally:
-                transfer_tickets.revoke(grant.ticket_id)
-            entry = await _agent_stat(context, path)
+        path = context.normalize_path(_join_path(parent, validate_upload_filename(file.filename)))
+        if context.tree is not None:
+            limit = min(max_upload_bytes, MAX_VFS_BYTES)
+            data = await file.read(limit + 1)
+            if len(data) > limit:
+                raise ApiError(413, "file.tooLarge")
+            await _prepare_mutation(db, user, context, path)
+            await context.tree.write(path, data)
+            entry = await context.tree.stat(path)
         else:
-            assert context.root_files is not None and context.root is not None
-            path = _join_path(parent, validate_upload_filename(file.filename))
-            created = await asyncio.to_thread(
-                context.root_files.create_file,
-                context.root,
-                path,
-                file.file,
-                max_bytes=max_upload_bytes,
-            )
-            entry = _root_entry_payload(created)
+            storage = _native_storage(context)
+            if context.agent_id is not None:
+                await _prepare_mutation(db, user, context, path)
+            entry = await storage.create_stream(path, file.file, max_upload_bytes)
+            if context.agent_id is not None:
+                entry = await storage.stat(path)
         return {"entry": entry}
-    except RootFileError as exc:
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
     except OSError as exc:
         if exc.errno == errno.ENOSPC:
@@ -935,45 +738,32 @@ async def preview_file(
     image_preview_bytes = context.instance_limits.max_image_preview_bytes
     text_preview_bytes = context.instance_limits.max_editable_text_bytes
     suffix = PurePosixPath(path).suffix.casefold()
-    file_preview_bytes = (
-        min(image_preview_bytes, MAX_SAFE_SVG_BYTES)
-        if suffix == ".svg"
-        else image_preview_bytes
-    )
+    storage = _storage(context)
     try:
-        if suffix in _AUDIO_MIME_TYPES or suffix == ".pdf":
-            if context.agent_id is not None:
-                entry = await _agent_stat(context, _normalize_agent_path(path))
-                if entry["kind"] != "file":
-                    raise ApiError(400, "file.notAFile")
-            else:
-                handle = await asyncio.to_thread(_open_context, context, path)
-                handle.close()
-            return {"kind": "pdf" if suffix == ".pdf" else "audio", "mimeType": "application/pdf" if suffix == ".pdf" else _AUDIO_MIME_TYPES[suffix]}
+        path = context.normalize_path(path)
+        if suffix in _AUDIO_MIME_TYPES or (suffix == ".pdf" and context.tree is None):
+            entry = await storage.stat(path)
+            if entry["kind"] != "file":
+                raise ApiError(400, "file.notAFile")
+            if suffix == ".pdf":
+                return {"kind": "pdf", "mimeType": "application/pdf"}
+            return {"kind": "audio", "mimeType": _AUDIO_MIME_TYPES[suffix]}
         if suffix == ".stl":
-            if context.agent_id is not None:
-                if request is None:
-                    raise ApiError(500, "internal.unexpected")
-                handle, _, _ = await _agent_export(
-                    context, path, request, max_bytes=_STL_PREVIEW_BYTES
-                )
-                with handle:
-                    data = handle.read(_STL_PREVIEW_BYTES + 1)
-            else:
-                data = await asyncio.to_thread(
-                    _read_context, context, path, _STL_PREVIEW_BYTES
-                )
+            data = await storage.read(path, _STL_PREVIEW_BYTES)
             try:
                 await asyncio.to_thread(validate_binary_stl, data)
             except ValueError:
                 return {"kind": "none", "reason": "unsupported"}
             return {"kind": "stl"}
         if context.agent_id is not None and suffix not in {*_IMAGE_SUFFIXES, ".svg"}:
-            if request is None:
-                raise ApiError(500, "internal.unexpected")
-            content, revision = await _agent_text_preview(
-                context, path, request, max_bytes=text_preview_bytes
-            )
+            revision = await _agent_revision(context, path)
+            data = await storage.read(path, text_preview_bytes)
+            if hashlib.sha256(data).hexdigest() != revision:
+                raise ApiError(409, "file.changed")
+            try:
+                content = data.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ApiError(400, "file.invalidEncoding") from exc
             if "\0" in content:
                 return {"kind": "none", "reason": "unsupported"}
             return {
@@ -986,79 +776,18 @@ async def preview_file(
                 "encoding": "utf-8",
                 "revision": revision,
             }
-        if context.agent_id is not None:
-            if request is None:
-                raise ApiError(500, "internal.unexpected")
-            handle, _, _ = await _agent_export(
-                context, path, request, max_bytes=file_preview_bytes
-            )
-            with handle:
-                data = handle.read(file_preview_bytes + 1)
-        else:
-            data = await asyncio.to_thread(
-                _read_context, context, path, file_preview_bytes
-            )
-    except RootFileError as exc:
+        limit = max(image_preview_bytes, text_preview_bytes)
+        if suffix == ".svg":
+            limit = min(image_preview_bytes, MAX_SAFE_SVG_BYTES)
+        elif suffix == ".pdf":
+            limit = MAX_VFS_BYTES
+        elif suffix in _IMAGE_SUFFIXES:
+            limit = image_preview_bytes
+        data = await storage.read(path, limit)
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
 
-    return await _preview_bytes(data, suffix, image_preview_bytes, text_preview_bytes)
-
-
-async def _preview_bytes(
-    data: bytes, suffix: str, image_preview_bytes: int, text_preview_bytes: int
-) -> dict:
-    if suffix == ".pdf":
-        return {"kind": "pdf", "mimeType": "application/pdf"} if b"%PDF-" in data[:1_024] else {"kind": "none", "reason": "invalidPdf"}
-    if suffix in _AUDIO_MIME_TYPES:
-        return {"kind": "audio", "mimeType": _AUDIO_MIME_TYPES[suffix]}
-    if suffix == ".stl":
-        try:
-            await asyncio.to_thread(validate_binary_stl, data)
-        except ValueError:
-            return {"kind": "none", "reason": "unsupported"}
-        return {"kind": "stl", "mimeType": "model/stl"}
-    mime_type = image_mime_type(data)
-    if mime_type is not None:
-        if len(data) > image_preview_bytes:
-            return {"kind": "none", "reason": "tooLarge"}
-        try:
-            validated = await asyncio.to_thread(
-                validate_image, data, mime_type, max_bytes=image_preview_bytes
-            )
-        except AttachmentError:
-            return {"kind": "none", "reason": "invalidImage"}
-        return {
-            "kind": "image",
-            "mimeType": validated.mime_type,
-            "width": validated.width,
-            "height": validated.height,
-        }
-    if suffix == ".svg":
-        try:
-            await asyncio.to_thread(_validate_svg, data)
-        except ValueError as exc:
-            return {"kind": "none", "reason": str(exc)}
-        return {"kind": "image", "mimeType": "image/svg+xml"}
-    if suffix in _IMAGE_SUFFIXES:
-        return {"kind": "none", "reason": "invalidImage"}
-    if len(data) > text_preview_bytes:
-        return {"kind": "none", "reason": "tooLarge"}
-    try:
-        content = data.decode("utf-8", errors="strict")
-    except UnicodeDecodeError:
-        return {"kind": "none", "reason": "unsupported"}
-    if "\0" in content:
-        return {"kind": "none", "reason": "unsupported"}
-    return {
-        "kind": (
-            "openscad"
-            if suffix == ".scad"
-            else "markdown" if suffix in _MARKDOWN_SUFFIXES else "text"
-        ),
-        "content": content,
-        "encoding": "utf-8",
-        "revision": hashlib.sha256(data).hexdigest(),
-    }
+    return await file_content.preview_bytes(data, suffix, image_preview_bytes, text_preview_bytes)
 
 
 @router.put("/files")
@@ -1071,62 +800,39 @@ async def update_file(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     context = await _file_context(
         scope,
         session_id,
         user,
         db,
+        root_identity=root_identity,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
         for_update=session_id is not None,
     )
-    if len(payload.content.encode("utf-8")) > context.instance_limits.max_editable_text_bytes:
+    data = payload.content.encode("utf-8")
+    if len(data) > context.instance_limits.max_editable_text_bytes:
         raise ApiError(413, "file.tooLarge")
-    if context.agent_id is not None:
-        path = _normalize_agent_path(payload.path)
-        await _clear_file_grants(db, user, context, (path,))
-        await db.commit()
-        result = await _agent_request(
-            context,
-            "filesystem.write",
-            {
-                "path": path,
-                "content": payload.content,
-                "expectedSha256": payload.expected_revision,
-            },
-        )
-        revision = result.get("sha256")
-        if (
-            result.get("path") != path
-            or not isinstance(revision, str)
-            or not _SHA256_RE.fullmatch(revision)
-        ):
-            raise ApiError(502, "executionAgent.protocolError")
-        return {
-            "revision": revision,
-            "entry": await _agent_stat(context, path),
-        }
-    await _clear_file_grants(db, user, context, (payload.path,))
-    await db.commit()
-
-    context = await _file_context(
-        scope,
-        session_id,
-        user,
-        db,
-        current_directory=current_directory,
-        for_update=session_id is not None,
-    )
     try:
-        revision = await asyncio.to_thread(
-            _replace_text_context,
-            context,
-            payload.path,
-            payload.content,
-            payload.expected_revision,
-        )
-    except RootFileError as exc:
+        path = context.normalize_path(payload.path)
+        await _prepare_mutation(db, user, context, path)
+        if context.root_files is not None:
+            # Revoking grants released the session lock. Revalidate before replacement.
+            context = await _file_context(
+                scope, session_id, user, db, current_directory=current_directory,
+                root_identity=root_identity, for_update=True,
+            )
+        storage = _storage(context)
+        await storage.write(path, data, payload.expected_revision)
+        result = {"revision": hashlib.sha256(data).hexdigest()}
+        if context.agent_id is not None:
+            result["entry"] = await storage.stat(path)
+        elif context.root_files is not None:
+            await db.commit()
+        return result
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
     except OSError as exc:
         if exc.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
@@ -1134,9 +840,6 @@ async def update_file(
         if exc.errno == errno.EFBIG:
             raise ApiError(413, "file.tooLarge") from exc
         raise
-    finally:
-        await db.commit()
-    return {"revision": revision}
 
 
 @router.get("/files/revisions")
@@ -1209,7 +912,7 @@ async def preview_file_revision(
         raise _context_error(exc) from exc
     if len(data) > max_bytes:
         return {"kind": "none", "reason": "tooLarge"}
-    return await _preview_bytes(
+    return await file_content.preview_bytes(
         data, suffix, context.instance_limits.max_image_preview_bytes,
         context.instance_limits.max_editable_text_bytes,
     )
@@ -1249,7 +952,7 @@ async def content_file_revision(
         raise _context_error(exc) from exc
     if len(data) > max_bytes:
         raise ApiError(415, "file.previewUnavailable")
-    preview = await _preview_bytes(data, suffix, max_bytes, 0)
+    preview = await file_content.preview_bytes(data, suffix, max_bytes, 0)
     if preview["kind"] not in {"image", "stl", "audio", "pdf"}:
         raise ApiError(415, "file.previewUnavailable")
     mime_type = preview["mimeType"]
@@ -1308,7 +1011,7 @@ async def activate_file_revision(
     context = await _file_context(
         FileScope.SESSION, session_id, user, db, for_update=True, root_identity=root_identity
     )
-    await _clear_file_grants(db, user, context, (payload.path,))
+    await _clear_context_grants(db, user, context, (payload.path,))
     await db.commit()
     context = await _file_context(
         FileScope.SESSION, session_id, user, db, for_update=True, root_identity=root_identity
@@ -1361,18 +1064,7 @@ async def preview_image(
     if suffix == ".svg":
         max_bytes = min(max_bytes, MAX_SAFE_SVG_BYTES)
     try:
-        if context.agent_id is not None:
-            if request is None:
-                raise ApiError(500, "internal.unexpected")
-            handle, _, _ = await _agent_export(
-                context, path, request, max_bytes=max_bytes
-            )
-            with handle:
-                data = handle.read(max_bytes + 1)
-        else:
-            data = await asyncio.to_thread(
-                _read_context, context, path, max_bytes
-            )
+        data = await _storage(context).read(context.normalize_path(path), max_bytes)
         if len(data) > max_bytes:
             raise ApiError(413, "file.tooLarge")
         if suffix in _AUDIO_MIME_TYPES:
@@ -1399,7 +1091,7 @@ async def preview_image(
             await asyncio.to_thread(
                 validate_image, data, mime_type, max_bytes=image_preview_bytes
             )
-    except RootFileError as exc:
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
     except (AttachmentError, ValueError) as exc:
         raise ApiError(415, "file.previewUnavailable") from exc
@@ -1538,6 +1230,8 @@ async def render_openscad_file(
     root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
     execution_agent_id: UUID | None = None,
 ) -> Response:
+    if scope is FileScope.VFS:
+        raise ApiError(400, "file.invalidRoot")
     context = await _file_context(
         scope,
         session_id,
@@ -1551,23 +1245,9 @@ async def render_openscad_file(
     if payload.expected_revision is not None:
         try:
             if context.agent_id is not None:
-                result = await _agent_request(
-                    context,
-                    "filesystem.read",
-                    {
-                        "path": _normalize_agent_path(payload.path),
-                        "offset": 1,
-                        "limit": 1,
-                        "maxLineLength": 1,
-                    },
-                )
-                revision = result.get("sha256")
-                if not isinstance(revision, str) or not _SHA256_RE.fullmatch(revision):
-                    raise ApiError(502, "executionAgent.protocolError")
+                revision = await _agent_revision(context, payload.path)
             else:
-                source = await asyncio.to_thread(
-                    _read_context, context, payload.path, MAX_TEXT_PREVIEW_BYTES
-                )
+                source = await _storage(context).read(payload.path, MAX_TEXT_PREVIEW_BYTES)
                 if len(source) > MAX_TEXT_PREVIEW_BYTES:
                     raise ApiError(413, "file.tooLarge")
                 revision = hashlib.sha256(source).hexdigest()
@@ -1636,13 +1316,19 @@ async def provided_file(
     message = await db.scalar(
         select(Message).join(ChatSession, Message.session_id == ChatSession.id).where(
             Message.id == message_id, Message.session_id == session_id,
-            ChatSession.user_id == user.id, Message.role == "tool",
+            ChatSession.user_id == user.id, Message.role == "tool", ~deleted_session_clause(),
         )
     )
     references = public_file_actions(message) if message is not None else []
     if index < 0 or index >= len(references) or references[index]["operation"] != "provide":
         raise ApiError(404, "file.fileNotFound")
     reference = references[index]
+    if reference["root"] == "vfs":
+        if action != "download":
+            raise ApiError(404, "file.fileNotFound")
+        return await download_file(
+            user, db, reference["path"], request, FileScope.VFS, root_identity=reference["rootIdentity"],
+        )
     scope = FileScope.SESSION if reference["root"] == "session" else FileScope.FILESYSTEM
     context = await _file_context(
         scope, session_id, user, db,
@@ -1697,7 +1383,7 @@ async def download_file(
     archive: Literal["zip"] | None = None,
     paths: Annotated[list[str] | None, Query(min_length=1, max_length=1_000)] = None,
     root_contents: bool = False,
-) -> StreamingResponse:
+) -> Response:
     if paths is not None and archive != "zip":
         raise ApiError(400, "file.invalidPath")
     context = await _file_context(
@@ -1710,97 +1396,32 @@ async def download_file(
         execution_agent_id=execution_agent_id,
     )
     try:
+        if context.tree is not None:
+            if archive or root_contents:
+                raise ApiError(400, "file.invalidRoot")
+            return await file_content.personal_download(context.tree, context.normalize_path(path))
+        storage = _native_storage(context)
         if archive == "zip":
-            if context.agent_id is not None:
-                if request is None:
-                    raise ApiError(500, "internal.unexpected")
-                _require_agent_operations(
-                    context, "filesystem.stat", "filesystem.list", "filesystem.export"
+            _require_agent_operations(context, "filesystem.stat", "filesystem.list", "filesystem.export")
+
+            def archive_entry(item: dict) -> ArchiveEntry:
+                return ArchiveEntry(item["path"], item["name"], item["kind"], item["size"])
+
+            async def stat_source(source: str) -> ArchiveEntry:
+                return archive_entry(await storage.stat(source))
+
+            async def list_source(source: str, offset: int) -> ArchivePage:
+                page = await storage.list(source, offset)
+                return ArchivePage(
+                    tuple(archive_entry(item) for item in page["entries"]),
+                    page["hasMore"], page["nextOffset"],
                 )
 
-                async def stat_source(source: str) -> ArchiveEntry:
-                    item = await _agent_stat(context, source)
-                    return ArchiveEntry(
-                        item["path"], item["name"], item["kind"], item["size"]
-                    )
-
-                async def list_source(source: str, offset: int) -> ArchivePage:
-                    result = await _agent_request(
-                        context,
-                        "filesystem.list",
-                        {"path": source, "offset": offset, "limit": 1_000},
-                    )
-                    values = result.get("entries")
-                    if not isinstance(values, list):
-                        raise ApiError(502, "executionAgent.protocolError")
-                    entries = tuple(
-                        ArchiveEntry(
-                            item["path"], item["name"], item["kind"], item["size"]
-                        )
-                        for value in values
-                        for item in (_agent_entry(value),)
-                    )
-                    has_more = result.get("hasMore")
-                    next_offset = result.get("nextOffset")
-                    if not isinstance(has_more, bool) or (
-                        next_offset is not None
-                        and (isinstance(next_offset, bool) or not isinstance(next_offset, int))
-                    ):
-                        raise ApiError(502, "executionAgent.protocolError")
-                    return ArchivePage(entries, has_more, next_offset)
-
-                async def open_source(source: str, limit: int) -> BinaryIO:
-                    handle, _, _ = await _agent_export(
-                        context, source, request, max_bytes=limit
-                    )
-                    return handle
-            else:
-                assert context.root_files is not None and context.root is not None
-
-                async def stat_source(source: str) -> ArchiveEntry:
-                    kind = await asyncio.to_thread(
-                        context.root_files.path_kind, context.root, source
-                    )
-                    size = None
-                    if kind == "file":
-                        resolved = await asyncio.to_thread(
-                            context.root_files.resolve, context.root, source
-                        )
-                        size = resolved.stat(follow_symlinks=False).st_size
-                    return ArchiveEntry(source, PurePosixPath(source).name, kind, size)
-
-                async def list_source(source: str, offset: int) -> ArchivePage:
-                    page = await asyncio.to_thread(
-                        context.root_files.list_directory,
-                        context.root,
-                        source,
-                        offset=offset,
-                        limit=1_000,
-                    )
-                    return ArchivePage(
-                        tuple(
-                            ArchiveEntry(item.path, item.name, item.kind, item.size)
-                            for item in page.entries
-                        ),
-                        page.has_more,
-                        page.next_offset,
-                    )
-
-                async def open_source(source: str, _limit: int) -> BinaryIO:
-                    return await asyncio.to_thread(
-                        context.root_files.open_file, context.root, source
-                    )
-
             archived = await create_zip_archive(
-                [
-                    _normalize_agent_path(path)
-                    if context.agent_id is not None
-                    else context.root_files.normalize_relative_path(path)
-                    for path in (paths or [path])
-                ],
+                [context.normalize_path(item) for item in (paths or [path])],
                 stat_path=stat_source,
                 list_directory=list_source,
-                open_file=open_source,
+                open_file=storage.open_stream,
                 file_list=paths is not None,
                 root_contents=root_contents,
             )
@@ -1810,23 +1431,18 @@ async def download_file(
                 archived.filename,
                 "application/zip",
             )
-        elif context.agent_id is not None:
-            if request is None:
-                raise ApiError(500, "internal.unexpected")
-            handle, size, _ = await _agent_export(
-                context, path, request, max_bytes=MAX_TRANSFER_BYTES
-            )
-            filename = PurePosixPath(path).name or "download"
-            media_type = "application/octet-stream"
         else:
-            handle = await asyncio.to_thread(_open_context, context, path)
+            handle = await storage.open_stream(context.normalize_path(path), MAX_TRANSFER_BYTES)
             size = None
+            if context.agent_id is not None:
+                size = handle.seek(0, SEEK_END)
+                handle.seek(0)
             filename = PurePosixPath(path).name or "download"
             media_type = "application/octet-stream"
     except FileArchiveError as exc:
         status_code = 413 if exc.code == "file.operationTooLarge" else 400
         raise ApiError(status_code, exc.code, field=exc.field) from exc
-    except RootFileError as exc:
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
     headers = {
         **_FILE_RESPONSE_HEADERS,
@@ -1853,54 +1469,36 @@ async def rename_entry(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     context = await _file_context(
         scope,
         session_id,
         user,
         db,
+        root_identity=root_identity,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
         for_update=session_id is not None,
     )
     try:
         name = validate_upload_filename(payload.name)
-    except RootFileError as exc:
-        raise _context_error(exc) from exc
-    parent = computer_parent(payload.path) if context.agent_id is not None else PurePosixPath(payload.path).parent.as_posix()
-    destination_path = _join_path(parent, name)
-    if context.agent_id is not None:
-        source_path = _normalize_agent_path(payload.path)
-        destination_path = _normalize_agent_path(destination_path)
-        await _clear_file_grants(
-            db, user, context, (source_path, destination_path)
-        )
-        await db.commit()
-        result = await _agent_request(
-            context,
-            "filesystem.rename",
-            {"path": source_path, "destination": destination_path},
-        )
-        if result.get("path") != destination_path:
-            raise ApiError(502, "executionAgent.protocolError")
-        return {"entry": await _agent_stat(context, destination_path)}
-    await _clear_file_grants(
-        db,
-        user,
-        context,
-        (payload.path, destination_path),
-    )
-    await db.commit()
-    try:
-        assert context.root_files is not None and context.root is not None
-        renamed = await asyncio.to_thread(
-            context.root_files.rename_path,
-            context.root,
-            payload.path,
-            name,
-        )
-        entry = _root_entry_payload(renamed)
-    except RootFileError as exc:
+        source = context.normalize_path(payload.path)
+        parent = computer_parent(source) if context.agent_id is not None else str(PurePosixPath(source).parent)
+        destination = context.normalize_path(_join_path(parent, name))
+        await _prepare_mutation(db, user, context, source, destination)
+        storage = _storage(context)
+        if isinstance(storage, ComputerStorage):
+            await storage.rename(source, destination)
+        elif source != destination:
+            await storage.move(source, destination)
+        if context.tree is not None:
+            await db.commit()
+        entry = await storage.stat(destination)
+        if context.root_files is not None and entry["kind"] == "directory":
+            await rebase_directories(db, user.id, source, destination, session_id=context.root_files.session_id)
+            await db.commit()
+    except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
     except OSError as exc:
         if exc.errno in {errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP}:
@@ -1918,81 +1516,58 @@ async def delete_entry(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> None:
     context = await _file_context(
         scope,
         session_id,
         user,
         db,
+        root_identity=root_identity,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
         for_update=session_id is not None,
     )
-    if context.agent_id is not None:
-        normalized = _normalize_agent_path(path)
-        await _clear_file_grants(db, user, context, (normalized,))
-        await db.commit()
-        result = await _agent_request(
-            context,
-            "filesystem.delete",
-            {"path": normalized, "recursive": True},
-        )
-        if result:
-            raise ApiError(502, "executionAgent.protocolError")
-        return
-    if context.root is FileRoot.SESSION:
-        await _clear_file_grants(db, user, context, (path,))
-        await db.commit()
-        try:
-            assert context.root_files is not None
-            await asyncio.to_thread(
-                context.root_files.delete_path,
-                FileRoot.SESSION,
-                path,
-                recursive=True,
-            )
-        except RootFileError as exc:
-            raise _context_error(exc) from exc
-        return
-
-    raise ApiError(400, "file.workspaceNotSelected")
-
-
-async def _import_agent_file(
-    context: _FileContext,
-    path: str,
-    source: BinaryIO,
-    size: int,
-    digest: str,
-    request: Request,
-) -> dict:
-    assert context.agent_id is not None
-    grant, _ = transfer_tickets.create_download(
-        context.agent_id, source, size=size, sha256=digest
-    )
     try:
-        result = await _agent_request(
-            context,
-            "filesystem.import",
-            {
-                "path": path,
-                "transfer": _transfer_spec(
-                    request, context.agent_id, grant.ticket_id, grant.token
-                ),
-                "size": size,
-                "sha256": digest,
-                "overwrite": False,
-            },
-        )
-        if (
-            result.get("path") != path
-            or result.get("size") != size
-            or result.get("sha256") != digest
-        ):
-            raise ApiError(502, "executionAgent.protocolError")
-    finally:
-        transfer_tickets.revoke(grant.ticket_id)
-    return await _agent_stat(context, path)
+        path = context.normalize_path(path)
+        await _prepare_mutation(db, user, context, path)
+        await _storage(context).delete(path, recursive=True)
+        if context.root_files is not None:
+            await rebase_directories(db, user.id, path, None, session_id=context.root_files.session_id)
+        if context.agent_id is None:
+            await db.commit()
+    except (RootFileError, ExecutionClientError) as exc:
+        raise _context_error(exc) from exc
+
+
+async def _transfer_vfs(
+    context: _FileContext, user: UserAccount, payload: CopyMoveEntryRequest, move: bool,
+) -> dict:
+    tree = context.tree
+    assert tree is not None
+    src = await tree.resolve(context.normalize_path(payload.path))
+    dst = await tree.resolve(context.normalize_path(payload.destination))
+    if src.relative == "." or dst.relative == ".":
+        raise ApiError(400, "file.rootMutationForbidden")
+    if move and (src.kind != dst.kind or src.session_id != dst.session_id):
+        raise ApiError(400, "file.crossBoundaryMoveUnavailable")
+
+    # Only explicit transfers may address a session mount. Revoke grants in
+    # the destination's native namespace (also the source's for a move).
+    destination = context
+    paths = (src.path, dst.path) if move else (dst.path,)
+    if dst.kind == "session":
+        destination = _FileContext(root=FileRoot.SESSION, root_files=tree._session_files(dst))
+        paths = (src.relative, dst.relative) if move else (dst.relative,)
+    await _clear_context_grants(tree.db, user, destination, paths)
+    await tree.db.commit()
+    await tree.recheck(src)
+    await tree.recheck(dst)
+    await tree.transfer(src, dst, move)
+    if move:
+        await tree.db.commit()
+    entry = await tree.storage_for(dst).stat(dst.relative)
+    return {"entry": {**entry, "path": dst.path, "system": False}}
 
 
 async def _copy_or_move_entry(
@@ -2006,7 +1581,10 @@ async def _copy_or_move_entry(
     session_id: UUID | None,
     current_directory: str | None,
     execution_agent_id: UUID | None,
+    root_identity: str | None = None,
 ) -> dict:
+    if (scope is FileScope.VFS) != (payload.destination_scope is FileScope.VFS):
+        raise ApiError(400, "file.invalidRoot")
     source = await _file_context(
         scope,
         session_id,
@@ -2014,8 +1592,19 @@ async def _copy_or_move_entry(
         db,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
+        root_identity=root_identity,
         for_update=move and session_id is not None,
     )
+    if source.tree is not None:
+        if any(value is not None for value in (
+            payload.destination_session_id, payload.destination_execution_agent_id,
+            payload.destination_current_directory,
+        )):
+            raise ApiError(400, "file.invalidRoot")
+        try:
+            return await _transfer_vfs(source, user, payload, move)
+        except RootFileError as exc:
+            raise _context_error(exc) from exc
     destination_session_id = (
         payload.destination_session_id
         if payload.destination_execution_agent_id is not None
@@ -2031,20 +1620,8 @@ async def _copy_or_move_entry(
         for_update=destination_session_id is not None,
     )
     try:
-        if source.agent_id is not None:
-            source_path = _normalize_agent_path(payload.path)
-        elif source.root_files is not None:
-            source_path = source.root_files.normalize_relative_path(payload.path)
-        else:
-            raise ApiError(400, "file.invalidRoot")
-        if destination.agent_id is not None:
-            destination_path = _normalize_agent_path(payload.destination)
-        elif destination.root_files is not None:
-            destination_path = destination.root_files.normalize_relative_path(
-                payload.destination
-            )
-        else:
-            raise ApiError(400, "file.invalidRoot")
+        source_path = source.normalize_path(payload.path)
+        destination_path = destination.normalize_path(payload.destination)
     except RootFileError as exc:
         raise _context_error(exc) from exc
     same_agent = source.agent_id is not None and source.agent_id == destination.agent_id
@@ -2076,99 +1653,25 @@ async def _copy_or_move_entry(
     await _clear_context_grants(db, user, destination, (destination_path,))
     await db.commit()
 
-    if same_agent:
-        operation_context = source if move or source.agent_writable else replace(
-            source, agent_writable=True
-        )
-        result = await _agent_request(
-            operation_context,
-            "filesystem.move" if move else "filesystem.copy",
-            {
-                "path": source_path,
-                "destination": destination_path,
-            },
-        )
-        if result.get("path") != destination_path:
-            raise ApiError(502, "executionAgent.protocolError")
-        return {"entry": await _agent_stat(destination, destination_path)}
-
-    if same_managed_root:
-        operation = source.root_files.move_path if move else source.root_files.copy_path
-        try:
-            await asyncio.to_thread(
-                operation,
-                source.root,
-                source_path,
-                destination.root,
-                destination_path,
-            )
-            parent = PurePosixPath(destination_path).parent.as_posix()
-            listed = await asyncio.to_thread(
-                destination.root_files.list_entries,
-                destination.root,
-                parent,
-                offset=0,
-                limit=1_000,
-            )
-            entry = next(
-                (item for item in listed.entries if item.path == destination_path),
-                None,
-            )
-            if entry is None:
-                raise ApiError(502, "internal.unexpected")
-        except RootFileError as exc:
-            raise _context_error(exc) from exc
-        return {"entry": _root_entry_payload(entry)}
-
-    if source.agent_id is not None:
-        handle, size, digest = await _agent_export(
-            source, source_path, request, max_bytes=MAX_TRANSFER_BYTES
-        )
-    else:
-        try:
-            source_handle = await asyncio.to_thread(_open_context, source, source_path)
-            try:
-                handle, size, digest = await asyncio.to_thread(
-                    stage_file, source_handle, max_bytes=MAX_TRANSFER_BYTES
-                )
-            finally:
-                source_handle.close()
-        except RootFileError as exc:
-            raise _context_error(exc) from exc
-
     try:
-        if destination.agent_id is not None:
-            entry = await _import_agent_file(
-                destination, destination_path, handle, size, digest, request
-            )
-        elif destination.root_files is not None and destination.root is not None:
-            created = await asyncio.to_thread(
-                destination.root_files.create_file,
-                destination.root,
-                destination_path,
-                handle,
-                max_bytes=MAX_TRANSFER_BYTES,
-            )
-            entry = _root_entry_payload(created)
-        else:
-            raise ApiError(400, "file.invalidRoot")
-    except RootFileError as exc:
-        raise _context_error(exc) from exc
-    finally:
-        handle.close()
+        storage = _native_storage(destination)
+        if same_agent or same_managed_root:
+            if move:
+                await storage.move(source_path, destination_path)
+            else:
+                await storage.copy(source_path, destination_path)
+            entry = await storage.stat(destination_path)
+            if move and same_managed_root and entry["kind"] == "directory":
+                await rebase_directories(db, user.id, source_path, destination_path, session_id=source.root_files.session_id)
+                await db.commit()
+            return {"entry": entry}
 
-    if move:
-        try:
-            if source.root_files is not None and source.root is not None:
-                await asyncio.to_thread(
-                    source.root_files.delete_path,
-                    source.root,
-                    source_path,
-                    recursive=False,
-                )
-        except RootFileError as exc:
-            raise _context_error(exc) from exc
-    return {"entry": entry}
+        entry = await copy_file(_native_storage(source), source_path, storage, destination_path, MAX_TRANSFER_BYTES)
+        if destination.agent_id is not None:
+            entry = await storage.stat(destination_path)
+        return {"entry": entry}
+    except (RootFileError, ExecutionClientError) as exc:
+        raise _context_error(exc) from exc
 
 
 @router.post("/entries/copy")
@@ -2181,6 +1684,7 @@ async def copy_entry(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     return await _copy_or_move_entry(
         payload,
@@ -2189,6 +1693,7 @@ async def copy_entry(
         request,
         move=False,
         scope=scope,
+        root_identity=root_identity,
         session_id=session_id,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,
@@ -2205,6 +1710,7 @@ async def move_entry(
     session_id: UUID | None = None,
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
+    root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
 ) -> dict:
     return await _copy_or_move_entry(
         payload,
@@ -2213,6 +1719,7 @@ async def move_entry(
         request,
         move=True,
         scope=scope,
+        root_identity=root_identity,
         session_id=session_id,
         current_directory=current_directory,
         execution_agent_id=execution_agent_id,

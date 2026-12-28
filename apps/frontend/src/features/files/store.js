@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 import { useControlCenterStore } from 'src/stores/control-center'
-import { sessionScopeParams } from 'src/features/chat/state'
 import { safeFileDownloadUrl } from 'src/features/files/attachments'
 import {
   absoluteComputerPath,
@@ -12,10 +11,17 @@ import {
   replaceCachedEntry,
   requireWritableContext,
   supportsWorkspaceOperation,
+  virtualEntries,
   workspaceContextKey
 } from 'src/features/files/state'
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u
+
+function uploadFile(file, params) {
+  const body = new FormData()
+  body.append('file', file, file.name)
+  return api.post('/workspace/files', body, { params })
+}
 
 export async function fetchFileRevisionPreview(revision, params, options = {}) {
   return (await api.get(`/workspace/files/revisions/${revision}/preview`, { params, ...options })).data
@@ -28,7 +34,11 @@ export const useWorkspaceStore = defineStore('workspace', {
     currentDirectory: null,
     workspaceContext: null,
     rootIdentity: null,
-    projectFolders: null,
+    sessionFolder: null,
+    storageSettings: null,
+    workingFolder: null,
+    virtualDirectory: null,
+    storageError: null,
     entries: {},
     pendingRemovals: new Map(),
     hasMore: {},
@@ -64,7 +74,10 @@ export const useWorkspaceStore = defineStore('workspace', {
     contextVersion: 0
   }),
   getters: {
-    removalRoot: (state) => JSON.stringify([state.scope, state.scope === 'session'
+    staleBinding: (state) => state.scope === 'vfs' && Boolean(state.activeFileTabId
+      && state.storageSettings?.binding !== state.rootIdentity),
+    removalRoot: (state) => JSON.stringify([state.scope, state.scope === 'vfs'
+      ? state.rootIdentity : state.scope === 'session'
       ? state.rootIdentity || state.sessionId : state.workspaceContext?.executionAgentId]),
     entryRemovalPending() {
       return (path) => [...(this.pendingRemovals.get(this.removalRoot) || [])]
@@ -91,41 +104,83 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
     operationAvailable: (state) => (operation) => (
-      state.scope === 'session'
+      state.scope === 'vfs' ? Boolean(state.rootIdentity && !state.staleBinding) : state.scope === 'session'
         ? Boolean(state.sessionId)
         : supportsWorkspaceOperation(state.workspaceContext, operation)
     )
   },
   actions: {
-    async loadProjectFolders(projectId) {
-      if (!projectId) return
-      const previous = this.projectFolders?.projectId === projectId ? this.projectFolders : null
-      if (previous?.loading) return
-      this.projectFolders = { projectId, items: previous?.items || [], loading: true, error: null }
-      const folders = this.projectFolders
-      try {
-        const items = new Map()
-        let cursor
-        do {
-          const { data } = await api.get('/sessions', {
-            params: { ...sessionScopeParams(projectId), pageSize: 100, cursor },
-            suppressErrorToast: true
-          })
-          if (this.projectFolders !== folders) return
-          for (const session of data.items) items.set(session.id, session)
-          cursor = data.nextCursor
-        } while (cursor)
-        folders.items = [...items.values()]
-      } catch (error) {
-        folders.error = error
-      } finally {
-        folders.loading = false
+    async loadStorageSettings({ refresh = false } = {}) {
+      const previous = this.storageSettings
+      if (previous && !refresh) return previous
+      const sessionId = this.sessionId
+      const version = this.contextVersion
+      const { data } = await api.get('/vfs/settings')
+      if (sessionId !== this.sessionId || (refresh && version !== this.contextVersion)) return null
+      if (previous !== this.storageSettings) return this.storageSettings
+      if (previous && previous.binding !== data.binding) {
+        if (this.virtualDirectory) this.virtualDirectory = '/'
+        this.workingFolder = null
       }
+      this.storageSettings = data
+      return this.storageSettings
+    },
+    async saveStorageSettings(settings) {
+      if (this.hasDirtyEditors) throw new Error('Unsaved file changes')
+      const sessionId = this.sessionId
+      const { data } = await api.put('/vfs/settings', settings)
+      if (sessionId !== this.sessionId) return
+      this.storageSettings = data
+      this.virtualDirectory = this.scope === 'vfs' ? '/' : null
+      if (this.scope === 'vfs') {
+        this.reset(false)
+        this.rootIdentity = data.binding
+        await this.openDirectory('/')
+      }
+      void this.fetchWorkingFolder()
+    },
+    async fetchWorkingFolder() {
+      const sessionId = this.sessionId
+      if (!sessionId) return
+      const previous = this.workingFolder
+      const result = await api.get('/vfs/directory', {
+        params: { sessionId }, suppressErrorToast: true
+      }).catch(() => null)
+      if (sessionId === this.sessionId && previous === this.workingFolder) this.workingFolder = result?.data || null
+    },
+    async setWorkingFolder(path, binding) {
+      const sessionId = this.sessionId
+      const { data } = await api.put('/vfs/directory', { sessionId, path, binding })
+      if (sessionId === this.sessionId) this.workingFolder = data
+    },
+    async transferEntry(source, destination, binding, move) {
+      const version = this.contextVersion
+      await api.post(move ? '/workspace/entries/move' : '/workspace/entries/copy', {
+        path: source, destination, destination_scope: 'vfs'
+      }, { params: { scope: 'vfs', root_identity: binding } })
+      if (version === this.contextVersion) {
+        if (move) void this.fetchWorkingFolder()
+        await this.load(this.directoryPath, false, true)
+        void this.refreshStorageUsage()
+      }
+    },
+    async openVirtualDirectory(path, sessionFolder = null) {
+      const version = this.contextVersion
+      if (!sessionFolder && (!await this.loadStorageSettings() || version !== this.contextVersion)) return
+      const scope = sessionFolder ? 'session' : 'vfs'
+      if (this.scope !== scope || sessionFolder) {
+        this.reset(false)
+        this.scope = scope
+        this.sessionFolder = sessionFolder
+        this.rootIdentity = sessionFolder?.sessionId || this.storageSettings.binding
+      }
+      this.virtualDirectory = sessionFolder ? null : path
+      return this.openDirectory(sessionFolder ? '.' : path)
     },
     persistView() {
       const controlCenter = useControlCenterStore()
       if (
-        !this.sessionId
+        this.scope === 'vfs' || !this.sessionId
         || !controlCenter.ready
         || controlCenter.sessionId !== this.sessionId
       ) return
@@ -163,6 +218,10 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (sessionChanged) {
         this.activeFileTabId = null
         this.fileTabStates = {}
+        this.storageSettings = null
+        this.workingFolder = null
+        this.sessionFolder = null
+        this.virtualDirectory = null
       }
       if (sessionChanged) this.scope = sessionId ? 'session' : 'filesystem'
       else if (
@@ -187,6 +246,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.contextVersion += 1
       this.viewVersion += 1
       this.entries = {}
+      this.storageError = null
       this.hasMore = {}
       this.loading = {}
       this.loadVersions = {}
@@ -272,7 +332,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.reset(false)
       this.activeFileTabId = tab.tabId
       this.scope = target.scope
-      this.rootIdentity = target.scope === 'session' ? target.rootIdentity : null
+      this.rootIdentity = target.scope === 'filesystem' ? null : target.rootIdentity
       this.currentDirectory = target.currentDirectory || this.currentDirectory
       this.workspaceContext = workspaceContext || this.workspaceContext
       this.selectedPath = target.path
@@ -364,10 +424,10 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
     fileTarget(entry, edit = false) {
       if (entry?.kind !== 'file') return null
-      if (this.scope === 'session') {
+      if (this.scope !== 'filesystem') {
         if (!this.rootIdentity) return null
         return {
-          scope: 'session',
+          scope: this.scope,
           path: entry.path,
           name: entry.name,
           rootIdentity: this.rootIdentity,
@@ -435,6 +495,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.fileChangeVersions[path] = (this.fileChangeVersions[path] || 0) + 1
     },
     activeFileSnapshot(expectedExecutionAgentId = undefined) {
+      if (this.scope === 'vfs' && (!this.activeFileTabId || this.staleBinding || !this.rootIdentity)) return null
       const controlCenter = useControlCenterStore()
       const path = this.viewedEntry?.path
       const sha256 = this.filePreviews[path]?.revision
@@ -451,7 +512,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         || this.selectedPath !== path
         || !SHA256_PATTERN.test(sha256 || '')
       ) return null
-      const rootIdentity = this.scope === 'session' ? this.rootIdentity : null
+      const rootIdentity = this.scope !== 'filesystem' ? this.rootIdentity : null
       if (this.scope === 'session' && !rootIdentity) return null
       if (this.scope === 'session' && rootIdentity !== this.sessionId) return null
       if (
@@ -460,8 +521,8 @@ export const useWorkspaceStore = defineStore('workspace', {
         && this.workspaceContext?.executionAgentId !== expectedExecutionAgentId
       ) return null
       return {
-        root: this.scope === 'session' ? 'session' : 'workspace',
-        ...(rootIdentity ? { root_identity: rootIdentity } : {}),
+        root: this.scope === 'filesystem' ? 'workspace' : this.scope,
+        ...(this.scope === 'vfs' ? { rootIdentity } : rootIdentity ? { root_identity: rootIdentity } : {}),
         ...(this.scope === 'filesystem' ? {
           execution_agent_id: this.workspaceContext.executionAgentId
         } : {}),
@@ -475,8 +536,8 @@ export const useWorkspaceStore = defineStore('workspace', {
         && this.workspaceContext?.executionAgentId
       return {
         scope: this.scope,
-        ...(this.sessionId ? { session_id: this.sessionId } : {}),
-        ...(this.scope === 'session' && this.rootIdentity ? { root_identity: this.rootIdentity } : {}),
+        ...(this.scope !== 'vfs' && this.sessionId ? { session_id: this.sessionId } : {}),
+        ...(this.scope !== 'filesystem' && this.rootIdentity ? { root_identity: this.rootIdentity } : {}),
         ...(liveFilesystemContext
           ? { execution_agent_id: this.workspaceContext.executionAgentId }
           : {}),
@@ -487,10 +548,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
     readRequestParams(extra = {}) {
-      return {
-        ...this.requestParams(),
-        ...extra
-      }
+      return this.requestParams(extra)
     },
     fileUrl(action, path) {
       if (!this.operationAvailable(action === 'download' ? 'filesystem.export' : 'filesystem.read')) return ''
@@ -498,6 +556,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       return `/api/workspace/files/${action}?${params}`
     },
     archiveUrl(path) {
+      if (this.scope === 'vfs') return ''
       if (!['filesystem.stat', 'filesystem.list', 'filesystem.export'].every(this.operationAvailable)) return ''
       const params = new URLSearchParams(this.readRequestParams({ path, archive: 'zip' }))
       return `/api/workspace/files/download?${params}`
@@ -510,17 +569,17 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.loadVersions[path] = loadVersion
       this.loading[path] = true
       try {
-        const response = await api.get('/workspace/entries', {
+        const { data } = await api.get('/workspace/entries', {
           params: this.readRequestParams({ path, ...(append ? { offset: this.nextOffset[path] } : {}) }),
           suppressErrorToast: true
         })
         if (version === this.contextVersion && loadVersion === this.loadVersions[path]) {
-          if (response.data.rootIdentity) this.rootIdentity = response.data.rootIdentity
-          this.entries[path] = append
-            ? [...(this.entries[path] || []), ...response.data.entries]
-            : response.data.entries
-          this.hasMore[path] = response.data.hasMore === true
-          this.nextOffset[path] = response.data.nextOffset ?? null
+          if (data.rootIdentity) this.rootIdentity = data.rootIdentity
+          if (this.scope === 'vfs' && path === '/') this.storageError = data.storageError || null
+          const entries = append ? [...(this.entries[path] || []), ...data.entries] : data.entries
+          this.entries[path] = this.scope === 'vfs' ? virtualEntries(entries, this.sessionId) : entries
+          this.hasMore[path] = data.hasMore === true
+          this.nextOffset[path] = data.nextOffset ?? null
           delete this.loadErrors[path]
         }
       } catch (error) {
@@ -588,10 +647,9 @@ export const useWorkspaceStore = defineStore('workspace', {
       requireWritableContext(this)
       if (!this.operationAvailable('filesystem.mkdir')) throw new Error('Filesystem operation is unavailable')
       const storageSessionId = this.managedStorageSessionId()
-      await api.post('/workspace/directories', { parent, name }, {
-        params: this.requestParams()
-      })
-      await this.load(parent)
+      const version = this.contextVersion
+      await api.post('/workspace/directories', { parent, name }, { params: this.requestParams() })
+      if (version === this.contextVersion) await this.load(parent)
       if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
     },
     async deleteEntry(path, { mayDiscardDraft = () => false, onRemoved } = {}) {
@@ -641,12 +699,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!this.operationAvailable('filesystem.rename')) throw new Error('Filesystem operation is unavailable')
       const storageSessionId = this.managedStorageSessionId()
       const version = this.contextVersion
-      const params = this.requestParams()
-      const { data } = await api.patch(
-        '/workspace/entries',
-        { path, name },
-        { params }
-      )
+      const { data } = await api.patch('/workspace/entries', { path, name }, { params: this.requestParams() })
       if (version !== this.contextVersion) return data.entry
       this.contextVersion += 1
       this.loading = {}
@@ -680,11 +733,7 @@ export const useWorkspaceStore = defineStore('workspace', {
             error.uploadInterrupted = true
             throw error
           }
-          const body = new FormData()
-          body.append('file', file, file.name)
-          await api.post('/workspace/files', body, {
-            params
-          })
+          await uploadFile(file, params)
           uploaded += 1
           if (version !== this.contextVersion) {
             const error = new Error('Upload context changed')
@@ -708,33 +757,31 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!this.operationAvailable('filesystem.import')) throw new Error('Filesystem operation is unavailable')
       const storageSessionId = this.managedStorageSessionId()
       const version = this.contextVersion
-      const body = new FormData()
-      body.append('file', new File([''], name, { type: 'text/plain;charset=utf-8' }), name)
-      const { data } = await api.post('/workspace/files', body, {
-        params: this.requestParams({ parent })
-      })
-      if (version !== this.contextVersion) return data.entry
-      this.contextVersion += 1
+      const file = new File([], name, { type: 'text/plain;charset=utf-8' })
+      const { data } = await uploadFile(file, this.requestParams({ parent }))
+      if (version !== this.contextVersion) return null
+      const reloadVersion = ++this.contextVersion
       this.loading = {}
       delete this.entries[parent]
       this.openEntry(data.entry, true)
       await this.load(parent).catch(() => {})
       if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
-      return data.entry
+      return reloadVersion === this.contextVersion ? data.entry : null
     },
     async preview(path, { cache = true } = {}) {
       if (!this.operationAvailable('filesystem.read')) return null
       const contextVersion = this.contextVersion
       const previewVersion = (this.previewVersions[path] || 0) + 1
       this.previewVersions[path] = previewVersion
-      const data = (await api.get('/workspace/files/preview', {
+      const { data } = await api.get('/workspace/files/preview', {
         params: this.readRequestParams({ path }),
         suppressErrorToast: true
-      })).data
+      })
       if (
         contextVersion !== this.contextVersion
         || previewVersion !== this.previewVersions[path]
       ) return null
+      if (this.scope === 'vfs' && data.kind === 'openscad') data.kind = 'text'
       if (cache) this.filePreviews[path] = data
       return data
     },
@@ -799,13 +846,8 @@ export const useWorkspaceStore = defineStore('workspace', {
       const tabId = this.activeFileTabId
       const mutationVersion = this.editorMutationVersion
       const { data } = await api.put('/workspace/files', {
-        path,
-        content,
-        expected_revision: expectedRevision
-      }, {
-        params: this.requestParams(),
-        suppressErrorToast: true
-      })
+        path, content, expected_revision: expectedRevision
+      }, { params: this.requestParams(), suppressErrorToast: true })
       if (
         version !== this.contextVersion
         || viewVersion !== this.viewVersion
@@ -816,7 +858,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.loading = {}
       this.previewVersions[path] = (this.previewVersions[path] || 0) + 1
       const previous = this.filePreviews[path] || {}
-      this.filePreviews[path] = data.preview || {
+      this.filePreviews[path] = (this.scope !== 'vfs' && data.preview) || {
         ...previous,
         content,
         revision: data.revision

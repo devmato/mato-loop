@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -24,10 +25,10 @@ from mato_loop_backend.settings.session_profiles import SessionProfileSnapshot
 class ControlCenterFileTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    scope: Literal["session", "filesystem"]
+    scope: Literal["session", "filesystem", "vfs"]
     path: str = Field(min_length=1, max_length=4_096)
     name: str = Field(min_length=1, max_length=255)
-    root_identity: str | None = Field(default=None, min_length=36, max_length=36)
+    root_identity: str | None = Field(default=None, min_length=36, max_length=64)
     execution_agent_id: str | None = Field(default=None, min_length=36, max_length=36)
     current_directory: str | None = Field(default=None, min_length=1, max_length=4_096)
     read_only: bool = False
@@ -43,6 +44,17 @@ class ControlCenterFileTarget(BaseModel):
                 or str(UUID(self.file_id)) != self.file_id
             ):
                 raise ValueError("historical targets require a read-only session file identity and revision")
+        if self.scope == "vfs":
+            if (
+                not re.fullmatch(r"[a-f0-9]{64}", self.root_identity or "")
+                or not self.path.startswith("/") or self.path == "/."
+                or self.execution_agent_id is not None or self.current_directory is not None
+            ):
+                raise ValueError("personal file tabs require a storage binding and absolute path")
+            parts = RootFileService._parts(self.path[1:])
+            if not parts or parts[0].casefold() in {"sessions", "projekte"}:
+                raise ValueError("system folders are not personal files")
+            return self
         if self.scope == "session":
             service = RootFileService(UUID(int=0))
             try:
@@ -252,7 +264,16 @@ class ActiveOneDriveFileRequest(BaseModel):
     dirty: bool
 
 
-ActiveFileContext = ActiveFileRequest | ActiveOneDriveFileRequest
+class ActivePersonalFileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, populate_by_name=True)
+    root: Literal["vfs"]
+    root_identity: str = Field(alias="rootIdentity", pattern=r"^[a-f0-9]{64}$")
+    path: str = Field(pattern=r"^/", max_length=4096)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    dirty: bool
+
+
+ActiveFileContext = ActiveFileRequest | ActiveOneDriveFileRequest | ActivePersonalFileRequest
 
 
 class _MessageInput(BaseModel):

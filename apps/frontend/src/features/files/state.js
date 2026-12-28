@@ -1,6 +1,28 @@
 export const MAX_WORKSPACE_UPLOADS = 4
 export const MAX_WORKSPACE_UPLOAD_BYTES = 1024 * 1024 * 1024
 
+export function personalPath(path) {
+  return path.startsWith('/') && !/^\/(Sessions|Projekte)(\/|$)/iu.test(path)
+}
+
+export function virtualEntries(entries, sessionId) {
+  // Appending a page passes the previously labelled folders back through this function.
+  const folderTitle = entry => (entry.folderTitle ?? entry.name ?? '').trim()
+  const names = new Map()
+  for (const entry of entries) {
+    const name = folderTitle(entry)
+    names.set(name, (names.get(name) || 0) + 1)
+  }
+  return entries.map(entry => {
+    const id = entry.sessionId || entry.projectId
+    if (!id) return entry
+    const title = folderTitle(entry)
+    const label = title || (entry.sessionId ? 'Unbenannte Session' : 'Unbenanntes Projekt')
+    const suffix = !title || names.get(title) > 1 ? ` · ${id.length > 12 ? id.slice(-8) : id}` : ''
+    return { ...entry, folderTitle: title, name: label + suffix, currentSession: entry.sessionId === sessionId }
+  })
+}
+
 export function absoluteComputerPath(path) {
   return typeof path === 'string' && (path.startsWith('/') || /^[A-Z]:\//u.test(path))
 }

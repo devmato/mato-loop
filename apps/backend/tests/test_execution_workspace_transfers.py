@@ -138,9 +138,13 @@ async def test_copy_normalizes_managed_source_and_agent_destination_independentl
     )
     monkeypatch.setattr(workspace_route, "_clear_context_grants", AsyncMock())
     opened = Mock(return_value=BytesIO(b"content"))
-    monkeypatch.setattr(workspace_route, "_open_context", opened)
-    imported = AsyncMock(return_value={"path": "/tmp/file.txt"})
-    monkeypatch.setattr(workspace_route, "_import_agent_file", imported)
+    monkeypatch.setattr(source.root_files, "open_file", opened)
+    monkeypatch.setattr(workspace_route.execution_agent_connections, "transfer_url", lambda *_: "https://test/transfer")
+    imported = {"path": "/tmp/file.txt", "size": 7, "sha256": hashlib.sha256(b"content").hexdigest()}
+    request = AsyncMock(side_effect=[imported, {
+        "path": "/tmp/file.txt", "kind": "file", "size": 7, "modifiedAt": 0.0,
+    }])
+    monkeypatch.setattr(workspace_route, "_agent_request", request)
 
     result = await workspace_route._copy_or_move_entry(
         workspace_route.CopyMoveEntryRequest(
@@ -159,8 +163,8 @@ async def test_copy_normalizes_managed_source_and_agent_destination_independentl
         execution_agent_id=None,
     )
 
-    assert result == {"entry": {"path": "/tmp/file.txt"}}
-    opened.assert_called_once_with(source, "docs/file.txt")
-    assert imported.await_args.args[1] == "/tmp/file.txt"
-    assert imported.await_args.args[3] == len(b"content")
-    assert imported.await_args.args[4] == hashlib.sha256(b"content").hexdigest()
+    assert result["entry"]["path"] == "/tmp/file.txt"
+    opened.assert_called_once_with(FileRoot.SESSION, "docs/file.txt")
+    _, operation, payload = request.await_args_list[0].args
+    assert operation == "filesystem.import"
+    assert payload.items() >= {**imported, "overwrite": False}.items()

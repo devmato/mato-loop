@@ -49,6 +49,40 @@ describe('workspace store', () => {
       .not.toBe(workspaceContextKey(context))
   })
 
+  it('does not redirect a personal file tab to another storage binding', async () => {
+    const workspace = useWorkspaceStore()
+    const binding = 'a'.repeat(64)
+    const entry = { kind: 'file', name: 'notes.txt', path: '/notes.txt' }
+    workspace.configure({ sessionId: 'session-a' })
+    const sessions = { kind: 'directory', name: 'Sessions', path: '/Sessions', system: true }
+    api.get.mockResolvedValueOnce({ data: { binding } })
+      .mockResolvedValueOnce({ data: { entries: [sessions], hasMore: true, nextOffset: 1 } })
+      .mockResolvedValueOnce({ data: { entries: [entry] } })
+    await workspace.openVirtualDirectory('/')
+    await workspace.load('/', true)
+    expect(api.get).toHaveBeenLastCalledWith('/workspace/entries', {
+      params: { scope: 'vfs', root_identity: binding, path: '/', offset: 1 }, suppressErrorToast: true
+    })
+    expect(workspace.entries['/']).toEqual([sessions, entry])
+    const target = workspace.fileTarget(entry)
+    expect(target).toMatchObject({ scope: 'vfs', rootIdentity: binding, path: entry.path })
+    workspace.storageSettings = { binding: 'b'.repeat(64) }
+    workspace.activateFileTab({ tabId: 'old', kind: 'file', fileTarget: target })
+    expect(workspace.fileUrl('content', entry.path)).toBe('')
+  })
+
+  it('copies into a mounted session using the personal binding rather than the open session root', async () => {
+    const workspace = useWorkspaceStore()
+    workspace.configure({ sessionId: 'session-a' })
+    const binding = 'a'.repeat(64)
+    const destination = '/Sessions/session-a/notes.txt'
+    api.get.mockResolvedValueOnce({ data: { entries: [] } })
+    await workspace.transferEntry('/notes.txt', destination, binding, false)
+    expect(api.post).toHaveBeenCalledWith('/workspace/entries/copy', {
+      path: '/notes.txt', destination, destination_scope: 'vfs'
+    }, { params: { scope: 'vfs', root_identity: binding } })
+  })
+
   it('isolates the single files tree when the session changes', async () => {
     api.get
       .mockResolvedValueOnce({ data: { entries: [{ path: 'old.txt' }] } })

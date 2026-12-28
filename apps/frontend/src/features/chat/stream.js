@@ -11,7 +11,7 @@ import { withReasoningLabel } from 'src/features/chat/agent-activity'
 import { mergeResearchSources } from 'src/features/chat/research-sources'
 import { managedSessionFileTarget, toolFileActions, toolOutputAttachments } from 'src/features/files/attachments'
 import { notifyError } from 'src/utils/notifications'
-import { ACTIVE_TITLE_GENERATION_STATUSES, FILESYSTEM_MUTATION_TOOLS, controlCenterFileTarget, mergeMessages } from 'src/features/chat/model'
+import { ACTIVE_TITLE_GENERATION_STATUSES, FILESYSTEM_MUTATION_TOOLS, controlCenterFileTarget, mergeMessages, resolvedFileTarget } from 'src/features/chat/model'
 
 const STREAM_UPDATE_INTERVAL_MS = 50
 const quiet = { suppressErrorToast: true }
@@ -66,6 +66,28 @@ export const streamActions = {
       }
       const workspace = useWorkspaceStore()
       const controlCenter = useControlCenterStore()
+      const reconcileFileTabs = async (tool, target, destination) => {
+        if (!target || (controlCenter.sessionId && controlCenter.sessionId !== sessionId)) return
+        if (tool === 'move_path') {
+          if (!destination) return
+          const rebound = await controlCenter.rebindFileTargets(target, destination)
+          if (workspace.sessionId === sessionId) workspace.rebindFileTabPaths(rebound, target.path, destination.path)
+          return
+        }
+        const affected = controlCenter.fileTabsForTarget(target)
+        if (tool === 'delete_path') {
+          const dirty = [], clean = []
+          for (const { tabId } of affected) {
+            if (workspace.fileTabDirty(tabId)) dirty.push(tabId)
+            else clean.push(tabId)
+          }
+          workspace.noteFileTabMutations(dirty)
+          const removed = await controlCenter.rebindFileTargets(target, null, clean)
+          if (workspace.sessionId === sessionId) removed.forEach((tabId) => workspace.discardFileTab(tabId))
+        } else {
+          workspace.noteFileTabMutations(affected.filter(tab => tab.fileTarget.revision == null).map(tab => tab.tabId))
+        }
+      }
       const refreshChangedFiles = async (session) => {
         if (!session || session.activeRun || this.current?.id !== sessionId || this.selectedSessionId !== sessionId) return
         const actions = new Map()
@@ -346,8 +368,17 @@ export const streamActions = {
         }
         if (payload.tool === 'm365_file_save' && !payload.metadata?.errorCode) useOneDriveStore().noteChange()
         const refresh = this.refreshMessage(sessionId, payload.messageId)
+        const resolved = payload.metadata?.filesTarget
+        // Relative tool arguments need not refer to the current session's own files.
+        if (resolved && !payload.metadata.errorCode && FILESYSTEM_MUTATION_TOOLS.has(payload.tool)
+          && this.current?.id === sessionId) {
+          const target = resolvedFileTarget(resolved, resolved.path, sessionId)
+          const sourceTarget = payload.tool === 'move_path' ? resolvedFileTarget(resolved, resolved.sourcePath, sessionId) : target
+          void reconcileFileTabs(payload.tool, sourceTarget, target).catch(() => {})
+          if (target?.scope === 'session') void workspace.refreshStorageUsage(sessionId)
+        }
         void refresh?.then(async (session) => {
-          if (!session || this.current?.id !== sessionId) return
+          if (resolved || !session || this.current?.id !== sessionId) return
           const result = session.messages?.find((message) => (
             payload.messageId ? message.id === payload.messageId
               : message.role === 'tool' && message.toolCallId === payload.toolCallId
@@ -377,30 +408,10 @@ export const streamActions = {
             && sourcePath
             && ['delete_path', 'move_path'].includes(payload.tool)
           ) {
-            const controlCenter = useControlCenterStore()
             const sourceTarget = controlCenterFileTarget(sourceRoot, sourcePath, session)
-            if (sourceTarget && payload.tool === 'move_path') {
-              const destinationTarget = controlCenterFileTarget(
-                argumentsValue.destination_root,
-                argumentsValue.destination_path,
-                session
-              )
-              if (destinationTarget) {
-                const reboundTabs = await controlCenter.rebindFileTargets(sourceTarget, destinationTarget)
-                workspace.rebindFileTabPaths(reboundTabs, sourceTarget.path, destinationTarget.path)
-              }
-            } else if (sourceTarget) {
-              const affectedTabs = controlCenter.fileTabsForTarget(sourceTarget)
-              const dirtyTabIds = affectedTabs
-                .filter((tab) => workspace.fileTabDirty(tab.tabId))
-                .map((tab) => tab.tabId)
-              workspace.noteFileTabMutations(dirtyTabIds)
-              const cleanTabIds = affectedTabs
-                .filter((tab) => !dirtyTabIds.includes(tab.tabId))
-                .map((tab) => tab.tabId)
-              const removedTabs = await controlCenter.rebindFileTargets(sourceTarget, null, cleanTabIds)
-              removedTabs.forEach((tabId) => workspace.discardFileTab(tabId))
-            }
+            const destination = payload.tool === 'move_path'
+              ? controlCenterFileTarget(argumentsValue.destination_root, argumentsValue.destination_path, session) : null
+            await reconcileFileTabs(payload.tool, sourceTarget, destination)
           }
           const sourceMatchesOpenFile = ['delete_path', 'move_path'].includes(payload.tool)
             && workspace.viewedEntry?.path

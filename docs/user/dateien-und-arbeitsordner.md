@@ -1,14 +1,32 @@
 # Dateien und Arbeitsordner verwenden
 
-MatoLoop trennt gespeicherte Session-Dateien von den Dateien deines Computers:
+In der **Ablage** kannst du Dateien über mehrere Chats hinweg verwenden, auch ohne verbundenen Computer.
 
 | Bereich | Zweck |
 | --- | --- |
-| Ablage | Verwaltete Dateien und Versionen einer Session; auch ohne Computer verfügbar |
+| Ablage → Sessions | Dateien und Versionen deiner eigenständigen Chats |
+| Ablage → Projekte | Nach Projekt gruppierte Session-Ordner, keine zusätzlichen Projektdateien |
+| Übrige Ablage | Dein persönlicher Speicher, integriert oder auf OneDrive |
 | Computer-Dateien | Gewöhnliche Pfade auf dem ausgewählten Computer |
-| Arbeitsordner | Aktueller Ordner des Agents auf diesem Computer |
 
-Dateien werden zwischen Ablage und Computer nur ausdrücklich kopiert, nicht automatisch synchronisiert. Computerdateien haben keine MatoLoop-Versionshistorie.
+## In mehreren Chats an einer Datei arbeiten
+
+1. Öffne **Ablage**. Wähle in der Pfadleiste das Ordnersymbol **Ablage**, um ganz nach oben zu gelangen. Alternativ gehe über **Zum übergeordneten Ordner** schrittweise nach oben.
+2. Lege neben **Sessions** und **Projekte** einen eigenen Ordner an, etwa `Rechnungen`. Die beiden Systemordner verwaltet MatoLoop.
+3. Öffne `Rechnungen` und wähle **Weitere Dateiaktionen → Als Arbeitsordner festlegen**. Der Agent verwendet diesen Ordner in diesem Chat für relative Ablagepfade. Bloßes Navigieren ändert ihn nicht.
+4. Wähle in einem anderen Chat denselben Arbeitsordner oder nenne den vollständigen Pfad, etwa `/Rechnungen/Januar.pdf`.
+
+Ohne Auswahl gilt der eigene Session-Ordner. Über **Zu dieser Session** gelangst du dorthin zurück und kannst ihn wieder als Arbeitsordner festlegen. Chat-Anhänge bleiben immer bei der Session. Die Wahl des Ordners ändert weder den Computer-Arbeitsordner noch die Zugriffsrechte des Agents. Du kannst andere eigene Chats in der Ablage öffnen, ohne den aktiven Chat zu wechseln. Der Agent kann Dateien anderer Chats nur im selben Projekt und mit entsprechenden Leserechten öffnen.
+
+Um eine Session-Datei zu übernehmen, wähle bei der Datei **Kopieren** und im Zielordner **Weitere Dateiaktionen → „…“ einfügen**. Dabei entsteht eine unabhängige Kopie des aktuellen Inhalts. **Verschieben** ist nur innerhalb desselben persönlichen Speichers oder desselben Session-Ordners möglich. Lösche das Original nur, wenn du es und seinen Verlauf nicht mehr brauchst. Zwischen Ablage und Computer gibt es keine automatische Synchronisierung.
+
+Wenn du einen Chat kopierst, übernimmt die Kopie einen Arbeitsordner innerhalb der Session nur, wenn der Ordner mitkopiert wurde. Ein persönlicher Arbeitsordner wird nicht übernommen. Wähle ihn in der Kopie erneut aus, wenn beide Chats an denselben Dateien arbeiten sollen.
+
+## Persönlichen Speicher wechseln
+
+Wähle in der **Ablage** unter **Weitere Dateiaktionen → Persönlicher Speicher** den **Integrierten Speicher** oder **OneDrive**. Für OneDrive brauchst du eine [Microsoft-365-Verbindung](integrationen.md) mit Dateizugriff. Wähle die Verbindung und gib einen vorhandenen, freigegebenen Ordner wie `/MatoLoop` an. Änderungen wirken direkt auf OneDrive. Verwende dort keine eigenen Einträge namens `Sessions` oder `Projekte` auf der obersten Ebene: Die Systemordner verdecken sie.
+
+Die Auswahl gilt für alle deine Chats. Es werden keine Dateien übertragen. Wechsle zurück, um die bisherigen Dateien wieder anzuzeigen. Öffne Dateien im neuen Speicher neu und wähle dort gegebenenfalls den Arbeitsordner erneut. Bei einer OneDrive-Störung gibt es keinen automatischen Wechsel. Deine Session-Dateien und Versionen bleiben auf dem MatoLoop-Server verfügbar.
 
 ## Arbeitsordner auswählen
 
@@ -35,13 +53,13 @@ Native Linux-Dateioperationen folgen keinen symbolischen Links – auch nicht mi
 
 ## Dateien hochladen und verwalten
 
-Öffne **Ablage** für Session-Dateien oder **Computer-Dateien** für den Rechner. Dort kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. In **Computer-Dateien** kannst du auch direkt einen absoluten Pfad öffnen. **Ordner als ZIP herunterladen** lädt einen Ordner samt Inhalt; große oder unsichere Dateibäume können abgelehnt werden.
+Öffne **Ablage** oder **Computer-Dateien**. Dort kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. In **Computer-Dateien** kannst du auch direkt einen absoluten Pfad öffnen. **Ordner als ZIP herunterladen** ist für Session- und Computerordner verfügbar; große oder unsichere Dateibäume können abgelehnt werden.
 
-Bis zu vier Dateien lassen sich gemeinsam auswählen und nacheinander hochladen. Transfers und normale Chat-Anhänge unterstützen bis zu 1 GiB, soweit Instanzlimits und Speicherkontingent es erlauben. Vorschau-, Format-, Medien- und Providergrenzen bleiben getrennt. Große Dateien können bei der Verarbeitung mehr Arbeitsspeicher als ihre Dateigröße benötigen.
+Bis zu vier Dateien lassen sich gemeinsam auswählen und nacheinander hochladen. Für persönliche Dateien und Kopien zwischen Speichern gilt eine Grenze von 64 MiB pro Datei, für normale Chat-Anhänge bis zu 1 GiB. Niedrigere Instanz-, Anbieter- und Speicherkontingente gelten weiterhin. Vorschau-, Format- und Mediengrenzen bleiben getrennt.
 
 Wenn du den aktiven Dateitab schließt, kehrst du zur **Ablage** oder zu **Computer-Dateien** zurück, je nachdem, wo du die Datei geöffnet hast. Der Ausgangstab muss dafür noch offen sein.
 
-Wechsle in der **Ablage** über **Zum übergeordneten Ordner** vom Stammordner deiner Projekt-Session in den Ordner **Projekt**. Erst dort werden die Session-Ordner des Projekts geladen. Öffne einen Ordner, um die Ablage dieser Session zu sehen. Das ändert weder die aktive Chat-Session noch die Anzahl der angezeigten Sessions in der Seitenleiste. Beim Verschieben einer Session bleibt ihr vollständiger Dateiverlauf erhalten. Verweisen andere Sessions darauf, kann die besitzende Session nicht verschoben oder gelöscht werden.
+Beim Verschieben einer Session bleibt ihr vollständiger Dateiverlauf erhalten. Verweisen andere Sessions darauf, kann die besitzende Session nicht verschoben oder gelöscht werden.
 
 ## Text und Markdown bearbeiten
 
@@ -73,7 +91,7 @@ Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automa
 
 ## Versionen ansehen und wiederherstellen
 
-Nur Dateien der **Ablage** besitzen gespeicherte Vollversionen. Öffne deren Versionsansicht zum Anzeigen, Herunterladen oder Aktivieren einer älteren Version. Aktivieren ersetzt den aktuellen Inhalt, erhält aber alle gespeicherten Versionen. Umbenennen und Verschieben erhalten Dateiidentität und Verlauf; Kopieren erzeugt eine eigenständige Datei.
+Nur **Session-Dateien** besitzen in MatoLoop gespeicherte Vollversionen. Öffne deren Versionsansicht zum Anzeigen, Herunterladen oder Aktivieren einer älteren Version. Aktivieren ersetzt den aktuellen Inhalt, erhält aber alle gespeicherten Versionen. Umbenennen und Verschieben erhalten Dateiidentität und Verlauf; Kopieren erzeugt eine eigenständige Datei. Für OneDrive verwaltest du den Verlauf direkt beim Anbieter.
 
 Während eines Agentenlaufs siehst du bereits geänderte aktuelle Dateien, kannst betroffene Dateien aber nicht gleichzeitig ändern oder wiederherstellen. Am Laufende wird je tatsächlich geänderter Datei eine endgültige Version veröffentlicht. Bestätigte Aktionen erscheinen als **Dateiänderungen**; sie sind kein vollständiges Dateisystem-Audit. Für Repositoryvergleiche verwendest du [Git](git-und-worktrees.md#anderungen-ansehen).
 
@@ -82,6 +100,6 @@ Während eines Agentenlaufs siehst du bereits geänderte aktuelle Dateien, kanns
 
 ## Speicherlimit prüfen
 
-**Administration > Instanzlimits** legt Upload-, Vorschau- und optionale **Benutzer-Speicherlimits (MiB)** fest. Der Dateibrowser zeigt deinen Gesamtverbrauch. Zum Benutzerlimit zählen Dateien, Vollversionen und reservierte endgültige Laufausgaben aller eigenen Sessions, auch archivierter oder automatisierter.
+**Administration > Instanzlimits** legt Upload-, Vorschau- und optionale **Benutzer-Speicherlimits (MiB)** fest. Zum Benutzerlimit zählen der integrierte persönliche Speicher sowie Dateien, Vollversionen und reservierte endgültige Laufausgaben aller eigenen Sessions, auch archivierter oder automatisierter. OneDrive und Computerdateien zählen nicht dazu.
 
 Ohne Limit ist der Speicher unbegrenzt. Wird es unter den vorhandenen Verbrauch gesenkt, bleiben Dateien lesbar, herunterladbar und löschbar; zusätzlicher Verbrauch wird blockiert. Neue Dateien überschreiben keine vorhandenen Pfade. Andere Dateiformate oder zu große Vorschauen bleiben, soweit zulässig, zum Download verfügbar.

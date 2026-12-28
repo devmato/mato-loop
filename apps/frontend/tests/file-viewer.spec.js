@@ -92,6 +92,20 @@ it.each(['text', 'markdown', 'image', 'stl', 'openscad'])(
   }
 )
 
+it('checks restored personal tabs against current storage before previewing', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useControlCenterStore().sessionId = 'session-id'
+  const fileTarget = { scope: 'vfs', rootIdentity: 'a'.repeat(64), path: '/note.txt', name: 'note.txt' }
+  mocks.api.get.mockResolvedValue({ data: { binding: 'b'.repeat(64) } })
+  const root = document.createElement('div')
+  app = createApp(FileViewerApp, { tab: { tabId: 'file-a', kind: 'file', fileTarget } })
+  app.use(pinia)
+  app.mount(root)
+  await vi.waitFor(() => expect(root.textContent).toContain('Speicher wurde gewechselt'))
+  expect(mocks.api.get.mock.calls).toEqual([['/vfs/settings']])
+})
+
 it('activates a historical revision only after confirmation', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)

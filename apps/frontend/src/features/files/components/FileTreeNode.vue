@@ -41,6 +41,14 @@
               <q-item-section avatar><q-icon name="download" /></q-item-section>
               <q-item-section>Herunterladen</q-item-section>
             </q-item>
+            <q-item v-if="canDownload && workspace.scope !== 'filesystem' && mutableEntry" clickable v-ripple v-close-popup @click="emit('copy-entry', entry)">
+              <q-item-section avatar><q-icon name="content_copy" /></q-item-section>
+              <q-item-section>Kopieren</q-item-section>
+            </q-item>
+            <q-item v-if="canRename && workspace.scope !== 'filesystem'" clickable v-ripple v-close-popup @click="emit('move-entry', entry)">
+              <q-item-section avatar><q-icon name="drive_file_move" /></q-item-section>
+              <q-item-section>Verschieben</q-item-section>
+            </q-item>
             <q-item v-if="canRename" clickable v-ripple v-close-popup @click="emit('rename-entry', entry)">
               <q-item-section avatar><q-icon name="edit" /></q-item-section>
               <q-item-section>Umbenennen</q-item-section>
@@ -77,7 +85,7 @@ const props = defineProps({
   focusPath: { type: String, default: '.' },
   mutable: { type: Boolean, default: true }
 })
-const emit = defineEmits(['open-file', 'open-directory', 'focus-entry', 'download-entry', 'rename-entry', 'delete-entry'])
+const emit = defineEmits(['open-file', 'open-directory', 'focus-entry', 'download-entry', 'copy-entry', 'move-entry', 'rename-entry', 'delete-entry'])
 const workspace = useWorkspaceStore()
 const selected = computed(() => workspace.selectedPath === props.entry.path)
 const mutableEntry = computed(() => (

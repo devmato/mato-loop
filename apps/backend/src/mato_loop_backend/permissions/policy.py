@@ -562,6 +562,47 @@ def path_permission(
     )
 
 
+def vfs_path_permission(
+    owner: UUID, binding: str, path: str, *, capability: str, action_kind: str, label: str,
+) -> PermissionRequest:
+    # Exact grants: even the same absolute path on a different drive is a different resource.
+    return PermissionRequest(
+        capability=capability,
+        resource_type="vfs_path",
+        resource_scope=json.dumps(
+            {"owner": str(owner), "binding": binding, "path": path},
+            separators=(",", ":"), sort_keys=True,
+        ),
+        action_kind=action_kind,
+        risk_level="high" if capability == "filesystem.delete" else "medium",
+        title=f"{label} erlauben?",
+        summary=f"Der Agent möchte Dateien unter {path} verwenden.",
+        resource_display=f"Dateien: {path}",
+        use_integration_policy=False,
+        sensitive_access=confidential_execution_path(path),
+    )
+
+
+def _vfs_path_scope(scope: str) -> tuple[UUID, str, str] | None:
+    try:
+        value = json.loads(scope)
+        owner, binding, path = UUID(value["owner"]), value["binding"], value["path"]
+        if (
+            set(value) != {"owner", "binding", "path"}
+            or str(owner) != value["owner"]
+            or not isinstance(binding, str) or not binding
+            or not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
+            or "\\" in path or ".." in PurePosixPath(path).parts
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in path)
+            or PurePosixPath(path).as_posix() != path
+            or json.dumps(value, separators=(",", ":"), sort_keys=True) != scope
+        ):
+            return None
+        return owner, binding, path
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def project_session_path_permission(
     *,
     project_id: UUID,
@@ -2141,6 +2182,19 @@ class PermissionPolicy:
                 return decision
             if policy in {None, ToolExecutionPolicy.AUTO}:
                 return PermissionDecision.ALLOW
+
+        elif request.resource_type == "vfs_path":
+            scope = _vfs_path_scope(request.resource_scope)
+            if (
+                not scope or scope[0] != chat_session.user_id
+                or chat_session.parent_session_id is not None
+                or request.capability not in {
+                    "filesystem.read", "filesystem.write", "filesystem.delete", "session.files.read", "file.provide",
+                }
+                or session_write_paths is not None and request.capability in {"filesystem.write", "filesystem.delete"}
+                or confidential_execution_path(scope[2]) and not request.sensitive_access
+            ):
+                return PermissionDecision.DENY
 
         elif request.resource_type != "project_session_path" and request.capability.startswith(
             ("filesystem.", "session.files.")

@@ -359,6 +359,7 @@ class DriveItem(_Remote):
     name: str = Field(max_length=1024)
     size: int = Field(default=0, ge=0)
     eTag: str | None = Field(default=None, max_length=4096)
+    cTag: str | None = Field(default=None, max_length=4096)
     lastModifiedDateTime: str | None = Field(default=None, max_length=128)
     webUrl: str | None = Field(default=None, max_length=8192)
     parentReference: DriveParent | None = None
@@ -366,10 +367,12 @@ class DriveItem(_Remote):
     folder: dict[str, Any] | None = None
     root: dict[str, Any] | None = None
     remoteItem: dict[str, Any] | None = None
+    package: dict[str, Any] | None = None
+    deleted: dict[str, Any] | None = None
 
 
 SUMMARY_FIELDS = "id,subject,from,toRecipients,receivedDateTime,isRead,hasAttachments,conversationId,isDraft,importance,bodyPreview"
-DRIVE_FIELDS = "id,name,size,eTag,lastModifiedDateTime,webUrl,parentReference,file,folder,root,remoteItem"
+DRIVE_FIELDS = "id,name,size,eTag,cTag,lastModifiedDateTime,webUrl,parentReference,file,folder,root,remoteItem,package,deleted"
 RemoteModel = TypeVar("RemoteModel", bound=BaseModel)
 
 
@@ -632,18 +635,20 @@ class GraphClient:
                 json=session_payload,
                 uncertain_effect=True,
             )
+            if not update and status == 409:
+                raise Microsoft365Error("integration.staleReference")
             self.check_status(status, 200, mutation=True)
             url = session.get("uploadUrl")
             if not isinstance(url, str) or len(url) > 32_000 or not _trusted_upload_url(url):
                 raise Microsoft365Error("integration.outcomeUnknown")
-            payload = await self.upload_drive_chunks(url, data)
+            payload = await self.upload_drive_chunks(url, data, create=not update)
         try:
             return DriveItem.model_validate(payload)
         except ValidationError as exc:
             raise Microsoft365Error("integration.outcomeUnknown") from exc
 
     async def upload_drive_chunks(
-        self, url: str, data: bytes,
+        self, url: str, data: bytes, *, create: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         for start in range(0, len(data), DRIVE_UPLOAD_CHUNK_BYTES):
@@ -659,6 +664,8 @@ class GraphClient:
                     "Content-Range": f"bytes {start}-{end - 1}/{len(data)}",
                 },
             )
+            if create and status == 409 and end == len(data):
+                raise Microsoft365Error("integration.staleReference")
             self.check_status(
                 status,
                 (200, 201) if end == len(data) else 202,
@@ -815,5 +822,7 @@ class GraphClient:
             method, GRAPH_BASE + path, headers={**self.headers, **({"If-Match": etag} if etag else {})},
             json=payload, uncertain_effect=True, max_response_bytes=max_response_bytes,
         )
+        if status == 409 and path.startswith("/me/drive/items/") and method != "DELETE":
+            raise Microsoft365Error("file.pathAlreadyExists")
         self.check_status(status, {"POST": 201, "PATCH": 200, "DELETE": 204}[method], mutation=True)
         return result

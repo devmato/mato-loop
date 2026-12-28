@@ -212,6 +212,10 @@ async def _select_execution_agent(
 async def _change_directory(
     arguments: ChangeDirectoryArguments, context: ToolContext
 ) -> ToolResult:
+    if arguments.root == "session":
+        from mato_loop_backend.files.vfs_tools import change_directory
+
+        return await change_directory(arguments.path, context)
     client = files_access.workspace_client(context)
     path = files_access.execution_path(context, arguments.path)
     await context.db.commit()
@@ -656,13 +660,10 @@ GET_SYSTEM_INFO = ToolDefinition(
 
 CHANGE_DIRECTORY = ToolDefinition(
             "change_directory",
-            "Resolve a directory on the selected computer and make it the persistent current directory. "
-            "File and shell tools already use the current directory; call this only to select a different directory. "
-            "Use this instead of shell cd; shell cd applies only to that shell call.",
+            "Set this chat's working directory for root=files or root=computer (default, includes shell). Shell cd is temporary.",
             ChangeDirectoryArguments,
             _change_directory,
-            tool_type="computer",
-            required_operation="filesystem.resolve",
+            tool_type="shared",
             group="process",
             label="Verzeichnis wechseln",
             icon="drive_file_move",

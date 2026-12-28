@@ -3,16 +3,19 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 
+from starlette.datastructures import QueryParams
 from starlette.types import Message, Receive, Scope, Send
 
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.execution.transfers import MAX_TRANSFER_BYTES
+from mato_loop_backend.files.vfs import MAX_VFS_BYTES
 from mato_loop_backend.media.attachments import ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES
 
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 TRANSCRIPTION_REQUEST_LIMIT = ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + _MULTIPART_OVERHEAD_BYTES
 SESSION_ATTACHMENTS_REQUEST_LIMIT = MAX_TRANSFER_BYTES + _MULTIPART_OVERHEAD_BYTES
 WORKSPACE_UPLOAD_REQUEST_LIMIT = MAX_TRANSFER_BYTES + _MULTIPART_OVERHEAD_BYTES
+VFS_UPLOAD_REQUEST_LIMIT = MAX_VFS_BYTES + _MULTIPART_OVERHEAD_BYTES
 MAIL_UPLOAD_REQUEST_LIMIT = ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + _MULTIPART_OVERHEAD_BYTES
 # JSON escapes each ASCII control byte as up to six bytes.
 WORKSPACE_FILE_EDIT_REQUEST_LIMIT = 6 * 16 * 1024 * 1024 + 64 * 1024
@@ -108,6 +111,8 @@ def _request_limit(scope: Scope) -> int | None:
     if path in {"/api/sessions/with-attachments", "/api/ios-share/send"}:
         return SESSION_ATTACHMENTS_REQUEST_LIMIT
     if path == "/api/workspace/files":
+        if QueryParams(scope.get("query_string", b"")).get("scope") == "vfs":
+            return VFS_UPLOAD_REQUEST_LIMIT
         return WORKSPACE_UPLOAD_REQUEST_LIMIT
     if (
         len(parts) in {6, 8}

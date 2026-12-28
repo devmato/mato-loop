@@ -19,7 +19,7 @@ const { chat, workspaceMock, openFile } = vi.hoisted(() => ({
     scope: 'session', sessionId: 'session-a', directoryPath: 'reports', selectedPath: 'other.txt', selectedKind: 'file',
     filter: 'hidden', entries: { reports: [] }, loading: {}, loadErrors: {}, hasMore: {}, contextVersion: 0,
     uploading: false, archiveUrl: vi.fn(), operationAvailable: vi.fn(), load: vi.fn(), configure: vi.fn(), openDirectory: vi.fn(),
-    projectFolders: null, loadProjectFolders: vi.fn()
+    openVirtualDirectory: vi.fn(), entryRemovalPending: () => false
   }
 }))
 
@@ -39,6 +39,7 @@ vi.mock('src/features/files/components/FileTreeNode.vue', () => ({ default: {
 
 import FileExplorerPanel from '../src/features/files/components/FileExplorerPanel.vue'
 import FileExplorerFooter from '../src/features/files/components/FileExplorerFooter.vue'
+import { virtualEntries } from '../src/features/files/state'
 
 const components = {
   QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QCard, QCardActions, QCardSection, QDialog, QForm,
@@ -68,8 +69,14 @@ beforeEach(() => {
   workspace.storageUsageFailed = false
   workspace.fetchStorageUsage = vi.fn().mockResolvedValue(null)
   chat.current = null
-  workspace.projectFolders = null
-  workspace.loadProjectFolders.mockReset()
+  workspace.sessionFolder = null
+  workspace.openVirtualDirectory.mockImplementation((path, folder) => {
+    workspace.scope = folder ? 'session' : 'vfs'
+    workspace.rootIdentity = folder?.sessionId || null
+    workspace.sessionFolder = folder
+    workspace.directoryPath = folder ? '.' : path
+    workspace.filter = ''
+  })
   root = document.createElement('div')
   document.body.append(root)
 })
@@ -120,38 +127,30 @@ it('starts in the session folder and opens sibling sessions through the parent p
   workspace.directoryPath = '.'
   workspace.entries = { '.': [] }
   workspace.operationAvailable.mockReturnValue(true)
-  workspace.loadProjectFolders.mockImplementation((projectId) => {
-    workspace.projectFolders = { projectId, items: [], loading: true }
-  })
   await mountPanel()
 
   expect(root.textContent).not.toContain('Andere')
-  expect(workspace.loadProjectFolders).not.toHaveBeenCalled()
+  expect(workspace.openVirtualDirectory).not.toHaveBeenCalled()
   root.querySelector('[aria-label="Zum übergeordneten Ordner"]').click()
   await nextTick()
-  expect(workspace.loadProjectFolders).toHaveBeenCalledWith('project-a')
+  expect(workspace.openVirtualDirectory).toHaveBeenCalledWith('/Projekte/project-a', null)
   expect(root.textContent).not.toContain('Keine Dateien oder Ordner entsprechen dem Filter.')
-  workspace.projectFolders = { projectId: 'project-a', items: [
-    chat.current,
-    { id: 'session-b', title: 'Andere', projectId: 'project-a' },
-    { id: 'session-c', title: 'Fremd', projectId: 'project-b' }
-  ] }
+  workspace.entries['/Projekte/project-a'] = virtualEntries([
+    { path: '/Projekte/project-a/session-a', sessionId: 'session-a', name: 'Eigene' },
+    { path: '/Projekte/project-a/session-b', sessionId: 'session-b', name: 'Andere' }
+  ], chat.current.id)
   await nextTick()
-  const folders = [...root.querySelectorAll('[data-file-path^="@session/"]')]
+  const folders = [...root.querySelectorAll('[data-file-path^="/Projekte/"]')]
   expect(folders.map((folder) => folder.textContent)).toEqual([
     expect.stringContaining('Eigene'),
     expect.stringContaining('Andere')
   ])
   expect(folders[0].dataset.currentSession).toBe('true')
   expect(folders[1].dataset.currentSession).toBeUndefined()
-  expect(root.textContent).not.toContain('Fremd')
   folders[1].click()
 
-  await vi.waitFor(() => expect(workspace.configure).toHaveBeenLastCalledWith(expect.objectContaining({
-    sessionId: 'session-a',
-    rootIdentity: 'session-b',
-    scope: 'session'
-  })))
+  expect(workspace.openVirtualDirectory).toHaveBeenLastCalledWith('/Projekte/project-a/session-b', expect.objectContaining({ sessionId: 'session-b' }))
+  expect(chat.current.id).toBe('session-a')
 })
 
 it('distinguishes duplicate session folders and picks up removals when reopening the project', async () => {
@@ -159,39 +158,37 @@ it('distinguishes duplicate session folders and picks up removals when reopening
   workspace.directoryPath = '.'
   workspace.entries = { '.': [] }
   workspace.operationAvailable.mockReturnValue(true)
-  let sessions = [
+  const sessions = [
     chat.current,
     { id: 'session-b', title: 'Gleich', projectId: 'project-a' },
-    { id: 'session-c', title: '', projectId: 'project-a' },
+    { id: 'session-c', title: '  ', projectId: 'project-a' },
     { id: 'session-d', title: '', projectId: 'project-a' }
   ]
-  workspace.loadProjectFolders.mockImplementation((projectId) => {
-    workspace.projectFolders = { projectId, items: sessions }
-  })
+  const path = '/Projekte/project-a'
+  workspace.entries[path] = virtualEntries(sessions.map(s => ({ name: s.title, sessionId: s.id, path: `${path}/${s.id}` })), chat.current.id)
+  workspace.entries[path] = virtualEntries([
+    ...workspace.entries[path], { name: 'Gleich', sessionId: 'session-e', path: `${path}/session-e` }
+  ], chat.current.id)
   await mountPanel()
 
   root.querySelector('[aria-label="Zum übergeordneten Ordner"]').click()
   await nextTick()
-  const folders = [...root.querySelectorAll('[data-file-path^="@session/"]')]
+  const folders = [...root.querySelectorAll('[data-file-path^="/Projekte/"]')]
   expect(folders.map((folder) => folder.textContent.trim())).toEqual([
     'Gleich · session-a',
     'Gleich · session-b',
     'Unbenannte Session · session-c',
-    'Unbenannte Session · session-d'
+    'Unbenannte Session · session-d',
+    'Gleich · session-e'
   ])
   folders[1].click()
-  await vi.waitFor(() => expect(workspace.configure).toHaveBeenLastCalledWith(expect.objectContaining({
-    rootIdentity: 'session-b'
-  })))
+  await nextTick()
 
-  sessions = sessions.filter((session) => session.id !== 'session-b')
+  workspace.entries[path] = workspace.entries[path].filter(entry => entry.sessionId !== 'session-b')
   root.querySelector('[aria-label="Zum übergeordneten Ordner"]').click()
   await nextTick()
-  expect(root.querySelector('[data-file-path="@session/session-b"]')).toBeNull()
-
-  await vi.waitFor(() => expect(workspace.configure).toHaveBeenLastCalledWith(expect.objectContaining({
-    rootIdentity: 'session-a'
-  })))
+  expect(root.querySelector('[data-file-path="/Projekte/project-a/session-b"]')).toBeNull()
+  expect(root.textContent).toContain('Gleich · session-a')
 })
 
 it('retries storage usage for the selected session root', async () => {

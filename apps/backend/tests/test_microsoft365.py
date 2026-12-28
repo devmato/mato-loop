@@ -1275,7 +1275,9 @@ async def test_authorization_and_reconnection_use_existing_mail_policy_and_clear
         "m365_todo_attach", "m365_todo_download",
     }
     assert all(tool.releases_private_data for tool in tools)
-    assert next(tool for tool in tools if tool.name == "m365_reply").actions == (adapter.DRAFTS, adapter._SESSION_FILES_READ)
+    reply = next(tool for tool in tools if tool.name == "m365_reply")
+    assert reply.actions == (adapter.DRAFTS, adapter._SESSION_FILES_READ, adapter._FILESYSTEM_READ)
+    assert frozenset({adapter.DRAFTS.capability}) in reply.alternative_action_groups
     settings = UserIntegrationSettings(instances=[instance])
     load = AsyncMock(return_value=settings)
     monkeypatch.setattr(service, "_load_integrations", load)
@@ -1893,20 +1895,21 @@ def organizer_resource(kind):
     }[kind]
 
 
-async def test_onedrive_write_rejects_dirty_active_file(tool_context, monkeypatch):
+async def test_onedrive_write_rejects_dirty_active_file(tool_context, monkeypatch, tmp_path):
     from mato_loop_backend.files import access as files_access
 
     instance, context = tool_context
     instance.config.update(read_files=True, write_files=True, file_access="all")
     context.bound_options["binding_revision"] = adapter.binding_revision(instance)
-    context.root_files = SimpleNamespace(
-        normalize_relative_path=lambda path: path, MAX_OPERATION_BYTES=1024
-    )
+    context.session.id = uuid4()
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(context.session.id)
+    context.root_files = RootFileService(context.session.id, session_storage=storage)
     context.db.scalar.return_value = SimpleNamespace(provider_data={"_matoloop": {
         "activeFile": {"root": "onedrive", "integrationId": str(instance.id),
                        "itemId": "file", "dirty": True}
     }})
-    monkeypatch.setattr(files_access, "delegated_session_files", lambda *_: False)
+    await files_access.bind_input(context, "session", "a.txt", action_kind="m365_drive_upload", action_label="Lesen")
     monkeypatch.setattr(files_access, "read_bytes", AsyncMock(return_value=b"content"))
     token = adapter._encode(instance, "drive", '{"item_id":"file","path":"/a.txt","name":"a.txt"}')
     result = await adapter.write_drive(adapter.DriveWriteArguments(

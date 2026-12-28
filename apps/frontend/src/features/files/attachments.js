@@ -1,5 +1,5 @@
 import { formatByteSize } from 'src/utils/resource-metrics'
-import { absoluteComputerPath } from 'src/features/files/state'
+import { absoluteComputerPath, personalPath } from 'src/features/files/state'
 
 const ATTACHMENT_KINDS = new Set(['image', 'audio', 'video', 'text', 'document', 'file'])
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
@@ -218,6 +218,22 @@ export function toolFileActions(result) {
     const executionAgentId = typeof action.executionAgentId === 'string' ? action.executionAgentId : ''
     const currentDirectory = typeof action.currentDirectory === 'string' ? action.currentDirectory : ''
     const provided = action.operation === 'provide' && safeUrl?.match(PROVIDED_FILE_DOWNLOAD_URL)
+    if (action.root === 'vfs') {
+      if (
+        !provided || action.kind !== 'file' || action.sizeBytes != null
+        || !/^[a-f0-9]{64}$/.test(rootIdentity)
+        || !personalPath(path) || path.length > 4096 || !validRelativePath(path.slice(1))
+        || filename !== path.split('/').at(-1)
+        || (action.sessionId != null && action.sessionId !== provided[1])
+        || Object.keys(action).some((key) => ![
+          'operation', 'root', 'rootIdentity', 'kind', 'path', 'filename', 'downloadUrl', 'sessionId', 'sizeBytes'
+        ].includes(key))
+      ) return []
+      return [{
+        operation: 'provide', kind: 'file', root: 'vfs', rootIdentity, path, filename,
+        sessionId: provided[1], sizeBytes: null, downloadUrl: safeUrl
+      }]
+    }
     const kind = action.kind || 'file'
     if (
       !safeUrl
@@ -272,7 +288,7 @@ export function toolFileActions(result) {
 }
 
 export function toolOpenFileActions(tool, result) {
-  const actions = toolFileActions(result)
+  const actions = toolFileActions(result).filter((action) => action.root !== 'vfs')
   if (tool?.name !== 'provide_file') return actions
   for (const attachment of result?.attachments || []) {
     const target = managedSessionFileTarget(attachment, attachment?.fileRootId)
@@ -291,6 +307,9 @@ export function toolOpenFileActions(tool, result) {
 
 export function providedFileAttachments(actions, { maxImagePreviewBytes = PROVIDED_IMAGE_MAX_BYTES, maxUploadBytes = 64 * 1024 * 1024 } = {}) {
   return toolFileActions({ fileActions: actions }).filter((action) => action.operation === 'provide').map((action) => {
+    if (action.root === 'vfs') {
+      return { id: action.downloadUrl, kind: 'file', filename: action.filename, downloadUrl: action.downloadUrl }
+    }
     const archive = ['directory', 'collection'].includes(action.kind)
     const filename = action.kind === 'directory' ? `${action.filename}.zip` : action.filename
     const suffix = filename.match(/\.[^.]+$/u)?.[0].toLowerCase() || ''

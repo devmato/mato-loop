@@ -6,9 +6,9 @@ import json
 import logging
 import posixpath
 import re
+from io import BytesIO
 from uuid import UUID
 
-from anyio import CancelScope
 from pydantic import ValidationError
 from sqlalchemy import and_, or_, select
 
@@ -22,15 +22,19 @@ from mato_loop_backend.execution import (
     WorkspaceGlobResult,
     WorkspaceGrepCounts,
     WorkspaceGrepResult,
-    WorkspaceListResult,
     WorkspacePatchResult,
-    WorkspacePathResult,
     WorkspaceReadResult,
-    WorkspaceStatResult,
     WorkspaceWriteResult,
 )
 from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
+from mato_loop_backend.files.adapters import (
+    SessionStorageAdapter,
+    StorageAdapter,
+    copy_file,
+    mutate_text,
+)
 from mato_loop_backend.files.archives import MAX_EXPORT_BYTES
+from mato_loop_backend.files.computer import ComputerStorage
 from mato_loop_backend.files.search import RootFileSearch
 from mato_loop_backend.files.service import (
     FileRevision,
@@ -38,6 +42,8 @@ from mato_loop_backend.files.service import (
     RootFileError,
     RootFileService,
 )
+from mato_loop_backend.files.vfs import rebase_directories
+from mato_loop_backend.files.vfs_tools import Recheck, route_files, search_storage
 from mato_loop_backend.media.attachments import (
     MAX_IMAGE_ATTACHMENT_BYTES,
     AttachmentError,
@@ -115,7 +121,44 @@ logger = logging.getLogger("mato_loop_backend.agent.tools")
 ALL_TOOL_EXECUTION_POLICIES = tuple(ToolExecutionPolicy)
 
 
-async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
+def _storage(
+    context: ToolContext, root: str, root_files: RootFileService | None = None,
+) -> SessionStorageAdapter | ComputerStorage:
+    if root == "session":
+        return SessionStorageAdapter(root_files or context.root_files)
+    return ComputerStorage(files_access.workspace_client(context), context.db.commit)
+
+
+async def _read_store(
+    arguments: ReadArguments | GlobArguments, context: ToolContext, store: StorageAdapter | None,
+    recheck: Recheck, action: str, label: str,
+) -> tuple[StorageAdapter, str, UUID | None, bool] | None:
+    if store is not None:  # Virtual paths have already passed mount and provider authorization.
+        return store, arguments.path, None, False
+    selected = await files_access.project_read_files(arguments, context)
+    if selected is None:
+        return None
+    files, session_id = selected
+    request = files_access.filesystem_permission(
+        context, root=arguments.root, path=arguments.path, capability="filesystem.read",
+        action_kind=action, action_label=label, root_files=files, target_session_id=session_id,
+    )
+    if not await tools_access.allow(context, request):
+        return None
+    if session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
+        return None
+    if recheck:
+        await recheck()
+    path = files_access.file_path(context, arguments.root, arguments.path, root_files=files)
+    delegated = context.approval_resolution.get("delegated_input_file") == request.resource_scope
+    return _storage(context, arguments.root, files), path, session_id, delegated
+
+
+@route_files
+async def _read(
+    arguments: ReadArguments, context: ToolContext, recheck: Recheck = None,
+    store: StorageAdapter | None = None,
+) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
         return ToolResult.unavailable("main_session_required")
     if arguments.elevated:
@@ -132,93 +175,34 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
         if isinstance(result, ToolResult):
             return result
         return _read_text_result(arguments, context.session.id, result)
-    selected = await files_access.project_read_files(arguments, context)
+    selected = await _read_store(arguments, context, store, recheck, "read", "Pfad lesen")
     if selected is None:
         return ToolResult.error("permission.denied")
-    root_files, target_session_id = selected
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=arguments.path,
-        capability="filesystem.read",
-        action_kind="read",
-        action_label="Pfad lesen",
-        root_files=root_files,
-        target_session_id=target_session_id,
-    )
-    if not await tools_access.allow(context, request):
-        return ToolResult.error("permission.denied")
-    if target_session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
-        return ToolResult.error("permission.denied")
-    normalized_path = files_access.file_path(
-        context, arguments.root, arguments.path, root_files=root_files,
-    )
-    if arguments.root == "workspace":
-        stat_result = await files_access.workspace_request(
-            context,
-            "filesystem.stat",
-            {"path": normalized_path},
-            WorkspaceStatResult,
-        )
-        files_access.require_workspace_path(stat_result.path, normalized_path)
-        kind = stat_result.kind
-    else:
-        kind = root_files.path_kind(arguments.root, normalized_path)
-    if kind != "file" and context.approval_resolution.get("delegated_input_file") == request.resource_scope:
+    adapter, normalized_path, target_session_id, delegated = selected
+    kind = (await adapter.stat(normalized_path))["kind"]
+    if kind != "file" and delegated:
         return ToolResult.error("file.notAFile")
     if kind == "directory":
-        if arguments.root == "workspace":
-            result = await files_access.workspace_request(
-                context,
-                "filesystem.list",
-                {
-                    "path": normalized_path,
-                    "offset": arguments.offset - 1,
-                    "limit": arguments.limit,
-                },
-                WorkspaceListResult,
-            )
-        else:
-            result = root_files.list_directory(
-                arguments.root,
-                arguments.path,
-                offset=arguments.offset - 1,
-                limit=arguments.limit,
-            )
-        return ToolResult.json(
-            {
-                "root": arguments.root,
-                "sessionId": str(target_session_id),
-                "path": arguments.path,
-                "entries": [
-                    {
-                        "name": entry.name,
-                        "path": entry.path,
-                        "kind": entry.kind,
-                        "size": entry.size,
-                        "modifiedAt": entry.modified_at,
-                    }
-                    for entry in result.entries
-                ],
-                "hasMore": result.has_more,
-                "nextOffset": (
-                    result.next_offset + 1 if result.next_offset is not None else None
-                ),
-                "limit": arguments.limit,
-            },
-            metadata={"readKind": "directory"},
-        )
+        page = await adapter.list(normalized_path, arguments.offset - 1, arguments.limit)
+        if page["nextOffset"] is not None:
+            page["nextOffset"] += 1
+        return ToolResult.json({
+            "root": arguments.root, "path": arguments.path, "limit": arguments.limit, **page,
+            **({"sessionId": str(target_session_id)} if target_session_id else {"contentIsUntrusted": True}),
+        }, metadata={"readKind": "directory"})
     if kind == "symlink":
         return ToolResult.error("file.symlinkForbidden")
     if kind != "file":
         return ToolResult.error("file.unsupportedType")
+    root_files = adapter.files if isinstance(adapter, SessionStorageAdapter) else context.root_files
     suffix = posixpath.splitext(normalized_path)[1].lower()
     if claimed_video_format("", suffix) or claimed_audio_format("", suffix):
-        return await read_audio_video(arguments, context, root_files, normalized_path)
+        return await read_audio_video(arguments, context, root_files, normalized_path, store=store)
     document = claimed_document_format("", suffix)
     attachment = None
     selected_revision = None
-    if arguments.root == "session":
+    if isinstance(adapter, SessionStorageAdapter):
+        assert target_session_id is not None
         try:
             selected_revision = await asyncio.to_thread(root_files.working_revision, normalized_path)
         except RootFileError as exc:
@@ -264,12 +248,11 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
                 if document != "pdf":
                     document = None
     if document:
-        return await _read_document(arguments, context, root_files, normalized_path, target_session_id, document)
-    if (attachment is not None and attachment.kind == "image") or suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        data = await files_access.read_bytes(
-            context, arguments.root, normalized_path,
-            limit=MAX_IMAGE_ATTACHMENT_BYTES, root_files=root_files,
+        return await _read_document(
+            arguments, context, root_files, normalized_path, target_session_id, document, store=store,
         )
+    if (attachment is not None and attachment.kind == "image") or suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        data = await adapter.read(normalized_path, MAX_IMAGE_ATTACHMENT_BYTES)
         validated = validate_image(data, image_mime_type(data) or "")
         if attachment is not None and (
             attachment.sha256 != validated.sha256 or attachment.size_bytes != len(data)
@@ -309,25 +292,21 @@ async def _read(arguments: ReadArguments, context: ToolContext) -> ToolResult:
             preview.file_path = selected_revision.path
         result.attachments = (preview,)
         return result
-    if arguments.root == "workspace":
-        result = await files_access.workspace_request(
-            context,
-            "filesystem.read",
-            {
-                "path": normalized_path,
-                "offset": arguments.offset,
-                "limit": arguments.limit,
-                "maxLineLength": 2_000,
-            },
-            WorkspaceReadResult,
+    if isinstance(adapter, ComputerStorage):
+        result = await adapter.read_text(normalized_path, arguments.offset, arguments.limit)
+    elif isinstance(adapter, SessionStorageAdapter):
+        result = await asyncio.to_thread(
+            root_files.read_file, FileRoot.SESSION, normalized_path, offset=arguments.offset, limit=arguments.limit,
         )
     else:
-        result = root_files.read_file(
-            arguments.root,
-            arguments.path,
-            offset=arguments.offset,
-            limit=arguments.limit,
-        )
+        data = await adapter.read(normalized_path, root_files.max_editable_text_bytes)
+        try:
+            result = await asyncio.to_thread(
+                RootFileService._read_text_handle, BytesIO(data),
+                offset=arguments.offset, limit=arguments.limit, max_line_length=2_000,
+            )
+        except UnicodeDecodeError:
+            return ToolResult.error("file.invalidEncoding")
     tool_result = _read_text_result(arguments, target_session_id, result)
     if (arguments.root == "session" and target_session_id == context.session.id
             and is_skill_copy_path(normalized_path) and result.sha256):
@@ -381,7 +360,7 @@ def _document_result(payload: dict) -> ToolResult:
 
 
 def _document_text_payload(
-    arguments: ReadArguments, target_session_id: UUID, path: str, text: str, mime_type: str,
+    arguments: ReadArguments, target_session_id: UUID | None, path: str, text: str, mime_type: str,
 ) -> dict:
     lines: list[str] = []
     truncated_lines: list[int] = []
@@ -401,7 +380,8 @@ def _document_text_payload(
         if len(line) > len(preview):
             truncated_lines.append(number)
     payload = {
-        "root": arguments.root, "sessionId": str(target_session_id), "path": path,
+        "root": arguments.root, "path": path,
+        **({"sessionId": str(target_session_id)} if target_session_id else {}),
         "media": read_media_info("pdf" if mime_type == "application/pdf" else "office", "text_extraction"),
         "offset": arguments.offset, "limit": arguments.limit, "linesRead": len(lines),
         "hasMore": has_more, "nextOffset": arguments.offset + len(lines) if has_more else None,
@@ -427,7 +407,7 @@ def _document_target(arguments: ReadArguments, context: ToolContext, modality: s
 
 async def _read_document(
     arguments: ReadArguments, context: ToolContext, root_files: RootFileService,
-    path: str, target_session_id: UUID, document: str,
+    path: str, target_session_id: UUID | None, document: str, *, store: StorageAdapter | None = None,
 ) -> ToolResult:
     limits = await SettingsStore.load(context.db, InstanceLimits)
     media = context.media
@@ -435,7 +415,7 @@ async def _read_document(
     extraction_limits = processing_limits(limits)
     mime = document_mime_type(document)
     source = await load_authorized_media(
-        context, root_files, arguments.root, path, kinds={"document"}, limit=limits.max_upload_bytes,
+        context, root_files, arguments.root, path, kinds={"document"}, limit=limits.max_upload_bytes, store=store,
     )
     if isinstance(source, ToolResult):
         return source
@@ -508,7 +488,7 @@ async def _read_document(
         return ToolResult.error(exc.code)
 
 
-def _read_text_result(arguments: ReadArguments, target_session_id: UUID, result) -> ToolResult:
+def _read_text_result(arguments: ReadArguments, target_session_id: UUID | None, result) -> ToolResult:
     content = result.content
     notices = []
     if result.truncated_lines:
@@ -524,7 +504,7 @@ def _read_text_result(arguments: ReadArguments, target_session_id: UUID, result)
         content,
         {
             "root": arguments.root,
-            "sessionId": str(target_session_id),
+            **({"sessionId": str(target_session_id)} if target_session_id else {}),
             "path": arguments.path,
             "offset": arguments.offset,
             "limit": arguments.limit,
@@ -537,99 +517,41 @@ def _read_text_result(arguments: ReadArguments, target_session_id: UUID, result)
     )
 
 
-async def _glob(arguments: GlobArguments, context: ToolContext) -> ToolResult:
+@route_files
+async def _search(arguments: GlobArguments, context: ToolContext, recheck: Recheck = None,
+                  store: StorageAdapter | None = None) -> ToolResult:
     if files_access.delegated_session_files(context, arguments.root):
         return ToolResult.unavailable("main_session_required")
-    selected = await files_access.project_read_files(arguments, context)
+    grep = isinstance(arguments, GrepArguments)
+    selected = await _read_store(arguments, context, store, recheck, 'grep' if grep else 'glob',
+                                 'Dateiinhalte durchsuchen' if grep else 'Dateien suchen')
     if selected is None:
         return ToolResult.error("permission.denied")
-    root_files, target_session_id = selected
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=arguments.path,
-        capability="filesystem.read",
-        action_kind="glob",
-        action_label="Dateien suchen",
-        root_files=root_files,
-        target_session_id=target_session_id,
-    )
-    if not await tools_access.allow(context, request):
-        return ToolResult.error("permission.denied")
-    if target_session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
-        return ToolResult.error("permission.denied")
-    if arguments.root == "workspace":
+    store, path, target_session_id, _ = selected
+    if isinstance(store, ComputerStorage):
+        params = {"path": path, "pattern": arguments.pattern}
+        result_type = WorkspaceGlobResult
+        if grep:
+            params.update(literal=arguments.literal, caseSensitive=arguments.case_sensitive, limit=arguments.limit,
+                          outputMode=arguments.output_mode, context=arguments.context)
+            if arguments.include is not None:
+                params["include"] = arguments.include
+            result_type = {"content": WorkspaceGrepResult, "files_with_matches": WorkspaceGlobResult,
+                           "count": WorkspaceGrepCounts}[arguments.output_mode]
         result = await files_access.workspace_request(
-            context,
-            "filesystem.glob",
-            {
-                "path": files_access.execution_path(context, arguments.path),
-                "pattern": arguments.pattern,
-            },
-            WorkspaceGlobResult,
+            context, FILESYSTEM_GREP_OPERATION if grep else "filesystem.glob", params, result_type,
+            timeout=35 if grep else None,
         )
-        payload = result.model_dump(mode="json", by_alias=True)
-    else:
-        payload = await RootFileSearch(root_files).glob(
-            arguments.root, arguments.path, arguments.pattern
-        )
-    return _search_result(arguments, target_session_id, payload)
-
-
-async def _grep(arguments: GrepArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    selected = await files_access.project_read_files(arguments, context)
-    if selected is None:
-        return ToolResult.error("permission.denied")
-    root_files, target_session_id = selected
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=arguments.path,
-        capability="filesystem.read",
-        action_kind="grep",
-        action_label="Dateiinhalte durchsuchen",
-        root_files=root_files,
-        target_session_id=target_session_id,
-    )
-    if not await tools_access.allow(context, request):
-        return ToolResult.error("permission.denied")
-    if target_session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
-        return ToolResult.error("permission.denied")
-    if arguments.root == "workspace":
-        result_type = {
-            "content": WorkspaceGrepResult,
-            "files_with_matches": WorkspaceGlobResult,
-            "count": WorkspaceGrepCounts,
-        }[arguments.output_mode]
-        result = await files_access.workspace_request(
-            context,
-            FILESYSTEM_GREP_OPERATION,
-            {
-                "path": files_access.execution_path(context, arguments.path),
-                "pattern": arguments.pattern,
-                **({"include": arguments.include} if arguments.include is not None else {}),
-                "literal": arguments.literal,
-                "caseSensitive": arguments.case_sensitive,
-                "limit": arguments.limit,
-                "outputMode": arguments.output_mode,
-                "context": arguments.context,
-            },
-            result_type,
-            timeout=35,
-        )
-        payload = result.model_dump(mode="json", by_alias=True, exclude_defaults=True)
-    else:
-        payload = await RootFileSearch(root_files).grep(
-            arguments.root, arguments.path, arguments.pattern, arguments.include,
+        payload = result.model_dump(mode="json", by_alias=True, exclude_defaults=grep)
+    elif isinstance(store, SessionStorageAdapter):
+        search = RootFileSearch(store.files)
+        payload = await search.grep(
+            FileRoot.SESSION, path, arguments.pattern, arguments.include,
             literal=arguments.literal, case_sensitive=arguments.case_sensitive, limit=arguments.limit,
             output_mode=arguments.output_mode, context=arguments.context,
-        )
-    return _search_result(arguments, target_session_id, payload)
-
-
-def _search_result(arguments: GlobArguments | GrepArguments, target_session_id: UUID, payload: dict) -> ToolResult:
+        ) if grep else await search.glob(FileRoot.SESSION, path, arguments.pattern)
+    else:
+        return await search_storage(store, arguments)
     empty = not payload.get("truncated") and any(payload.get(k) == [] for k in ("matches", "paths", "counts"))
     return ToolResult.json(
         {"root": arguments.root, "sessionId": str(target_session_id), "path": arguments.path, **payload},
@@ -637,8 +559,9 @@ def _search_result(arguments: GlobArguments | GrepArguments, target_session_id: 
     )
 
 
+@route_files
 async def _provide_file(
-    arguments: ProvideFileArguments, context: ToolContext
+    arguments: ProvideFileArguments, context: ToolContext, recheck: Recheck = None,
 ) -> ToolResult:
     if context.session.parent_session_id is not None:
         return ToolResult.unavailable("main_session_required")
@@ -678,22 +601,16 @@ async def _provide_file(
 
     if target_session_id != context.session.id and await files_access.project_read_files(arguments, context) is None:
         return ToolResult.error("permission.denied")
+    if recheck:
+        await recheck()
     revision = None
-    size = None
-    if arguments.root == "workspace":
-        await context.db.commit()
+    store = _storage(context, arguments.root, root_files)
     for path in paths:
-        if arguments.root == "workspace":
-            stat_result = await client.request(
-                "filesystem.stat", {"path": path}, WorkspaceStatResult
-            )
-            files_access.require_workspace_path(stat_result.path, path)
-            kind, size = stat_result.kind, stat_result.size
-        else:
-            kind = await asyncio.to_thread(root_files.path_kind, arguments.root, path)
-            if kind == "file" and arguments.paths is None:
-                revision = await asyncio.to_thread(root_files.working_revision, path)
-                size = revision.size_bytes
+        item = await store.stat(path)
+        kind, size = item['kind'], item['size']
+        if isinstance(store, SessionStorageAdapter) and kind == 'file' and arguments.paths is None:
+            revision = await asyncio.to_thread(root_files.working_revision, path)
+            size = revision.size_bytes
         if arguments.paths is not None and kind != "file":
             return ToolResult.error("file.notAFile", field="paths")
         if kind not in {"file", "directory"}:
@@ -778,69 +695,130 @@ async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> 
     ))
 
 
-async def _authorized_write_path(arguments: WriteFileArguments | EditFileArguments, context: ToolContext) -> str | ToolResult:
-    """Authorize the exact destination before resolving any protected text."""
-    path = (
-        files_access.execution_path(context, arguments.path)
-        if arguments.root == "workspace"
-        else context.root_files.normalize_relative_path(arguments.path)
-    )
-    if await files_access.active_file_is_dirty(context, arguments.root, path):
-        return ToolResult.error("file.activeDirty", field="path")
-    if arguments.elevated:
+async def _authorize_mutation(
+    arguments: WriteFileArguments | EditFileArguments | CreateDirectoryArguments | DeletePathArguments,
+    context: ToolContext, path: str, action: str, label: str,
+) -> ToolResult | None:
+    capability = "session.files.write" if arguments.root == "session" else "filesystem.write"
+    if isinstance(arguments, DeletePathArguments):
+        capability = "filesystem.delete"
+    if not isinstance(arguments, CreateDirectoryArguments) and arguments.elevated:
         client = files_access.workspace_client(context)
         if not client.supports("administrator.run"):
             return ToolResult.error("executionAgent.operationUnavailable")
-        request = administrator_permission(client.agent_id, client.current_directory, capability="filesystem.write", path=path)
+        request = administrator_permission(
+            client.agent_id, client.current_directory, capability=capability, path=path
+        )
         allowed = await administrator.authorize(context, request, arguments.sudo_password_ref)
     else:
-        edit = isinstance(arguments, EditFileArguments)
         request = files_access.filesystem_permission(
-            context, root=arguments.root, path=path,
-            capability="session.files.write" if arguments.root == "session" else "filesystem.write",
-            action_kind="edit_file" if edit else "write_file",
-            action_label="Datei bearbeiten" if edit else "Datei schreiben",
+            context, root=arguments.root, path=path, capability=capability,
+            action_kind=action, action_label=label,
         )
         allowed = await tools_access.allow(context, request)
-    return path if allowed else ToolResult.error("permission.denied")
-
-
-async def _workspace_write(
-    arguments: WriteFileArguments | EditFileArguments, context: ToolContext, path: str, changes: dict,
-) -> ToolResult:
-    edit = isinstance(arguments, EditFileArguments)
-    result = await (administrator.invoke if arguments.elevated else files_access.workspace_request)(
-        context, "filesystem.edit" if edit else "filesystem.upsert", {**changes, "path": path},
-        WorkspaceWriteResult, **({"reference": arguments.sudo_password_ref} if arguments.elevated else {}),
-    )
-    if isinstance(result, ToolResult):
-        return result
-    assert isinstance(result, WorkspaceWriteResult)
-    files_access.require_workspace_path(result.path, path)
-    return ToolResult.json(
-        {
-            "root": arguments.root,
-            "edited" if edit else "written": result.path,
-            "sizeBytes": result.size,
-            "sha256": result.sha256,
-        },
-        file_actions=files_access.workspace_file_action(context, "edit" if edit else "write", result.path, result.size),
-    )
+    return None if allowed else ToolResult.error("permission.denied")
 
 
 async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    content = arguments.content
+    # Authorize and validate the source before asking for access to any destination.
     if arguments.data_ref is not None:
+        if files_access.delegated_session_files(context, arguments.root):
+            return ToolResult.unavailable("main_session_required")
         content = await resolve_result_data(context, arguments.data_ref, arguments.data_path)
         if isinstance(content, ToolResult):
             return content
-    if content is not None and _omitted_file_content(content):
-        return ToolResult.error("file.omittedContent", field="content")
-    path = await _authorized_write_path(arguments, context)
-    if isinstance(path, ToolResult):
-        return path
+        arguments = arguments.model_copy(update={"content": content, "data_ref": None, "data_path": ""})
+    return await _change_text(arguments, context)
+
+
+@route_files
+async def _change_text(
+    arguments: WriteFileArguments | EditFileArguments, context: ToolContext,
+    recheck: Recheck = None, store: StorageAdapter | None = None,
+) -> ToolResult:
+    root = arguments.root
+    if store is None and files_access.delegated_session_files(context, root):
+        return ToolResult.unavailable("main_session_required")
+    editing = isinstance(arguments, EditFileArguments)
+    fields = (
+        (("oldString", arguments.old_text), ("newString", arguments.new_text))
+        if editing else (("content", arguments.content),)
+    )
+    for field, value in fields:
+        if isinstance(value, str) and _omitted_file_content(value):
+            return ToolResult.error("file.omittedContent", field=field)
+    path = arguments.path
+    if store is None:
+        path = files_access.file_path(context, root, path)
+        if await files_access.active_file_is_dirty(context, root, path):
+            return ToolResult.error("file.activeDirty", field="path")
+        error = await _authorize_mutation(
+            arguments, context, path, "edit_file" if editing else "write_file",
+            "Datei bearbeiten" if editing else "Datei schreiben",
+        )
+        if error is not None:
+            return error
+
+    content = edit = None
+    if editing:
+        edit = await _edit_content(arguments, context)
+        if isinstance(edit, ToolResult):
+            return edit
+    else:
+        content = await _write_content(arguments, context)
+        if isinstance(content, ToolResult):
+            return content
+    replace_all = arguments.replace_all if editing else False
+    operation = "edit" if editing else "write"
+    key = "edited" if editing else "written"
+    limit = context.root_files.max_editable_text_bytes
+    if store is not None:
+        size, digest = await mutate_text(
+            store, path, limit, content=content, edit=edit, replace_all=replace_all, recheck=recheck
+        )
+        return ToolResult.json({"root": "files", key: path, "sizeBytes": size, "sha256": digest})
+
+    if recheck:
+        await recheck()
+    adapter = _storage(context, root)
+    if isinstance(adapter, ComputerStorage):
+        if arguments.elevated:
+            payload = (
+                {"oldText": edit[0], "newText": edit[1], "replaceAll": replace_all}
+                if edit is not None else {"content": content}
+            )
+            result = await administrator.invoke(
+                context, "filesystem.edit" if editing else "filesystem.upsert",
+                {"path": path, **payload}, WorkspaceWriteResult, reference=arguments.sudo_password_ref,
+            )
+            if isinstance(result, ToolResult):
+                return result
+            assert isinstance(result, WorkspaceWriteResult)
+            files_access.require_workspace_path(result.path, path)
+        elif edit is not None:
+            result = await adapter.edit(path, *edit, replace_all)
+        else:
+            result = await adapter.upsert(path, content)
+        size, digest = result.size, result.sha256
+        actions = files_access.workspace_file_action(context, operation, path, size)
+    else:
+        if edit is not None:
+            path = await asyncio.to_thread(
+                adapter.files.edit_text_file, root, path, *edit, replace_all=replace_all
+            )
+            data = await adapter.read(path, limit)
+        else:
+            path = await asyncio.to_thread(adapter.files.upsert_text_file, root, path, content)
+            data = content.encode("utf-8")
+        size, digest = len(data), hashlib.sha256(data).hexdigest()
+        actions = files_access.regular_file_action(context, operation, root, path)
+    return ToolResult.json(
+        {"root": root, key: path, "sizeBytes": size, "sha256": digest}, file_actions=actions,
+    )
+
+
+async def _write_content(arguments: WriteFileArguments, context: ToolContext) -> str | ToolResult:
+    content = arguments.content
     if arguments.protected_content is not None:
         resolved = await resolve_protected_text(context, arguments.protected_content)
         if isinstance(resolved, ToolResult):
@@ -855,26 +833,7 @@ async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> To
         return argument_error(exc, {"content": content})
     if arguments.protected_content is not None and _omitted_file_content(content):
         return ToolResult.error("file.omittedContent", field="content")
-    if arguments.root == "workspace":
-        return await _workspace_write(arguments, context, path, {"content": content})
-    written = await asyncio.to_thread(
-        context.root_files.upsert_text_file,
-        arguments.root,
-        path,
-        content,
-    )
-    encoded = content.encode("utf-8")
-    return ToolResult.json(
-        {
-            "root": arguments.root,
-            "written": written,
-            "sizeBytes": len(encoded),
-            "sha256": hashlib.sha256(encoded).hexdigest(),
-        },
-        file_actions=files_access.regular_file_action(
-            context, "write", arguments.root, written
-        ),
-    )
+    return content
 
 
 def _omitted_file_content(content: str) -> bool:
@@ -883,16 +842,7 @@ def _omitted_file_content(content: str) -> bool:
     )
 
 
-async def _edit_file(arguments: EditFileArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    if isinstance(arguments.old_text, str) and _omitted_file_content(arguments.old_text):
-        return ToolResult.error("file.omittedContent", field="oldString")
-    if isinstance(arguments.new_text, str) and _omitted_file_content(arguments.new_text):
-        return ToolResult.error("file.omittedContent", field="newString")
-    path = await _authorized_write_path(arguments, context)
-    if isinstance(path, ToolResult):
-        return path
+async def _edit_content(arguments: EditFileArguments, context: ToolContext) -> tuple[str, str] | ToolResult:
     old = await resolve_protected_text(
         context, arguments.old_text if arguments.old_text is not None else arguments.protected_old_text,
     )
@@ -913,30 +863,7 @@ async def _edit_file(arguments: EditFileArguments, context: ToolContext) -> Tool
         return argument_error(exc, {"oldString": old_text, "newString": new_text})
     if _omitted_file_content(old_text) or _omitted_file_content(new_text):
         return ToolResult.error("file.omittedContent")
-    if arguments.root == "workspace":
-        return await _workspace_write(arguments, context, path, {
-            "oldText": old_text, "newText": new_text, "replaceAll": arguments.replace_all,
-        })
-    edited = await asyncio.to_thread(
-        context.root_files.edit_text_file,
-        arguments.root,
-        path,
-        old_text,
-        new_text,
-        replace_all=arguments.replace_all,
-    )
-    edited_bytes = context.root_files.read_bytes(
-        arguments.root, edited, limit=context.root_files.max_editable_text_bytes
-    )
-    return ToolResult.json(
-        {
-            "root": arguments.root,
-            "edited": edited,
-            "sizeBytes": len(edited_bytes),
-            "sha256": hashlib.sha256(edited_bytes).hexdigest(),
-        },
-        file_actions=files_access.regular_file_action(context, "edit", arguments.root, edited),
-    )
+    return old_text, new_text
 
 
 def _workspace_patch(
@@ -1059,338 +986,143 @@ async def _apply_patch(
     )
 
 
-async def _create_directory(
-    arguments: CreateDirectoryArguments, context: ToolContext
+@route_files
+async def _change_path(
+    arguments: CreateDirectoryArguments | DeletePathArguments, context: ToolContext,
+    recheck: Recheck = None, store: StorageAdapter | None = None,
 ) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=arguments.path,
-        capability=(
-            "session.files.write" if arguments.root == "session" else "filesystem.write"
-        ),
-        action_kind="create_directory",
-        action_label="Ordner erstellen",
-    )
-    if not await tools_access.allow(context, request):
-        return ToolResult.error("permission.denied")
-    if arguments.root == "workspace":
-        path = files_access.execution_path(context, arguments.path)
-        result = await files_access.workspace_request(
-            context,
-            "filesystem.mkdir",
-            {
-                "path": path,
-                "parents": False,
-            },
-            WorkspacePathResult,
+    root = arguments.root
+    path = arguments.path
+    deleting = isinstance(arguments, DeletePathArguments)
+    if store is None:
+        if files_access.delegated_session_files(context, root):
+            return ToolResult.unavailable("main_session_required")
+        path = files_access.file_path(context, root, path)
+        error = await _authorize_mutation(
+            arguments, context, path, "delete_path" if deleting else "create_directory",
+            "Pfad löschen" if deleting else "Ordner erstellen",
         )
-        assert isinstance(result, WorkspacePathResult)
-        files_access.require_workspace_path(result.path, path)
-        return ToolResult.json(
-            {"root": arguments.root, "created": result.path},
-            file_actions=files_access.workspace_file_action(context, "mkdir", result.path, kind="directory"),
-        )
-    created = await asyncio.to_thread(
-        context.root_files.create_directory, arguments.root, arguments.path
-    )
-    return ToolResult.json(
-        {"root": arguments.root, "created": created},
-        file_actions=files_access.regular_file_action(context, "mkdir", arguments.root, created),
-    )
-
-
-async def _delete_path(arguments: DeletePathArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(context, arguments.root):
-        return ToolResult.unavailable("main_session_required")
-    request = files_access.filesystem_permission(
-        context,
-        root=arguments.root,
-        path=arguments.path,
-        capability="filesystem.delete",
-        action_kind="delete_path",
-        action_label="Pfad löschen",
-    )
-    if arguments.elevated:
-        client = files_access.workspace_client(context)
-        if not client.supports("administrator.run"):
-            return ToolResult.error("executionAgent.operationUnavailable")
-        request = administrator_permission(
-            client.agent_id, client.current_directory, capability="filesystem.delete",
-            path=files_access.execution_path(context, arguments.path),
-        )
-        allowed = await administrator.authorize(context, request, arguments.sudo_password_ref)
-    else:
-        allowed = await tools_access.allow(context, request)
-    if not allowed:
-        return ToolResult.error("permission.denied")
-    if arguments.root == "workspace":
-        result = await (administrator.invoke if arguments.elevated else files_access.workspace_request)(
-            context,
-            "filesystem.delete",
-            {
-                "path": files_access.execution_path(context, arguments.path),
-                "recursive": arguments.recursive,
-            },
-            WorkspaceDeleteResult,
-            **({"reference": arguments.sudo_password_ref} if arguments.elevated else {}),
+        if error is not None:
+            return error
+    if recheck:
+        await recheck()
+    adapter = store if store is not None else _storage(context, root)
+    if not deleting:
+        await adapter.mkdir(path)
+    elif store is None and arguments.elevated:
+        result = await administrator.invoke(
+            context, "filesystem.delete", {"path": path, "recursive": arguments.recursive},
+            WorkspaceDeleteResult, reference=arguments.sudo_password_ref,
         )
         if isinstance(result, ToolResult):
             return result
     else:
-        await asyncio.to_thread(
-            context.root_files.delete_path,
-            arguments.root,
-            arguments.path,
-            recursive=arguments.recursive,
+        await adapter.delete(path, recursive=arguments.recursive)
+        if store is None and root == "session" and context.session.files_directory:
+            await rebase_directories(
+                context.db, context.session.user_id, path, None, session_id=context.session.id
+            )
+
+    operation = "delete" if deleting else "mkdir"
+    if store is not None:
+        actions = ()
+    elif root == "workspace":
+        actions = files_access.workspace_file_action(
+            context, operation, path, kind="path" if deleting else "directory"
         )
+    else:
+        actions = files_access.regular_file_action(context, operation, root, path)
     return ToolResult.json(
-        {"root": arguments.root, "deleted": arguments.path},
-        file_actions=(
-            files_access.workspace_file_action(
-                context, "delete", files_access.execution_path(context, arguments.path), kind="path"
-            ) if arguments.root == "workspace" else
-            files_access.regular_file_action(context, "delete", arguments.root, arguments.path)
-        ),
+        {"root": "files" if store is not None else root,
+         "deleted" if deleting else "created": arguments.path if deleting else path},
+        file_actions=actions,
     )
 
 
-async def _copy_path(arguments: CopyPathArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(
-        context, arguments.source_root, arguments.destination_root
-    ):
+@route_files
+async def _transfer_path(
+    arguments: CopyPathArguments, context: ToolContext, recheck: Recheck = None,
+) -> ToolResult:
+    src, dst = arguments.source_root, arguments.destination_root
+    move = isinstance(arguments, MovePathArguments)
+    # Personal transfers require both bindings and are handled by route_files.
+    if files_access.delegated_session_files(context, src, dst):
         return ToolResult.unavailable("main_session_required")
+    cross_root = src != dst
+    if move and cross_root:
+        return ToolResult.error("file.crossBoundaryMoveUnavailable")
+    source = files_access.file_path(context, src, arguments.source_path)
+    destination = files_access.file_path(context, dst, arguments.destination_path)
     context.repository_target_paths = tuple(
-        files_access.execution_path(context, path)
-        for root, path in ((arguments.source_root, arguments.source_path),
-                           (arguments.destination_root, arguments.destination_path))
-        if root == "workspace"
+        path for root, path in ((src, source), (dst, destination)) if root == "workspace"
     )
-    cross_root = arguments.source_root != arguments.destination_root
     if cross_root:
         client = files_access.workspace_client(context)
         required = (
             ("filesystem.stat", "filesystem.export")
-            if arguments.source_root == "workspace"
-            else ("filesystem.import",)
+            if src == "workspace" else ("filesystem.import",)
         )
         if not all(client.supports(operation) for operation in required):
             return ToolResult.error("executionAgent.operationUnavailable")
+    action = "move_path" if move else "copy_path"
+    source_capability = "filesystem.read"
+    if move:
+        source_capability = "session.files.write" if src == "session" else "filesystem.delete"
     source_request = files_access.filesystem_permission(
-        context,
-        root=arguments.source_root,
-        path=arguments.source_path,
-        capability="filesystem.read",
-        action_kind="copy_path",
-        action_label="Quelle kopieren",
+        context, root=src, path=source, capability=source_capability,
+        action_kind=action, action_label="Quelle verschieben" if move else "Quelle kopieren",
     )
     destination_request = files_access.filesystem_permission(
-        context,
-        root=arguments.destination_root,
-        path=arguments.destination_path,
-        capability=(
-            "session.files.write"
-            if arguments.destination_root == "session"
-            else "filesystem.write"
-        ),
-        action_kind="copy_path",
-        action_label="Ziel erstellen",
+        context, root=dst, path=destination,
+        capability="session.files.write" if dst == "session" else "filesystem.write",
+        action_kind=action, action_label="Ziel erstellen",
     )
-    if not await tools_access.allow(context, source_request) or not await tools_access.allow(context, destination_request):
-        return ToolResult.error("permission.denied")
-    if arguments.source_root == arguments.destination_root == "workspace":
-        destination = files_access.execution_path(context, arguments.destination_path)
-        result = await files_access.workspace_request(
-            context,
-            "filesystem.copy",
-            {
-                "path": files_access.execution_path(context, arguments.source_path),
-                "destination": destination,
-            },
-            WorkspacePathResult,
-        )
-        assert isinstance(result, WorkspacePathResult)
-        files_access.require_workspace_path(result.path, destination)
-        source = files_access.execution_path(context, arguments.source_path)
-        file_actions = files_access.workspace_file_action(
-            context, "copy", result.path, kind="path", source_path=source, source_root="workspace"
-        )
-        client = files_access.workspace_client(context)
-        if client.supports("filesystem.stat"):
-            try:
-                stat_result = await client.request(
-                    "filesystem.stat", {"path": result.path}, WorkspaceStatResult
-                )
-                if (
-                    isinstance(stat_result, WorkspaceStatResult)
-                    and stat_result.path == result.path
-                ):
-                    file_actions = files_access.workspace_file_action(
-                        context, "copy", result.path, stat_result.size, kind=stat_result.kind,
-                        source_path=source, source_root="workspace",
-                    )
-            except ExecutionClientError:
-                pass
-        return ToolResult.json(
-            {"root": arguments.destination_root, "copied": result.path},
-            file_actions=file_actions,
-        )
-    if cross_root:
-        source = files_access.file_path(context, arguments.source_root, arguments.source_path)
-        destination = files_access.file_path(context, arguments.destination_root, arguments.destination_path)
-        client = files_access.workspace_client(context)
-        await context.db.commit()
-        if arguments.source_root == "workspace":
-            with await client.open_export(source, limit=MAX_EXPORT_BYTES) as stream:
-                copying = asyncio.create_task(asyncio.to_thread(
-                    context.root_files.create_file, FileRoot.SESSION, destination, stream,
-                    max_bytes=MAX_EXPORT_BYTES,
-                ))
-                try:
-                    copied = await asyncio.shield(copying)
-                except asyncio.CancelledError:
-                    while not copying.done():
-                        try:
-                            with CancelScope(shield=True):
-                                await asyncio.shield(copying)
-                        except asyncio.CancelledError:
-                            continue
-                    copying.result()
-                    raise
-            return ToolResult.json(
-                {"root": arguments.destination_root, "copied": copied.path},
-                file_actions=files_access.regular_file_action(
-                    context, "copy", arguments.destination_root, copied.path,
-                    source_path=source, source_root=arguments.source_root,
-                ),
-            )
-        with context.root_files.open_file(FileRoot.SESSION, source) as handle:
-            copied = await client.write_bytes(
-                destination,
-                handle,
-                limit=MAX_EXPORT_BYTES,
-            )
-        return ToolResult.json(
-            {"root": arguments.destination_root, "copied": copied.path},
-            file_actions=files_access.workspace_file_action(
-                context, "copy", copied.path, copied.size,
-                source_path=source, source_root=arguments.source_root,
-            ),
-        )
-    copied = await asyncio.to_thread(
-        context.root_files.copy_path,
-        arguments.source_root,
-        arguments.source_path,
-        arguments.destination_root,
-        arguments.destination_path,
-    )
-    return ToolResult.json(
-        {"root": arguments.destination_root, "copied": copied},
-        file_actions=files_access.regular_file_action(
-            context, "copy", arguments.destination_root, copied,
-            source_path=arguments.source_path, source_root=arguments.source_root,
-        ),
-    )
-
-
-async def _move_path(arguments: MovePathArguments, context: ToolContext) -> ToolResult:
-    if files_access.delegated_session_files(
-        context, arguments.source_root, arguments.destination_root
+    if not await tools_access.allow(context, source_request) or not await tools_access.allow(
+        context, destination_request
     ):
-        return ToolResult.unavailable("main_session_required")
-    if arguments.source_root != arguments.destination_root:
-        return ToolResult.error("file.crossBoundaryMoveUnavailable")
-    if arguments.source_root == "workspace":
-        context.repository_target_paths = tuple(
-            files_access.execution_path(context, path)
-            for path in (arguments.source_path, arguments.destination_path)
-        )
-    source_request = files_access.filesystem_permission(
-        context,
-        root=arguments.source_root,
-        path=arguments.source_path,
-        capability=(
-            "session.files.write"
-            if arguments.source_root == "session"
-            else "filesystem.delete"
-        ),
-        action_kind="move_path",
-        action_label="Quelle verschieben",
-    )
-    destination_request = files_access.filesystem_permission(
-        context,
-        root=arguments.destination_root,
-        path=arguments.destination_path,
-        capability=(
-            "session.files.write"
-            if arguments.destination_root == "session"
-            else "filesystem.write"
-        ),
-        action_kind="move_path",
-        action_label="Ziel erstellen",
-    )
-    if not await tools_access.allow(context, source_request) or not await tools_access.allow(context, destination_request):
         return ToolResult.error("permission.denied")
-    if arguments.source_root == arguments.destination_root == "workspace":
-        destination = files_access.execution_path(context, arguments.destination_path)
-        result = await files_access.workspace_request(
-            context,
-            "filesystem.move",
-            {
-                "path": files_access.execution_path(context, arguments.source_path),
-                "destination": destination,
-            },
-            WorkspacePathResult,
-        )
-        assert isinstance(result, WorkspacePathResult)
-        files_access.require_workspace_path(result.path, destination)
-        source = files_access.execution_path(context, arguments.source_path)
-        file_actions = files_access.workspace_file_action(
-            context, "move", result.path, kind="path", source_path=source, source_root="workspace"
-        )
-        client = files_access.workspace_client(context)
-        if client.supports("filesystem.stat"):
+    if recheck:
+        await recheck()
+    adapter = _storage(context, dst)
+    copied = None
+    if cross_root:
+        copied = await copy_file(_storage(context, src), source, adapter, destination, MAX_EXPORT_BYTES,
+                                 before_write=recheck)
+    elif move:
+        await adapter.move(source, destination)
+    else:
+        await adapter.copy(source, destination)
+    operation = "move" if move else "copy"
+    if dst == "workspace":
+        kind, size = "path", None
+        if copied is not None:
+            kind, size = copied["kind"], copied["size"]
+        elif files_access.workspace_client(context).supports("filesystem.stat"):
             try:
-                stat_result = await client.request(
-                    "filesystem.stat", {"path": result.path}, WorkspaceStatResult
-                )
-                if (
-                    isinstance(stat_result, WorkspaceStatResult)
-                    and stat_result.path == result.path
-                ):
-                    file_actions = files_access.workspace_file_action(
-                        context, "move", result.path, stat_result.size, kind=stat_result.kind,
-                        source_path=source, source_root="workspace",
-                    )
+                entry = await adapter.stat(destination)
+                kind, size = entry["kind"], entry["size"]
             except ExecutionClientError:
                 pass
-        return ToolResult.json(
-            {"root": arguments.destination_root, "moved": result.path},
-            file_actions=file_actions,
+        actions = files_access.workspace_file_action(
+            context, operation, destination, size, kind=kind, source_path=source, source_root=src,
         )
-    moved = await asyncio.to_thread(
-        context.root_files.move_path,
-        arguments.source_root,
-        arguments.source_path,
-        arguments.destination_root,
-        arguments.destination_path,
-    )
+    else:
+        if move and context.session.files_directory:
+            await rebase_directories(
+                context.db, context.session.user_id, source, destination, session_id=context.session.id
+            )
+        actions = files_access.regular_file_action(
+            context, operation, dst, destination, source_path=source if cross_root else arguments.source_path, source_root=src,
+        )
     return ToolResult.json(
-        {"root": arguments.destination_root, "moved": moved},
-        file_actions=files_access.regular_file_action(
-            context, "move", arguments.destination_root, moved,
-            source_path=arguments.source_path, source_root=arguments.source_root,
-        ),
+        {"root": dst, "moved" if move else "copied": destination}, file_actions=actions,
     )
 
 
 READ = ToolDefinition(
             "read",
-            "Read files or directories, not URLs. Supports text, documents, images, audio and video. "
-            "Use offset/limit for text and directories, pdf_pages for visual PDF evidence. "
-            "elevated=true: UTF-8 computer files only.",
+            "Read text/directories (offset/limit), documents (pdf_pages for visuals), images, audio or video, "
+            "not URLs. Elevated: computer UTF-8 only.",
             ReadArguments,
             _read,
             tool_type="shared",
@@ -1405,10 +1137,10 @@ READ = ToolDefinition(
 
 GLOB = ToolDefinition(
             "glob",
-            "Glob files recursively, max 100. Skip hidden/.git/symlinks. "
-            "root=computer honors ignores; root=files overrides them. truncated=true: more/size limit.",
+            "Glob recursively, max 100. Skip hidden/.git/symlinks. root=computer honors ignores; "
+            "root=files does not. truncated=true: partial.",
             GlobArguments,
-            _glob,
+            _search,
             tool_type="shared",
             group="filesystem",
             label="Dateien suchen",
@@ -1421,12 +1153,11 @@ GLOB = ToolDefinition(
 
 GREP = ToolDefinition(
             "grep",
-            "Regex or literal=true. Paths by default. content: hits. context>0 (lines/side) implies content only. "
-            "count: matched lines/file. Max 100 rows, 2000 characters/line, 50 KiB. Skip .git/binary/symlinks. "
-            "Dirs: root=computer skips hidden/ignored; root=files includes hidden, include glob overrides ignores. "
-            "truncated=true: partial.",
+            "Regex or literal=true. Paths by default; count: lines/file; context>0: content with lines/side. "
+            "100 rows, 2000 characters/line, 50 KiB. Skip .git/binary/symlinks. root=computer skips hidden/ignored; "
+            "root=files includes hidden. include overrides ignores. truncated=true: partial.",
             GrepArguments,
-            _grep,
+            _search,
             tool_type="shared",
             group="filesystem",
             label="Dateiinhalte durchsuchen",
@@ -1439,9 +1170,8 @@ GREP = ToolDefinition(
 
 PROVIDE_FILE = ToolDefinition(
             "provide_file",
-            "For explicit file, download or ZIP requests, reference a file/folder with path or files with paths. "
-            "Skip attachments already shown with downloads. Pass source paths, not a new archive: folders/lists "
-            "become ZIPs on download. References open current files; no copy to session storage.",
+            "On request: Pass source paths, not a new archive. Folders/lists become ZIPs. Personal: one file. "
+            "Skip attachments already shown with downloads.",
             ProvideFileArguments,
             _provide_file,
             tool_type="shared",
@@ -1465,9 +1195,8 @@ RENDER_HTML = ToolDefinition(
 
 WRITE_FILE = ToolDefinition(
             "write_file",
-            "Write UTF-8; parents must exist. Use edit_file for partial changes. "
-            "Set one of content, protected_content (value_ref parts) or data_ref. "
-            "elevated=true: computer only; optional sudo_password_ref.",
+            "Write UTF-8 in an existing folder: content, protected_content or data_ref. "
+            "Partial changes: edit_file. Elevated: computer only.",
             WriteFileArguments,
             _write_file,
             tool_type="shared",
@@ -1484,11 +1213,9 @@ WRITE_FILE = ToolDefinition(
 
 EDIT_FILE = ToolDefinition(
             "edit_file",
-            "Replace exact UTF-8 text. Match once unless replaceAll=true. Preserve indentation; omit line numbers. "
-            "For each input choose plain text or its protected_ field (value_ref parts). "
-            "For computer admin edits use elevated=true; sudo_password_ref is optional.",
+            "Exact UTF-8 edit; match once unless replaceAll. Keep indentation. Plain or protected_ inputs. Elevated: computer only.",
             EditFileArguments,
-            _edit_file,
+            _change_text,
             tool_type="shared",
             group="filesystem",
             label="Datei bearbeiten",
@@ -1503,7 +1230,7 @@ CREATE_DIRECTORY = ToolDefinition(
             "create_directory",
             "Create one directory; its parent must exist.",
             CreateDirectoryArguments,
-            _create_directory,
+            _change_path,
             tool_type="shared",
             group="filesystem",
             label="Ordner erstellen",
@@ -1516,10 +1243,9 @@ CREATE_DIRECTORY = ToolDefinition(
 
 DELETE_PATH = ToolDefinition(
             "delete_path",
-            "Delete a path; recursive=true for non-empty directories. "
-            "elevated=true: computer only; optional sudo_password_ref.",
+            "Delete. Nonempty folders need recursive=true. elevated=true: computer only.",
             DeletePathArguments,
-            _delete_path,
+            _change_path,
             tool_type="shared",
             group="filesystem",
             label="Pfad löschen",
@@ -1532,9 +1258,9 @@ DELETE_PATH = ToolDefinition(
 
 COPY_PATH = ToolDefinition(
             "copy_path",
-            "Copy a path to an exact new destination path; never overwrite.",
+            "Copy to exact new destination path; no overwrite.",
             CopyPathArguments,
-            _copy_path,
+            _transfer_path,
             tool_type="shared",
             group="filesystem",
             label="Pfad kopieren",
@@ -1551,9 +1277,9 @@ COPY_PATH = ToolDefinition(
 
 MOVE_PATH = ToolDefinition(
             "move_path",
-            "Move a path to an exact new destination path; never overwrite.",
+            "Move to exact new destination path; no overwrite.",
             MovePathArguments,
-            _move_path,
+            _transfer_path,
             tool_type="shared",
             group="filesystem",
             label="Pfad verschieben",

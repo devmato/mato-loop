@@ -135,6 +135,24 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     assert AttachmentService(storage).read_derived_text(copied_attachment, target.id) == "original"
 
 
+@pytest.mark.parametrize(("saved", "expected"), [
+    ({"relative": "drafts"}, {"relative": "drafts"}),
+    ({"relative": "missing"}, None),
+    ({"path": "/drafts", "binding": "a" * 64}, None),
+])
+async def test_fork_inherits_only_copied_session_directories(tmp_path, monkeypatch, saved, expected):
+    source = ChatSession(id=uuid4(), user_id=uuid4(), title="Source", files_directory=deepcopy(saved))
+    storage = SessionStorage(tmp_path / "sessions")
+    storage.provision(source.id, user_id=source.user_id)
+    RootFileService(source.id, session_storage=storage).create_directory("session", "drafts")
+    monkeypatch.setattr(fork, "SessionStorage", lambda: storage)
+    monkeypatch.setattr(fork.SettingsStore, "load", AsyncMock(return_value=InstanceLimits()))
+
+    target = await fork.fork_session(_fork_db(source, []), source.id, source.user_id)
+
+    assert (target.files_directory, source.files_directory) == (expected, saved)
+
+
 async def test_fork_projects_reauthorized_skill_checkpoint_as_active(tmp_path, monkeypatch):
     user_id, session_id = uuid4(), uuid4()
     now = datetime.now(UTC)

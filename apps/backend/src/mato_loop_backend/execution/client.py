@@ -442,6 +442,8 @@ class ExecutionClient:
             "filesystem.stat", {"path": path}, WorkspaceStatResult
         )
         assert isinstance(stat_result, WorkspaceStatResult)
+        if stat_result.path != path:
+            raise ExecutionClientError("executionAgent.protocolError")
         if stat_result.kind != "file":
             raise ExecutionClientError("file.notAFile")
         if stat_result.size is None or stat_result.size > limit:
@@ -476,6 +478,8 @@ class ExecutionClient:
             content = ticket.content
             ticket.content = None
             return content
+        except ExecutionAgentError as exc:
+            raise ExecutionClientError("executionAgent.unavailable") from exc
         finally:
             transfer_tickets.revoke(grant.ticket_id)
 
@@ -527,6 +531,8 @@ class ExecutionClient:
             if result.path != path or result.size != size or result.sha256 != digest:
                 raise ExecutionClientError("executionAgent.protocolError")
             return result
+        except ExecutionAgentError as exc:
+            raise ExecutionClientError("executionAgent.unavailable") from exc
         finally:
             if grant is not None:
                 transfer_tickets.revoke(grant.ticket_id)

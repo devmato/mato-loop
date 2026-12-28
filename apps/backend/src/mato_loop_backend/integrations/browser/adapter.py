@@ -6,6 +6,7 @@ import json
 import os
 from contextlib import suppress
 from dataclasses import replace
+from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, Self
 from uuid import UUID
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.execution.browser_contracts import (
     BROWSER_SNAPSHOT_ACTIONS,
     BROWSER_TRANSFER_TIMEOUT,
+    MAX_BROWSER_FILE_BYTES,
     BrowserActionArguments,
     BrowserActionResult,
     BrowserConfig,
@@ -400,37 +402,33 @@ async def _publish_download(arguments: BrowserDownloadsArguments, context: Any):
 
 
 async def _upload_authorization(arguments: BrowserUploadArguments, context: Any):
-    from mato_loop_backend.files.access import execution_path, filesystem_permission
+    from mato_loop_backend.files.access import bind_input
 
-    source_path = (
-        execution_path(context, arguments.path)
-        if arguments.root == "workspace"
-        else context.root_files.normalize_relative_path(arguments.path)
-    )
-    source = filesystem_permission(
-        context, root=arguments.root, path=source_path, capability="filesystem.read",
+    source = await bind_input(
+        context, arguments.root, arguments.path,
         action_kind="browser_upload_source", action_label="Upload-Datei lesen",
     )
     browser = await _authorization(arguments.to_action(), context)
-    requests = (source, *browser)
-    context.bound_options.update(
-        browser_upload_root=arguments.root,
-        browser_upload_path=source_path,
-        browser_upload_permissions=requests,
-    )
+    requests = (source.request, *browser)
+    context.bound_options["browser_upload_permissions"] = requests
     return requests
 
 
 async def _stage_browser_upload(arguments: BrowserUploadArguments, context: Any, connection: Any) -> str:
     from mato_loop_backend.execution.browsers import _stage_browser_file
+    from mato_loop_backend.files.access import bound_input
 
-    root = context.bound_options["browser_upload_root"]
-    path = context.bound_options["browser_upload_path"]
+    source = bound_input(context, arguments.root, arguments.path)
+    root, path = source.root, source.path
     file_id = None
     completed = False
     handle = None
     try:
-        if root == "session":
+        if source.personal:
+            data = await source.read(context, limit=MAX_BROWSER_FILE_BYTES)
+            handle, size = BytesIO(data), len(data)
+        elif root == "session":
+            await source.recheck(context)
             handle = await asyncio.to_thread(context.root_files.open_file, FileRoot.SESSION, path)
             size = os.fstat(handle.fileno()).st_size
         async with connection.action_lock:

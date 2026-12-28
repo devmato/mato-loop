@@ -123,7 +123,7 @@ Shell execution is workspace-independent but retains computer-zone, sensitive-da
 
 ## Working Directories and Approvals
 
-There are three independent locations: persistent backend-managed session files, the Agent's session-temporary subtree, and an explicitly selected ordinary workspace. The backend never synchronizes or automatically deletes workspaces. Managed storage uses session identity even inside a project.
+The explorer and file tools share a `StorageAdapter` contract for local files, OneDrive and the selected computer. The virtual tree resolves personal paths and session or project mounts. Only personal files follow the selected provider. Sessions retain their local identity and revision store. The tree and its per-chat working directory are independent of the Agent's temporary subtree and ordinary computer workspace. The backend never synchronizes or automatically deletes computer workspaces.
 
 Permissions bind actual operations to typed owner/resource scopes. Run grants end with their run; session grants survive until revocation. Write includes ordinary read on the same scope, not delete or sensitive read. Navigation, file access and shell execution are separate rights. Hard denials never become overridable approvals. [Typed resource matchers](harness.md#typed-resource-matchers) define scopes; [managed files](harness.md#managed-files) defines revisions, quotas and irreversible deletion.
 

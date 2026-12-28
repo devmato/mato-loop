@@ -1222,6 +1222,7 @@ async def test_pending_audio_and_image_tools_use_owned_live_sources(tmp_path, mo
         tool_settings=ToolSettings(),
         root_files=RootFileService(session.id, session_storage=storage, run_id=run_id),
         tool_call=ToolCall("edit", "edit_image", {}),
+        bound_options={},
         ask=AsyncMock(return_value=PermissionDecision.ALLOW),
         model_trust_level=TrustLevel.PUBLIC,
     )

@@ -2071,6 +2071,19 @@ async def active_file_payload(
 ) -> dict[str, Any] | None:
     if active_file is None:
         return None
+    if active_file.root == "vfs":
+        from mato_loop_backend.files.vfs import VFS, StorageSettings
+
+        settings = await SettingsStore.load(db, StorageSettings, user_id=session.user_id)
+        if settings.binding(session.user_id) != active_file.root_identity:
+            raise SessionServiceError(409, "file.changed", field="activeFile")
+        try:
+            tree = VFS(db, session.user_id, settings, await SettingsStore.load(db, InstanceLimits))
+            target = await tree.resolve(active_file.path)
+            tree._personal(target)
+        except RootFileError as exc:
+            raise SessionServiceError(422, "validation.invalid", field="activeFile") from exc
+        return active_file.model_dump(by_alias=True)
     if active_file.root == "onedrive":
         from mato_loop_backend.integrations.microsoft365.client import (
             GraphClient,

@@ -27,6 +27,14 @@ function absoluteToolPath(path, currentDirectory) {
   return drive ? `${drive}/${normalized.join('/')}` : `/${normalized.join('/')}`
 }
 
+export function resolvedFileTarget({ scope, rootIdentity }, path, sessionId) {
+  if (typeof path !== 'string' || !path || path === '.' || path === '/') return null
+  if (scope === 'session') {
+    if (rootIdentity !== sessionId || path.startsWith('/')) return null
+  } else if (scope !== 'vfs' || !path.startsWith('/') || !/^[a-f0-9]{64}$/u.test(rootIdentity)) return null
+  return { scope, rootIdentity, path, name: path.split('/').at(-1), readOnly: false }
+}
+
 function controlCenterFileTarget(root, path, session) {
   if (!path) return null
   const name = path.split('/').filter(Boolean).at(-1)

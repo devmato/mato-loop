@@ -18,6 +18,7 @@ from mato_loop_backend.agent.media_prompt_profiles import (
     Z_IMAGE_TURBO_GENERATE_INSTRUCTIONS,
     with_media_prompt_profiles,
 )
+from mato_loop_backend.execution.client import WorkspaceStatResult
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.video_processing import MediaInfo
@@ -279,7 +280,9 @@ async def test_read_media_uses_authorized_source_and_fallback(tmp_path, monkeypa
     else:
         ctx.execution_client = SimpleNamespace(
             agent_id=uuid4(), current_directory="/work", read_bytes=AsyncMock(return_value=data),
-            request=AsyncMock(return_value=SimpleNamespace(kind="file", path=f"/work/{filename}")),
+            request=AsyncMock(return_value=WorkspaceStatResult(
+                kind="file", path=f"/work/{filename}", size=len(data), modified_at=0,
+            )),
         )
     result = await tool_registry.execute(call, ctx)
     assert result.metadata.get("processingMode") == mode, result.content

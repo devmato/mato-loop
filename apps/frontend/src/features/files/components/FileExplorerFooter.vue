@@ -1,6 +1,7 @@
 <template>
   <div class="file-explorer__footer row items-center no-wrap q-px-md q-py-xs text-caption app-muted">
-    <div v-if="chat.current" class="file-explorer__storage col row items-center no-wrap" tabindex="0" :aria-label="storageDescription">
+    <span v-if="workspace.scope === 'vfs'" class="ellipsis">{{ workspace.storageSettings?.provider === 'onedrive' ? 'OneDrive' : 'Persönlicher Speicher' }}</span>
+    <div v-else-if="chat.current" class="file-explorer__storage col row items-center no-wrap" tabindex="0" :aria-label="storageDescription">
       <q-spinner v-if="workspace.storageUsageLoading && !storage" size="18px" class="q-mr-xs" />
       <q-icon v-else :name="workspace.storageUsageFailed ? 'warning_amber' : 'folder'" size="18px" class="q-mr-xs" />
       <q-linear-progress
@@ -58,7 +59,7 @@ const storageDescription = computed(() => {
 })
 
 watch(
-  () => workspace.rootIdentity || null,
+  () => workspace.scope === 'session' ? workspace.rootIdentity : null,
   (sessionId) => {
     if (
       !sessionId

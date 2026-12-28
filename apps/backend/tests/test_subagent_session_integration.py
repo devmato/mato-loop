@@ -25,11 +25,12 @@ import mato_loop_backend.execution.terminals as execution_terminals
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api import workspace_service
 from mato_loop_backend.api.errors import register_error_handlers
-from mato_loop_backend.api.routes import approvals, projects, sessions, trash, workspace
+from mato_loop_backend.api.routes import approvals, projects, sessions, trash, vfs, workspace
 from mato_loop_backend.automations import AutomationError, AutomationService
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import ExecutionClientError
+from mato_loop_backend.files import vfs as file_tree
 from mato_loop_backend.files.service import FileRoot, RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import (
@@ -71,7 +72,7 @@ async def tree(request, tmp_path, monkeypatch):
     monkeypatch.setattr(workspace_service, "RootFileService", lambda *args, **kwargs: RootFileService(
         *args, session_storage=storage, **kwargs
     ))
-    for module in (sessions, projects, cleanup):
+    for module in (sessions, projects, cleanup, file_tree):
         monkeypatch.setattr(module, "SessionStorage", lambda: storage)
     async with engine.connect() as connection:
         transaction = await connection.begin()
@@ -284,6 +285,10 @@ async def test_message_queue_persists_deduplicates_and_dispatches_fifo_with_uplo
     assert download.content == b"saved upload"
 
     async def accept(db, session, content, **kwargs):
+        # Admission consumes the locked queue entry in the same transaction as the run.
+        await message_queue.consume_head(
+            db, session, kwargs["queued_message"], kwargs["run_id"], content, kwargs["agent_profile_id_override"],
+        )
         message = Message(session_id=session.id, role="user", content=content)
         db.add(message)
         await db.flush()
@@ -487,15 +492,17 @@ async def test_handoff_queue_rechecks_resolved_model_at_admission(tree, monkeypa
         "_handoff_model": handoff_model_binding(approved, provider),
         "_handoff_source_id": str(uuid4()), "_handoff_private": False,
     })
-    voice = VoiceConnection(session_id=session.id, user_id=session.user_id, provider_id=uuid4(), model_id=uuid4(),
-                            status="active", lease_until=datetime.now(UTC) + timedelta(minutes=5))
+    session_id = session.id
+    voice = VoiceConnection(session_id=session_id, user_id=session.user_id, provider_id=uuid4(), model_id=uuid4(),
+                            status="starting", lease_until=datetime.now(UTC) + timedelta(minutes=5))
     db.add(voice)
     await db.commit()
-    await message_queue.deliver_next(session.id)
+    await message_queue.deliver_next(session_id)
     assert not (await db.get(QueuedMessage, request_id)).paused
-    voice.status = 'ended'
+    # An active connection can observe ordinary queued work once startup finishes.
+    voice.status = 'active'
     await db.commit()
-    await message_queue.deliver_next(session.id)
+    await message_queue.deliver_next(session_id)
     entry = await db.get(QueuedMessage, request_id)
     assert (entry.paused, entry.error_code) == (True, "session.queueContextChanged")
 
@@ -548,7 +555,7 @@ async def test_database_spawn_constraints_and_message_relationships(tree):
 @pytest.fixture
 async def client(tree):
     app = FastAPI()
-    for module in (sessions, workspace, approvals, projects, trash):
+    for module in (sessions, workspace, vfs, approvals, projects, trash):
         app.include_router(module.router, prefix="/api")
     register_error_handlers(app)
     app.dependency_overrides[require_user] = lambda: tree.user
@@ -664,6 +671,59 @@ async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, 
         assert run.status == "queued" and run.error is None
         assert schedule.call_count == attempt
         assert schedule.call_args.args == (run,)
+
+
+async def test_personal_folder_and_session_mounts_keep_distinct_lifecycles(tree, client):
+    owner, child = (str(row[0].id) for row in tree.records[:2])
+    settings = (await client.get('/api/vfs/settings')).raise_for_status().json()
+    params = {'scope': 'vfs', 'root_identity': settings['binding']}
+    directory = '/work_100%'
+    created = await client.post('/api/workspace/directories', params=params, json={
+        'parent': '/', 'name': directory[1:],
+    })
+    assert created.raise_for_status().json()['path'] == directory
+    choice = {'binding': settings['binding'], 'sessionId': owner, 'path': directory}
+    (await client.put('/api/vfs/directory', json=choice)).raise_for_status()
+    blocked = await client.put('/api/vfs/directory', json={**choice, 'sessionId': child})
+    assert blocked.status_code == 403 and blocked.json()['error']['code'] == 'session.readOnly'
+    original = f'/Sessions/{owner}/note.txt'
+    paths = {'path': original, 'destination': directory + '/note.txt', 'destination_scope': 'vfs'}
+    move = await client.post('/api/workspace/entries/move', params=params, json=paths)
+    assert move.json()['error']['code'] == 'file.crossBoundaryMoveUnavailable'
+    (await client.post('/api/workspace/entries/copy', params=params, json=paths)).raise_for_status()
+    (await client.post('/api/workspace/entries/move', params=params, json={
+        'path': directory, 'destination': '/final', 'destination_scope': 'vfs',
+    })).raise_for_status()
+    tree.db.expire_all()
+    await tree.db.refresh(tree.user)
+    folder = await client.get('/api/vfs/directory', params={'sessionId': owner})
+    assert folder.raise_for_status().json()['path'] == '/final'
+    copy = await client.get('/api/workspace/files/download', params={**params, 'path': '/final/note.txt'})
+    assert copy.content == b'original'
+    blocked = await client.delete('/api/workspace/entries', params={**params, 'path': original})
+    assert blocked.json()['error']['code'] == 'file.rootMutationForbidden'
+    assert (tree.storage.session_path(UUID(owner)) / 'files' / 'note.txt').read_bytes() == b'original'
+
+
+async def test_personal_workspace_edits_require_live_revision_without_session(client):
+    settings = (await client.get('/api/vfs/settings')).raise_for_status().json()
+    params = {'scope': 'vfs', 'root_identity': settings['binding']}
+    created = await client.post('/api/workspace/files', params={**params, 'parent': '/'},
+                                files={'file': ('draft.txt', b'')})
+    path = created.raise_for_status().json()['entry']['path']
+    preview = await client.get('/api/workspace/files/preview', params={**params, 'path': path})
+    edit = {'path': path, 'content': 'edited', 'expected_revision': preview.json()['revision']}
+    updated = await client.put('/api/workspace/files', params=params, json=edit)
+    assert updated.raise_for_status().json()['revision'] == hashlib.sha256(b'edited').hexdigest()
+    stale = await client.put('/api/workspace/files', params=params, json={**edit, 'content': 'stale'})
+    assert stale.status_code == 409 and stale.json()['error']['code'] == 'file.changed'
+    renamed = await client.patch('/api/workspace/entries', params=params, json={'path': path, 'name': 'done.txt'})
+    assert renamed.raise_for_status().json()['entry']['path'] == '/done.txt'
+    listing = (await client.get('/api/workspace/entries', params={**params, 'path': '/'})).json()
+    assert listing['hasMore'] is False and listing['nextOffset'] is None
+    assert {item['path'] for item in listing['entries'] if item['system']} == {'/Sessions', '/Projekte'}
+    deleted = await client.delete('/api/workspace/entries', params={**params, 'path': '/done.txt'})
+    assert deleted.status_code == 204
 
 
 async def test_child_http_mutations_block_real_storage_and_grants(tree, client):

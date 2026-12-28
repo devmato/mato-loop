@@ -19,6 +19,7 @@ from mato_loop_backend.api.routes.workspace import (
     RenameEntryRequest,
     UpdateFileRequest,
 )
+from mato_loop_backend.api.workspace_service import _execution_error
 from mato_loop_backend.execution.client import ExecutionClientError
 from mato_loop_backend.files.service import FileRoot, RootFileService
 from mato_loop_backend.files.storage import SessionStorage
@@ -172,11 +173,11 @@ async def test_git_review_restores_only_marks_for_matching_diffs(monkeypatch) ->
     assert (target["viewed"], head["viewed"]) == (["current.txt"], ["changed.txt"])
 
 
-async def test_file_context_resolves_explicit_same_project_session_root() -> None:
+async def test_owner_explorer_resolves_explicit_session_across_projects() -> None:
     user = _user()
     project_id = uuid4()
     current = ChatSession(id=uuid4(), user_id=user.id, project_id=project_id, title="Current")
-    owner = ChatSession(id=uuid4(), user_id=user.id, project_id=project_id, title="Owner")
+    owner = ChatSession(id=uuid4(), user_id=user.id, project_id=uuid4(), title="Owner")
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [current, owner]
 
@@ -192,11 +193,12 @@ async def test_file_context_resolves_explicit_same_project_session_root() -> Non
     assert context.root_files is not None
     assert context.root_files.session_id == owner.id
     statement = db.scalar.await_args.args[0]
-    assert current.project_id in statement.compile().params.values()
+    assert current.project_id not in statement.compile().params.values()
+    assert owner.id in statement.compile().params.values()
     assert user.id in statement.compile().params.values()
 
 
-async def test_file_context_rejects_explicit_root_outside_current_project() -> None:
+async def test_file_context_rejects_unknown_or_unowned_root() -> None:
     user = _user()
     current = ChatSession(id=uuid4(), user_id=user.id, project_id=uuid4(), title="Current")
     db = AsyncMock(spec=AsyncSession)
@@ -228,7 +230,7 @@ async def test_file_context_rejects_explicit_root_outside_current_project() -> N
 def test_workspace_maps_file_access_errors(
     agent_code: str, status_code: int, api_code: str
 ) -> None:
-    error = workspace_route._execution_error(agent_code)
+    error = _execution_error(agent_code)
     assert error.status_code == status_code
     assert error.code == api_code
 
@@ -328,6 +330,74 @@ async def test_provided_download_follows_file_identity_and_reads_current_bytes(t
     assert b"".join([part async for part in response.body_iterator]) == b"updated"
 
 
+async def test_personal_write_rechecks_storage_after_revoking_grants(tmp_path, monkeypatch):
+    from mato_loop_backend.files import vfs
+
+    user, settings = _user(), vfs.StorageSettings()
+    binding = settings.binding(user.id)
+    changed = vfs.StorageSettings(provider="onedrive", integration_id=uuid4())
+    storage = SessionStorage(tmp_path / "sessions")
+    monkeypatch.setattr(vfs, "SessionStorage", lambda: storage)
+    monkeypatch.setattr(vfs.SettingsStore, "load", AsyncMock(side_effect=[settings, InstanceLimits(), changed]))
+    db = AsyncMock(spec=AsyncSession)
+    grant = PermissionGrant(resource_type="vfs_path", resource_scope=json.dumps(
+        {"owner": str(user.id), "binding": binding, "path": "/note.txt"}, separators=(",", ":"), sort_keys=True,
+    ))
+    db.scalars.return_value = MagicMock()
+    db.scalars.return_value.all.return_value = [grant]
+    tree = vfs.VFS(db, user.id, settings, InstanceLimits())
+    await tree.write("/note.txt", b"old")
+    edit = UpdateFileRequest(path="/note.txt", content="new", expected_revision=hashlib.sha256(b"old").hexdigest())
+    with pytest.raises(ApiError) as error:
+        await workspace_route.update_file(edit, user, db, scope=FileScope.VFS, root_identity=binding)
+    assert error.value.code == "file.changed"
+    db.delete.assert_awaited_once_with(grant)
+    assert await tree.read("/note.txt", 10) == b"old"
+
+
+async def test_provided_personal_download_uses_live_path_and_rechecks_binding(tmp_path, monkeypatch):
+    from mato_loop_backend.files import vfs
+
+    user, settings = _user(), vfs.StorageSettings()
+    storage = SessionStorage(tmp_path / "sessions")
+    monkeypatch.setattr(vfs, "SessionStorage", lambda: storage)
+    changed = vfs.StorageSettings(provider="onedrive", integration_id=uuid4())
+    monkeypatch.setattr(vfs.SettingsStore, "load", AsyncMock(side_effect=[settings, InstanceLimits(), changed]))
+    reference = {
+        "operation": "provide", "root": "vfs", "kind": "file", "rootIdentity": settings.binding(user.id),
+        "path": "/note.txt", "filename": "note.txt", "sizeBytes": None,
+    }
+    message = Message(
+        id=uuid4(), session_id=uuid4(), role="tool",
+        provider_data={"_matoloop": {"fileActions": [reference]}},
+    )
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = message
+    args = (message.session_id, message.id, 0, "download", MagicMock(), user, db)
+    tree = vfs.VFS(db, user.id, settings, InstanceLimits())
+    await tree.adapter.write("note.txt", b"current")
+    assert (await workspace_route.provided_file(*args)).body == b"current"
+    with pytest.raises(ApiError) as error:
+        await workspace_route.provided_file(*args)
+    assert error.value.code == "file.changed"
+
+
+def test_personal_references_exclude_mounts_and_mixed_file_identities():
+    action = {
+        "operation": "provide", "root": "vfs", "kind": "file", "rootIdentity": "a" * 64,
+        "path": "/note.txt", "filename": "note.txt", "sizeBytes": None,
+    }
+    invalid = [
+        {**action, "path": "/Sessions/current/note.txt"},
+        {**action, "path": "/../note.txt"},
+        {**action, "rootIdentity": str(uuid4())},
+        {**action, "fileRevision": 1},
+        {**action, "kind": "directory"},
+    ]
+    message = Message(role="tool", provider_data={"_matoloop": {"fileActions": invalid}})
+    assert workspace_route.public_file_actions(message) == []
+
+
 @pytest.mark.parametrize("action", ["download", "content", "target"])
 async def test_provided_download_rejects_unowned_message_before_file_access(monkeypatch, action):
     db = AsyncMock(spec=AsyncSession)
@@ -423,27 +493,20 @@ async def test_download_archives_folders_from_both_roots(
         path = "/work/reports"
         monkeypatch.setattr(
             workspace_route,
-            "_agent_stat",
-            AsyncMock(return_value={
-                "path": path, "name": "reports", "kind": "directory", "size": None,
-            }),
-        )
-        monkeypatch.setattr(
-            workspace_route,
             "_agent_request",
-            AsyncMock(return_value={
+            AsyncMock(side_effect=[{
+                "path": path, "kind": "directory", "size": None, "modifiedAt": 0.0,
+            }, {
                 "entries": [{
                     "path": f"{path}/a.txt", "name": "a.txt", "kind": "file",
                     "size": 5, "modifiedAt": 0.0,
                 }],
                 "hasMore": False,
                 "nextOffset": None,
-            }),
+            }]),
         )
         monkeypatch.setattr(
-            workspace_route,
-            "_agent_export",
-            AsyncMock(return_value=(BytesIO(b"alpha"), 5, hashlib.sha256(b"alpha").hexdigest())),
+            workspace_route.ExecutionClient, "open_export", AsyncMock(return_value=BytesIO(b"alpha")),
         )
 
     monkeypatch.setattr(workspace_route, "_file_context", AsyncMock(return_value=context))
@@ -460,6 +523,29 @@ async def test_download_archives_folders_from_both_roots(
     assert response.media_type == "application/zip"
     assert response.headers["content-length"] == str(len(body))
     assert "filename*=UTF-8''reports.zip" in response.headers["content-disposition"]
+
+
+async def test_explorer_mutations_stay_in_open_session_folder(tmp_path: Path, monkeypatch) -> None:
+    active, active_root = _session_context(tmp_path)
+    other, other_root = _session_context(tmp_path)
+    user, db = _user(), AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = MagicMock()
+    identity = str(other.root_files.session_id)
+
+    async def resolve(*args, root_identity=None, **kwargs):
+        return other if root_identity == identity else active
+
+    monkeypatch.setattr(workspace_route, '_file_context', resolve)
+    params = dict(scope=FileScope.SESSION, session_id=active.root_files.session_id, root_identity=identity)
+    for root in (active_root, other_root):
+        (root / 'files' / 'note.txt').write_bytes(b'old')
+    await workspace_route.update_file(UpdateFileRequest(
+        path='note.txt', content='new', expected_revision=hashlib.sha256(b'old').hexdigest(),
+    ), user, db, **params)
+    assert (other_root / 'files' / 'note.txt').read_bytes() == b'new'
+    await workspace_route.delete_entry('note.txt', user, db, **params)
+    assert not (other_root / 'files' / 'note.txt').exists()
+    assert (active_root / 'files' / 'note.txt').read_bytes() == b'old'
 
 
 async def test_session_preview_edit_and_image_validation(tmp_path: Path, monkeypatch) -> None:
@@ -556,7 +642,7 @@ async def test_revision_api_activates_without_deleting_and_rejects_stale_confirm
 
     monkeypatch.setattr(workspace_route, "_file_context", file_context)
     clear_grants = AsyncMock()
-    monkeypatch.setattr(workspace_route, "_clear_file_grants", clear_grants)
+    monkeypatch.setattr(workspace_route, "_clear_context_grants", clear_grants)
     user = _user()
     db = AsyncMock(spec=AsyncSession)
     listed = await workspace_route.list_file_revisions(
@@ -707,8 +793,10 @@ async def test_audio_preview_and_content(tmp_path: Path, monkeypatch, agent: boo
     if agent:
         context = workspace_route._FileContext(agent_id=uuid4(), current_directory="/work")
         path = "/work/song.MP3"
-        monkeypatch.setattr(workspace_route, "_agent_stat", AsyncMock(return_value={"kind": "file"}))
-        monkeypatch.setattr(workspace_route, "_agent_export", AsyncMock(return_value=(BytesIO(data), len(data), "")))
+        monkeypatch.setattr(workspace_route, "_agent_request", AsyncMock(return_value={
+            "path": path, "kind": "file", "size": len(data), "modifiedAt": 0.0,
+        }))
+        monkeypatch.setattr(workspace_route.ExecutionClient, "open_export", AsyncMock(return_value=BytesIO(data)))
     monkeypatch.setattr(workspace_route, "_file_context", AsyncMock(return_value=context))
     args = (_user(), AsyncMock(spec=AsyncSession), path)
     preview = await workspace_route.preview_file(*args, request=MagicMock())

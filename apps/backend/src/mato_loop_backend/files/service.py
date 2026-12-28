@@ -100,6 +100,21 @@ class RootFileError(ValueError):
         self.params = params
 
 
+def edit_text(data: bytes, old_text: str, new_text: str, replace_all: bool) -> str:
+    try:
+        content = data.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise RootFileError('file.invalidEncoding', 'File is not editable UTF-8 text') from exc
+    ending = '\r\n' if '\r\n' in content else '\n'
+    old, new = (text.replace('\r\n', '\n').replace('\n', ending) for text in (old_text, new_text))
+    index = content.find(old)
+    if index < 0:
+        raise RootFileError('file.editTextNotFound', 'Edit text was not found')
+    if not replace_all and content.find(old, index + 1) >= 0:
+        raise RootFileError('file.editTextNotUnique', 'Edit text is not unique')
+    return content.replace(old, new, -1 if replace_all else 1)
+
+
 class _UploadTooLarge(Exception):
     pass
 
@@ -913,19 +928,12 @@ class RootFileService:
     def _user_usage(self, *, include_reservations: bool = False) -> int:
         if self.user_id is None:
             raise ValueError("User storage usage requires an owner")
-        total = 0
-        for path in self.session_storage.user_session_roots(self.user_id):
-            service = RootFileService(
-                UUID(path.name), session_storage=self.session_storage,
-                project_id=None if path.parent == self.session_storage.sessions_dir else UUID(path.parents[1].name),
-            )
-            total += service._session_usage()
-            if include_reservations:
-                total += sum(index.get("run", {}).get("reserveBytes", 0) for _, index in service._revision_indexes())
-        return total
+        from mato_loop_backend.files.personal import user_storage_usage
+
+        return user_storage_usage(self.session_storage, self.user_id, include_reservations=include_reservations)
 
     def user_usage(self) -> int:
-        """Return managed file and revision usage across all owned sessions."""
+        """Return managed session and built-in personal storage usage."""
         with self._session_operation_lock(FileRoot.SESSION):
             return self._user_usage()
 
@@ -946,12 +954,18 @@ class RootFileService:
         return self._ensure_no_symlinks(self._files_path(root), parts)
 
     def path_kind(self, root: FileRoot | str, relative_path: str) -> str:
+        return self.stat_entry(root, relative_path).kind
+
+    def stat_entry(self, root: FileRoot | str, relative_path: str) -> RootFileEntry:
         metadata = self._metadata(self.resolve(root, relative_path))
         if stat.S_ISDIR(metadata.st_mode):
-            return "directory"
-        if stat.S_ISREG(metadata.st_mode):
-            return "file"
-        raise RootFileError("file.unsupportedType", "Unsupported file type")
+            kind = "directory"
+        elif stat.S_ISREG(metadata.st_mode):
+            kind = "file"
+        else:
+            raise RootFileError("file.unsupportedType", "Unsupported file type")
+        return RootFileEntry(name=relative_path.rsplit('/', 1)[-1], path=relative_path, kind=kind,
+                             size=metadata.st_size if kind == 'file' else None, modified_at=metadata.st_mtime)
 
     @contextmanager
     def open_directory_descriptor(
@@ -1269,25 +1283,7 @@ class RootFileService:
             digest = hashlib.sha256(data).hexdigest()
             if expected_sha256 is not None and digest != expected_sha256:
                 raise RootFileError("file.changed", "File changed since it was read")
-            try:
-                content = data.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise RootFileError(
-                    "file.invalidEncoding", "File is not editable UTF-8 text"
-                ) from exc
-            ending = "\r\n" if "\r\n" in content else "\n"
-            old = old_text.replace("\r\n", "\n").replace("\n", ending)
-            new = new_text.replace("\r\n", "\n").replace("\n", ending)
-            index = content.find(old)
-            if index < 0:
-                raise RootFileError("file.editTextNotFound", "Edit text was not found")
-            if not replace_all and content.find(old, index + 1) >= 0:
-                raise RootFileError("file.editTextNotUnique", "Edit text is not unique")
-            updated = (
-                content.replace(old, new)
-                if replace_all
-                else content[:index] + new + content[index + len(old) :]
-            )
+            updated = edit_text(data, old_text, new_text, replace_all)
             try:
                 self.replace_text_file(
                     root,

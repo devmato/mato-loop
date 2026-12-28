@@ -56,7 +56,12 @@ from mato_loop_backend.integrations.microsoft365.organizer import ORGANIZER_ACTI
 from mato_loop_backend.permissions.policy import PermissionDisplayItem
 from mato_loop_backend.security import CredentialCipher
 from mato_loop_backend.settings import InstanceLimits, IntegrationInstance, SettingsStore
-from mato_loop_backend.tools.actions import _SESSION_FILES_READ, _SESSION_FILES_WRITE, ToolAction
+from mato_loop_backend.tools.actions import (
+    _FILESYSTEM_READ,
+    _SESSION_FILES_READ,
+    _SESSION_FILES_WRITE,
+    ToolAction,
+)
 from mato_loop_backend.tools.argument_errors import invalid_argument
 from mato_loop_backend.tools.contracts import ToolResult
 
@@ -113,15 +118,24 @@ class DownloadArguments(AccountArguments):
     path: str = Field(min_length=1, max_length=4096, description="Relative destination path in this session's files. Existing files are not replaced.")
 
 
+_INPUT_PATH = (
+    "Use a path relative to the root=files working directory, an absolute personal path, "
+    "or a path under /Sessions/current/."
+)
+_AttachmentPath = Annotated[
+    str, Field(min_length=1, max_length=4096, pattern=r"^[^\x00-\x1f\x7f]+$", description=_INPUT_PATH),
+]
+
+
 class DraftArguments(MessageReferenceArguments):
     body: str = Field(min_length=1, max_length=100_000)
-    attachments: list[Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^[^\x00-\x1f\x7f]+$")]] = Field(default_factory=list, max_length=20)
+    attachments: list[_AttachmentPath] = Field(default_factory=list, max_length=20)
 
 
 class NewDraftArguments(MailComposeArguments):
     message_token: str | None = Field(default=None, min_length=1, max_length=50_000)
     body_format: Literal["text", "html"] = "text"
-    attachments: list[Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^[^\x00-\x1f\x7f]+$")]] = Field(default_factory=list, max_length=20)
+    attachments: list[_AttachmentPath] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def draft_target(self):
@@ -132,7 +146,7 @@ class NewDraftArguments(MailComposeArguments):
 
 class SendArguments(MailComposeArguments):
     message_token: str | None = Field(default=None, min_length=1, max_length=50_000)
-    attachments: list[Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^[^\x00-\x1f\x7f]+$")]] = Field(default_factory=list, max_length=20)
+    attachments: list[_AttachmentPath] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def send_target(self):
@@ -187,7 +201,7 @@ class DriveDownloadArguments(AccountArguments):
 
 
 class DriveWriteArguments(AccountArguments):
-    source_path: str = Field(min_length=1, max_length=4096)
+    source_path: str = Field(min_length=1, max_length=4096, description=_INPUT_PATH)
     file_token: str | None = Field(default=None, min_length=1, max_length=50_000)
     folder_token: str | None = Field(default=None, min_length=1, max_length=50_000)
     name: str | None = Field(default=None, min_length=1, max_length=255, pattern=r'^[^/\\\x00-\x1f\x7f]+$')
@@ -588,7 +602,7 @@ async def send_mail(arguments: SendArguments, context: Any):
 
 
 async def _outgoing_files(paths: list[str], context: Any) -> tuple:
-    from mato_loop_backend.files.access import delegated_session_files, file_path, read_bytes
+    from mato_loop_backend.files.access import bound_input, delegated_session_files
 
     if not paths:
         return ()
@@ -599,12 +613,12 @@ async def _outgoing_files(paths: list[str], context: Any) -> tuple:
         raise Microsoft365Error("integration.attachmentTooLarge")
     result, total = [], 0
     for path in paths:
-        normalized = file_path(context, "session", path)
-        data = await read_bytes(context, "session", normalized, limit=min(MAX_OUTGOING_BYTES, limits.max_upload_bytes))
+        source = bound_input(context, "session", path)
+        data = await source.read(context, limit=min(MAX_OUTGOING_BYTES, limits.max_upload_bytes))
         total += len(data)
         if total > min(MAX_OUTGOING_BYTES, limits.max_message_upload_bytes):
             raise Microsoft365Error("integration.attachmentTooLarge")
-        name = PurePosixPath(normalized).name
+        name = PurePosixPath(source.path).name
         result.append((name, mimetypes.guess_type(name)[0] or "application/octet-stream", data))
     return tuple(result)
 
@@ -788,7 +802,7 @@ async def download_drive(arguments: DriveDownloadArguments, context: Any):
 
 
 async def write_drive(arguments: DriveWriteArguments, context: Any):
-    from mato_loop_backend.files.access import delegated_session_files, read_bytes
+    from mato_loop_backend.files.access import bound_input, delegated_session_files
 
     try:
         instance, _revision = _binding(context, arguments.integration_id)
@@ -798,15 +812,8 @@ async def write_drive(arguments: DriveWriteArguments, context: Any):
         if delegated_session_files(context, "session"):
             raise Microsoft365Error("tool.unavailable")
         limits = await SettingsStore.load(context.db, InstanceLimits)
-        source_path = PurePosixPath(
-            context.root_files.normalize_relative_path(arguments.source_path)
-        ).as_posix()
-        data = await read_bytes(
-            context,
-            "session",
-            source_path,
-            limit=min(MAX_DRIVE_FILE_BYTES, limits.max_upload_bytes),
-        )
+        source = bound_input(context, "session", arguments.source_path)
+        data = await source.read(context, limit=min(MAX_DRIVE_FILE_BYTES, limits.max_upload_bytes))
         client = GraphClient(await access_token(instance))
         if arguments.file_token:
             item_reference = _drive_from_token(arguments.file_token, instance)
@@ -889,6 +896,7 @@ def _accounts_permission(_arguments, _context):
 
 
 async def _permission(arguments, context):
+    from mato_loop_backend.files import access as files_access
     from mato_loop_backend.permissions.policy import (
         PermissionDecision,
         PermissionDisplayItem,
@@ -911,8 +919,6 @@ async def _permission(arguments, context):
     if isinstance(arguments, MessageReferenceArguments) or ((is_send or is_update) and arguments.message_token):
         identity["message_token"] = _decode(arguments.message_token, instance, "message")
     if isinstance(arguments, DownloadArguments):
-        import mato_loop_backend.files.access as files_access
-
         if files_access.delegated_session_files(context, "session"):
             raise Microsoft365Error("tool.unavailable")
         identity["attachment_token"] = _attachment_reference(arguments.attachment_token, instance).model_dump()
@@ -1066,14 +1072,13 @@ async def _permission(arguments, context):
             action_kind="m365_download", action_label="E-Mail-Anhang speichern",
         ),)
     for path in getattr(arguments, "attachments", ()):
-        from mato_loop_backend.files.access import delegated_session_files, filesystem_permission
-
-        if delegated_session_files(context, "session"):
+        if files_access.delegated_session_files(context, "session"):
             raise Microsoft365Error("tool.unavailable")
-        requests += (filesystem_permission(
-            context, root="session", path=path, capability="session.files.read",
+        source = await files_access.bind_input(
+            context, "session", path, capability="session.files.read",
             action_kind="m365_attach", action_label="E-Mail-Anhang lesen",
-        ),)
+        )
+        requests += (source.request,)
     if is_draft and arguments.attachments:
         requests = (replace(
             requests[0], display_items=(*requests[0].display_items, PermissionDisplayItem("Anhänge", tuple(arguments.attachments), format="list")),
@@ -1083,6 +1088,7 @@ async def _permission(arguments, context):
 
 async def _drive_permission(arguments, context):
     from mato_loop_backend.files.access import (
+        bind_input,
         delegated_session_files,
         filesystem_permission,
     )
@@ -1177,16 +1183,11 @@ async def _drive_permission(arguments, context):
             ), use_integration_policy=False),
         )
     elif isinstance(arguments, DriveWriteArguments):
-        requests += (
-            replace(filesystem_permission(
-                context,
-                root="session",
-                path=arguments.source_path,
-                capability="session.files.read",
-                action_kind="m365_drive_upload",
-                action_label="Datei aus der Session lesen",
-            ), use_integration_policy=False),
+        source = await bind_input(
+            context, "session", arguments.source_path, capability="session.files.read",
+            action_kind="m365_drive_upload", action_label="Datei für OneDrive lesen",
         )
+        requests += (replace(source.request, use_integration_policy=False),)
         if hasattr(context, "ask_handler"):
             for request in requests:
                 if await context.ask_handler(request, check_only=True) == PermissionDecision.DENY:
@@ -1206,7 +1207,21 @@ async def _drive_permission(arguments, context):
     return requests
 
 
-def _tool(name, description, model, handler, *, aggregate=False, actions=(READ,), optional_actions=(), label="Microsoft-365-E-Mails lesen", permission=None, icon="mail", parallel_read=False):
+def _tool(
+    name, description, model, handler, *, aggregate=False, actions=(READ,),
+    file_input: Literal["optional", "required"] | None = None,
+    label="Microsoft-365-E-Mails lesen", permission=None, icon="mail", parallel_read=False,
+):
+    file_actions = (_SESSION_FILES_READ, _FILESYSTEM_READ) if file_input else ()
+    groups: tuple[frozenset[str], ...] = ()
+    if file_input == "required":
+        groups = (frozenset(action.capability for action in file_actions),)
+    elif file_input == "optional":
+        # Optional file access must not replace the required mail action.
+        groups = (
+            frozenset(action.capability for action in (*actions, *file_actions)),
+            *(frozenset({action.capability}) for action in actions),
+        )
     return ToolContribution(
         name=name,
         description=description,
@@ -1214,12 +1229,8 @@ def _tool(name, description, model, handler, *, aggregate=False, actions=(READ,)
         handler=handler,
         label=label,
         icon=icon,
-        actions=(*actions, *optional_actions),
-        # Optional file access must not replace the required mail action.
-        alternative_action_groups=(
-            frozenset(action.capability for action in (*actions, *optional_actions)),
-            *(frozenset({action.capability}) for action in actions),
-        ) if optional_actions else (),
+        actions=(*actions, *file_actions),
+        alternative_action_groups=groups,
         instance_argument=None if aggregate else "integration_id",
         authorization_factory=permission or (_accounts_permission if aggregate else _permission),
         releases_private_data=True,
@@ -1278,20 +1289,20 @@ MICROSOFT365_ADAPTER = IntegrationAdapterDefinition(
         ),
         _tool(
             "m365_reply",
-            "Create an Outlook reply draft with configured signature. Use the already returned automatic signature or inspect m365_list_accounts if missing; do not repeat its closing, name or contact details in body. Optional attachments are relative session-file paths, subject to instance and mailbox limits, requiring file-read permission. Never sends. Inspect Outlook Drafts after uncertain outcomes.",
-            DraftArguments, create_reply_draft, actions=(DRAFTS,), optional_actions=(_SESSION_FILES_READ,),
+            "Create an Outlook reply draft with configured signature. Use the already returned automatic signature or inspect m365_list_accounts if missing; do not repeat its closing, name or contact details in body. Optional attachments are root=files paths, subject to instance and mailbox limits, requiring file-read permission. Never sends. Inspect Outlook Drafts after uncertain outcomes.",
+            DraftArguments, create_reply_draft, actions=(DRAFTS,), file_input="optional",
             label="Microsoft-365-Antwortentwurf erstellen",
         ),
         _tool(
             "m365_draft",
             "To revise an existing Outlook draft, pass its message_token and only the changed fields. If the reference is missing or stale, find the draft with m365_search using folder_id=drafts. Before changing the body, read it with m365_get_message using view=draft. Use its bodyFormat as body_format. For HTML, edit the original HTML and keep unchanged markup, signature and inline image references. Do not submit a truncated body or create a new draft as a fallback. Omit message_token only to create a new draft. For new drafts use the returned automatic signature or inspect m365_list_accounts; do not repeat it in the body. Existing attachments remain; files add attachments within limits and require file-read permission. Never sends. Inspect Drafts after uncertain outcomes.",
-            NewDraftArguments, create_draft, actions=(DRAFTS,), optional_actions=(_SESSION_FILES_READ,),
+            NewDraftArguments, create_draft, actions=(DRAFTS,), file_input="optional",
             label="Microsoft-365-Entwurf erstellen",
         ),
         _tool(
             "m365_send",
-            "Send recipients, optional cc/bcc, subject, body, signature and optional session-file attachments within instance and mailbox limits; or send a draft unchanged using only message_token. Before new composition use the already returned automatic signature or inspect m365_list_accounts if missing; do not repeat it in body. Requires sending enabled, authorization and file-read permission for attachments. Acceptance is not delivery confirmation. Never retry uncertain outcomes as a new call.",
-            SendArguments, send_mail, actions=(SEND,), optional_actions=(_SESSION_FILES_READ,), label="Microsoft-365-E-Mail senden",
+            "Send recipients, optional cc/bcc, subject, body, signature and optional root=files attachments within instance and mailbox limits; or send a draft unchanged using only message_token. Before new composition use the already returned automatic signature or inspect m365_list_accounts if missing; do not repeat it in body. Requires sending enabled, authorization and file-read permission for attachments. Acceptance is not delivery confirmation. Never retry uncertain outcomes as a new call.",
+            SendArguments, send_mail, actions=(SEND,), file_input="optional", label="Microsoft-365-E-Mail senden",
         ),
         _tool(
             "m365_delete",
@@ -1326,10 +1337,11 @@ MICROSOFT365_ADAPTER = IntegrationAdapterDefinition(
         ),
         _tool(
             "m365_file_save",
-            "Save one independently authorized session file to a returned OneDrive file token, replacing its content with an ETag check, or create it in a returned folderToken under name. New names do not replace an existing item. Unclear write outcomes must be inspected before any retry.",
+            "Save one independently authorized file from root=files to a returned OneDrive file token, replacing its content with an ETag check, or create it in a returned folderToken under name. New names do not replace an existing item. Unclear write outcomes must be inspected before any retry.",
             DriveWriteArguments,
             write_drive,
-            actions=(ONEDRIVE_WRITE, _SESSION_FILES_READ),
+            actions=(ONEDRIVE_WRITE,),
+            file_input="required",
             permission=_drive_permission,
             label="OneDrive-Datei speichern",
             icon="cloud_upload",

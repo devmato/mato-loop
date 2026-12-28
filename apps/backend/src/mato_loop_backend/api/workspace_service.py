@@ -14,15 +14,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
-from mato_loop_backend.execution import ExecutionAgentError, execution_agent_connections
+from mato_loop_backend.api.file_content import bound_tree
+from mato_loop_backend.execution import (
+    ExecutionAgentError,
+    ExecutionClientError,
+    execution_agent_connections,
+)
 from mato_loop_backend.execution.paths import absolute_path, parts
-from mato_loop_backend.files.service import FileRoot, RootFileEntry, RootFileError, RootFileService
+from mato_loop_backend.files.service import FileRoot, RootFileError, RootFileService
+from mato_loop_backend.files.vfs import VFS
 from mato_loop_backend.models import (
     ChatSession,
     ExecutionAgent,
     PermissionGrant,
     UserAccount,
 )
+from mato_loop_backend.permissions.policy import _vfs_path_scope
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
@@ -33,6 +40,7 @@ logger = logging.getLogger(__name__)
 class FileScope(StrEnum):
     FILESYSTEM = "filesystem"
     SESSION = "session"
+    VFS = "vfs"
 
 
 @dataclass(slots=True)
@@ -44,6 +52,16 @@ class _FileContext:
     agent_writable: bool = True
     agent_operations: frozenset[str] = frozenset()
     instance_limits: InstanceLimits = field(default_factory=InstanceLimits)
+    tree: VFS | None = None
+
+    def normalize_path(self, path: str) -> str:
+        if self.agent_id is not None:
+            return _normalize_agent_path(path)
+        if self.root_files is not None:
+            return self.root_files.normalize_relative_path(path)
+        if self.tree is None or not path.startswith("/"):
+            raise ApiError(400, "file.invalidPath")
+        return path
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -134,6 +152,13 @@ async def _file_context(
     for_update: bool = False,
     instance_limits: InstanceLimits | None = None,
 ) -> _FileContext:
+    if scope is FileScope.VFS:
+        if not root_identity or any(value is not None for value in (
+            session_id, current_directory, execution_agent_id,
+        )):
+            raise ApiError(400, "file.invalidRoot")
+        tree = await bound_tree(db, user.id, root_identity)
+        return _FileContext(tree=tree, instance_limits=tree.limits)
     instance_limits = instance_limits or await SettingsStore.load(db, InstanceLimits)
     session = None
     if session_id is not None:
@@ -158,19 +183,21 @@ async def _file_context(
                 root_session_id = UUID(root_identity)
             except (TypeError, ValueError) as exc:
                 raise ApiError(404, "file.fileNotFound") from exc
-            if str(root_session_id) != root_identity or session.project_id is None:
+            if str(root_session_id) != root_identity:
                 raise ApiError(404, "file.fileNotFound")
+            # Only the authenticated owner's explorer may cross project boundaries.
+            # Model tools use the stricter files.access.project_read_files scope.
             statement = select(ChatSession).where(
                 ChatSession.id == root_session_id,
                 ~deleted_session_clause(),
                 ChatSession.user_id == user.id,
-                ChatSession.project_id == session.project_id,
+                ChatSession.parent_session_id.is_(None),
                 ChatSession.session_type == "chat",
             )
             if for_update:
                 statement = statement.with_for_update()
             root_session = await db.scalar(statement)
-            if root_session is None:
+            if root_session is None or root_session.id != root_session_id or root_session.user_id != user.id:
                 raise ApiError(404, "file.fileNotFound")
         return _FileContext(
             root_files=RootFileService(
@@ -211,18 +238,11 @@ async def _file_context(
     raise ApiError(400, "file.workspaceNotSelected")
 
 
-def _root_entry_payload(entry: RootFileEntry) -> dict:
-    return {
-        "name": entry.name,
-        "path": entry.path,
-        "kind": entry.kind,
-        "size": entry.size,
-        "modifiedAt": entry.modified_at,
-        "hasChildren": entry.kind == "directory",
-    }
-
-
-def _context_error(exc: RootFileError) -> ApiError:
+def _context_error(exc: RootFileError | ExecutionClientError) -> ApiError:
+    if isinstance(exc, ExecutionClientError) and exc.code not in {
+        "file.invalidPath", "file.rootMutationForbidden", "file.invalidEncoding", "file.notAFile",
+    }:
+        return _execution_error(exc.code, manager=exc.code == "executionAgent.unavailable")
     if exc.code in {"file.changed", "file.pathAlreadyExists"}:
         return ApiError(409, exc.code)
     if exc.code in {
@@ -259,7 +279,7 @@ def _is_same_or_descendant(path: str, parent: str) -> bool:
     return path_parts[: len(parent_parts)] == parent_parts
 
 
-async def _clear_file_grants(
+async def _clear_context_grants(
     db: AsyncSession,
     user: UserAccount,
     context: _FileContext,
@@ -269,21 +289,22 @@ async def _clear_file_grants(
     root_identity = None
     if context.root_files is not None and context.root is not None:
         root_identity = context.root_files.root_identity(context.root)
-    grants = list(
-        (
-            await db.scalars(
-                select(PermissionGrant)
-                .where(
-                    PermissionGrant.resource_type.in_(("execution_directory", "root_path", "execution_path", "session_path", "administrator_path"))
-                )
-                .join(ChatSession, ChatSession.id == PermissionGrant.session_id)
-                .where(ChatSession.user_id == user.id)
-            )
-        ).all()
+    resource_types = ("vfs_path",) if context.tree is not None else (
+        "execution_directory", "root_path", "execution_path", "session_path", "administrator_path",
     )
-    for grant in grants:
+    grants = await db.scalars(
+        select(PermissionGrant)
+        .join(ChatSession, ChatSession.id == PermissionGrant.session_id)
+        .where(ChatSession.user_id == user.id, PermissionGrant.resource_type.in_(resource_types))
+    )
+    for grant in grants.all():
         remove = False
-        if grant.resource_type in {"execution_directory", "execution_path", "administrator_path"}:
+        if context.tree is not None:
+            vfs_scope = _vfs_path_scope(grant.resource_scope)
+            remove = vfs_scope is None or (vfs_scope[1] == context.tree.binding and any(
+                vfs_scope[2] == path or vfs_scope[2].startswith(path + "/") for path in affected_paths
+            ))
+        elif grant.resource_type in {"execution_directory", "execution_path", "administrator_path"}:
             if context.agent_id is None:
                 continue
             try:
@@ -318,49 +339,24 @@ async def _clear_file_grants(
             await db.delete(grant)
 
 
-async def _clear_context_grants(
-    db: AsyncSession,
-    user: UserAccount,
-    context: _FileContext,
-    paths: tuple[str, ...],
+async def _prepare_mutation(
+    db: AsyncSession, user: UserAccount, context: _FileContext, *paths: str,
 ) -> None:
-    await _clear_file_grants(db, user, context, paths)
+    tree = context.tree
+    if tree is not None:
+        targets = [await tree.resolve(path) for path in paths]
+        for target in targets:
+            tree._personal(target)
+    await _clear_context_grants(db, user, context, paths)
+    await db.commit()
+    if tree is not None:
+        for target in targets:
+            await tree.recheck(target)
 
 
 def _require_agent_operations(context: _FileContext, *operations: str) -> None:
     if context.agent_id is not None and not set(operations) <= context.agent_operations:
         raise ApiError(503, "executionAgent.operationUnavailable")
-
-
-def _list_context(
-    context: _FileContext, path: str, offset: int
-) -> tuple[list[dict], bool, int | None]:
-    assert context.root_files is not None and context.root is not None
-    result = context.root_files.list_entries(context.root, path, offset=offset, limit=1_000)
-    return (
-        [_root_entry_payload(entry) for entry in result.entries],
-        result.has_more,
-        result.next_offset,
-    )
-
-
-def _read_context(context: _FileContext, path: str, limit: int) -> bytes:
-    assert context.root_files is not None and context.root is not None
-    return context.root_files.read_bytes(context.root, path, limit=limit)
-
-
-def _replace_text_context(
-    context: _FileContext, path: str, content: str, expected_revision: str
-) -> str:
-    assert context.root_files is not None and context.root is not None
-    return context.root_files.replace_text_file(
-        context.root, path, content, expected_revision
-    )
-
-
-def _open_context(context: _FileContext, path: str) -> BinaryIO:
-    assert context.root_files is not None and context.root is not None
-    return context.root_files.open_file(context.root, path)
 
 
 def _stream_file(handle: BinaryIO) -> Iterator[bytes]:
@@ -409,41 +405,3 @@ async def _agent_request(
     if not isinstance(response.result, dict):
         raise ApiError(502, "executionAgent.protocolError")
     return response.result
-
-
-def _agent_entry(value: object, *, expected_path: str | None = None) -> dict:
-    if not isinstance(value, dict):
-        raise ApiError(502, "executionAgent.protocolError")
-    try:
-        path = _normalize_agent_path(value["path"])
-    except (ApiError, KeyError, TypeError) as exc:
-        raise ApiError(502, "executionAgent.protocolError") from exc
-    if expected_path is not None and path != expected_path:
-        raise ApiError(502, "executionAgent.protocolError")
-    if "name" in value and value["name"] != PurePosixPath(path).name:
-        raise ApiError(502, "executionAgent.protocolError")
-    kind = value.get("kind")
-    if kind not in {"directory", "file", "symlink", "other"}:
-        raise ApiError(502, "executionAgent.protocolError")
-    size = value.get("size")
-    modified_at = value.get("modifiedAt")
-    if size is not None and (not isinstance(size, int) or isinstance(size, bool) or size < 0):
-        raise ApiError(502, "executionAgent.protocolError")
-    if modified_at is not None and not isinstance(modified_at, int | float):
-        raise ApiError(502, "executionAgent.protocolError")
-    return {
-        "name": PurePosixPath(path).name if path != "." else ".",
-        "path": path,
-        "kind": kind,
-        "size": size,
-        "modifiedAt": modified_at,
-        "hasChildren": kind == "directory",
-    }
-
-
-async def _agent_stat(context: _FileContext, path: str) -> dict:
-    normalized = _normalize_agent_path(path)
-    return _agent_entry(
-        await _agent_request(context, "filesystem.stat", {"path": normalized}),
-        expected_path=normalized,
-    )

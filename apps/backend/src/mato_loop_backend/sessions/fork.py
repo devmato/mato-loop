@@ -164,6 +164,15 @@ async def _fork_session(
         await asyncio.to_thread(storage.provision, target.id, target.project_id, user_id=user_id)
         await asyncio.to_thread(target_files.copy_session_from, source_files, excluded_run_ids=excluded_runs,
                                 retained_revisions=_retained_revisions(messages, source.id) if excluded_runs else set())
+        # Only inherit directories in the snapshot, never a shared personal write destination.
+        relative = (source.files_directory or {}).get("relative")
+        if relative and relative != ".":
+            try:
+                if await asyncio.to_thread(target_files.path_kind, "session", relative) == "directory":
+                    target.files_directory = {"relative": relative}
+            except RootFileError as exc:
+                if exc.code not in {"file.invalidPath", "file.pathNotFound"}:
+                    raise
         for original in messages:
             data = deepcopy(original.provider_data or {})
             ContextManager.rebind_fork(data, references, restricted=original.id in restricted_jobs,

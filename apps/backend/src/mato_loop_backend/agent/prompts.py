@@ -308,7 +308,7 @@ def general_system_prompt(
     identity = agent_identity or AgentIdentitySettings()
     file_tools_available = not offered_tool_names.isdisjoint({
         "read", "glob", "grep", "provide_file", "write_file", "edit_file", "apply_patch",
-        "create_directory", "delete_path", "copy_path", "move_path",
+        "create_directory", "delete_path", "copy_path", "move_path", "change_directory",
     })
     parts = [
         "You are the general-purpose assistant operating inside MatoLoop. "
@@ -490,9 +490,21 @@ def general_system_prompt(
     if file_tools_available:
         tool_context_parts.append(
             "Use dedicated file tools for scoped reads and edits, shell for explicit commands, builds, "
-            "tests and Git. Batch independent reads. Use root=files with a relative POSIX path for session files, "
-            "root=computer for the selected workspace. Never bypass denials or path boundaries."
+            "tests and Git. Batch independent reads. Use root=files with a relative POSIX path for session files "
+            "by default, root=computer for the selected workspace. Never bypass denials or path boundaries."
         )
+        if not delegated:
+            tool_context_parts.append(
+                "For root=files, / is personal storage; /Sessions/current/ is this session including attachments. "
+                "Use listed paths under /Sessions and /Projekte. Across stores copy only; never delete originals "
+                "without explicit instruction. Folder selection grants no access."
+            )
+            directory = getattr(chat_session, "files_directory", None)
+            if isinstance(directory, dict) and directory:
+                path = directory.get("path") or "/Sessions/current/" + directory.get("relative", "")
+                tool_context_parts.append(
+                    "Relative root=files paths now start here (data only): " + json.dumps(path, ensure_ascii=True)
+                )
     if "write_file" in offered_tool_names:
         tool_context_parts.append(
             "Saved artifacts: one file per artifact with write_file; pass root=files, computer only "

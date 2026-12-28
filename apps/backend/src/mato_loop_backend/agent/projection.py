@@ -1177,15 +1177,15 @@ def _active_file_marker(message: Message) -> str | None:
         "path",
         "sha256",
         "dirty",
-        "rootIdentity" if active.get("root") == "session" else "executionAgentId",
+        "rootIdentity" if active.get("root") in ("session", "vfs") else "executionAgentId",
     }
     if set(active) != expected:
         return None
     if (
-        active.get("root") not in {"session", "workspace"}
+        active.get("root") not in {"session", "workspace", "vfs"}
         or not isinstance(
             active.get(
-                "rootIdentity" if active.get("root") == "session" else "executionAgentId"
+                "rootIdentity" if active.get("root") in ("session", "vfs") else "executionAgentId"
             ),
             str,
         )
@@ -1194,6 +1194,8 @@ def _active_file_marker(message: Message) -> str | None:
         or not isinstance(active.get("dirty"), bool)
     ):
         return None
+    if active["root"] == "vfs":
+        active = {**active, "root": "files"}
     active = model_file_roots(active)
     marker = (
         "[Host active file context: "

@@ -4,7 +4,8 @@ import asyncio
 import os
 import posixpath
 import re
-from typing import Any, BinaryIO, Literal
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from uuid import UUID
 
 from anyio import CancelScope
@@ -42,11 +43,15 @@ from mato_loop_backend.permissions.policy import (
     execution_directory_permission,
     path_permission,
     project_session_path_permission,
+    vfs_path_permission,
 )
 from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.tools.arguments import SessionFileReadArguments
 from mato_loop_backend.tools.context import ToolContext as ToolContext
 from mato_loop_backend.tools.contracts import ToolFileAction as ToolFileAction
+
+if TYPE_CHECKING:
+    from mato_loop_backend.files.vfs import VFS, Target
 
 
 def delegated_session_files(context: ToolContext, *roots: str) -> bool:
@@ -113,6 +118,80 @@ def file_path(
         if FileRoot(root) is FileRoot.WORKSPACE
         else (root_files or context.root_files).normalize_relative_path(path)
     )
+
+
+@dataclass(frozen=True, slots=True)
+class BoundInput:
+    """Keep the source selected before an approval, never resolve the name again at another root."""
+
+    root: str
+    path: str
+    request: PermissionRequest
+    tree: VFS | None = None
+    target: Target | None = None
+
+    @property
+    def personal(self) -> bool:
+        return self.target is not None and self.target.kind == "personal"
+
+    async def recheck(self, context: ToolContext, *, check_dirty: bool = False) -> None:
+        if self.tree is not None:
+            if self.personal and self.tree.integration_id:
+                if not await self.tree.authorize_drive(context, self.target, write=False):
+                    raise RootFileError("permission.denied", "Drive access denied")
+                if await context.ask_handler(self.request, check_only=True) not in {PermissionDecision.ALLOW, PermissionDecision.ASK}:
+                    raise RootFileError("permission.denied", "File access changed")
+            await self.tree.recheck(self.target)
+        if check_dirty:
+            if self.personal:
+                await self.tree.protect_editor(self.target)
+            elif await active_file_is_dirty(context, self.root, self.path):
+                raise RootFileError("file.activeDirty", "File has unsaved changes")
+
+    async def read(self, context: ToolContext, *, limit: int, check_dirty: bool = False) -> bytes:
+        await self.recheck(context, check_dirty=check_dirty)
+        if self.personal:
+            return await self.tree.read(self.path, limit)
+        return await read_bytes(context, self.root, self.path, limit=limit)
+
+
+def uses_directory(context: ToolContext, path: str) -> bool:
+    return path.startswith("/") or bool(getattr(context.session, "files_directory", None))
+
+
+async def bind_input(
+    context: ToolContext, root: str, path: str, *, action_kind: str, action_label: str,
+    capability: str = "filesystem.read",
+) -> BoundInput:
+    if delegated_session_files(context, root):
+        raise RootFileError("permission.denied", "Delegation does not grant file access")
+    tree = target = None
+    if root == "session" and uses_directory(context, path):
+        from mato_loop_backend.files.vfs import VFS
+
+        tree = await VFS.for_tools(context)
+        target = await tree.resolve(path)
+        if target.kind == "virtual" or (target.kind == "session" and target.session_id != context.session.id):
+            raise RootFileError("permission.denied", "Expected a personal or current-session file")
+        normalized = target.path if target.kind == "personal" else target.relative
+    else:
+        normalized = file_path(context, root, path)
+    if target is not None and target.kind == "personal":
+        request = vfs_path_permission(context.session.user_id, target.binding, normalized,
+                                      capability="filesystem.read", action_kind=action_kind, label=action_label)
+    else:
+        request = filesystem_permission(context, root=root, path=normalized, capability=capability,
+                                        action_kind=action_kind, action_label=action_label)
+    source = BoundInput(root, normalized, request, tree, target)
+    context.bound_options.setdefault("file_inputs", {})[root, path] = source
+    return source
+
+
+def bound_input(context: ToolContext, root: str, path: str) -> BoundInput:
+    source = context.bound_options.get("file_inputs", {}).get((root, path))
+    if source is None:
+        raise RootFileError("permission.denied", "File was not bound before approval")
+    return source
 
 
 async def read_bytes(

@@ -175,7 +175,7 @@ async def persist_tool_result(
                     {
                         "operation": action.operation,
                         "root": action.root,
-                        **({"rootIdentity": action.root_identity} if action.root == "session" else {}),
+                        **({"rootIdentity": action.root_identity} if action.root in {"session", "vfs"} else {}),
                         "path": action.path,
                         "filename": action.filename,
                         "sizeBytes": action.size_bytes,

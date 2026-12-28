@@ -6,7 +6,7 @@ const CONTEXT = 32
 
 export function fileCommentScope(owner, target) {
   if (!owner || !target || target.readOnly || target.revision != null) return null
-  const root = target.scope === 'session' ? target.rootIdentity : target.executionAgentId
+  const root = target.scope === 'filesystem' ? target.executionAgentId : target.rootIdentity
   return root ? { owner, target, key: JSON.stringify([target.scope, root, target.path]) } : null
 }
 
@@ -58,8 +58,8 @@ export function renameFileComments(owner, source, destination) {
     const comment = readFileComment(owner, id)
     const target = comment?.target
     if (!target || target.scope !== source.scope) continue
-    const sameRoot = source.scope === 'session'
-      ? target.rootIdentity === source.rootIdentity : target.executionAgentId === source.executionAgentId
+    const sameRoot = source.scope === 'filesystem'
+      ? target.executionAgentId === source.executionAgentId : target.rootIdentity === source.rootIdentity
     if (!sameRoot) continue
     const path = renamedPath(target.path, source.path, destination)
     if (path === target.path) continue

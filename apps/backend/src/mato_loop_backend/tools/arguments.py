@@ -784,6 +784,7 @@ class SystemInfoArguments(ToolArguments):
 
 
 class ChangeDirectoryArguments(ToolArguments):
+    root: Literal["session", "workspace"] = "workspace"
     path: str = Field(min_length=1, max_length=4096)
 
 

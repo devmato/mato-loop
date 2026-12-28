@@ -37,7 +37,7 @@ from mato_loop_backend.permissions.policy import (
     integration_operation_permission,
 )
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
-from mato_loop_backend.tools.actions import _SESSION_FILES_READ, _SESSION_FILES_WRITE, ToolAction
+from mato_loop_backend.tools.actions import _SESSION_FILES_WRITE, ToolAction
 from mato_loop_backend.tools.argument_errors import invalid_argument
 from mato_loop_backend.tools.contracts import ToolResult
 
@@ -349,7 +349,13 @@ def _fields_for_kind(kind: str, fields: TodoFields) -> None:
 
 
 class TodoAttach(TodoTarget):
-    path: str = Field(min_length=1, max_length=4096, description="Relative path of an existing session file, at most 25 MiB and within instance upload limits.")
+    path: str = Field(
+        min_length=1, max_length=4096,
+        description=(
+            "Use a path relative to the root=files working directory, an absolute personal path, "
+            "or a path under /Sessions/current/."
+        ),
+    )
 
 
 class TodoDownload(TodoTarget):
@@ -599,10 +605,16 @@ async def permission(arguments, context):
     if isinstance(arguments, TodoAttach | TodoDownload):
         if files_access.delegated_session_files(context, "session"):
             raise Microsoft365Error("tool.unavailable")
+    if isinstance(arguments, TodoAttach):
+        source = await files_access.bind_input(
+            context, "session", arguments.path, capability="session.files.read",
+            action_kind="m365_todo_file", action_label="Aufgabenanhang lesen",
+        )
+        requests += (source.request,)
+    elif isinstance(arguments, TodoDownload):
         requests += (files_access.filesystem_permission(
-            context, root="session", path=arguments.path,
-            capability="session.files.read" if isinstance(arguments, TodoAttach) else "session.files.write",
-            action_kind="m365_todo_file", action_label="Aufgabenanhang lesen" if isinstance(arguments, TodoAttach) else "Aufgabenanhang speichern",
+            context, root="session", path=arguments.path, capability="session.files.write",
+            action_kind="m365_todo_file", action_label="Aufgabenanhang speichern",
         ),)
     if action.mutates:
         if hasattr(context, "ask_handler") and await context.ask_handler(request, check_only=True) == PermissionDecision.DENY:
@@ -794,8 +806,10 @@ async def attach_todo(arguments: TodoAttach, context):
         client = GraphClient(await access_token(instance))
         path, _, _ = await _verify(arguments, context, client, instance)
         limits = await SettingsStore.load(context.db, InstanceLimits)
-        normalized = files_access.file_path(context, "session", arguments.path)
-        data = await files_access.read_bytes(context, "session", normalized, limit=min(MAX_TASK_FILE_BYTES, limits.max_upload_bytes, limits.max_message_upload_bytes))
+        source = files_access.bound_input(context, "session", arguments.path)
+        data = await source.read(
+            context, limit=min(MAX_TASK_FILE_BYTES, limits.max_upload_bytes, limits.max_message_upload_bytes),
+        )
         count, total, cursor = 0, len(data), None
         while True:
             rows, cursor = await client.page(path + "/attachments", TaskAttachment, params={"$top": 100, "$select": "id,name,contentType,size"}, cursor=cursor)
@@ -805,7 +819,7 @@ async def attach_todo(arguments: TodoAttach, context):
                 raise Microsoft365Error("integration.attachmentTooLarge")
             if not cursor:
                 break
-        name = PurePosixPath(normalized).name
+        name = PurePosixPath(source.path).name
         if len(data) < SIMPLE_ATTACHMENT_BYTES:
             attachment_payload = {
                 "@odata.type": "#microsoft.graph.taskFileAttachment", "name": name,
@@ -884,6 +898,6 @@ def organizer_tools(tool):
         tool("m365_todo_create", "Create kind=list/task/checklist/link. New list needs fields.displayName and no parent_token. Task needs a list parent_token and fields.title. Checklist/link needs a task parent_token and fields.displayName. Tasks support plain-text body, status, importance, categories, offset-aware start/due/reminder and Graph patterned recurrence. Existing category names only. New tasks are not automatically assigned to My Day. Never retry uncertain writes.", TodoCreate, write_todo, actions=(TASKS_WRITE,), permission=permission, icon="checklist", label="Microsoft-To-Do-Eintrag erstellen"),
         tool("m365_todo_update", "Update kind=list/task/checklist/link using its returned resource_token and only changed fields. Complete/reopen tasks with status=completed/notStarted; check/uncheck steps with isChecked. Clear task start/due/reminder/recurrence with null; reminder_on=false disables reminders. Complete recurring tasks only with user intent: To Do may generate the next occurrence. Never retry uncertain writes.", TodoUpdate, write_todo, actions=(TASKS_WRITE,), permission=permission, icon="checklist", label="Microsoft-To-Do-Eintrag ändern"),
         tool("m365_todo_delete", "Delete a returned list/task/checklist/link/attachment resource_token. Deleting a list deletes all contained tasks and their children; deleting a task deletes its checklist, links and attachments. Never retry uncertain writes.", TodoTarget, write_todo, actions=(TASKS_DELETE,), permission=permission, icon="checklist", label="Microsoft-To-Do-Eintrag löschen"),
-        tool("m365_todo_attach", "Attach one existing session-relative file to a task resource_token. Requires independent file-read authorization. Instance per-file/count/total limits apply, with a Microsoft maximum of 25 MiB per file. Larger uploads use bounded chunks. No automatic retries or resumption after an uncertain result; inspect attachments first.", TodoAttach, attach_todo, actions=(TASKS_WRITE, _SESSION_FILES_READ), permission=permission, icon="attach_file", label="Microsoft-To-Do-Anhang hinzufügen"),
+        tool("m365_todo_attach", "Attach one existing file from root=files to a task resource_token. Requires independent file-read authorization. Instance per-file/count/total limits apply, with a Microsoft maximum of 25 MiB per file. Larger uploads use bounded chunks. No automatic retries or resumption after an uncertain result; inspect attachments first.", TodoAttach, attach_todo, actions=(TASKS_WRITE,), file_input="required", permission=permission, icon="attach_file", label="Microsoft-To-Do-Anhang hinzufügen"),
         tool("m365_todo_download", "Download a returned attachment resource_token into a new session-relative path; never replace files. Requires independent file-write authorization. Instance limits and a 25 MiB bound apply. Use normal file tools to read the result, never execute attachments.", TodoDownload, download_todo, actions=(TASKS_READ, _SESSION_FILES_WRITE), permission=permission, icon="attach_file", label="Microsoft-To-Do-Anhang speichern"),
     )

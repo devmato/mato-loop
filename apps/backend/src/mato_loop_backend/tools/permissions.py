@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import Field
 
 from mato_loop_backend.execution import ShellInspectResult
-from mato_loop_backend.files.access import filesystem_permission
+from mato_loop_backend.files.access import bind_input, filesystem_permission, uses_directory
 from mato_loop_backend.models.session import WebSearchPolicy
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
@@ -52,6 +52,14 @@ async def builtin_permissions(arguments, context: ToolContext, name: str):
     }
     if name in capabilities and not getattr(arguments, "elevated", False) and not getattr(arguments, "session_id", None):
         capability = capabilities[name]
+        if arguments.root == "session" and uses_directory(context, arguments.path):
+            # Do not issue session-root grants for virtual targets. Provider-specific
+            # approvals and mutations require the concrete operation at execution.
+            if capability != "filesystem.read":
+                return ()
+            source = await bind_input(context, arguments.root, arguments.path,
+                                      action_kind=name, action_label="Session-Zugriff vorbereiten")
+            return (source.request,)
         if arguments.root == "session" and capability == "filesystem.write":
             capability = "session.files.write"
         return (filesystem_permission(

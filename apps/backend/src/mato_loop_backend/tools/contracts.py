@@ -93,7 +93,7 @@ class ToolAttachment:
 @dataclass(frozen=True, slots=True)
 class ToolFileAction:
     operation: Literal["write", "create", "edit", "delete", "mkdir", "copy", "move", "provide"]
-    root: Literal["session", "workspace"]
+    root: Literal["session", "workspace", "vfs"]
     root_identity: str | None
     path: str
     filename: str

@@ -17,6 +17,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import shell_jobs
+from mato_loop_backend.files.personal import PersonalStorage
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.memory.dreaming import DreamingService
 from mato_loop_backend.models import (
@@ -554,6 +555,10 @@ async def delete_user(
 
     async def purge_storage() -> None:
         await asyncio.to_thread(storage.forget_sessions, [session_id for session_id, _ in sessions])
+        try:
+            await asyncio.to_thread(PersonalStorage(storage, user_id, None).purge_owner)
+        except Exception:
+            logger.exception("Deleted user's local personal files could not be purged")
         for _session_id, path in trashed_sessions:
             try:
                 await asyncio.to_thread(storage.purge_trashed, path)

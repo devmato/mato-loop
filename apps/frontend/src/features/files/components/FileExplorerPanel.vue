@@ -35,7 +35,7 @@
           dense
           icon="refresh"
           aria-label="Dateien aktualisieren"
-          :loading="projectOverview ? projectFoldersLoading : workspace.loading[workspace.directoryPath]"
+          :loading="workspace.loading[workspace.directoryPath]"
           :disable="!explorerAvailable"
           @click="refreshFiles"
         >
@@ -96,6 +96,29 @@
           <q-tooltip>Weitere Aktionen</q-tooltip>
           <AppMenu anchor="bottom right" self="top right">
             <q-list padding>
+              <template v-if="!computer">
+                <q-item v-if="canPaste" clickable v-ripple v-close-popup :disable="pasting" @click="pasteFile">
+                  <q-item-section avatar><q-icon name="content_paste" /></q-item-section>
+                  <q-item-section>„{{ clipboard.name }}“ {{ clipboard.move ? 'hierher verschieben' : 'einfügen' }}</q-item-section>
+                </q-item>
+                <q-item v-if="writableLocation && workspace.sessionId && (workspace.scope === 'vfs' || workspace.rootIdentity === workspace.sessionId)" clickable v-ripple v-close-popup
+                  :disable="settingFolder || Boolean(workspace.loadErrors[workspace.directoryPath])" @click="setWorkingFolder">
+                  <q-item-section avatar><q-icon name="home_work" /></q-item-section>
+                  <q-item-section>Als Arbeitsordner festlegen</q-item-section>
+                  <q-item-section v-if="workspace.workingFolder?.path === absoluteDirectory" side>
+                    <q-icon name="check" color="primary" aria-label="Aktueller Arbeitsordner" />
+                  </q-item-section>
+                </q-item>
+                <q-item v-if="chat.current && workspace.rootIdentity !== chat.current.id" clickable v-ripple v-close-popup
+                  @click="openDirectory(sessionFolder(chat.current))">
+                  <q-item-section avatar><q-icon name="folder_special" /></q-item-section>
+                  <q-item-section>Zu dieser Session</q-item-section>
+                </q-item>
+                <q-item clickable v-ripple v-close-popup @click="openSettings">
+                  <q-item-section avatar><q-icon name="settings" /></q-item-section>
+                  <q-item-section>Persönlicher Speicher</q-item-section>
+                </q-item>
+              </template>
               <q-item
                 v-if="directoryArchiveUrl"
                 tag="a"
@@ -150,13 +173,17 @@
     </div>
     <q-separator />
     <q-linear-progress
-      v-if="projectOverview ? projectFoldersLoading : workspace.loading[workspace.directoryPath]"
+      v-if="workspace.loading[workspace.directoryPath]"
       indeterminate
       color="primary"
-      :aria-label="projectOverview ? 'Session-Ordner werden geladen' : 'Dateien werden geladen'"
+      aria-label="Dateien werden geladen"
     />
 
     <q-scroll-area class="col">
+      <div v-if="workspace.scope === 'vfs' && workspace.directoryPath === '/' && workspace.storageError"
+        class="file-load-state q-ma-sm q-pa-md" role="alert">
+        OneDrive ist nicht verfügbar. Du kannst weiterhin auf Sessions und Projekte zugreifen.
+      </div>
       <div
         v-if="explorerUnavailableMessage"
         class="file-load-state app-muted q-ma-md q-pa-lg text-center"
@@ -170,25 +197,25 @@
         class="q-pa-sm"
         role="tree"
         aria-label="Dateien und Ordner"
-        :tabindex="treeFocusPath === displayedDirectoryPath ? 0 : -1"
+        :tabindex="treeFocusPath === workspace.directoryPath ? 0 : -1"
         @focus.self="focusTreeItem(visibleTreeItems()[0])"
         @keydown="handleTreeKeydown"
       >
-        <div v-if="projectOverview ? projectFoldersError : workspace.loadErrors[workspace.directoryPath]" class="file-load-state q-ma-sm q-pa-md text-center" role="alert">
+        <div v-if="workspace.loadErrors[workspace.directoryPath]" class="file-load-state q-ma-sm q-pa-md text-center" role="alert">
           <q-icon name="cloud_off" size="32px" class="app-muted" />
-          <div class="q-mt-sm">{{ projectOverview ? projectFoldersError : rootLoadError }}</div>
-          <q-btn class="q-mt-sm" flat no-caps color="primary" label="Erneut versuchen" @click="projectOverview ? refreshFiles() : workspace.load(workspace.directoryPath)" />
+          <div class="q-mt-sm">{{ rootLoadError }}</div>
+          <q-btn class="q-mt-sm" flat no-caps color="primary" label="Erneut versuchen" @click="workspace.load(workspace.directoryPath)" />
         </div>
-        <div v-else-if="!projectOverview && workspace.loading[workspace.directoryPath] && !workspace.entries[workspace.directoryPath]" class="q-pa-lg text-center">
+        <div v-else-if="workspace.loading[workspace.directoryPath] && !workspace.entries[workspace.directoryPath]" class="q-pa-lg text-center">
           <q-spinner color="primary" size="32px" />
           <div class="app-muted q-mt-sm">Dateien werden geladen ...</div>
         </div>
-        <div v-else-if="filterEmpty && !(projectOverview && projectFoldersLoading)" class="file-load-state app-muted q-ma-sm q-pa-md text-center">
+        <div v-else-if="filterEmpty" class="file-load-state app-muted q-ma-sm q-pa-md text-center">
           <q-icon name="search_off" size="32px" />
           <div class="q-mt-sm">Keine Dateien oder Ordner entsprechen dem Filter.</div>
         </div>
         <div
-          v-else-if="!displayEntries.length && !(projectOverview && projectFoldersLoading)"
+          v-else-if="!displayEntries.length"
           class="file-load-state app-muted q-ma-sm q-pa-md text-center"
         >
           <q-icon name="folder_open" size="32px" />
@@ -200,7 +227,9 @@
           :entry="entry"
           :filter="workspace.filter || ''"
           :focus-path="treeFocusPath"
-          :mutable="!projectOverview"
+          :mutable="!entry.system"
+          @copy-entry="prepareTransfer($event, false)"
+          @move-entry="prepareTransfer($event, true)"
           @open-file="openViewer"
           @open-directory="openDirectory"
           @focus-entry="treeFocusPath = $event"
@@ -209,7 +238,7 @@
           @delete-entry="removeEntry"
         />
         <q-btn
-          v-if="!projectOverview && workspace.hasMore[workspace.directoryPath]"
+          v-if="workspace.hasMore[workspace.directoryPath]"
           flat
           dense
           no-caps
@@ -221,6 +250,7 @@
         />
       </div>
     </q-scroll-area>
+    <StorageSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="clipboard = null" />
     <q-dialog v-model="renameDialogOpen" :transition-duration="0" :persistent="renaming">
       <q-card class="file-rename-dialog">
         <q-form @submit.prevent="renameEntry">
@@ -306,13 +336,13 @@
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import InlineToolbarSearch from 'src/shared/ui/InlineToolbarSearch.vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import FileTreeNode from 'src/features/files/components/FileTreeNode.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { withRemovalNotice } from 'src/utils/notifications'
-import { absoluteComputerPath } from 'src/features/files/state'
+import { absoluteComputerPath, personalPath } from 'src/features/files/state'
 import { renameFileComments } from 'src/features/files/file-comments'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -328,6 +358,7 @@ import {
 } from 'stores/workspace'
 
 defineOptions({ name: 'FileExplorerPanel' })
+const StorageSettingsDialog = defineAsyncComponent(() => import('./StorageSettingsDialog.vue'))
 const props = defineProps({
   scope: { type: String, default: 'session' }
 })
@@ -351,8 +382,11 @@ const createKind = ref('file')
 const createName = ref('')
 const createSuffix = ref('.txt')
 const creating = ref(false)
-const selectedRootIdentity = ref(null)
-const projectOverview = ref(false)
+const computer = computed(() => workspace.scope === 'filesystem')
+const settingsOpen = ref(false)
+const settingFolder = ref(false)
+const clipboard = ref(null)
+const pasting = ref(false)
 let typeahead = ''
 let typeaheadTimer = null
 const fileTypeOptions = [
@@ -365,16 +399,24 @@ const selectedIsDirectory = computed(() => workspace.selectedKind === 'directory
 const selectedExecutionAgent = computed(() => (
   executionAgents.byId(chat.activeContext?.preferredExecutionAgentId)
 ))
-const directoryArchiveUrl = computed(() => projectOverview.value ? '' : workspace.archiveUrl(workspace.directoryPath))
+const directoryArchiveUrl = computed(() => workspace.archiveUrl(workspace.directoryPath))
 const hasOverflowActions = computed(() => Boolean(
-  directoryArchiveUrl.value || (workspace.scope === 'filesystem' && explorerAvailable.value)
+  !computer.value || directoryArchiveUrl.value || explorerAvailable.value
 ))
 const targetDirectory = computed(() => {
   if (selectedIsDirectory.value) return workspace.selectedPath
   return parentPath(workspace.selectedPath)
 })
 const mutationDirectory = computed(() => targetDirectory.value)
-const writableLocation = computed(() => !projectOverview.value)
+const writableLocation = computed(() => workspace.scope !== 'vfs' || (personalPath(workspace.directoryPath)
+  && !(workspace.directoryPath === '/' && workspace.storageError)))
+const canPaste = computed(() => clipboard.value && writableLocation.value && !computer.value
+  && clipboard.value.binding === workspace.storageSettings?.binding
+  && (!clipboard.value.move || (clipboard.value.target.scope === workspace.scope
+    && clipboard.value.target.rootIdentity === workspace.rootIdentity
+    && absoluteDirectory.value !== clipboard.value.source
+    && !absoluteDirectory.value.startsWith(`${clipboard.value.source}/`)))
+  && clipboard.value.source !== childPath(absoluteDirectory.value, clipboard.value.name))
 const canCreateFile = computed(() => writableLocation.value && workspace.operationAvailable('filesystem.import'))
 const canCreateDirectory = computed(() => writableLocation.value && workspace.operationAvailable('filesystem.mkdir'))
 const canUpload = computed(() => writableLocation.value && workspace.operationAvailable('filesystem.import'))
@@ -384,7 +426,7 @@ const canRename = computed(() => Boolean(
   && renameTarget.value
   && renameName.value.trim() !== renameTarget.value.name
 ))
-const explorerAvailable = computed(() => projectOverview.value || workspace.operationAvailable('filesystem.list'))
+const explorerAvailable = computed(() => workspace.operationAvailable('filesystem.list'))
 const explorerUnavailableMessage = computed(() => {
   if (explorerAvailable.value) return ''
   if (workspace.scope === 'session') {
@@ -412,51 +454,46 @@ const browserRootPath = computed(() => {
   const selected = workspace.currentDirectory || workspace.directoryPath
   return /^[A-Z]:\//u.test(selected || '') ? selected.slice(0, 3) : '/'
 })
-const displayedDirectoryPath = computed(() => projectOverview.value ? '@project' : workspace.directoryPath)
-const atBrowserRoot = computed(() => projectOverview.value || (
-  workspace.directoryPath === browserRootPath.value && !chat.current?.projectId
-))
+function childPath(parent, name) {
+  return `${parent === '/' ? '' : parent}/${name}`
+}
+
+function sessionFolder(session) {
+  const parent = session.projectId ? `/Projekte/${session.projectId}` : '/Sessions'
+  return { path: childPath(parent, session.id), name: session.title || 'Session', sessionId: session.id }
+}
+
+const rootFolder = computed(() => workspace.sessionFolder || sessionFolder(chat.current || { id: workspace.sessionId }))
+function absolutePath(path) {
+  if (workspace.scope !== 'session') return path
+  return path === '.' ? rootFolder.value.path : childPath(rootFolder.value.path, path)
+}
+const absoluteDirectory = computed(() => absolutePath(workspace.directoryPath))
+const atBrowserRoot = computed(() => computer.value ? workspace.directoryPath === browserRootPath.value : absoluteDirectory.value === '/')
 const selectedBreadcrumbs = computed(() => {
-  const filesystem = workspace.scope === 'filesystem'
-  const parts = workspace.directoryPath.split('/').filter((part) => part && part !== '.')
-  const windows = filesystem && /^[A-Z]:\//u.test(workspace.directoryPath)
-  if (windows) parts.shift()
-  if (!filesystem && chat.current?.projectId) {
-    if (projectOverview.value) return [{ icon: 'folder_open', label: 'Projekt', ariaLabel: 'Projekt', path: '@project' }]
-    const selected = managedSessionOptions.value.find((option) => option.value === workspace.rootIdentity)
-    return [
-      { icon: 'folder_open', label: 'Projekt', ariaLabel: 'Projekt', path: '@project' },
-      { icon: 'folder', label: selected?.label || 'Session', ariaLabel: selected?.label || 'Session', path: '.' },
-      ...parts.map((label, index) => ({
-        label,
-        ariaLabel: label,
-        path: parts.slice(0, index + 1).join('/')
-      }))
-    ]
+  const root = computer.value ? browserRootPath.value : '/'
+  const crumbs = [{ icon: computer.value ? 'computer' : 'folder_open', ariaLabel: computer.value ? 'Computer' : 'Ablage', path: root }]
+  let path = root
+  for (const part of absoluteDirectory.value.slice(root.length).split('/').filter(Boolean)) {
+    const parent = path
+    path = path.replace(/\/$/u, '') + '/' + part
+    let label = part
+    if (!computer.value && parent === '/Projekte') {
+      label = workspace.entries[parent]?.find(entry => entry.path === path)?.name || 'Projekt'
+    }
+    let target = path
+    if (workspace.scope === 'session') {
+      const sessionRoot = rootFolder.value.path
+      if (path === sessionRoot) {
+        label = rootFolder.value.name
+        target = '.'
+      } else if (path.startsWith(sessionRoot + '/')) target = path.slice(sessionRoot.length + 1)
+    }
+    crumbs.push({ label, ariaLabel: label, path: target })
   }
-  return [
-    {
-      icon: filesystem ? 'computer' : 'folder_open',
-      ariaLabel: filesystem ? 'Computer' : 'Ablage',
-      path: filesystem ? browserRootPath.value : '.'
-    },
-    ...parts.map((label, index) => ({
-      label,
-      ariaLabel: label,
-      path: `${filesystem ? browserRootPath.value.replace(/\/$/u, '') + '/' : ''}${parts.slice(0, index + 1).join('/')}`
-    }))
-  ]
+  return crumbs
 })
-const projectSessionEntries = computed(() => managedSessionOptions.value.map((option) => ({
-  kind: 'directory',
-  name: option.label,
-  path: `@session/${option.value}`,
-  sessionId: option.value,
-  currentSession: option.value === chat.current.id
-})))
-const displayEntries = computed(() => projectOverview.value
-  ? projectSessionEntries.value
-  : (workspace.entries[workspace.directoryPath] || []).filter((entry) => !workspace.entryRemovalPending(entry.path)))
+const displayEntries = computed(() => (workspace.entries[workspace.directoryPath] || []).filter((entry) => !workspace.entryRemovalPending(entry.path)))
 const filterEmpty = computed(() => Boolean(
   workspace.filter
   && !displayEntries.value.some((entry) => (
@@ -467,31 +504,18 @@ const rootLoadError = computed(() => apiErrorMessage(
   workspace.loadErrors[workspace.directoryPath],
   'Die Dateien konnten nicht geladen werden.'
 ))
-const projectFolders = computed(() => workspace.projectFolders?.projectId === chat.current?.projectId
-  ? workspace.projectFolders : null)
-const projectFoldersLoading = computed(() => Boolean(projectFolders.value?.loading))
-const projectFoldersError = computed(() => projectFolders.value?.error
-  ? apiErrorMessage(projectFolders.value.error, 'Die Session-Ordner konnten nicht geladen werden.') : '')
-const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Name erforderlich.'
 const activeWorkspaceContext = computed(() => executionAgents.workspaceContextFor(chat.activeContext))
-const managedSessionOptions = computed(() => {
-  const current = chat.current
-  if (props.scope !== 'session' || !current?.id || !current.projectId) return []
-  const sessions = projectFolders.value?.items || []
-  const candidates = [current, ...sessions.filter((session) => session.id !== current.id)]
-    .filter((session) => session.projectId === current.projectId)
-  const titles = candidates.map((session) => session.title?.trim() || 'Unbenannte Session')
-  const titleCounts = new Map(titles.map((title) => [title, titles.filter((item) => item === title).length]))
-  return candidates.map((session, index) => ({
-    label: `${titles[index]}${titleCounts.get(titles[index]) > 1 || !session.title?.trim() ? ` · ${session.id.length > 12 ? session.id.slice(-8) : session.id}` : ''}`,
-    value: session.id
-  }))
-})
 function refreshFiles() {
-  if (projectOverview.value) return workspace.loadProjectFolders(chat.current?.projectId)
   const requests = [workspace.refresh()]
-  if (workspace.rootIdentity) requests.push(workspace.fetchStorageUsage(workspace.rootIdentity))
+  if (!computer.value) requests.push(workspace.fetchWorkingFolder())
+  if (workspace.scope === 'session' && workspace.rootIdentity) requests.push(workspace.fetchStorageUsage(workspace.rootIdentity))
   return Promise.all(requests)
+}
+
+function requiredRule(value) {
+  const name = String(value || '').trim()
+  if (!name) return 'Name erforderlich.'
+  return !['.', '..'].includes(name) && !/[/\\]/u.test(name) || 'Bitte gib nur einen Namen ohne Pfad an.'
 }
 
 function openCreateDialog(kind) {
@@ -522,14 +546,16 @@ async function createFile() {
 async function uploadSelected(event) {
   const files = [...(event.target.files || [])]
   event.target.value = ''
-  if (!files.length) return
+  if (!files.length || workspace.uploading) return
   if (files.length > MAX_WORKSPACE_UPLOADS) {
     $q.notify({ type: 'negative', message: `Bitte höchstens ${MAX_WORKSPACE_UPLOADS} Dateien gleichzeitig auswählen.` })
     return
   }
-  const oversized = files.find((file) => file.size > instanceLimits.maxUploadBytes)
+  const maxMiB = workspace.scope === 'vfs' ? Math.min(64, instanceLimits.maxUploadMib) : instanceLimits.maxUploadMib
+  const maxBytes = Math.min(instanceLimits.maxUploadBytes, maxMiB * 1024 * 1024)
+  const oversized = files.find((file) => file.size > maxBytes)
   if (oversized) {
-    $q.notify({ type: 'negative', message: `„${oversized.name}“ ist größer als ${instanceLimits.maxUploadMib} MiB.` })
+    $q.notify({ type: 'negative', message: `„${oversized.name}“ ist größer als ${maxMiB} MiB.` })
     return
   }
   try {
@@ -606,36 +632,68 @@ function handleTreeKeydown(event) {
   focusTreeItem(target)
 }
 
-function navigateDirectory(path) {
-  if (path === '@project') {
-    if (projectOverview.value) return
-    projectOverview.value = true
-    treeFocusPath.value = '@project'
-    void refreshFiles()
-    return
+async function openSettings() {
+  if (await workspace.loadStorageSettings()) settingsOpen.value = true
+}
+
+async function setWorkingFolder() {
+  settingFolder.value = true
+  const version = workspace.viewVersion
+  try {
+    const settings = await workspace.loadStorageSettings()
+    if (!settings || version !== workspace.viewVersion) return
+    await workspace.setWorkingFolder(absoluteDirectory.value, settings.binding)
+    $q.notify({ type: 'positive', message: 'Arbeitsordner für diese Session festgelegt.' })
+  } finally {
+    settingFolder.value = false
   }
-  projectOverview.value = false
-  workspace.openDirectory(path)
-  treeFocusPath.value = path
-  focusPath(path)
+}
+
+async function prepareTransfer(entry, move) {
+  const version = workspace.contextVersion
+  const settings = await workspace.loadStorageSettings()
+  if (!settings || version !== workspace.contextVersion) return
+  const target = fileTargetForPath(entry.path)
+  if (!target || (target.scope === 'vfs' && settings.binding !== target.rootIdentity)) return
+  clipboard.value = { name: entry.name, source: absolutePath(entry.path), binding: settings.binding, move, target }
+  $q.notify({ type: 'info', message: move
+    ? 'Öffne einen Ordner im selben Speicher und wähle „Hierher verschieben“ unter „Weitere Dateiaktionen“.'
+    : 'Öffne den Zielordner und wähle „Einfügen“ unter „Weitere Dateiaktionen“.' })
+}
+
+async function pasteFile() {
+  if (pasting.value || !canPaste.value) return
+  pasting.value = true
+  const { name, source, binding, target, move } = clipboard.value
+  const owner = chat.draftOwnerUserId
+  const sessionId = workspace.sessionId
+  const destination = childPath(absoluteDirectory.value, name)
+  const path = workspace.directoryPath === '.' ? name : childPath(workspace.directoryPath, name)
+  try {
+    await workspace.transferEntry(source, destination, binding, move)
+    if (move && sessionId === workspace.sessionId) {
+      clipboard.value = null
+      await followRename(owner, target, path)
+    }
+    $q.notify({ type: 'positive', message: move ? 'Eintrag verschoben.' : 'Datei kopiert.' })
+  } finally {
+    pasting.value = false
+  }
+}
+
+async function navigateDirectory(path, folder = null) {
+  if (!computer.value && path.startsWith('/')) await workspace.openVirtualDirectory(path, folder)
+  else await workspace.openDirectory(path)
+  treeFocusPath.value = workspace.directoryPath
+  focusPath(treeFocusPath.value)
 }
 
 function navigateUp() {
-  if (workspace.scope === 'session' && chat.current?.projectId && workspace.directoryPath === '.') {
-    navigateDirectory('@project')
-    return
-  }
-  navigateDirectory(parentPath(workspace.directoryPath))
+  navigateDirectory(parentPath(workspace.directoryPath === '.' ? absoluteDirectory.value : workspace.directoryPath))
 }
 
 function openDirectory(entry) {
-  if (projectOverview.value && entry.sessionId) {
-    selectedRootIdentity.value = entry.sessionId
-    projectOverview.value = false
-    treeFocusPath.value = '.'
-    return
-  }
-  navigateDirectory(entry.path)
+  navigateDirectory(entry.path, entry.sessionId ? entry : null)
 }
 
 async function focusPath(path, fallback = workspace.directoryPath) {
@@ -677,6 +735,19 @@ function openRenameDialog(entry) {
   renameDialogOpen.value = true
 }
 
+async function followRename(owner, source, path) {
+  if (!source || owner !== chat.draftOwnerUserId) return
+  if (owner) {
+    try {
+      renameFileComments(owner, source, path)
+    } catch {
+      $q.notify({ type: 'warning', message: 'Die Kommentare konnten nicht vollständig übernommen werden.' })
+    }
+  }
+  const reboundTabs = await controlCenter.rebindFileTargets(source, path).catch(() => [])
+  workspace.rebindFileTabPaths(reboundTabs, source.path, path)
+}
+
 async function renameEntry() {
   if (!canRename.value) return
   renaming.value = true
@@ -684,17 +755,8 @@ async function renameEntry() {
     const owner = chat.draftOwnerUserId
     const source = fileTargetForPath(renameTarget.value.path)
     const renamed = await workspace.renameEntry(renameTarget.value.path, renameName.value.trim())
-    if (source) {
-      if (owner && owner === chat.draftOwnerUserId) {
-        try {
-          renameFileComments(owner, source, renamed.path)
-        } catch {
-          $q.notify({ type: 'warning', message: 'Die Datei wurde umbenannt, aber ihre Kommentare konnten nicht vollständig übernommen werden.' })
-        }
-      }
-      const reboundTabs = await controlCenter.rebindFileTargets(source, renamed.path).catch(() => [])
-      workspace.rebindFileTabPaths(reboundTabs, source.path, renamed.path)
-    }
+    await followRename(owner, source, renamed.path)
+    if (!computer.value && renamed.kind === 'directory') void workspace.fetchWorkingFolder()
     renameDialogOpen.value = false
     await focusPath(renamed.path, targetDirectory.value)
   } catch {
@@ -730,7 +792,7 @@ async function removeEntry(entry) {
     entry.kind === 'directory' ? 'Ordner löschen' : 'Datei löschen',
     { okLabel: 'Löschen', okColor: 'negative' }
   )
-  if (!accepted || context !== workspace.contextVersion || view !== workspace.viewVersion || projectOverview.value
+  if (!accepted || context !== workspace.contextVersion || view !== workspace.viewVersion
     || sessionId !== controlCenter.sessionId) return
   const parent = parentPath(entry.path)
   try {
@@ -752,8 +814,9 @@ async function removeEntry(entry) {
       success: entry.kind === 'directory' ? 'Ordner gelöscht' : 'Datei gelöscht'
     })
     if (!removed || sessionId !== controlCenter.sessionId) return
+    if (!computer.value && entry.kind === 'directory') void workspace.fetchWorkingFolder()
     if (context + 1 === workspace.contextVersion && sessionId === controlCenter.sessionId
-      && !projectOverview.value && workspace.selectedPath === parent) await focusPath(parent)
+      && workspace.selectedPath === parent) await focusPath(parent)
   } catch {
     // The central API interceptor displays the error.
   }
@@ -768,55 +831,52 @@ function fileTargetForPath(path) {
 }
 
 watch(
-  [() => chat.current?.id || null, () => chat.current?.projectId || null, () => chat.draftOwnerUserId],
-  ([sessionId]) => {
-    selectedRootIdentity.value = sessionId
-    projectOverview.value = false
-    if (props.scope === 'session') workspace.projectFolders = null
-  },
-  { immediate: true }
-)
-
-onBeforeUnmount(() => {
-  if (props.scope === 'session') workspace.projectFolders = null
-})
-
-watch(managedSessionOptions, (options) => {
-  if (!options.some((option) => option.value === selectedRootIdentity.value)) {
-    selectedRootIdentity.value = chat.current?.id || null
-  }
-})
-
-watch(
   [
     () => chat.selectedSessionId || null,
     () => chat.current?.id || null,
     () => chat.current?.projectId || null,
-    () => selectedRootIdentity.value,
+    () => chat.draftOwnerUserId,
     () => chat.current?.currentDirectory || null,
     () => chat.activeContext?.currentDirectory || null,
     () => workspaceContextKey(activeWorkspaceContext.value),
     () => controlCenter.requestGeneration,
     () => controlCenter.ready
   ],
-  ([selectedSessionId, currentSessionId, , selectedManagedSessionId, currentDirectory, draftCurrentDirectory]) => {
+  ([selectedSessionId, currentSessionId, projectId, owner, currentDirectory, draftCurrentDirectory], previous) => {
     const sessionId = selectedSessionId || currentSessionId
+    const sameSession = workspace.sessionId === sessionId && sessionId === currentSessionId
+    if (sameSession && previous.length && workspace.scope === 'vfs' && props.scope === 'session'
+      && previous[2] === projectId && previous[3] === owner) return
+    clipboard.value = null
+    settingsOpen.value = false
+    const folder = sameSession && props.scope === 'session' ? workspace.sessionFolder : null
+    const virtualPath = sameSession && props.scope === 'session' ? workspace.virtualDirectory : null
     const selectedDirectory = currentSessionId === sessionId
       ? currentDirectory
       : sessionId ? null : draftCurrentDirectory
     workspace.configure({
       sessionId,
-      rootIdentity: sessionId ? selectedManagedSessionId || sessionId : null,
+      rootIdentity: virtualPath ? workspace.storageSettings.binding : folder?.sessionId || sessionId,
       currentDirectory: selectedDirectory || selectedExecutionAgent.value?.homeDirectory || '/',
       workspaceContext: activeWorkspaceContext.value,
-      scope: props.scope
+      scope: virtualPath ? 'vfs' : props.scope
     })
+    if (virtualPath) {
+      workspace.reset(false)
+      workspace.rootIdentity = workspace.storageSettings.binding
+      workspace.openDirectory(virtualPath)
+      return
+    }
     if (
       sessionId
       && currentSessionId === sessionId
       && controlCenter.sessionId === sessionId
       && controlCenter.ready
-    ) workspace.restoreView(controlCenter.fileViews[props.scope])
+    ) {
+      const view = controlCenter.fileViews[props.scope]
+      workspace.restoreView(view?.rootIdentity && view.rootIdentity !== workspace.rootIdentity ? null : view)
+    }
+    if (props.scope === 'session' && sessionId === currentSessionId && controlCenter.ready) void workspace.fetchWorkingFolder()
     workspace.load(workspace.directoryPath)
   },
   { immediate: true }

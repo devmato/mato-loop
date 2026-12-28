@@ -125,6 +125,7 @@ tool_registry = ToolRegistry(
         tools_files.DELETE_PATH,
         tools_files.COPY_PATH,
         tools_files.MOVE_PATH,
+        tools_computer.CHANGE_DIRECTORY,
         tools_web.WEB_SEARCH,
         tools_web.WEBFETCH,
         tools_web.DOWNLOAD_FILE,
@@ -168,7 +169,6 @@ tool_registry = ToolRegistry(
     operation_definitions=[
         tools_files.APPLY_PATCH,
         tools_computer.GET_SYSTEM_INFO,
-        tools_computer.CHANGE_DIRECTORY,
         tools_computer.SHELL_RUN,
     ],
     group_actions={

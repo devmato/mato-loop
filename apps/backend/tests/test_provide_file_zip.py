@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import os
 from functools import partial
@@ -38,17 +37,7 @@ async def _download(result, context, monkeypatch):
     )
     monkeypatch.setattr(workspace_route, "_file_context", AsyncMock(return_value=file_context))
     if client:
-        async def stat(_context, path):
-            item = await client.request("filesystem.stat", {"path": path}, WorkspaceStatResult)
-            return {**item.model_dump(), "name": PurePosixPath(path).name}
-        async def request(_context, operation, arguments):
-            return (await client.request(operation, arguments, WorkspaceListResult)).model_dump(by_alias=True)
-        async def export(_context, path, _request, *, max_bytes):
-            handle = await client.open_export(path, limit=max_bytes)
-            return handle, len(handle.getvalue()), hashlib.sha256(handle.getvalue()).hexdigest()
-        monkeypatch.setattr(workspace_route, "_agent_stat", stat)
-        monkeypatch.setattr(workspace_route, "_agent_request", request)
-        monkeypatch.setattr(workspace_route, "_agent_export", export)
+        monkeypatch.setattr(workspace_route, "_WorkspaceClient", lambda _: client)
     return await workspace_route.download_file(
         Mock(), AsyncMock(), action.path, request=Mock(),
         scope=workspace_route.FileScope.SESSION if action.root == "session" else workspace_route.FileScope.FILESYSTEM,

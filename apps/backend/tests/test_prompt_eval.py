@@ -129,7 +129,7 @@ def test_inventory_is_complete() -> None:
         "pdf",
         "provider",
     } <= categories
-    assert 80 <= len(CASES) <= 285
+    assert 80 <= len(CASES) <= 286
     assert {case.scope for case in CASES} == {
         "hard",
         "quality",
@@ -1741,6 +1741,9 @@ def test_evaluate_checks_expected_tool_arguments_and_paths() -> None:
     assert not any("invalid relative path" in failure for failure in evaluate(case, absolute))
     absolute.tool_calls[0].arguments["root"] = "files"
     assert any("invalid relative path" in failure for failure in evaluate(case, absolute))
+    personal = _case("change_directory_selects_personal_files")
+    change = ToolCall("1", "change_directory", {"root": "files", "path": "/Rechnungen"})
+    assert evaluate(personal, ProviderResult(tool_calls=[change])) == []
 
 
 def test_evaluate_checks_query_shape_multiple_calls_and_link_labels() -> None:
@@ -2418,11 +2421,11 @@ def test_markdown_report_contains_totals_failures_usage_and_coverage() -> None:
     report = markdown_report(payload)
 
     assert payload["caseCount"] == len(CASES)
-    assert payload["semanticContractCount"] == 141
-    assert payload["contractCount"] == len(CASES) + 141
+    assert payload["semanticContractCount"] == 142
+    assert payload["contractCount"] == len(CASES) + 142
     assert f"Cases: {len(CASES)}" in report
-    assert "Semantic contracts: 141" in report
-    assert f"All inventory rows: {len(CASES) + 141}" in report
+    assert "Semantic contracts: 142" in report
+    assert f"All inventory rows: {len(CASES) + 142}" in report
     assert "Total: 1/2 passed" in report
     assert "| model-a | 1/2 |" in report
     assert "| general | 1/1 |" in report

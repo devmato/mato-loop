@@ -10,7 +10,7 @@ import {
   controlCenterIntegrationIds
 } from 'src/app/control-center/manifest'
 import { randomUuid } from 'src/utils/random-id'
-import { absoluteComputerPath } from 'src/features/files/state'
+import { absoluteComputerPath, personalPath } from 'src/features/files/state'
 
 export const DEFAULT_CONTROL_CENTER_SPLIT_RATIO = 60
 export const MIN_CONTROL_CENTER_SPLIT_RATIO = 25
@@ -71,7 +71,7 @@ function normalizedAbsolutePath(value) {
 }
 
 function normalizedFileTarget(value) {
-  if (!['session', 'filesystem'].includes(value?.scope)) return null
+  if (!['session', 'filesystem', 'vfs'].includes(value?.scope)) return null
   if (typeof value.path !== 'string' || !value.path) return null
   const name = typeof value.name === 'string' && value.name
     ? value.name
@@ -81,10 +81,12 @@ function normalizedFileTarget(value) {
     value.scope !== 'session' || !Number.isSafeInteger(value.revision) || value.revision < 1
     || typeof value.fileId !== 'string' || !value.fileId
   )) return null
-  if (value.scope === 'session') {
+  if (value.scope === 'vfs' && (!normalizedAbsolutePath(value.path) || !personalPath(value.path)
+    || value.path === '/' || !/^[a-f0-9]{64}$/u.test(value.rootIdentity))) return null
+  if (value.scope !== 'filesystem') {
     if (typeof value.rootIdentity !== 'string' || !value.rootIdentity) return null
     return {
-      scope: 'session',
+      scope: value.scope,
       path: value.path,
       name,
       rootIdentity: value.rootIdentity,

@@ -97,8 +97,12 @@ async def test_chunked_session_body_is_counted_across_all_chunks(monkeypatch) ->
     assert json.loads(messages[1]["body"])["error"]["code"] == "attachment.tooLarge"
 
 
-async def test_workspace_upload_uses_file_error(monkeypatch) -> None:
-    monkeypatch.setattr(request_body_limit, "WORKSPACE_UPLOAD_REQUEST_LIMIT", 4)
+@pytest.mark.parametrize("query,limit", [
+    (b"scope=session", "WORKSPACE_UPLOAD_REQUEST_LIMIT"),
+    (b"scope=vfs", "VFS_UPLOAD_REQUEST_LIMIT"),
+])
+async def test_workspace_upload_uses_file_error(monkeypatch, query, limit) -> None:
+    monkeypatch.setattr(request_body_limit, limit, 4)
     messages = []
 
     async def app(_scope, _receive, _send):
@@ -112,7 +116,7 @@ async def test_workspace_upload_uses_file_error(monkeypatch) -> None:
 
     middleware = MediaRequestBodyLimitMiddleware(app)
     await middleware(
-        scope("/api/workspace/files", [(b"content-length", b"5")]),
+        {**scope("/api/workspace/files", [(b"content-length", b"5")]), "query_string": query},
         receive,
         send,
     )

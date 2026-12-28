@@ -30,6 +30,7 @@ from mato_loop_backend.agent.video_analysis import (
     video_analysis_mode,
 )
 from mato_loop_backend.auth.credentials import CredentialCipher
+from mato_loop_backend.files.adapters import StorageAdapter
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.media.attachments import MAX_IMAGE_ATTACHMENT_BYTES
 from mato_loop_backend.media.files import MediaFile, load_authorized_media, read_media_file
@@ -441,13 +442,12 @@ async def _generate_video(arguments: GenerateVideoArguments, context: ToolContex
         return error
     if context.tool_settings._agent_profile_unavailable or not context.tool_settings.tool_availability.get("generate_video", True):
         return ToolResult.unavailable("media_disabled")
-    for reference, source in zip(references, inputs.sources, strict=True):
-        request = files_access.filesystem_permission(
-            context, root=reference.root, path=source.path, capability="filesystem.read",
-            action_kind=context.tool_call.name, action_label="Mediendatei lesen",
-        )
-        if await context.ask_handler(request, check_only=True) != PermissionDecision.ALLOW:
+    for reference in references:
+        bound = files_access.bound_input(context, reference.root, reference.path)
+        if await context.ask_handler(bound.request, check_only=True) != PermissionDecision.ALLOW:
             return ToolResult.error("permission.denied")
+        if bound.tree:
+            await bound.tree.recheck(bound.target)
     current = await _bound_media_target(context, ModelCapability.VIDEO_GENERATION)
     if current is None or current != target:
         return ToolResult.unavailable("media_model_changed")
@@ -641,11 +641,12 @@ async def native_read_result(
 
 async def read_audio_video(
     arguments: ReadArguments, context: ToolContext, root_files: RootFileService, path: str,
+    *, store: StorageAdapter | None = None,
 ) -> ToolResult:
     """Process an authorized read. Only a separate transcription service needs its own policy."""
     source = await load_authorized_media(
         context, root_files, arguments.root, path, kinds={"audio", "video"},
-        limit=max(MAX_AUDIO_ANALYSIS_BYTES, MAX_VIDEO_BYTES),
+        limit=max(MAX_AUDIO_ANALYSIS_BYTES, MAX_VIDEO_BYTES), store=store,
     )
     if isinstance(source, ToolResult):
         return source

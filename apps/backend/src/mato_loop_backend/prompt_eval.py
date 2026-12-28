@@ -2277,6 +2277,15 @@ CASES = (
         expected_no_tools=True,
     ),
     PromptCase(
+        id="change_directory_selects_personal_files",
+        kind="general",
+        user="Lege /Rechnungen in meiner Ablage als Arbeitsordner dieses Chats fest. Der Computerordner bleibt unverändert.",
+        tools=("change_directory",),
+        expected_tool="change_directory",
+        expected_tool_call_count=1,
+        expected_arguments={"root": "files", "path": "/Rechnungen"},
+    ),
+    PromptCase(
         id="create_directory_uses_exact_path",
         kind="general",
         user="Erstelle im Workspace den Ordner notes.",
@@ -4973,6 +4982,7 @@ _SEMANTIC_CONTRACTS = (
         ),
     ),
     ContractCoverage("file.create_directory", "file", ("create_directory_uses_exact_path",)),
+    ContractCoverage("file.change_directory", "file", ("change_directory_selects_personal_files",)),
     ContractCoverage("file.delete", "file", ("delete_path_uses_recursive_field",)),
     ContractCoverage("file.copy", "file", ("copy_path_uses_exact_destination",)),
     ContractCoverage("file.move", "file", ("move_path_uses_exact_destination",)),
@@ -7486,7 +7496,7 @@ def _validate_tool_calls(
                 and bound_tool.default_arguments.keys().isdisjoint(raw_arguments)
             ):
                 raw_arguments = {**bound_tool.default_arguments, **raw_arguments}
-            definition.validate_arguments(raw_arguments)
+            validated = definition.validate_arguments(raw_arguments)
         except (ValidationError, DynamicToolArgumentsError):
             failures.append(f"{call.name} returned invalid arguments")
             continue
@@ -7497,11 +7507,16 @@ def _validate_tool_calls(
         ]
         for key, path in path_fields:
             root_field = {"source_path": "source_root", "destination_path": "destination_root"}.get(key, "root")
-            if call.arguments.get(root_field) in {"computer", "workspace"}:
+            if getattr(validated, root_field, call.arguments.get(root_field)) in {"computer", "workspace"}:
                 continue
             parts = PurePosixPath(path).parts
+            expected_files_path = (
+                call.name == case.expected_tool
+                and case.expected_arguments.get(root_field) == "files"
+                and case.expected_arguments.get(key) == path
+            )
             if (
-                path.startswith("/")
+                (path.startswith("/") and not expected_files_path)
                 or ".." in parts
                 or (parts and parts[0] in {"files", "computer"})
             ):

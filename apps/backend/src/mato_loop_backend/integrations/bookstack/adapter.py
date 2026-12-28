@@ -1465,10 +1465,8 @@ async def _local_attachment_source(
 
     from mato_loop_backend.execution import ExecutionClientError
     from mato_loop_backend.files.access import (
+        bind_input,
         delegated_session_files,
-        file_path,
-        filesystem_permission,
-        read_bytes,
     )
     from mato_loop_backend.files.service import RootFileError
     from mato_loop_backend.tools.access import allow
@@ -1477,26 +1475,13 @@ async def _local_attachment_source(
     if delegated_session_files(context, root):
         return ToolResult.error("tool.unavailable")
     try:
-        normalized = file_path(context, root, path)
+        source = await bind_input(context, root, path, action_kind="read", action_label="Datei lesen")
     except (RootFileError, ValueError, OSError):
         return ToolResult.error("file.fileNotFound", field="path")
-    try:
-        request = filesystem_permission(
-            context,
-            root=root,
-            path=normalized,
-            capability="filesystem.read",
-            action_kind="read",
-            action_label="Datei lesen",
-        )
-    except (RootFileError, ValueError, OSError):
-        return ToolResult.error("file.fileNotFound", field="path")
-    if not await allow(context, request):
+    if not await allow(context, source.request):
         return ToolResult.error("permission.denied", field="path")
     try:
-        data = await read_bytes(
-            context, root, normalized, limit=MAX_ATTACHMENT_BYTES,
-        )
+        data = await source.read(context, limit=MAX_ATTACHMENT_BYTES)
     except (RootFileError, ExecutionClientError) as exc:
         return ToolResult.error(
             "integration.attachmentTooLarge" if exc.code == "file.tooLarge" else exc.code,
@@ -1506,7 +1491,7 @@ async def _local_attachment_source(
         return ToolResult.error("file.fileNotFound", field="path")
     if not data:
         return ToolResult.error("file.fileNotFound", field="path")
-    filename = PurePosixPath(normalized).name or "attachment"
+    filename = PurePosixPath(source.path).name or "attachment"
     content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     return filename, data, content_type
 

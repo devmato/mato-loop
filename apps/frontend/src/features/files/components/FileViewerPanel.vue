@@ -60,7 +60,7 @@
           <q-tooltip>In neuem Tab öffnen</q-tooltip>
         </q-btn>
         <q-btn
-          v-if="preview.kind === 'markdown' && !historical"
+          v-if="preview.kind === 'markdown' && !historical && workspace.scope !== 'vfs'"
           class="file-icon-action"
           flat
           round
@@ -182,7 +182,7 @@
           <q-item-section>Inhalt kopieren</q-item-section>
         </q-item>
         <q-item
-          v-if="preview.kind === 'markdown'"
+          v-if="preview.kind === 'markdown' && workspace.scope !== 'vfs'"
           clickable v-close-popup
           :href="printUrl"
           :disable="workspace.editorDirty"

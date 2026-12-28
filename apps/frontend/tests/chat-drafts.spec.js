@@ -2529,6 +2529,33 @@ describe('chat drafts', () => {
     expect(workspace.editorDirty).toBe(true)
   })
 
+  it('moves only the resolved personal tab for a relative files operation', async () => {
+    global.EventSource = EventSourceMock
+    const id = '550e8400-e29b-41d4-a716-446655440000'
+    const binding = 'a'.repeat(64)
+    const center = useControlCenterStore()
+    const tabs = [
+      { scope: 'session', rootIdentity: id, path: 'note.txt' },
+      { scope: 'vfs', rootIdentity: binding, path: '/work/note.txt' }
+    ].map((fileTarget, index) => ({ tabId: `file-${id.slice(0, -1)}${index}`, kind: 'file', fileTarget }))
+    center.syncSession({ id, controlCenter: { tabs } })
+    api.patch.mockImplementationOnce(async () => ({ data: { controlCenter: { tabs: center.tabs } } }))
+    const chat = useChatStore()
+    chat.selectedSessionId = id
+    chat.current = { id, messages: [{ id: 'request', role: 'assistant', toolCalls: [{
+      id: 'call', name: 'move_path', arguments: {
+        source_root: 'files', source_path: 'note.txt', destination_root: 'files', destination_path: 'new.txt'
+      }
+    }] }] }
+    api.get.mockResolvedValueOnce({ data: { id: 'response', role: 'tool', toolCallId: 'call' } })
+    chat.watchRun(id, 'run', { status: 'running' })
+    EventSourceMock.instances[0].emit('tool.completed', {
+      tool: 'move_path', toolCallId: 'call', messageId: 'response',
+      metadata: { filesTarget: { scope: 'vfs', rootIdentity: binding, sourcePath: '/work/note.txt', path: '/work/new.txt' } }
+    })
+    await vi.waitFor(() => expect(center.fileTabs.map(tab => tab.fileTarget.path)).toEqual(['note.txt', '/work/new.txt']))
+  })
+
   it('keeps a dirty open file when the agent deletes it', async () => {
     global.EventSource = EventSourceMock
     const sessionId = '550e8400-e29b-41d4-a716-446655440000'
@@ -2632,17 +2659,17 @@ describe('chat drafts', () => {
   it('does not consume the next sidebar page when loading all project folders', async () => {
     const projectId = 'project-1'
     const first = { id: 'newest', projectId }
-    const older = { id: 'older', projectId }
+    const path = `/Projekte/${projectId}`
     api.get.mockResolvedValueOnce(sessionPage([first], 'sidebar-next'))
-      .mockResolvedValueOnce(sessionPage([first], 'folders-next'))
-      .mockResolvedValueOnce(sessionPage([older]))
+      .mockResolvedValueOnce({ data: { binding: 'storage' } })
+      .mockResolvedValueOnce({ data: { entries: [{ sessionId: 'newest' }, { sessionId: 'older' }] } })
     const chat = useChatStore()
     const workspace = useWorkspaceStore()
     await chat.fetchSessions(null, projectId)
-    await workspace.loadProjectFolders(projectId)
+    await workspace.openVirtualDirectory(path)
 
-    expect({ folders: workspace.projectFolders.items, sidebar: chat.sessionList(projectId) }).toMatchObject({
-      folders: [first, older], sidebar: { items: [first], nextCursor: 'sidebar-next' }
+    expect({ folders: workspace.entries[path], sidebar: chat.sessionList(projectId) }).toMatchObject({
+      folders: [{ sessionId: 'newest' }, { sessionId: 'older' }], sidebar: { items: [first], nextCursor: 'sidebar-next' }
     })
   })
 
