@@ -382,14 +382,16 @@ _VOWEL = struct.pack("<320h", *(
 
 async def test_internal_voice_filters_short_noise_but_preserves_short_replies():
     live = SimpleNamespace(audio_buffer_pending=True, user_speaking=False, diagnostic=Mock(), result_wakeup=asyncio.Event(),
-                           playback=None)
+                           playback=True, replay_prompt=Mock())
     mic = internal_voice.InternalVoice(None, live, None, None, "test")
     mic.interrupt = AsyncMock()
-    # Loud broadband noise and a short burst with VAD hangover must not cancel playback.
+    # A sustained hum below the ambient level and a short burst must not cancel playback.
     noise = [struct.pack("<320h", *random.Random(i).choices(range(-2000, 2001), k=320)) for i in range(15)]
-    for frame in noise + [bytes(640)] * 10 + [_VOWEL] * 4 + [bytes(640)] * 10:
+    hum = struct.pack("<320h", *(s // 4 for s in struct.unpack("<320h", _VOWEL)))
+    for frame in noise + [hum] * 10 + [bytes(640)] * 10 + [_VOWEL] * 4 + [bytes(640)] * 10:
         await mic.frame(frame)
     mic.interrupt.assert_not_awaited()
+    live.playback = None
     live.audio_buffer_pending = False
     for _ in range(6):
         await mic.frame(_VOWEL)

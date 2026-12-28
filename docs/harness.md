@@ -131,9 +131,12 @@ answer options. There is no Memory lookup. Skip hints for approvals, control
 selections and when destination pseudonymization changes the prompt.
 
 Internal audio uses WebRTC VAD mode 3 on 20 ms PCM frames. Estimate ambient
-power from non-speech outside playback and require contrast at speech onset.
-Start capture with 120 ms of speech in 200 ms. During playback require 160 ms in 260 ms,
-including 100 ms above the higher level floor. Before ASR, require 160 ms
+power from the median of the oldest nine frames in the full 300 ms pre-roll,
+including during playback. Freeze the estimate during capture. Start capture
+with 120 ms of speech in 200 ms, including 80 ms at 1.5 times the ambient RMS
+or higher. During playback require 160 ms in 260 ms, including 60 ms at least
+twice the ambient RMS and at least 500 RMS. After onset, speech below 1.5 times
+the ambient RMS stays in the audio but does not extend the turn. Before ASR, require 160 ms
 of speech and, for less than 500 ms of speech, at least half the interval
 between the first and last speech frames. Exclude padding from that ratio.
 This detects speech, not speaker identity or echo.

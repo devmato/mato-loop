@@ -8,6 +8,7 @@ import wave
 from collections import deque
 from collections.abc import Callable
 from contextlib import aclosing
+from statistics import median
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -114,20 +115,21 @@ class InternalVoice:
         playing = self.live.audio_buffer_pending
         power = sum(x * x for (x,) in struct.iter_unpack("<h", pcm)) // 320
         voiced = self._vad.is_speech(pcm, 16_000)
-        # Estimate ambient power only from non-speech outside playback. Require
-        # contrast at onset, not throughout soft syllables or short answers.
-        if not voiced and not playing and not self._frames:
-            self._background += (min(power, 350 ** 2) - self._background) / 20
         speech = voiced and power >= 200 ** 2
-        frame = (pcm, speech, power)
+        # WebRTC can label road noise as speech. Keep the latest 120 ms out of
+        # the ambient estimate so a new voice doesn't raise its own threshold.
+        if not self._frames and len(self._preroll) == self._preroll.maxlen:
+            self._background = median(p for _, _, p in list(self._preroll)[:9])
+        contrast = 1.5 ** 2 * self._background
         if not self._frames:
-            self._preroll.append(frame)
-            if not speech or power < 2 * self._background:
+            self._preroll.append((pcm, speech, power))
+            if not speech:
                 return
             # Count soft consonants too, but require a louder core to interrupt playback.
-            window, required = (13, 8) if playing else (10, 6)
+            window, required, core = (13, 8, 3) if playing else (10, 6, 4)
+            threshold = max(500 ** 2, 4 * self._background) if playing else contrast
             levels = [p for _, voiced, p in list(self._preroll)[-window:] if voiced]
-            if len(levels) < required or (playing and sum(p >= 500 ** 2 for p in levels) < 5):
+            if len(levels) < required or sum(p >= threshold for p in levels) < core:
                 return
             self._started_during_playback = playing
             self.live.user_speaking = True
@@ -138,8 +140,8 @@ class InternalVoice:
                 self.live.replay_prompt()
                 await self.interrupt()
             return
-        self._frames.append(frame)
-        self._quiet = 0 if speech else self._quiet + 1
+        self._frames.append((pcm, speech, power))
+        self._quiet = 0 if speech and power >= contrast else self._quiet + 1
         if self._quiet >= _QUIET_FRAMES or len(self._frames) >= MAX_TURN_FRAMES:
             self._submit()
 
