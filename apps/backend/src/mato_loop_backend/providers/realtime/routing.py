@@ -135,4 +135,5 @@ def message(text: str) -> dict:
 
 
 def conversation_item(item: dict, **placement) -> dict:
-    return {'type': 'conversation.item.create', 'item': {'id': 'item_' + uuid4().hex, **item}, **placement}
+    # Realtime rejects client item IDs longer than 32 characters.
+    return {'type': 'conversation.item.create', 'item': {'id': 'item_' + uuid4().hex[:27], **item}, **placement}

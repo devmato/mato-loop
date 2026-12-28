@@ -92,6 +92,7 @@ async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
     assert await router.resume(live, 'vad', live.turn, text)
     event = live.send.await_args_list[0].args[0]
     assert event['type'] == 'conversation.item.create' and event['item']['call_id'] == 'call_1'
+    assert len(event['item']['id']) <= 32
     assert not await router.resume(live, 'vad', live.turn, text)
 
 
