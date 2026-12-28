@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
@@ -8,12 +9,14 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models.session import ChatSession
 from mato_loop_backend.models.token_usage import TokenUsage
 from mato_loop_backend.providers.anthropic_pricing import anthropic_cost_nanos
 from mato_loop_backend.providers.base import ReportedUsage
+from mato_loop_backend.providers.openai_pricing import openai_cost_nanos
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
 
@@ -32,28 +35,30 @@ UsageSource = Literal["reported", "estimated"]
 @dataclass(frozen=True, slots=True)
 class UsageMetric:
     unit: str
-    source: UsageSource
+    estimate: Callable[[], ColumnElement] | None = None
 
     def columns(self):
-        nanos = anthropic_cost_nanos() if self.source == "estimated" else case(
+        nanos = self.estimate() if self.estimate else case(
             (TokenUsage.reported_usage_unit == self.unit, TokenUsage.reported_usage_nanos),
         )
         return func.sum(nanos).label("usage_nanos"), (func.count() - func.count(nanos)).label("missing_attempts")
 
     def summarize(self, nanos: Decimal | int | None, missing: int) -> UsageTotal:
-        return UsageTotal(unit=self.unit, source=self.source,
+        return UsageTotal(unit=self.unit, source="estimated" if self.estimate else "reported",
                           amount=Decimal(nanos).scaleb(-9) if nanos is not None else None,
                           missingAttempts=missing)
 
 
-_USAGE_METRICS = {
-    "anthropic": UsageMetric("USD", "estimated"),
-    "github-copilot": UsageMetric("github_ai_credit", "reported"),
-}
-
-
-def provider_usage_metric(adapter_type: str) -> UsageMetric | None:
-    return _USAGE_METRICS.get(adapter_type)
+def provider_usage_metric(provider: LlmProviderConfig) -> UsageMetric | None:
+    if provider.adapter_type == "anthropic":
+        return UsageMetric("USD", anthropic_cost_nanos)
+    if provider.adapter_type == "github-copilot":
+        return UsageMetric("github_ai_credit")
+    if (provider.adapter_type == "openai-compatible"
+            and str(provider.config.get("base_url", "")).rstrip("/") == "https://api.openai.com/v1"
+            and provider.config.get("api_type", "chat_completions") in ("responses", "chat_completions")):
+        return UsageMetric("USD", openai_cost_nanos)
+    return None
 
 
 class UsageTotal(BaseModel):

@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import ContextProjection
-from mato_loop_backend.api.routes.token_usage import _usage, router
+from mato_loop_backend.api.routes.token_usage import _usage, _usage_window, router
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import ChatSession, Message, TokenUsage, UserAccount
@@ -74,6 +75,7 @@ async def test_usage_routes_enforce_ownership_and_admin():
     app.dependency_overrides[get_db_session] = lambda: db
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/token-usage/users")).status_code == 403
+        assert (await client.get("/token-usage/me?period=today&timezone=Europe/Berlin")).status_code == 200
         assert (await client.get("/token-usage/me?period=all")).status_code == 200
     statement = db.execute.await_args.args[0]
     assert user_id in statement.compile().params.values()
@@ -98,7 +100,7 @@ async def test_usage_aggregates_only_owner_and_reports_missing(request):
                     input_tokens=input_tokens, output_tokens=output_tokens,
                 ))
             await db.flush()
-            rows = await _usage(db, owner.id, None)
+            rows = await _usage(db, owner.id, _usage_window("all"))
             assert [(r.user_id, r.input_tokens, r.output_tokens, r.missing) for r in rows] == [
                 (owner.id, 12, 5, 1),
             ]
@@ -171,9 +173,9 @@ async def test_anthropic_costs_share_rates_for_session_and_provider(request):
             ])
             await db.flush()
             model = ModelConfig(provider_id=provider_id, model_id="claude-sonnet-5-5")
-            metric = usage_service.provider_usage_metric("anthropic")
+            metric = usage_service.provider_usage_metric(LlmProviderConfig(name="Claude", adapter_type="anthropic"))
             session = await session_chat_usage(db, session_id, owner.id, model=model, metric=metric)
-            rows = await _usage(db, owner.id, 30, provider_id=provider_id, metric=metric)
+            rows = await _usage(db, owner.id, _usage_window("30"), provider_id=provider_id, metric=metric)
             assert (session.providerUsage, sum(r.provider_usage.amount for r in rows if r.provider_usage.amount is not None),
                     sum(r.provider_usage.missingAttempts for r in rows)) == (
                 usage_service.UsageTotal(amount=Decimal("0.3520005"), unit="USD", source="estimated", missingAttempts=3),
@@ -181,6 +183,45 @@ async def test_anthropic_costs_share_rates_for_session_and_provider(request):
             )
     finally:
         await engine.dispose()
+
+
+async def test_openai_costs_use_per_request_cache_and_context_rates_on_local_day(request):
+    if not request.config.getoption("--subagent-db"):
+        pytest.skip("requires the development PostgreSQL database")
+    engine = create_async_engine(get_runtime_config().database_url)
+    try:
+        async with async_sessionmaker(engine)() as db:
+            owner = UserAccount(id=uuid4(), username=f"cost-{uuid4().hex}")
+            db.add(owner)
+            await db.flush()
+            provider = LlmProviderConfig(name="API", adapter_type="openai-compatible",
+                                         config={"base_url": "https://api.openai.com/v1", "api_type": "responses"})
+            metric = usage_service.provider_usage_metric(provider)
+            start = datetime(2026, 10, 24, 22, tzinfo=UTC)
+            end = start + timedelta(hours=25)
+            defaults = dict(user_id=owner.id, provider_id=provider.id, provider_name="API", model_id="gpt-6.2-sol",
+                            purpose="chat", status="completed", input_tokens=272_000, output_tokens=10_000,
+                            cached_input_tokens=20_000, cache_write_input_tokens=30_000, created_at=start)
+            db.add_all(TokenUsage(**(defaults | row)) for row in [
+                {}, dict(input_tokens=272_001, created_at=end - timedelta(seconds=1)),
+                dict(created_at=start - timedelta(seconds=1)), dict(created_at=end),
+                dict(model_id="unknown"), dict(output_tokens=None), dict(input_tokens=1),
+            ])
+            await db.flush()
+            window = _usage_window("day", date(2026, 10, 25), "Europe/Berlin")
+            rows = await _usage(db, owner.id, window, provider_id=provider.id, metric=metric)
+            assert [r.provider_usage for r in rows] == [
+                usage_service.UsageTotal(amount=Decimal("1.813004"), unit="USD", source="estimated", missingAttempts=2),
+                usage_service.UsageTotal(amount=None, unit="USD", source="estimated", missingAttempts=1),
+            ]
+    finally:
+        await engine.dispose()
+
+
+def test_compatible_endpoints_do_not_inherit_openai_rates():
+    provider = LlmProviderConfig(name="OpenAI API", adapter_type="openai-compatible",
+                                 config={"base_url": "https://example.org/v1"})
+    assert usage_service.provider_usage_metric(provider) is None
 
 
 async def test_session_model_context_skips_newer_messages_without_matching_context(request):
@@ -234,8 +275,8 @@ async def test_usage_attempt_survives_separate_transactions(request, monkeypatch
         missing = await usage_service.start_attempt(UsageContext(user_id, "chat"), provider, model)
         await usage_service.finish_attempt(missing, {"input_tokens": 1, "output_tokens": 1})
         async with factory() as db:
-            row, = await _usage(db, user_id, None, provider_id=provider.id,
-                               metric=usage_service.provider_usage_metric(provider.adapter_type))
+            row, = await _usage(db, user_id, _usage_window("all"), provider_id=provider.id,
+                                metric=usage_service.provider_usage_metric(provider))
             assert (row.input_tokens, row.output_tokens, row.provider_usage) == (
                 10, 3, usage_service.UsageTotal(amount=Decimal("0.125000001"), unit="github_ai_credit",
                                                source="reported", missingAttempts=1),

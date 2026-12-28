@@ -448,7 +448,7 @@ def _settings_payload(
                 } if provider.adapter_type in websocket_allowed else {}),
                 "hasCredential": provider.credential_id is not None,
                 "supportsAccountQuota": quota_fetcher(provider) is not None,
-                "supportsUsageAccounting": provider_usage_metric(provider.adapter_type) is not None,
+                "supportsUsageAccounting": provider_usage_metric(provider) is not None,
                 "config": (
                     _provider_config_payload(provider.config)
                     if include_configuration and provider.adapter_type != INTERNAL_ADAPTER_TYPE

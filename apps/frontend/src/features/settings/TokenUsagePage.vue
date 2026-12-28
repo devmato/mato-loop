@@ -9,7 +9,7 @@
     <p v-else class="text-body2 app-muted q-mb-md">Vom Provider gemeldete Token pro Modellanfrage. Fehlende Angaben sind nicht enthalten.</p>
     <div class="row q-col-gutter-md q-mb-md">
       <div class="col-12 col-sm-6 col-lg-4">
-        <AppSelect v-model="period" outlined emit-value map-options label="Zeitraum" :options="periods" :disable="usage.loading" />
+        <UsagePeriodSelect v-model="period" :loading="usage.loading" />
       </div>
       <div v-if="admin" class="col-12 col-sm-6 col-lg-4">
         <AppSelect v-model="user" outlined clearable emit-value map-options label="Benutzer" :options="users" :disable="usage.loading" />
@@ -71,11 +71,12 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { usagePeriods as periods, useTokenUsageStore } from './token-usage-store'
+import UsagePeriodSelect from './UsagePeriodSelect.vue'
+import { useTokenUsageStore } from './token-usage-store'
 
 const props = defineProps({ admin: { type: Boolean, default: false } })
 const usage = useTokenUsageStore()
-const period = ref('30')
+const period = ref({ period: '30' })
 const user = ref(null)
 const provider = ref(null)
 const model = ref(null)

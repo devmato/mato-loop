@@ -4,6 +4,8 @@
 
 Unter **Einstellungen > Tokenverbrauch** siehst du deinen gemeldeten Verbrauch; unter **Administration > Benutzer > Tokenverbrauch** sehen Administratoren alle Nutzer. Filtere nach Zeitraum, Provider, Modell oder Zweck; Administratoren können zusätzlich nach Benutzer filtern. Die Tabellen lassen sich nach ihren Spalten sortieren. Die Erfassung beginnt mit der Einführung dieser Funktion; ältere Anfragen werden nicht nachgetragen.
 
+Wähle unter **Zeitraum** **Heute** für den Verbrauch seit Mitternacht oder **Datum auswählen** für einen einzelnen Kalendertag. Maßgeblich ist die Zeitzone deines Browsers. Dieselbe Auswahl findest du bei Providern mit Verbrauchsdaten unter **Verbrauch & Kosten**. Die Zeiträume von 7, 30 und 365 Tagen zählen dagegen vom Abfragezeitpunkt zurück.
+
 MatoLoop speichert je Modellversuch Nutzer, Zeitpunkt, Provider, Modell, Zweck und gemeldete Tokenzahlen, aber keine Prompts oder Antworten. Dazu gehören Chat, Memory, Titel und Modelltests sowie Modellanfragen zur Kontext- und Medienanalyse. Wiederholungen zählen als eigene Versuche. Fehlende Eingabe- oder Ausgabewerte und unvollständige Versuche erscheinen als unbekannt; ausgewiesene Summen können daher unvollständig sein. Ein abgebrochener Stream kann Token verbraucht haben, ohne Zahlen zu liefern.
 
 Session-Löschung entfernt die Verbrauchsdaten nicht; beim Löschen des Benutzerkontos werden sie gelöscht. Bildgenerierung, separate Sprachdienste, Realtime und Embeddings sind nicht vollständig erfasst. Token sind keine Kosten und erlauben keinen direkten Vergleich unterschiedlicher Modelle. Budgets werden nicht durchgesetzt.
@@ -92,6 +94,10 @@ Die Schätzung verwendet [Anthropics Listenpreise](https://platform.claude.com/d
 ### OpenAI API
 
 Wähle **OpenAI API** für einen direkten API-Zugang mit Schlüssel, nicht **ChatGPT Codex** für die Anmeldung mit einem ChatGPT-Konto. Die Vorlage setzt die Basis-URL auf `https://api.openai.com/v1` und wählt **Responses API** vor. Du kannst stattdessen **Chat Completions** wählen.
+
+In der Chat-Statuszeile siehst du die geschätzten API-Kosten der Session für diesen Provider. Öffne im Provider-Aktionsmenü **Verbrauch & Kosten** für die Summe im gewählten Zeitraum. Bei gemeinsamen Providern sehen nur Administratoren diese Übersicht für alle Nutzer.
+
+MatoLoop schätzt den Betrag in US-Dollar aus den hier erfassten Tokenzahlen und den hinterlegten [OpenAI-Standardpreisen](https://developers.openai.com/api/docs/pricing/). Die Schätzung berücksichtigt gemeldete Cache-Treffer, Cache-Schreibvorgänge und modellabhängige Preise für lange Anfragen. Sie ist keine Rechnung. Anfragen ohne bekannte Modellpreise oder ausreichende Verbrauchsdaten fehlen in der Summe und werden als unvollständig ausgewiesen. Für ChatGPT-Abos und andere kompatible Server gelten diese Preise nicht.
 
 ### MiniMax
 

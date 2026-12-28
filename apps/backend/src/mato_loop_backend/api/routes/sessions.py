@@ -895,7 +895,7 @@ async def get_session_statistics(
     model = await session_service.session_metric_model(db, session_id, settings, model_id)
     if model is None:
         return SessionChatUsage()
-    metric = next((provider_usage_metric(provider.adapter_type) for provider in settings.providers
+    metric = next((provider_usage_metric(provider) for provider in settings.providers
                    if provider.id == model.provider_id), None)
     return await session_chat_usage(db, session_id, user.id, model=model, metric=metric)
 

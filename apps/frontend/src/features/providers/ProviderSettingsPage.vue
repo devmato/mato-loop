@@ -314,7 +314,7 @@
           </p>
         </q-card-section>
         <q-card-section v-if="usageDataProviderId" class="q-pt-none" :aria-busy="usage.loading">
-          <AppSelect v-model="usagePeriod" outlined emit-value map-options label="Zeitraum" :options="usagePeriods" :disable="usage.loading" />
+          <UsagePeriodSelect v-model="usagePeriod" :loading="usage.loading" />
           <p v-if="usage.loading" class="app-muted q-mt-md q-mb-none" role="status">Verbrauch wird geladen …</p>
           <p v-else-if="usage.loadFailed" class="app-muted q-mt-md q-mb-none" role="status">Der Verbrauch konnte nicht geladen werden.</p>
           <template v-else>
@@ -381,7 +381,8 @@ import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
-import { formatProviderUsage, formatProviderUsageValue, providerUsageLabel, usagePeriods, useTokenUsageStore } from 'src/features/settings/token-usage-store'
+import UsagePeriodSelect from 'src/features/settings/UsagePeriodSelect.vue'
+import { formatProviderUsage, formatProviderUsageValue, providerUsageLabel, useTokenUsageStore } from 'src/features/settings/token-usage-store'
 
 defineOptions({ name: 'ProviderSettingsPage' })
 
@@ -469,7 +470,7 @@ const usageProvider = computed(() => llmProviders.value.find(provider => provide
 const quotaProvider = computed(() => usageProvider.value && canShowQuota(usageProvider.value) ? usageProvider.value : null)
 const activeQuota = useAccountQuota(computed(() => quotaProvider.value?.id))
 const usageDataProviderId = computed(() => usageProvider.value && canShowUsageData(usageProvider.value) ? usageProvider.value.id : null)
-const usagePeriod = ref('30')
+const usagePeriod = ref({ period: '30' })
 const usageTotals = computed(() => {
   const totals = new Map()
   for (const row of usage.rows) {
