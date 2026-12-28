@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 import mato_loop_backend.integrations.registry as integration_registry
-from mato_loop_backend.execution import manager as execution_manager
+from mato_loop_backend.execution import protocol
 from mato_loop_backend.execution.client import ExecutionClientError
 from mato_loop_backend.integrations.contracts import (
     IntegrationAdapterDefinition,
@@ -218,13 +218,19 @@ def test_static_agent_adapter_registration_admits_only_declared_operations(
 ) -> None:
     adapter = _adapter()
     monkeypatch.setattr(integration_registry, "_ADAPTERS", dict(integration_registry._ADAPTERS))
-    monkeypatch.setattr(
-        execution_manager, "SUPPORTED_OPERATIONS", execution_manager.SUPPORTED_OPERATIONS
-    )
+    monkeypatch.setattr(protocol, "SUPPORTED_OPERATIONS", protocol.SUPPORTED_OPERATIONS)
 
     register_integration_adapter(adapter)
 
-    assert "integration.example.run" in execution_manager.SUPPORTED_OPERATIONS
+    hello = protocol.HelloMessage.model_validate({
+        "type": "hello", "protocolVersion": 2, "nonce": "ab" * 32,
+        "agentId": uuid4(), "agentVersion": "1.0.0", "computerName": "test-host",
+        "platform": "linux", "homeDirectory": "/home/test",
+        "operations": ["integration.example.run", "integration.example.other", "maintenance.start"],
+    })
+    legacy = hello.model_copy(update={"protocol_version": 1, "nonce": None})
+    assert hello.effective_operations == {"integration.example.run", "maintenance.start"}
+    assert legacy.effective_operations == {"maintenance.start"}
 
 
 def test_integration_location_binding_is_validated(monkeypatch) -> None:

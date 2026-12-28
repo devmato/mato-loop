@@ -108,9 +108,9 @@ def register_integration_adapter(adapter: IntegrationAdapterDefinition) -> None:
         raise ValueError("duplicate integration adapter")
     _ADAPTERS[key] = adapter
     if adapter.execution_location == "agent":
-        from mato_loop_backend.execution import manager as execution_manager
+        from mato_loop_backend.execution import protocol
 
-        execution_manager.SUPPORTED_OPERATIONS |= frozenset(
+        protocol.SUPPORTED_OPERATIONS |= frozenset(
             tool.execution_operation
             for tool in adapter.execution_tools
             if tool.execution_operation is not None
