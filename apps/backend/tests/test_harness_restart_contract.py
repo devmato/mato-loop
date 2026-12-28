@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import weakref
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -118,8 +120,16 @@ async def test_startup_expires_in_memory_run_state_instead_of_resuming(monkeypat
     session_storage.reconcile.side_effect = reconcile
     monkeypatch.setattr(app_module, "SessionStorage", Mock(return_value=session_storage))
 
+    callbacks = list(gc.callbacks)
     async with app_module.lifespan(None):
         record_build.assert_awaited_once_with(db)
+        cycle = Mock()
+        cycle.owner = cycle
+        reference = weakref.ref(cycle)
+        del cycle
+        gc.collect()
+        assert gc.isenabled() and reference() is None
+    assert gc.callbacks == callbacks
 
     startup_statements = [call.args[0] for call in db.execute.await_args_list]
     cleanup = startup_statements[0]

@@ -88,7 +88,7 @@ async def native_database(request, tmp_path, monkeypatch):
     admin = create_async_engine(config.database_url, poolclass=NullPool)
     engine = create_async_engine(
         config.database_url,
-        poolclass=NullPool,
+        poolclass=getattr(request, 'param', NullPool),
         connect_args={"server_settings": {"search_path": f"{schema},public"}},
     )
     factory = async_sessionmaker(engine, expire_on_commit=False)

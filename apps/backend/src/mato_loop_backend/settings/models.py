@@ -2251,9 +2251,8 @@ class InstanceSkillsSettings(SettingsDocument):
     @model_validator(mode="after")
     def add_missing_defaults(self) -> Self:
         existing = {skill.id for skill in self.skills}
-        self.skills.extend(
-            skill for skill in default_skills() if skill.id not in existing
-        )
+        if not DEFAULT_SKILLS.keys() <= existing:
+            self.skills.extend(skill for skill in default_skills() if skill.id not in existing)
         if sum(skill.id not in DEFAULT_SKILLS for skill in self.skills) > 20:
             raise ValueError("at most 20 custom skills are allowed")
         return self

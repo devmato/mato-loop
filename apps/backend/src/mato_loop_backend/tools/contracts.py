@@ -4,6 +4,7 @@ import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -162,6 +163,12 @@ class ToolResult:
         return result
 
 
+@lru_cache(maxsize=256)
+def _argument_schema(model: type[BaseModel]) -> dict[str, Any]:
+    # Only the model declaration is static. Callers customize a private copy.
+    return model.model_json_schema()
+
+
 @dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str
@@ -215,7 +222,7 @@ class ToolDefinition:
         elif self.arguments_schema is not None:
             parameters = deepcopy(self.arguments_schema)
         else:
-            parameters = self.arguments_model.model_json_schema()
+            parameters = deepcopy(_argument_schema(self.arguments_model))
             model_file_root_schema(parameters)
             # Repeating the full admin reference regex on every file and shell tool
             # costs more than the result handoff itself. Validation stays in Pydantic.

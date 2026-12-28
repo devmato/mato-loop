@@ -4170,6 +4170,8 @@ async def test_native_schema_does_not_grant_execution():
     settings = ToolSettings(tool_availability={"question": False})
     effective = tool_registry.effective(IntegrationSettings(), tool_settings=settings)
     schemas = tool_registry.native_schemas(frozenset({"question"}))
+    schemas[0]["parameters"]["properties"].clear()
+    assert "questions" in tool_registry.native_schemas(frozenset({"question"}))[0]["parameters"]["properties"]
     result = await effective.execute(ToolCall("disabled", "question", {}), Mock())
     assert ([schema["name"] for schema in schemas], result.metadata) == (
         ["question"], {"errorCode": "tool.unavailable"},

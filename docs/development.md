@@ -126,6 +126,18 @@ Generate migrations with `./scripts/dev.sh db revision --autogenerate -m "descri
 
 ### Measure session first view
 
+Run the backend load check on an otherwise idle development host, without xdist:
+
+```bash
+./scripts/dev.sh compose up -d --wait db
+./scripts/dev.sh db upgrade head
+./scripts/dev.sh test backend tests/session_responsiveness.py --subagent-db -s -q
+```
+
+The test uses a disposable PostgreSQL schema, four concurrent agent runs with synthetic tool histories, and scripted Responses replies. It measures the first-view route in process (no browser, network latency or external model calls), 10 ms event-loop wakeups and full cyclic collection pauses. Compare runs on the same host. The test requires first-view p95 below 300 ms and wakeup delay p99 below 100 ms under load. The backend excludes objects already loaded at worker startup from cyclic scans before opening user data. New requests and sessions still use automatic collection.
+
+In `Event loop lag` warnings, `peak_full_gc_ms` is the total duration of full cyclic collections observed during the slowest wakeup interval. It can overlap `peak_thread_cpu_ms`; do not add them. A low value during a long stall points to other work.
+
 `GET /api/sessions/{id}?historyPreview=true&firstView=true` returns the session identity, archive and read-only state, stored composer settings, Control Center and workspace state, `latestRunId`, `activeRun`, and a smaller initial transcript (`messages`, `contextSummaries`, `nextMessageCursor`). The response is marked with `firstView: true`. `firstView` has no effect without `historyPreview=true`; both existing detail variants are unchanged.
 
 The first-view transcript targets two latest sections, up to 36 non-tool rows and an estimated 48 kB of anchor payload. It preserves tool carriers and their matching results, and uses the existing compact message serializer and retry checks. The budget is not a hard response-size cap: the newest anchor is always included, tool groups are atomic, and context summaries and auxiliary message fields are not counted. Use `GET /api/sessions/{id}/messages?cursor={nextMessageCursor}` to fetch earlier history.

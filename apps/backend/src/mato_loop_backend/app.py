@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -94,12 +95,25 @@ def _mount_documentation(target: FastAPI, docs_dir: Path) -> None:
     )
 
 
+@contextmanager
+def startup_heap():
+    # Full cyclic collections stop every Python thread. Exclude the long-lived
+    # import graph once per worker, before loading users, sessions or requests.
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     log_handler = install_backend_log_handler()
     try:
-        async with _application_lifespan(_app):
-            yield
+        with startup_heap():
+            async with _application_lifespan(_app):
+                yield
     finally:
         logging.getLogger("mato_loop_backend").removeHandler(log_handler)
         log_handler.close()

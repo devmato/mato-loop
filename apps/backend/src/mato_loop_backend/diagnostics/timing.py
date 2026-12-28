@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -147,8 +148,36 @@ def serialization_timing() -> Iterator[None]:
             timing.serialization_s += perf_counter() - started
 
 
+@contextmanager
+def full_collection_times() -> Iterator[list[float]]:
+    """Record full cyclic GC pauses, including those triggered on worker threads."""
+    pauses = []
+    started = None
+
+    def observe(phase, info):
+        nonlocal started
+        if info['generation'] != 2:
+            return
+        if phase == 'start':
+            started = perf_counter()
+        elif started is not None:
+            pauses.append(perf_counter() - started)
+            started = None
+
+    gc.callbacks.append(observe)
+    try:
+        yield pauses
+    finally:
+        gc.callbacks.remove(observe)
+
+
 async def monitor_event_loop_lag() -> None:
     """Log one aggregate per minute when the process misses its wakeups."""
+    with full_collection_times() as pauses:
+        await _monitor_lag(pauses)
+
+
+async def _monitor_lag(pauses: list[float]) -> None:
     loop = asyncio.get_running_loop()
     sample_interval = 0.1
     now = loop.time()
@@ -157,6 +186,7 @@ async def monitor_event_loop_lag() -> None:
         slow_samples = 0
         max_lag_s = 0.0
         while now < report_at:
+            pauses.clear()
             expected = loop.time() + sample_interval
             cpu_start = thread_time()
             await asyncio.sleep(sample_interval)
@@ -166,12 +196,13 @@ async def monitor_event_loop_lag() -> None:
                 slow_samples += 1
                 if lag_s > max_lag_s:
                     max_lag_s, peak_end, peak_cpu_s = lag_s, now, thread_time() - cpu_start
+                    peak_gc_s = sum(pauses)
         if slow_samples:
             logger.warning(
                 "Event loop lag: max_ms=%.0f samples_over_100ms=%d peak_ended_ms_ago=%.0f "
-                "peak_thread_cpu_ms=%.0f peak_elapsed_ms=%.0f",
+                "peak_thread_cpu_ms=%.0f peak_elapsed_ms=%.0f peak_full_gc_ms=%.0f",
                 max_lag_s * 1000, slow_samples, (now - peak_end) * 1000,
-                peak_cpu_s * 1000, (max_lag_s + sample_interval) * 1000,
+                peak_cpu_s * 1000, (max_lag_s + sample_interval) * 1000, peak_gc_s * 1000,
             )
 
 
