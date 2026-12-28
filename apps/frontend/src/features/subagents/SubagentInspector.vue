@@ -85,7 +85,7 @@ const pendingQuestions = computed(previous => reuseList(previous, questions.forS
   .filter(item => item.payload?.subagentSessionId === props.childId)))
 const waiting = computed(() => ['waiting_approval', 'waiting_input'].includes(inspector.run?.status))
 const hasStreamText = computed(() => Boolean(inspector.streamContent))
-const textPaused = useStreamActivity(inspector, () => inspector.run?.id)
+const streamActivity = useStreamActivity(inspector, () => inspector.run?.id)
 const readStreamText = () => inspector.streamContent
 const readProcessOutput = toolCallId => inspector.processOutputs[toolCallId]
 const transcript = computed(() => buildChatTranscript(inspector.current?.messages, pendingApprovals.value, {
@@ -107,7 +107,7 @@ const transcript = computed(() => buildChatTranscript(inspector.current?.message
 }))
 const presentation = computed(() => agentRunPresentation({
   runId: inspector.run?.id,
-  running: inspector.running, activity: inspector.activity, textPaused: textPaused.value,
+  running: inspector.running, activity: inspector.activity, ...streamActivity,
   streamReasoning: inspector.streamReasoning, streamContextSummary: inspector.streamContextSummary,
   transcript: transcript.value
 }))

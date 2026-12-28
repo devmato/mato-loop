@@ -604,7 +604,7 @@ provide(voiceViewKey, {
 })
 const activeQuestion = computed(() => sessionQuestions.value[0] || null)
 const hasStreamText = computed(() => Boolean(chat.streamContent))
-const textPaused = useStreamActivity(chat, () => chat.runId || chat.current?.activeRun?.id)
+const streamActivity = useStreamActivity(chat, () => chat.runId || chat.current?.activeRun?.id)
 const readStreamText = () => chat.streamContent
 const readProcessOutput = toolCallId => chat.processOutputs[toolCallId]
 const transcript = computed(() => {
@@ -661,7 +661,7 @@ const runPresentation = computed(() => agentRunPresentation({
   activity: chat.activity,
   streamReasoning: chat.streamReasoning,
   streamContextSummary: chat.streamContextSummary,
-  textPaused: textPaused.value,
+  ...streamActivity,
   transcript: transcript.value
 }))
 const trustedImageOrigins = computed(() => (

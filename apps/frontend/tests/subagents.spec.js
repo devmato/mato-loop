@@ -153,10 +153,10 @@ describe('read-only subagents', () => {
     const source = EventSourceMock.instances[consumer === 'parent' ? 0 : 1]
     // Keep canonical refresh pending to exercise the event-to-REST gap.
     api.get.mockImplementation(() => new Promise(() => {}))
-    const textPaused = useStreamActivity(target, () => target.runId || target.run?.id)
+    const streamActivity = useStreamActivity(target, () => target.runId || target.run?.id)
     const presentation = () => agentRunPresentation({
       running: target.running, activity: target.activity,
-      textPaused: textPaused.value, streamReasoning: target.streamReasoning,
+      ...streamActivity, streamReasoning: target.streamReasoning,
       transcript: buildChatTranscript(target.current.messages, [], {
         running: target.running, toolExecutionActive: target.activity.phase === 'processing_tool',
         activeToolCallId: target.activity.toolCallId, completedToolCallId: target.completedToolCallId
@@ -193,7 +193,15 @@ describe('read-only subagents', () => {
     expect(presentation().entry).toMatchObject({ type: 'tool', tool, active: true })
     expect(presentation().label).toBe('Datei lesen')
     expect(target.activity).toMatchObject({ tool: 'read_file', toolCallId: 'read' })
+    await nextTick()
+    vi.advanceTimersByTime(15_000)
+    expect(presentation().label).toBe('Warte auf Modellantwort … 0:15 min')
+    source.emit('run.phase', { phase: 'waiting_model', modelRequest: 2, providerAttempt: 2, providerAttemptTotal: 4, providerRetryDelay: 2 })
+    await nextTick()
+    vi.advanceTimersByTime(1000)
+    expect(presentation().label).toBe('Warte auf Modellantwort … 0:16 min · Versuch 2/4')
     source.emit('reasoning.updated', { reasoning: { kind: 'content', text: 'Ergebnis prüfen' } })
+    await nextTick()
     expect(presentation().entry).toMatchObject({ type: 'reasoning', active: true, presentation: { title: 'Nachdenken' } })
     source.emit('message.completed', { message: {
       id: 'second', role: 'assistant', content: '',

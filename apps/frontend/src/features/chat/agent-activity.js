@@ -102,7 +102,8 @@ export function mergeAgentActivity(current, details) {
     next.activityLabel = typeof details.activityLabel === 'string' ? details.activityLabel.trim() || null : null
     next.reasoningLabel = next.phase === 'waiting_model' && current.phase === 'waiting_model'
       && next.modelRequest === current.modelRequest && next.providerRetryDelay == null ? current.reasoningLabel : null
-    next.startedAt = (agentActivityDisplayKey(current) === agentActivityDisplayKey(next) && current.startedAt)
+    next.startedAt = (agentActivityDisplayKey(current) === agentActivityDisplayKey(next)
+      && (next.phase !== 'waiting_model' || next.modelRequest === current.modelRequest) && current.startedAt)
       || details.startedAt || new Date().toISOString()
   }
   if (
@@ -133,6 +134,7 @@ export function agentRunPresentation({
   streamReasoning = null,
   streamContextSummary = null,
   textPaused = false,
+  modelWaitSeconds = 0,
   transcript = null
 } = {}) {
   const hidden = { showActivity: false, label: '', summary: '', announcement: '', entry: null }
@@ -162,9 +164,11 @@ export function agentRunPresentation({
     return { ...hidden, announcement: 'Antwort' }
   }
   streamReasoning ||= entries.findLast((entry) => entry.type === 'reasoning' && entry.live)?.reasoning
-  if (!stopping && !approval && !question && activity?.phase === 'waiting_model' && activity.providerRetryDelay != null && !streamReasoning) {
-    const label = `Erneuter Modellversuch ${activity.providerAttempt} von ${activity.providerAttemptTotal} (Wartezeit: ${activity.providerRetryDelay} s)`
-    return { showActivity: true, label, summary: '', announcement: label, entry: {
+  if (!stopping && !approval && !question && modelWaitSeconds && ['waiting_model', 'streaming'].includes(activity?.phase)) {
+    const duration = `${Math.floor(modelWaitSeconds / 60)}:${String(modelWaitSeconds % 60).padStart(2, '0')} min`
+    const attempt = activity.providerAttempt > 1 ? ` · Versuch ${activity.providerAttempt}/${activity.providerAttemptTotal}` : ''
+    const label = `Warte auf Modellantwort … ${duration}${attempt}`
+    return { showActivity: true, label, summary: '', announcement: `Warte auf Modellantwort${attempt}`, entry: {
       key: 'activity-status', type: 'reasoning', active: true, presentation: { title: label, summary: '', icon: 'sync' }
     } }
   }
