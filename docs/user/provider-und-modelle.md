@@ -107,6 +107,14 @@ Für [Sprachgespräche](anhaenge-und-medien.md#echtzeit-sprachgesprache) brauchs
 
 **Datenschutz und Kosten:** GPT-Live erhält dein Mikrofon-Audio über MatoLoop und führt das Gespräch ohne separate Transkription oder Sprachausgabe. Bei einer Übergabe erhält das ausgewählte Gesprächsmodell Transkript und Kontext. Der normale Session-Agent bearbeitet Arbeitsaufträge. Die Gesprächsdauer kann auch in Pausen Kosten verursachen. Stummschalten beendet die Verbindung nicht. Beende das Gespräch, wenn du fertig bist.
 
+### DeepSeek
+
+Wähle **Benutzerdefiniert** mit `https://api.deepseek.com` oder `https://api.deepseek.com/v1` für **Chat Completions** oder **Responses API**. Für **Anthropic Messages** verwende `https://api.deepseek.com/anthropic/v1`.
+
+Die Chat-Statuszeile zeigt die geschätzten Kosten der Session in US-Dollar. Unter **Verbrauch & Kosten** im Provider-Aktionsmenü siehst du die Summe für den gewählten Zeitraum. Bei gemeinsamen Providern ist diese Übersicht nur für Administratoren sichtbar.
+
+MatoLoop verwendet die hinterlegten [DeepSeek-Listenpreise](https://api-docs.deepseek.com/quick_start/pricing/) für Flash und V4 Pro, die gemeldeten Cache-Treffer und den Startzeitpunkt jeder Anfrage. Die Schätzung berücksichtigt Haupt- und Nebenzeiten einschließlich der chinesischen Feiertage für 2026 und 2027. Fehlen Preise oder Tokenangaben, ist die Summe als unvollständig markiert. Sie ist keine Rechnung.
+
 ### MiniMax
 
 1. Wähle **Provider hinzufügen > MiniMax** und trage deinen API-Key ein. Für neue Verbindungen ist **Anthropic Messages** voreingestellt. **Chat Completions** und **Responses API** verwenden einen anderen Pfad beim selben Anbieter. Die Vorlage passt die URL beim Wechsel an. Eine vorhandene Verbindung mit `https://api.minimax.io/v1` kannst du weiterverwenden, ohne das Protokoll zu wechseln.

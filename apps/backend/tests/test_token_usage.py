@@ -218,9 +218,46 @@ async def test_openai_costs_use_per_request_cache_and_context_rates_on_local_day
         await engine.dispose()
 
 
-def test_compatible_endpoints_do_not_inherit_openai_rates():
-    provider = LlmProviderConfig(name="OpenAI API", adapter_type="openai-compatible",
-                                 config={"base_url": "https://example.org/v1"})
+async def test_deepseek_session_prices_cache_and_peak_hours_per_request(request):
+    if not request.config.getoption("--subagent-db"):
+        pytest.skip("requires the development PostgreSQL database")
+    engine = create_async_engine(get_runtime_config().database_url)
+    try:
+        async with async_sessionmaker(engine)() as db:
+            owner = UserAccount(id=uuid4(), username=f"cost-{uuid4().hex}")
+            db.add(owner)
+            await db.flush()
+            provider = LlmProviderConfig(name="API", adapter_type="openai-compatible",
+                                         config={"base_url": "https://api.deepseek.com/v1/"})
+            model = ModelConfig(provider_id=provider.id, model_id="deepseek-flash")
+            session_id = uuid4()
+            monday = datetime(2026, 12, 28, tzinfo=UTC)
+            defaults = dict(user_id=owner.id, session_id=session_id, provider_id=provider.id, provider_name="API",
+                            purpose="chat", status="completed", input_tokens=100_000, output_tokens=10_000,
+                            cached_input_tokens=20_000, model_id=model.model_id)
+            db.add_all(TokenUsage(**(defaults | row)) for row in [
+                dict(created_at=monday.replace(hour=1)),
+                dict(created_at=monday.replace(hour=4), model_id="deepseek-v4-flash"),
+                dict(created_at=monday.replace(hour=6), model_id="deepseek-v4-pro"),
+                dict(created_at=monday.replace(hour=10), model_id="deepseek-v4-pro"),
+                dict(created_at=datetime(2026, 12, 27, 2, tzinfo=UTC)),  # Sunday
+                dict(created_at=datetime(2027, 1, 1, 7, tzinfo=UTC)),  # Friday, public holiday
+                dict(model_id="unknown"), dict(cached_input_tokens=None), dict(input_tokens=1),
+            ])
+            await db.flush()
+            session = await session_chat_usage(db, session_id, owner.id, model=model,
+                                               metric=usage_service.provider_usage_metric(provider))
+            # Five off-peak Flash equivalents at $0.01806 and three Pro at $0.07304.
+            assert session.providerUsage == usage_service.UsageTotal(
+                amount=Decimal("0.30942"), unit="USD", source="estimated", missingAttempts=3,
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("base_url", ["https://example.org/v1", "https://api.deepseek.com.example.org/v1"])
+def test_compatible_endpoints_do_not_inherit_official_rates(base_url):
+    provider = LlmProviderConfig(name="OpenAI API", adapter_type="openai-compatible", config={"base_url": base_url})
     assert usage_service.provider_usage_metric(provider) is None
 
 

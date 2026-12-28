@@ -792,6 +792,7 @@ def _normalize_usage(raw_usage: Any) -> dict[str, int]:
         "input_tokens": ("input_tokens", "prompt_tokens"),
         "output_tokens": ("output_tokens", "completion_tokens"),
         "total_tokens": ("total_tokens",),
+        "cached_input_tokens": ("prompt_cache_hit_tokens",),
     }
     usage: dict[str, int] = {}
     for normalized, keys in aliases.items():

@@ -16,6 +16,7 @@ from mato_loop_backend.models.session import ChatSession
 from mato_loop_backend.models.token_usage import TokenUsage
 from mato_loop_backend.providers.anthropic_pricing import anthropic_cost_nanos
 from mato_loop_backend.providers.base import ReportedUsage
+from mato_loop_backend.providers.deepseek_pricing import deepseek_cost_nanos
 from mato_loop_backend.providers.openai_pricing import openai_cost_nanos
 from mato_loop_backend.settings.models import LlmProviderConfig, ModelConfig
 
@@ -54,10 +55,16 @@ def provider_usage_metric(provider: LlmProviderConfig) -> UsageMetric | None:
         return UsageMetric("USD", anthropic_cost_nanos)
     if provider.adapter_type == "github-copilot":
         return UsageMetric("github_ai_credit")
-    if (provider.adapter_type == "openai-compatible"
-            and str(provider.config.get("base_url", "")).rstrip("/") == "https://api.openai.com/v1"
-            and provider.config.get("api_type", "chat_completions") in ("responses", "chat_completions")):
-        return UsageMetric("USD", openai_cost_nanos)
+    if provider.adapter_type == "openai-compatible":
+        base_url = str(provider.config.get("base_url", "")).rstrip("/")
+        api_type = provider.config.get("api_type", "chat_completions")
+        if api_type in ("responses", "chat_completions"):
+            if base_url == "https://api.openai.com/v1":
+                return UsageMetric("USD", openai_cost_nanos)
+            if base_url in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+                return UsageMetric("USD", deepseek_cost_nanos)
+        if api_type == "messages" and base_url == "https://api.deepseek.com/anthropic/v1":
+            return UsageMetric("USD", deepseek_cost_nanos)
     return None
 
 

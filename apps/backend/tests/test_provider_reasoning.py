@@ -62,6 +62,14 @@ def test_channel_response_marker_can_span_chunks() -> None:
     assert stream.finish() == ("Antwort", "Plan")
 
 
+def test_chat_result_reads_deepseek_cache_hits_without_token_details() -> None:
+    result = _chat_result({
+        "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "prompt_cache_hit_tokens": 7, "prompt_cache_miss_tokens": 3},
+    })
+    assert result.usage["cached_input_tokens"] == 7
+
+
 def test_chat_result_exposes_explicit_reasoning_and_usage() -> None:
     result = _chat_result(
         {
