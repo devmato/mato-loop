@@ -3779,6 +3779,26 @@ async def test_session_changes_only_revoke_grants_for_policy_changes(monkeypatch
     assert session.session_profile["context_state"]["revision"] == 3
 
 
+@pytest.mark.parametrize("removed", [True, False], ids=["removed", "without-tools"])
+async def test_session_can_switch_to_profile_with_unusable_model(monkeypatch, removed) -> None:
+    user = _user()
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="plain-chat", supports_tools=False)
+    ai = AiProviderSettings(providers=[provider], models=[] if removed else [model])
+    session = ChatSession(
+        id=uuid4(), user_id=user.id, title="Test", agent_profile_id=PLAN_PROFILE_ID, memory_mode="disabled",
+        session_profile={"agent_models": {str(BUILD_PROFILE_ID): {"model_id": str(model.id)}}},
+    )
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **_: ai if kind is AiProviderSettings else kind()))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [session.id, session, False, None]
+    db.scalars.return_value = MagicMock(all=lambda: [])
+
+    await update_session(session.id, SessionUpdateRequest(agent_profile_id=BUILD_PROFILE_ID), user, db)
+
+    assert session.agent_profile_id == BUILD_PROFILE_ID
+
+
 async def test_session_model_switch_can_replace_unavailable_selection(monkeypatch) -> None:
     from mato_loop_backend.settings.effective import apply_session_ai
     from mato_loop_backend.settings.models import BUILD_PROFILE_ID, PLAN_PROFILE_ID

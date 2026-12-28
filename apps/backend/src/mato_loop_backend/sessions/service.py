@@ -2743,32 +2743,26 @@ async def update_session(
             raise SessionServiceError(422, "validation.required", field="trustLevel")
         item.trust_level = payload.trust_level.value
     if selection_settings is not None:
-        ai = selection_settings
-        requested_model_id = (
-            payload.model_id if "model_id" in fields else item.model_config_id
-        )
-        if "model_id" in fields and requested_model_id is not None and not model_available(ai, requested_model_id):
-            raise SessionServiceError(400, "session.modelUnavailable")
         if "model_id" in fields:
+            if payload.model_id is not None and not model_available(selection_settings, payload.model_id):
+                raise SessionServiceError(400, "session.modelUnavailable")
             item.model_config_id = payload.model_id
             if payload.model_id is not None and "session_template_id" not in fields:
                 configuration = SessionProfileSnapshot.model_validate(item.session_profile or {})
                 if target_profile_id in configuration.model_reselection_agent_ids:
                     configuration.model_reselection_agent_ids.remove(target_profile_id)
                     item.session_profile = configuration.model_dump(mode="json")
-        ai = apply_session_ai(ai, item, target_profile_id, previous=previous_trust)
-        effective_model_id = ai.default_model_id
+        ai = apply_session_ai(selection_settings, item, target_profile_id, previous=previous_trust)
         if ai._model_selection_error == "session.privateModelRequired":
             raise SessionServiceError(409, ai._model_selection_error)
-        elif not ai._model_selection_error:
-            if not model_available(ai, effective_model_id):
+        if fields != {"agent_profile_id"} and not ai._model_selection_error:
+            if not model_available(ai, ai.default_model_id):
                 raise SessionServiceError(409, "session.modelUnavailable")
-            if not model_supports_tools(ai, effective_model_id):
+            if not model_supports_tools(ai, ai.default_model_id):
                 raise SessionServiceError(409, "session.modelToolsUnavailable")
     if "agent_profile_id" in fields:
-        agent_profile_id = target_profile_id
-        await validate_agent_profile(db, user.id, agent_profile_id)
-        item.agent_profile_id = agent_profile_id
+        await validate_agent_profile(db, user.id, target_profile_id)
+        item.agent_profile_id = target_profile_id
     if "reasoning_effort" in fields:
         item.reasoning_effort = (
             payload.reasoning_effort.value if payload.reasoning_effort else None

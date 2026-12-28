@@ -273,4 +273,6 @@ Die **Reasoning-Stufe** neben **Memory / Dreaming** gilt für Memory-Extraktion,
 
 Auf dem iPad kannst du **⌘** gedrückt halten und mit jedem Druck auf **.** zum nächsten Profil wechseln. Falls das nicht klappt, nutze **Strg + .**. Ist die Befehlsliste im Eingabefeld geöffnet, hat das Schließen der Liste per Escape Vorrang.
 
-Ein agentenspezifischer Sessionwert gewinnt vor dem sessionweiten Wert, dann folgen persönliche und globale Profilvorgaben und schließlich persönliche und globale Standardwerte. Modell und Reasoning werden unabhängig vererbt. Fehlt eine Chatmodell-Vorgabe oder ist das ausgewählte Modell nicht verfügbar, wähle im Chat ein Modell mit Tool-Unterstützung. Hilfs- und Medienmodelle verwenden ihre eigenen Vorgaben. Plan, Build und Interactive verlangen außerdem einen verbundenen Computer mit zugänglichem Arbeitsordner.
+Ein agentenspezifischer Sessionwert gewinnt vor dem sessionweiten Wert, dann folgen persönliche und globale Profilvorgaben und schließlich persönliche und globale Standardwerte. Modell und Reasoning werden unabhängig vererbt. Hilfs- und Medienmodelle verwenden ihre eigenen Vorgaben.
+
+Du kannst das Agentenprofil auch dann wechseln, wenn sein bisheriges Modell nicht mehr verfügbar ist. Zeigt der Chat **Modell wählen**, wähle vor dem Senden ein Modell mit Tool-Unterstützung. Plan, Build und Interactive verlangen außerdem einen verbundenen Computer mit zugänglichem Arbeitsordner.
