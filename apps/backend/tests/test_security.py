@@ -1,11 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend import security
+from mato_loop_backend.key_files import load_key_file
 from mato_loop_backend.models import Credential
 from mato_loop_backend.security import (
     CredentialCipher,
@@ -32,6 +36,45 @@ def test_credential_cipher_persists_key(tmp_path: Path) -> None:
 
     assert second.decrypt(encrypted) == {"api_key": "secret"}
     assert key_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_restored_fernet_key_preserves_existing_ciphertext(tmp_path):
+    path = tmp_path / "credential.key"
+    original = Fernet.generate_key()
+    encrypted = Fernet(original).encrypt(b'{"restored":true}')
+    path.write_bytes(original + b"\n")
+    path.chmod(0o644)
+    assert CredentialCipher(path).decrypt(encrypted) == {"restored": True}
+    assert path.read_bytes() == original + b"\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("link_directory", [False, True])
+def test_key_file_rejects_symlinks(tmp_path, link_directory):
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target if link_directory else target / "key")
+    with pytest.raises(OSError):
+        CredentialCipher(link / "key" if link_directory else link)
+    assert not list(target.iterdir())
+
+
+def test_concurrent_key_creation_always_reads_the_winner(tmp_path):
+    path = tmp_path / "signing.key"
+    ready = Barrier(2, timeout=5)
+
+    def create(value):
+        def generate():
+            ready.wait()
+            return value
+
+        return load_key_file(path, generate)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(create, [b"\n" * 32, b" " * 32]))
+    assert results == [path.read_bytes()] * 2
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("owner_id", [None, uuid4()])

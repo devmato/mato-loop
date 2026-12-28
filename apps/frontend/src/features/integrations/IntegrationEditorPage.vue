@@ -189,7 +189,7 @@
                   color="primary"
                   icon="search"
                   label="Erkennen"
-                  :disable="!form.executionAgentId"
+                  :disable="!form.executionAgentId || executionAgents.byId(form.executionAgentId)?.updateRequired"
                   :loading="discovering"
                   @click="discoverOpenScad"
                 />
@@ -333,14 +333,14 @@
             <q-toggle dense v-model="form.enabled" color="primary" label="Integration aktivieren" />
             <template v-if="form.integration_type === 'browser'">
               <p class="text-caption app-muted">Jeder Chat erhält einen eigenen Browser mit getrennten Tabs und Anmeldungen. Beim Schließen des Browsers gehen diese verloren. Agenten können ihn auch ohne geöffnete Browser-App nutzen; Integrationsauswahl und Werkzeugrechte bleiben maßgeblich.</p>
-              <q-btn v-if="integration?.id" outline no-caps icon="terminal" label="Browser einrichten / Status anzeigen" @click="setupOpen = true" />
+              <q-btn v-if="integration?.id" outline no-caps icon="terminal" label="Browser einrichten / Status anzeigen" :disable="configuredComputer?.updateRequired" @click="setupOpen = true" />
               <div v-else class="text-caption">Nach dem Speichern kannst du die Einrichtung öffnen.</div>
             </template>
         </q-card-section>
         <template v-if="!adminManagedMicrosoft">
           <q-separator />
           <q-card-section>
-            <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="!integration || saving || dirty || microsoftLoginBusy" @click="testConnection" />
+            <q-btn outline no-caps icon="network_check" label="Verbindung testen" :loading="testing" :disable="!integration || saving || dirty || microsoftLoginBusy || configuredComputer?.updateRequired" @click="testConnection" />
             <div v-if="!integration || dirty" class="text-caption app-muted q-mt-sm">Speichere die Konfiguration vor dem Verbindungstest.</div>
             <div v-if="testResult" class="text-body2 q-mt-sm" role="status">{{ testResult }}</div>
           </q-card-section>
@@ -425,7 +425,7 @@
           </q-card-section>
         </q-card>
       </q-dialog>
-  <BrowserSetupDialog v-if="setupOpen && integration?.id" v-model="setupOpen" :integration-id="integration.id" :interactive="!['win32', 'darwin'].includes(executionAgents.byId(integration.executionAgentId || integration.config?.executionAgentId)?.platform)" />
+  <BrowserSetupDialog v-if="setupOpen && integration?.id && !configuredComputer?.updateRequired" v-model="setupOpen" :integration-id="integration.id" :interactive="!['win32', 'darwin'].includes(configuredComputer?.platform)" />
   </section>
 </template>
 
@@ -444,7 +444,7 @@ import IntegrationAccessPage from './IntegrationAccessPage.vue'
 import Microsoft365Login from './Microsoft365Login.vue'
 import OneDriveFolderPicker from 'src/features/onedrive/OneDriveFolderPicker.vue'
 import MailSignatureEditor from 'src/features/mail/MailSignatureEditor.vue'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentOption } from 'src/features/computers/display'
 import { providersForType, integrationTypes as allIntegrationTypes } from './configuration'
 
 defineOptions({ name: 'IntegrationEditorPage' })
@@ -512,8 +512,9 @@ const securityOptions = [
   { label: 'TLS', value: 'tls' },
   { label: 'STARTTLS', value: 'starttls' }
 ]
+const configuredComputer = computed(() => executionAgents.byId(integration.value?.executionAgentId || integration.value?.config?.executionAgentId))
 const executionAgentOptions = computed(() => {
-  const options = executionAgents.items.map((agent) => ({ label: agentDisplayName(agent), value: agent.id }))
+  const options = executionAgents.items.map(agentOption)
   if (form.executionAgentId && !executionAgents.byId(form.executionAgentId)) {
     options.unshift({ label: 'Nicht verfügbarer Computer', value: form.executionAgentId })
   }

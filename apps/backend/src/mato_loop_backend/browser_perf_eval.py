@@ -21,6 +21,7 @@ from mato_loop_backend.execution.browser_contracts import (
     BrowserActionResult,
 )
 from mato_loop_backend.integrations.browser.adapter import BROWSER_TOOLS, execute_browser
+from mato_loop_backend.key_files import load_key_file
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers import service as provider_service
 from mato_loop_backend.security import load_credential
@@ -187,7 +188,7 @@ async def readonly_auth(db, credential, *, owner_id):
     if credential is None or credential.user_id != owner_id:
         raise Blocked("credential_missing_or_wrong_owner")
     # Do not use CredentialCipher: even its read path can mkdir or create a key.
-    key = (get_runtime_config().secrets_dir / "credential.key").read_bytes().strip()
+    key = load_key_file(get_runtime_config().secrets_dir / "credential.key").strip()
     payload = json.loads(Fernet(key).decrypt(credential.encrypted_payload))
     if not isinstance(payload, dict) or not isinstance(payload.get("access"), str) or not payload["access"]:
         raise Blocked("credential_invalid")

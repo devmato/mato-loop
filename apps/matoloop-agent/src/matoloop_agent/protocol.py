@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import secrets
 import sys
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
@@ -9,9 +10,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from .strict_json import decode_json
 from .windows_paths import absolute
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
+HEX_32_PATTERN = r"^[0-9a-f]{64}$"
 INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.chat"
 UUID_PATTERN = (
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
@@ -169,7 +172,8 @@ class SystemInfo(StrictModel):
 
 class Hello(StrictModel):
     type: Literal["hello"] = "hello"
-    protocol_version: Literal[1] = Field(default=1, alias="protocolVersion")
+    protocol_version: Literal[2] = Field(default=PROTOCOL_VERSION, alias="protocolVersion")
+    nonce: str = Field(default_factory=lambda: secrets.token_hex(32), pattern=HEX_32_PATTERN)
     agent_id: str = Field(alias="agentId", pattern=UUID_PATTERN)
     agent_version: str = Field(alias="agentVersion", min_length=1, max_length=80)
     computer_name: str = Field(alias="computerName", min_length=1, max_length=255)
@@ -179,6 +183,7 @@ class Hello(StrictModel):
     system_info: SystemInfo | None = Field(default=None, alias="systemInfo")
 
     _home_is_absolute = field_validator("home_directory")(_absolute_path)
+    _canonical_id = field_validator("agent_id")(lambda value: value.lower())
 
     @model_validator(mode="after")
     def platform_path(self):
@@ -189,8 +194,9 @@ class Hello(StrictModel):
 
 class Welcome(StrictModel):
     type: Literal["welcome"]
-    protocol_version: Literal[1] = Field(alias="protocolVersion")
+    protocol_version: int = Field(alias="protocolVersion", ge=PROTOCOL_VERSION, le=PROTOCOL_VERSION)
     agent_id: str = Field(alias="agentId", pattern=UUID_PATTERN)
+    signing_key: str = Field(alias="signingKey", pattern=HEX_32_PATTERN)
 
 
 class Request(StrictModel):
@@ -828,7 +834,7 @@ INBOUND_ADAPTER = TypeAdapter(Welcome | Request | Cancel)
 
 
 def parse_inbound(data: str | bytes) -> Welcome | Request | Cancel:
-    return INBOUND_ADAPTER.validate_json(data)
+    return INBOUND_ADAPTER.validate_python(decode_json(data), by_alias=True, by_name=False)
 
 
 def validate_arguments(request: Request) -> StrictModel:

@@ -265,7 +265,7 @@ async def test_completed_response_persists_canonical_markdown(monkeypatch) -> No
 @pytest.mark.parametrize("delegated", [False, True])
 @pytest.mark.parametrize("state", ["connected", "offline", "unselected", "foreign", "revoked"])
 async def test_runtime_projects_only_selected_connected_computer_system_info(
-    monkeypatch, state, delegated,
+    monkeypatch, state, delegated, agent_signing_dir,
 ) -> None:
     agent_id = uuid4()
     db, run, requests, _projections, _events = await _runtime_setup(
@@ -297,7 +297,7 @@ async def test_runtime_projects_only_selected_connected_computer_system_info(
         logical_cpu_count=32, total_memory_bytes=64 * 1024**3,
     )
     hello = HelloMessage(
-        type="hello", protocol_version=1, agent_id=agent_id, agent_version="1.0.0",
+        type="hello", protocol_version=2, nonce="ab" * 32, agent_id=agent_id, agent_version="1.0.0",
         computer_name="remote", platform="linux", home_directory="/home/test",
         operations=[], system_info=info,
     )

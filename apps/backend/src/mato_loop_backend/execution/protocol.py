@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 
 from mato_loop_backend.execution.paths import absolute_path, windows_path
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
+UPDATE_OPERATIONS = frozenset({"maintenance.start", "maintenance.update", "maintenance.update.interrupt"})
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_REQUEST_BYTES = 262_144
 MAX_EVENT_BYTES = 65_536
@@ -57,9 +58,7 @@ SUPPORTED_OPERATIONS = frozenset(
         "integration.browser.file",
         "integration.browser.files",
         "integration.browser.upload",
-        "maintenance.start",
-        "maintenance.update",
-        "maintenance.update.interrupt",
+        *UPDATE_OPERATIONS,
         "shell.run",
         INTERACTIVE_SHELL_RUN_OPERATION,
         "shell.inspect",
@@ -129,7 +128,8 @@ class SystemInfo(WireModel):
 
 class HelloMessage(WireModel):
     type: Literal["hello"]
-    protocol_version: Literal[1]
+    protocol_version: Literal[1, 2]
+    nonce: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     agent_id: UUID
     agent_version: str = Field(min_length=1, max_length=120)
     computer_name: str = Field(min_length=1, max_length=255)
@@ -140,6 +140,8 @@ class HelloMessage(WireModel):
 
     @model_validator(mode="after")
     def validate_hello(self) -> HelloMessage:
+        if (self.protocol_version == PROTOCOL_VERSION) != (self.nonce is not None):
+            raise ValueError("Only protocol v2 requires a connection nonce")
         _absolute_path(self.home_directory)
         if windows_path(self.home_directory) != (self.platform == "win32"):
             raise ValueError("home path does not match the agent platform")
@@ -147,11 +149,17 @@ class HelloMessage(WireModel):
             raise ValueError("operations must be unique")
         return self
 
+    @property
+    def effective_operations(self) -> frozenset[str]:
+        allowed = UPDATE_OPERATIONS if self.protocol_version == 1 else SUPPORTED_OPERATIONS
+        return allowed.intersection(self.operations)
+
 
 class WelcomeMessage(WireModel):
     type: Literal["welcome"] = "welcome"
-    protocol_version: Literal[1] = PROTOCOL_VERSION
+    protocol_version: Literal[1, 2] = PROTOCOL_VERSION
     agent_id: UUID
+    signing_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class RequestMessage(WireModel):

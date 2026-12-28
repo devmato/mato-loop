@@ -189,16 +189,18 @@ async def test_pairing_policy_and_duration_validation() -> None:
     with pytest.raises(ValidationError):
         PairingTokenRequest(pairingTokenDurationSeconds=86401)
     with pytest.raises(ValidationError):
-        PairExecutionAgentRequest(agentId=uuid4(), accessKeyHash="A" * 64)
+        PairExecutionAgentRequest(protocolVersion=2, agentId=uuid4(), accessKeyHash="A" * 64)
+    with pytest.raises(ValidationError):
+        PairExecutionAgentRequest(agentId=uuid4(), accessKeyHash="a" * 64)
     with pytest.raises(ValidationError):
         PairExecutionAgentRequest(
-            agentId=uuid4(), accessKeyHash="a" * 64, unexpected=True
+            protocolVersion=2, agentId=uuid4(), accessKeyHash="a" * 64, unexpected=True
         )
     with pytest.raises(ValidationError):
         ExecutionAgentRequest(alias="Agent", homeShellEnabled="deny")
 
 
-async def test_pair_once_and_idempotent_retry() -> None:
+async def test_pair_once_and_idempotent_retry(agent_signing_dir) -> None:
     pairing_token = "pair-once"
     access_key_hash = hash_token("locally generated access key")
     agent = _agent(
@@ -207,11 +209,15 @@ async def test_pair_once_and_idempotent_retry() -> None:
     )
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
-    payload = PairExecutionAgentRequest(agentId=agent.id, accessKeyHash=access_key_hash)
+    payload = PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash=access_key_hash)
 
     response = await pair_execution_agent(payload, db, f"Bearer {pairing_token}")
 
     assert response.status_code == 204
+    public_key = response.headers["X-MatoLoop-Signing-Key"]
+    assert len(bytes.fromhex(public_key)) == 32
+    assert (agent_signing_dir / "signing.key").stat().st_mode & 0o777 == 0o600
+    assert agent.signing_required is True
     assert agent.token_hash == access_key_hash
     assert agent.token_is_legacy is False
     assert agent.registration_token_hash is None
@@ -221,11 +227,12 @@ async def test_pair_once_and_idempotent_retry() -> None:
     response = await pair_execution_agent(payload, db, "Bearer consumed-token")
 
     assert response.status_code == 204
+    assert response.headers["X-MatoLoop-Signing-Key"] == public_key
     assert agent.revision == 2
     assert db.commit.await_count == 2
 
 
-async def test_concurrent_pairing_allows_only_one_access_key() -> None:
+async def test_concurrent_pairing_allows_only_one_access_key(agent_signing_dir) -> None:
     pairing_token = "concurrent-token"
     agent = _agent(
         registration_token_hash=hash_token(pairing_token),
@@ -243,12 +250,12 @@ async def test_concurrent_pairing_allows_only_one_access_key() -> None:
 
     results = await asyncio.gather(
         pair_execution_agent(
-            PairExecutionAgentRequest(agentId=agent.id, accessKeyHash="a" * 64),
+            PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="a" * 64),
             LockedDb(),
             f"Bearer {pairing_token}",
         ),
         pair_execution_agent(
-            PairExecutionAgentRequest(agentId=agent.id, accessKeyHash="b" * 64),
+            PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="b" * 64),
             LockedDb(),
             f"Bearer {pairing_token}",
         ),
@@ -271,7 +278,7 @@ async def test_pair_rejects_expired_invalid_and_different_paired_keys() -> None:
     )
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
-    payload = PairExecutionAgentRequest(agentId=agent.id, accessKeyHash="a" * 64)
+    payload = PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="a" * 64)
 
     with pytest.raises(ApiError) as exc_info:
         await pair_execution_agent(payload, db, f"Bearer {token}")
@@ -307,7 +314,7 @@ async def test_normal_paired_key_cannot_rotate_itself() -> None:
 
     with pytest.raises(ApiError) as exc_info:
         await pair_execution_agent(
-            PairExecutionAgentRequest(agentId=agent.id, accessKeyHash="c" * 64),
+            PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="c" * 64),
             db,
             f"Bearer {durable_key}",
         )
@@ -319,7 +326,7 @@ async def test_normal_paired_key_cannot_rotate_itself() -> None:
 
 
 async def test_pair_migrates_legacy_key_then_revokes_live_capabilities(
-    monkeypatch,
+    monkeypatch, agent_signing_dir,
 ) -> None:
     legacy_token = "legacy-durable-key"
     agent = _agent(
@@ -335,7 +342,7 @@ async def test_pair_migrates_legacy_key_then_revokes_live_capabilities(
     monkeypatch.setattr(execution_agents_route.transfer_tickets, "revoke_owner", revoke_owner)
 
     await pair_execution_agent(
-        PairExecutionAgentRequest(agentId=agent.id, accessKeyHash="c" * 64),
+        PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="c" * 64),
         db,
         f"Bearer {legacy_token}",
     )
@@ -530,6 +537,23 @@ def test_payload_maps_expired_pending_to_unpaired_and_connects_only_paired(
     assert _agent_payload(agent)["connected"] is True
 
 
+async def test_ws_upgrade_is_persistent_and_rejects_downgrade(monkeypatch) -> None:
+    agent = _agent(token_hash="a" * 64, signing_required=False)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+    monkeypatch.setattr(execution_agents_route, "AsyncSessionFactory", lambda: nullcontext(db))
+    legacy = HelloMessage(
+        type="hello", protocolVersion=1, agentId=agent.id, agentVersion="old", computerName="host",
+        platform="linux", operations=["maintenance.start", "shell.run"], homeDirectory="/home/user",
+    )
+    assert await _register_snapshot(agent.id, agent.token_hash, legacy) == agent.user_id
+    assert _agent_payload(agent)["updateRequired"] and agent.operations == ["maintenance.start"]
+    signed = legacy.model_copy(update={"protocol_version": 2, "nonce": "ab" * 32})
+    assert await _register_snapshot(agent.id, agent.token_hash, signed) == agent.user_id
+    assert await _register_snapshot(agent.id, agent.token_hash, legacy) is None
+    assert not _agent_payload(agent)["updateRequired"] and "shell.run" in agent.operations
+
+
 async def test_ws_snapshot_rejects_stale_authenticated_hash(monkeypatch) -> None:
     agent_id = uuid4()
     db = AsyncMock(spec=AsyncSession)
@@ -708,7 +732,7 @@ async def test_disconnected_maintenance_is_unknown_not_success(maintenance_setup
 
 @pytest.fixture
 def maintenance_setup(monkeypatch, backend_build):
-    agent = _agent(token_hash="a" * 64, operations=["maintenance.update"], agent_version="older")
+    agent = _agent(token_hash="a" * 64, signing_required=True, operations=["maintenance.update"], agent_version="older")
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
     db.scalars.return_value = [agent.id]

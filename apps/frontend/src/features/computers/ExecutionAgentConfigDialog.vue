@@ -108,7 +108,7 @@
                 :label="field.label"
               />
 
-              <template v-if="isEditing">
+              <template v-if="isEditing && (!agent.updateRequired || initialDefault)">
                 <q-checkbox dense
                   v-model="useAsDefault"
                   color="primary"
@@ -273,7 +273,7 @@ async function save() {
       || values.autoUpdateEnabled !== (agent.autoUpdateEnabled ?? null) || Object.hasOwn(values, 'sudoCredentialId')) {
       await agents.update(agent.id, values)
     }
-    if (submittedDefault !== initialDefault.value) {
+    if (submittedDefault !== initialDefault.value && !(submittedDefault && props.agent?.updateRequired)) {
       await agents.setDefault(submittedDefault ? agent.id : null)
     }
     $q.notify({ type: 'positive', message: 'Computer gespeichert' })

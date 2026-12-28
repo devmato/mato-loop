@@ -173,6 +173,7 @@ import { useBrowserStore } from 'stores/browser'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { agentAvailable, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useIntegrationStore } from 'stores/integrations'
 import { browserNavigationUrl, browserStatusLabel, clipboardFits } from 'src/features/browser/helpers'
 import { apiErrorMessage } from 'src/utils/api-errors'
@@ -213,7 +214,7 @@ const fileActions = computed(() => [
   { label: 'Downloads', icon: 'download', disabled: !browser.ownsDisplay, run: showDownloads }
 ])
 const options = computed(() => integrations.browser.instances.filter((item) => item.enabled && item.executionAgentId === chat.current?.preferredExecutionAgentId).map((item) => ({ label: item.name, value: item.id })))
-const available = computed(() => Boolean(chat.current?.id && integrations.adapterAvailable('browser', 'personal') && agents.byId(chat.current.preferredExecutionAgentId)?.connected && options.value.some((item) => item.value === selectedId.value)))
+const available = computed(() => Boolean(chat.current?.id && integrations.adapterAvailable('browser', 'personal') && agentAvailable(selectedAgent.value) && options.value.some((item) => item.value === selectedId.value)))
 const pickerContext = computed(() => ({
   sessionId: chat.current?.id,
   rootIdentity: chat.current?.id,
@@ -246,6 +247,7 @@ const streamReason = computed(() => {
 })
 const connectionStatus = computed(() => {
   if (!visible.value) return ''
+  if (selectedAgent.value?.updateRequired) return UPDATE_REQUIRED
   if (selectedAgent.value?.connected === false) return 'Computer offline'
   if (connectingView.value) return browser.reconnectTarget || browser.reconnectAttempts ? 'Verbinde erneut …' : 'Verbinde …'
   if (!browser.ready || browser.viewingPreview) return ''

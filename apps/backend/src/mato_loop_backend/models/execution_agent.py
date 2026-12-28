@@ -47,6 +47,7 @@ class ExecutionAgent(Base):
     platform: Mapped[str | None] = mapped_column(String(120), nullable=True)
     token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     token_is_legacy: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    signing_required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     registration_token_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True
     )

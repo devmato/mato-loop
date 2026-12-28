@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import json
 import msvcrt
 import os
 import stat
@@ -15,6 +14,7 @@ from typing import Self
 from uuid import uuid4
 
 from .credentials import CredentialError, CredentialState
+from .strict_json import decode_json
 
 
 class _Blob(ctypes.Structure):
@@ -96,21 +96,12 @@ class WindowsCredentialStore:
         if len(encrypted) > 32 * 1024:
             raise CredentialError("Credential state is too large")
         try:
-            return CredentialState.model_validate(json.loads(_protect(encrypted, decrypt=True)))
+            return CredentialState.model_validate(decode_json(_protect(encrypted, decrypt=True)))
         except (ValueError, TypeError) as exc:
             raise CredentialError("Credential state is invalid") from exc
 
     def save(self, state: CredentialState) -> None:
-        value = {"version": 1, "backendUrl": state.backend_url, "agentId": state.agent_id}
-        if state.access_key is not None:
-            value["accessKey"] = state.access_key.get_secret_value()
-            value["lastPairingTokenHash"] = state.last_pairing_token_hash
-        if state.pending is not None:
-            value["pending"] = {
-                "accessKey": state.pending.access_key.get_secret_value(),
-                "pairingToken": state.pending.pairing_token.get_secret_value(),
-            }
-        data = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        data = state.storage_bytes()
         if len(data) > 16 * 1024:
             raise CredentialError("Credential state is too large")
         target = self.path / "credential.dat"
@@ -118,7 +109,10 @@ class WindowsCredentialStore:
             raise CredentialError("Credential file must not be a link")
         temporary = self.path / f".credential-{uuid4().hex}"
         try:
-            temporary.write_bytes(_protect(data))
+            with temporary.open("xb") as stream:
+                stream.write(_protect(data))
+                stream.flush()
+                os.fsync(stream.fileno())
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)

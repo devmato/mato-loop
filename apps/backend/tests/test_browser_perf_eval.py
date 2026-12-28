@@ -337,21 +337,24 @@ async def test_no_retry_timeout_and_preflight_fail_closed(monkeypatch):
     bench.provider_service.ProviderService.complete.assert_not_called()
 
 
-async def test_existing_credential_only(monkeypatch):
+async def test_existing_credential_only(monkeypatch, tmp_path):
     payload = {"access": "PRIVATE", "expires": int((bench.time.time() + 1000) * 1000), "account_id": "PRIVATE"}
     credential = SimpleNamespace(user_id=OWNER, encrypted_payload=b"encrypted")
-    key_path = Mock()
-    key_path.read_bytes.return_value = b"key"
-    directory = Mock()
-    directory.__truediv__ = Mock(return_value=key_path)
+    directory = tmp_path / "secrets"
+    key_path = directory / "credential.key"
     monkeypatch.setattr(bench, "get_runtime_config", lambda: SimpleNamespace(secrets_dir=directory))
     with patch.object(bench, "Fernet") as cipher:
+        with pytest.raises(FileNotFoundError):
+            await bench.readonly_auth(None, credential, owner_id=OWNER)
+        assert not directory.exists()
+        directory.mkdir()
+        key_path.write_bytes(b"key")
+        key_path.chmod(0o400)
         cipher.return_value.decrypt.side_effect = lambda _: json.dumps(payload)
         assert await bench.readonly_auth(None, credential, owner_id=OWNER) == payload
         payload["expires"] = 0
         with pytest.raises(bench.Blocked, match="credential_refresh_required"):
             await bench.readonly_auth(None, credential, owner_id=OWNER)
-        key_path.write_bytes.assert_not_called()
-        directory.mkdir.assert_not_called()
+        assert key_path.stat().st_mode & 0o777 == 0o400
         with pytest.raises(bench.Blocked, match="credential_missing_or_wrong_owner"):
             await bench.readonly_auth(None, credential, owner_id=None)

@@ -89,6 +89,12 @@ Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Se
 
 Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren Funktionen. Es sind keine zusätzlichen Schritte bei jedem Update. Prüfe nach dem Upgrade die wirksamen Rechte; ein Downgrade stellt entfernte Daten nicht automatisch wieder her.
 
+### Agent-Protokoll auf v2 umstellen
+
+Aktualisiere zuerst den Server. Nur in dieser Übergangsversion können sich ältere Agents (v1) noch für Updates verbinden. Bei **Update erforderlich** warte auf das konfigurierte automatische Update oder [aktualisiere den Agenten manuell](#computer-agents-aktualisieren). Andere Aktionen bleiben gesperrt.
+
+Nutze für das Update und die erste Verbindung danach nur vertrauenswürdige Netzwerkwege. Bei bestehender Kopplung speichert der Agent den öffentlichen Signaturschlüssel einmalig mit der ersten gültig signierten Begrüßung (v2). Danach ist für diese Kopplung keine Rückkehr zu v1 möglich. [Sichere den neuen privaten Schlüssel](betrieb-und-datensicherung.md#zu-sichernde-daten) nach dem Umstieg.
+
 ### CarPlay auf Echtzeitgespräche umstellen
 
 Aktualisiere Server und iPhone-App zusammen. [Aktiviere CarPlay erneut](anmeldung-und-oberflaeche.md#carplay-einrichten), auch wenn du bisher schon den Chatwechsel erlaubt hattest. Der bisherige Zugang gilt nicht für den erweiterten Sprachassistenten. Er erhält keine zusätzlichen Rechte durch das Update. Ohne erneute Aktivierung kannst du kein Gespräch über CarPlay starten.

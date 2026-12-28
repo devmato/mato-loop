@@ -125,6 +125,7 @@ Der Docker-Agent läuft als root mit deaktiviertem Docker-Seccomp. Begrenze Moun
 Eine vollständige Wiederherstellung braucht einen gemeinsamen Stand von:
 
 - PostgreSQL-Datenbank und Backend-`/data`, einschließlich Dateien/Versionen und `/data/secrets/credential.key`.
+- Privatem Ed25519-Schlüssel des Backends unter `/data/secrets/signing.key`. Schütze die Datei und ihre Sicherung vor fremdem Zugriff. Stelle denselben Schlüssel wieder her, bevor du den Server startest. Bei unerwartetem Schlüsselwechsel kläre zuerst die Ursache. Ist der alte Schlüssel endgültig verloren, entkopple die betroffenen Computer und stoppe die Agents. Entferne im jeweiligen Agent-Datenverzeichnis nur `agent-state/credential.json` (unter Windows `agent-state/credential.dat`) und [kopple die Computer über eine vertrauenswürdige Verbindung neu](computer-und-terminal.md#computer-einrichten).
 - `/data/secrets/web-push-vapid.pem`, falls Push eingerichtet ist.
 - `/data/secrets/apns.json` und `/data/secrets/apns.p8`, falls du Apple Push über Serverdateien betreibst. Bei Einrichtung über die Weboberfläche brauchst du die Datenbank und die zugehörige `credential.key`. Schütze die Sicherung der Schlüssel.
 - Agent-Konfiguration und vollständigem dauerhaften Datenverzeichnis sowie benötigten Home-/Workspaces.

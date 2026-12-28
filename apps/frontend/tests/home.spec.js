@@ -238,4 +238,7 @@ it('selects, switches and clears a computer while keeping offline computers last
     { id: 'two', directory: '/work', active: 1 },
     { id: null, directory: null, active: 0 }
   ])
+  useExecutionAgentStore().byId('one').updateRequired = true
+  await nextTick()
+  expect(root.querySelector('[aria-label^="Notebook: Update erforderlich"]').disabled).toBe(true)
 })

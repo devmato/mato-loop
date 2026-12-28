@@ -22,6 +22,14 @@ async def release_shared_test_connections():
 
 
 @pytest.fixture
+def agent_signing_dir(tmp_path, monkeypatch):
+    from mato_loop_backend.execution import signing
+
+    monkeypatch.setattr(signing, "get_runtime_config", lambda: SimpleNamespace(secrets_dir=tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
 def skip_provider_backoff(monkeypatch):
     """Keep retry decisions intact without replacing the socket server's event-loop sleeps."""
     from mato_loop_backend.providers import service

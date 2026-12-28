@@ -73,6 +73,8 @@ async def start_maintenance(
     agent_id = agent.id
     if agent.revoked_at is not None:
         raise ApiError(409, "executionAgent.revoked")
+    if not agent.signing_required and action != "update":
+        raise ApiError(409, "maintenance.unavailable")
     if (
         agent.maintenance
         and agent.maintenance["status"] in {"running", "unknown"}

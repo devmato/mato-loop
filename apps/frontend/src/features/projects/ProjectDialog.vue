@@ -76,7 +76,7 @@
             class="q-mt-md"
             label="Arbeitsverzeichnis"
             maxlength="4096"
-            :disable="!selectedAgent?.connected"
+            :disable="!agentAvailable(selectedAgent)"
             hint="Wird für neue Sessions übernommen und kann dort geändert werden."
           >
             <template #append>
@@ -93,7 +93,7 @@
               </q-btn>
             </template>
           </q-input>
-          <div v-if="executionAgentId && currentDirectory" class="row items-center q-mt-sm">
+          <div v-if="executionAgentId && currentDirectory && !selectedAgent?.updateRequired" class="row items-center q-mt-sm">
             <div class="col text-caption app-muted" role="status">
               {{ !selectedAgent?.connected ? 'Computer offline; Git-Status nicht geprüft.' : !repositoryAvailable ? 'Git-Prüfung nicht verfügbar. Agent-Version und Git-Installation prüfen.' : repositoryError ? apiErrorMessage(repositoryError) : repository?.repository ? 'Git-Repository erkannt.' : repositoryLoading ? 'Git wird geprüft …' : repository ? 'Kein Git-Repository erkannt.' : 'Git-Status nicht geprüft.' }}
             </div>
@@ -113,7 +113,7 @@
               label="Standard-Zielbranch"
               :options="branchOptions"
               :loading="repositoryLoading"
-              :disable="!selectedAgent?.connected || !repository?.repository || repositoryLoading || Boolean(repositoryError)"
+              :disable="!agentAvailable(selectedAgent) || !repository?.repository || repositoryLoading || Boolean(repositoryError)"
               class="q-mb-md"
               @filter="filterBranches"
             >
@@ -150,7 +150,7 @@ import { useProjectStore } from 'stores/projects'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import ExecutionAgentDirectoryPickerDialog from 'src/features/computers/ExecutionAgentDirectoryPickerDialog.vue'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentAvailable, agentChoiceLabel } from 'src/features/computers/display'
 import { useRepositoryProbe } from 'src/features/coding/repository'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import ProjectIcon from './ProjectIcon.vue'
@@ -200,14 +200,14 @@ const directoryPickerOpen = ref(false)
 const saving = ref(false)
 const saveError = ref('')
 const selectedAgent = computed(() => executionAgents.byId(executionAgentId.value))
-const repositoryAvailable = computed(() => selectedAgent.value?.connected === true
+const repositoryAvailable = computed(() => agentAvailable(selectedAgent.value)
   && selectedAgent.value.operations?.includes('git.repository') === true)
 const executionAgentOptions = computed(() => {
   const options = [
     { label: 'Keine Projektvorgabe', value: null, connected: null, caption: 'Allgemeine Session-Vorgabe verwenden' },
     ...executionAgents.items.map(agent => ({
-      label: agentDisplayName(agent), value: agent.id, connected: agent.connected,
-      disable: !agent.connected && agent.id !== executionAgentId.value,
+      label: agentChoiceLabel(agent), value: agent.id, connected: agent.connected,
+      disable: agent.updateRequired || (!agent.connected && agent.id !== executionAgentId.value),
       caption: agent.connected ? agent.computerName || agent.platform : 'Offline'
     }))
   ]
@@ -216,7 +216,7 @@ const executionAgentOptions = computed(() => {
   }
   return options.map((option) => ({ ...option, icon: option.connected === false ? 'computer_off' : 'computer' }))
 })
-const directoryPickerAvailable = computed(() => selectedAgent.value?.connected === true
+const directoryPickerAvailable = computed(() => agentAvailable(selectedAgent.value)
   && selectedAgent.value.operations?.includes('filesystem.list'))
 const requiredRule = value => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 

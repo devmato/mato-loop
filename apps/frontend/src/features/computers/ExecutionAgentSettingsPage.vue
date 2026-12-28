@@ -117,7 +117,7 @@
             <q-item-section avatar><q-spinner v-if="unpairing.has(managedAgentId)" color="negative" /><q-icon v-else name="link_off" color="negative" /></q-item-section>
             <q-item-section>{{ unpairing.has(managedAgentId) ? 'Computer wird entkoppelt …' : 'Computer entkoppeln' }}</q-item-section>
           </q-item>
-          <q-item v-if="managedAgent.operations?.includes('maintenance.start')" clickable :disable="maintenanceDisabled" @click="maintain(managedAgent, 'uninstall')">
+          <q-item v-if="!managedAgent.updateRequired && managedAgent.operations?.includes('maintenance.start')" clickable :disable="maintenanceDisabled" @click="maintain(managedAgent, 'uninstall')">
             <q-item-section avatar><q-icon name="delete_sweep" color="negative" /></q-item-section>
             <q-item-section>Agent deinstallieren</q-item-section>
           </q-item>
@@ -195,7 +195,7 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ExecutionAgentConfigDialog from 'src/features/computers/ExecutionAgentConfigDialog.vue'
-import { agentDisplayName, agentPlatformLabel } from 'src/features/computers/display'
+import { agentDisplayName, agentPlatformLabel, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { agentVersionLabel } from 'src/features/computers/version'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
@@ -453,6 +453,7 @@ function confirmUpdates(selected) {
 async function requestMaintenance(agent, action) {
   let password = null
   do {
+    if (action === 'uninstall' && agents.byId(agent.id)?.updateRequired) return { status: 'skipped' }
     const unmute = action === 'update' ? muteAgentUpdateErrors(agent.id) : undefined
     try {
       const job = await agents.startMaintenance(agent.id, action, password, { suppressErrorToast: true })
@@ -507,18 +508,19 @@ function formatExpiry(value) {
 function statusLabel(agent) {
   if (agent.pairingState === 'unpaired') return 'Nicht gekoppelt'
   if (agent.pairingState === 'pending') return 'Kopplung ausstehend'
+  if (agent.updateRequired) return UPDATE_REQUIRED
   return agent.connected ? 'Verbunden' : 'Offline'
 }
 
 function statusColor(agent) {
-  if (agent.pairingState === 'pending') return 'warning'
+  if (agent.pairingState === 'pending' || agent.updateRequired) return 'warning'
   if (agent.pairingState === 'unpaired') return 'blue-grey-8'
   if (agent.pairingState === 'paired' && agent.connected) return 'green-9'
   return 'grey-8'
 }
 
 function statusTextColor(agent) {
-  return agent.pairingState === 'pending' ? 'black' : 'white'
+  return statusColor(agent) === 'warning' ? 'black' : 'white'
 }
 
 async function load(config = null) {

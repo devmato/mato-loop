@@ -512,7 +512,7 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
         IntegrationInstance(name="Calendar", integration_type="calendar", adapter_type="caldav"),
     ])))
     context.db.scalars.return_value = Mock(all=Mock(return_value=[first]))
-    monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "is_connected", lambda agent_id: agent_id == first.id)
+    monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda agent_id: frozenset() if agent_id == first.id else None)
 
     result = await tool_registry.execute(listing, context)
 

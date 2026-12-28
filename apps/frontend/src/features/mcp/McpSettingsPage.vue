@@ -76,7 +76,7 @@
                         <q-item-section avatar><q-icon name="terminal" /></q-item-section>
                         <q-item-section>Aktive Sitzungen</q-item-section>
                       </q-item>
-                      <q-item clickable :disable="refreshingId !== null || !canEdit(server)" @click="refreshServer(server)">
+                      <q-item clickable :disable="refreshingId !== null || !canEdit(server) || computers.byId(server.executionAgentId)?.updateRequired" @click="refreshServer(server)">
                         <q-item-section avatar><q-icon name="refresh" /></q-item-section>
                         <q-item-section>Tools aktualisieren</q-item-section>
                       </q-item>
@@ -112,7 +112,7 @@ import { notifyError, withRemovalNotice } from 'src/utils/notifications'
 import McpServerDialog from 'src/features/mcp/McpServerDialog.vue'
 import McpSessionsDialog from 'src/features/mcp/McpSessionsDialog.vue'
 import { useExecutionAgentStore } from 'stores/execution-agents'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentChoiceLabel } from 'src/features/computers/display'
 import { useConfirm } from 'src/composables/confirm'
 import { useAuthStore } from 'stores/auth'
 import { useMcpServerStore } from 'stores/mcp-servers'
@@ -155,7 +155,7 @@ const canConnect = (server) => server.available !== false
   && (!server.bootstrapRequired || auth.isAdmin)
 const canManageSessions = canEdit
 function openSessions(server) { sessionsServer.value = server; sessionsOpen.value = true }
-function computerName(server) { return agentDisplayName(computers.byId(server.executionAgentId)) || server.executionAgentName || 'Nicht verfügbarer Computer' }
+function computerName(server) { return agentChoiceLabel(computers.byId(server.executionAgentId)) || server.executionAgentName || 'Nicht verfügbarer Computer' }
 function openCreate() { servers.selectScope(admin ? 'instance' : 'personal'); selectedServer.value = null; dialogOpen.value = true }
 function openEdit(server) { servers.selectScope(server.scope); selectedServer.value = server; dialogOpen.value = true }
 function onDialogChange(open, { refresh = true } = {}) { if (!open && refresh) void load() }

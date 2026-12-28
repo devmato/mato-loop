@@ -317,6 +317,7 @@ import { renameFileComments } from 'src/features/files/file-comments'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useInstanceLimitsStore } from 'stores/instance-limits'
 import {
   MAX_WORKSPACE_UPLOADS,
@@ -397,6 +398,7 @@ const explorerUnavailableMessage = computed(() => {
   if (!selectedExecutionAgent.value) {
     return 'Der ausgewählte Computer ist nicht mehr verfügbar.'
   }
+  if (selectedExecutionAgent.value.updateRequired) return UPDATE_REQUIRED
   if (!selectedExecutionAgent.value.connected) {
     return 'Der ausgewählte Computer ist offline.'
   }

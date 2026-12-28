@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import secrets
 import stat
@@ -9,21 +8,9 @@ from pathlib import Path
 from typing import Self
 
 from .credentials import CredentialError, CredentialState
+from .strict_json import decode_json
 
 MAX_STATE_BYTES = 16 * 1024
-
-
-def _strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _reject_constant(_: str) -> None:
-    raise ValueError("non-finite JSON number")
 
 
 class LinuxCredentialStore:
@@ -131,30 +118,12 @@ class LinuxCredentialStore:
         finally:
             os.close(descriptor)
         try:
-            data = json.loads(
-                raw,
-                object_pairs_hook=_strict_object,
-                parse_constant=_reject_constant,
-            )
-            return CredentialState.model_validate(data)
+            return CredentialState.model_validate(decode_json(raw))
         except (UnicodeDecodeError, ValueError, TypeError) as exc:
             raise CredentialError("MatoLoop Agent credential state is invalid") from exc
 
     def save(self, state: CredentialState) -> None:
-        data: dict[str, object] = {
-            "version": 1,
-            "backendUrl": state.backend_url,
-            "agentId": state.agent_id,
-        }
-        if state.access_key is not None:
-            data["accessKey"] = state.access_key.get_secret_value()
-            data["lastPairingTokenHash"] = state.last_pairing_token_hash
-        if state.pending is not None:
-            data["pending"] = {
-                "accessKey": state.pending.access_key.get_secret_value(),
-                "pairingToken": state.pending.pairing_token.get_secret_value(),
-            }
-        payload = json.dumps(data, separators=(",", ":")).encode()
+        payload = state.storage_bytes()
         if len(payload) > MAX_STATE_BYTES:
             raise CredentialError("MatoLoop Agent credential state is too large")
         temporary = f".credential-{secrets.token_hex(8)}.tmp"

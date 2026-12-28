@@ -113,7 +113,7 @@ Profiles define workflow, not an alternative permission engine. Plan analyzes wi
 
 ## MatoLoop Agent Boundary
 
-The standalone Agent connects outbound using strict protocol v1 and belongs to one owner. It receives authorized bounded operations, not provider credentials, the system prompt or chat history. Pairing uses a short-lived token and locally generated durable key; revocation removes authentication before closing connections. Operation advertisement determines availability, not permission. Version equality is not a connection requirement; missing required protocol features block affected operations until update.
+The standalone Agent belongs to one owner and connects outbound using [protocol v2](../apps/matoloop-agent/README.md#protocol-v2). It verifies backend signatures against a pinned public key. It receives authorized bounded operations, not provider credentials, the system prompt or chat history. Pairing uses a short-lived token and locally generated durable key; revocation removes authentication before closing connections. Operation advertisement determines availability, not permission. Version equality is not a connection requirement; missing required protocol features block affected operations until update.
 
 Filesystem RPCs use normalized absolute paths and no-follow/no-reparse traversal. These checks prevent link redirection, not general OS access. Native Agents use their account's rights; the prepared container currently runs as root. Direct owner-authenticated browser filesystem/terminal actions intentionally bypass model policies while retaining ownership and technical validation.
 

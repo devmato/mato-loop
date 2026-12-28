@@ -7,6 +7,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from fastapi import (
     APIRouter,
@@ -39,7 +40,6 @@ from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.execution import (
     ExecutionAgentError,
     HelloMessage,
-    WelcomeMessage,
     execution_agent_connections,
     transfer_tickets,
 )
@@ -51,7 +51,8 @@ from mato_loop_backend.execution.maintenance import (
     schedule_auto_updates,
     start_maintenance,
 )
-from mato_loop_backend.execution.protocol import MAX_MESSAGE_BYTES, SUPPORTED_OPERATIONS
+from mato_loop_backend.execution.protocol import MAX_MESSAGE_BYTES, PROTOCOL_VERSION
+from mato_loop_backend.execution.signing import signing_key
 from mato_loop_backend.models import ExecutionAgent, UserAccount
 from mato_loop_backend.personal_variables import get_personal_variable
 from mato_loop_backend.public_url import resolve_public_base_url
@@ -62,6 +63,7 @@ router = APIRouter(prefix="/execution-agents")
 installer_router = APIRouter(include_in_schema=False)
 PAIRING_DURATION_DEFAULT_SECONDS = 1800
 PAIRING_DURATION_MAXIMUM_SECONDS = 86400
+_registration_locks: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
 
 
 async def _installer_origin(request: Request, db: Annotated[AsyncSession, Depends(get_db_session)]) -> str:
@@ -159,6 +161,7 @@ class ApiModel(BaseModel):
 class ExecutionAgentStatus(ApiModel):
     id: UUID
     connected: bool
+    update_required: bool
     last_seen_at: datetime | None
     operations: list[str]
     revision: int
@@ -210,6 +213,7 @@ class PairingTokenRequest(ApiModel):
 
 
 class PairExecutionAgentRequest(ApiModel):
+    protocol_version: Literal[2]
     agent_id: UUID
     access_key_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -284,6 +288,7 @@ def _agent_payload(agent: ExecutionAgent) -> dict:
         "homeShellEnabled": agent.home_shell_enabled,
         "externalShellEnabled": agent.external_shell_enabled,
         "pairingState": pairing_state,
+        "updateRequired": pairing_state == "paired" and not agent.signing_required,
         "connected": pairing_state == "paired"
         and agent.revoked_at is None
         and execution_agent_connections.is_connected(agent.id),
@@ -324,7 +329,8 @@ async def _commit_and_revoke_live_capabilities(db: AsyncSession, agent_id: UUID)
     async def cleanup() -> None:
         await db.commit()
         try:
-            await execution_agent_connections.close(agent_id)
+            async with _registration_locks.setdefault(agent_id, asyncio.Lock()):
+                await execution_agent_connections.close(agent_id)
         finally:
             transfer_tickets.revoke_owner(agent_id)
 
@@ -399,6 +405,13 @@ async def execution_agent_pairing_policy(
     }
 
 
+def _paired_response() -> Response:
+    return Response(status_code=status.HTTP_204_NO_CONTENT, headers={
+        "X-MatoLoop-Signing-Key": signing_key().public_key().public_bytes_raw().hex(),
+        "Cache-Control": "no-store",
+    })
+
+
 @router.post("/pair", status_code=status.HTTP_204_NO_CONTENT)
 async def pair_execution_agent(
     payload: PairExecutionAgentRequest,
@@ -415,7 +428,7 @@ async def pair_execution_agent(
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "executionAgent.pairingTokenInvalid")
     if agent.token_hash == payload.access_key_hash:
         await db.commit()
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
+        return _paired_response()
     migrated_legacy_token = False
     if agent.token_hash is not None:
         if agent.token_is_legacy is not True or not secrets.compare_digest(
@@ -433,7 +446,9 @@ async def pair_execution_agent(
             or agent.registration_expires_at <= datetime.now(UTC)
         ):
             raise ApiError(status.HTTP_410_GONE, "executionAgent.pairingTokenExpired")
+    response = _paired_response()
     agent.token_hash = payload.access_key_hash
+    agent.signing_required = True
     agent.token_is_legacy = False
     agent.registration_token_hash = None
     agent.registration_expires_at = None
@@ -444,7 +459,7 @@ async def pair_execution_agent(
         await _commit_and_revoke_live_capabilities(db, agent.id)
     else:
         await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return response
 
 
 @router.get("/status")
@@ -453,7 +468,10 @@ async def list_execution_agent_statuses(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ExecutionAgentStatuses:
     rows = await db.execute(
-        select(ExecutionAgent.id, ExecutionAgent.last_connected_at, ExecutionAgent.operations, ExecutionAgent.revision).where(
+        select(
+            ExecutionAgent.id, ExecutionAgent.last_connected_at, ExecutionAgent.operations,
+            ExecutionAgent.revision, ExecutionAgent.signing_required,
+        ).where(
             ExecutionAgent.user_id == user.id,
             ExecutionAgent.revoked_at.is_(None),
             ExecutionAgent.token_hash.is_not(None),
@@ -462,9 +480,9 @@ async def list_execution_agent_statuses(
     return ExecutionAgentStatuses(items=[
         ExecutionAgentStatus(
             id=agent_id, connected=execution_agent_connections.is_connected(agent_id), last_seen_at=last_seen,
-            operations=operations, revision=revision,
+            operations=operations, revision=revision, update_required=not signing_required,
         )
-        for agent_id, last_seen, operations, revision in rows
+        for agent_id, last_seen, operations, revision, signing_required in rows
     ])
 
 
@@ -713,7 +731,7 @@ async def _authenticate(token: str | None) -> tuple[UUID, str] | None:
 async def _register_snapshot(
     agent_id: UUID, authenticated_token_hash: str, hello: HelloMessage
 ) -> UUID | None:
-    operations = sorted(set(hello.operations) & SUPPORTED_OPERATIONS)
+    operations = sorted(hello.effective_operations)
     async with AsyncSessionFactory() as db:
         agent = await db.scalar(
             select(ExecutionAgent)
@@ -725,14 +743,19 @@ async def _register_snapshot(
         )
         if agent is None or agent.revoked_at is not None:
             return None
+        signed = hello.protocol_version == PROTOCOL_VERSION
+        if agent.signing_required and not signed:
+            return None
         owner_id = agent.user_id
         changed = (
-            agent.agent_version != hello.agent_version
+            agent.signing_required != signed
+            or agent.agent_version != hello.agent_version
             or agent.computer_name != hello.computer_name
             or agent.platform != hello.platform
             or agent.operations != operations
             or agent.home_directory != hello.home_directory
         )
+        agent.signing_required = signed
         agent.agent_version = hello.agent_version
         agent.computer_name = hello.computer_name
         agent.platform = hello.platform
@@ -759,16 +782,15 @@ async def connect_execution_agent(websocket: WebSocket) -> None:
         if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
             raise ExecutionAgentError("executionAgent.protocolError")
         hello = HelloMessage.model_validate_json(raw)
-        owner_id = (await _register_snapshot(authenticated_id, authenticated_token_hash, hello)
-                    if hello.agent_id == authenticated_id else None)
-        if owner_id is None:
-            await websocket.close(code=4403, reason="Agent access rejected")
-            return
-        await websocket.send_text(
-            WelcomeMessage(agent_id=authenticated_id).model_dump_json(by_alias=True)
-        )
-        await execution_agent_connections.register(hello, websocket, owner_id=owner_id)
-        registered = True
+        # A concurrent v1 handshake must not publish after a v2 upgrade or revocation.
+        async with _registration_locks.setdefault(authenticated_id, asyncio.Lock()):
+            owner_id = (await _register_snapshot(authenticated_id, authenticated_token_hash, hello)
+                        if hello.agent_id == authenticated_id else None)
+            if owner_id is None:
+                await websocket.close(code=4403, reason="Agent access rejected")
+                return
+            await execution_agent_connections.register(hello, websocket, owner_id=owner_id)
+            registered = True
         schedule_auto_updates(authenticated_id)
         while True:
             await execution_agent_connections.receive(

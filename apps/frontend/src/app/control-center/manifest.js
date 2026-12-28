@@ -1,3 +1,5 @@
+import { agentAvailable } from 'src/features/computers/display'
+
 export const controlCenterIntegrationManifest = Object.freeze([
   { id: 'session', label: 'Session', icon: 'tune', fixed: true },
   { id: 'agent-coding', label: 'Agent-Coding', icon: 'smart_toy' },
@@ -43,17 +45,17 @@ export function codingControlCenterAvailable(project) {
 
 export function computerFilesControlCenterAvailable(context, executionAgents) {
   const agent = executionAgents.byId(context?.preferredExecutionAgentId)
-  return Boolean(agent?.connected && agent.operations?.includes('filesystem.list'))
+  return Boolean(agentAvailable(agent) && agent.operations?.includes('filesystem.list'))
 }
 
 export function gitControlCenterAvailable(context, executionAgents) {
   const agent = executionAgents.byId(context?.preferredExecutionAgentId)
-  return Boolean(context?.currentDirectory && agent?.connected && agent.operations?.includes('git.repository'))
+  return Boolean(context?.currentDirectory && agentAvailable(agent) && agent.operations?.includes('git.repository'))
 }
 
 export function browserControlCenterAvailable(context, executionAgents, integrations, integrationId = null) {
   return Boolean(context?.preferredExecutionAgentId && integrations.adapterAvailable('browser', 'personal')
-    && executionAgents.byId(context.preferredExecutionAgentId)?.connected
+    && agentAvailable(executionAgents.byId(context.preferredExecutionAgentId))
     && integrations.browser.instances.some((item) => item.enabled
       && item.executionAgentId === context.preferredExecutionAgentId
       && (!integrationId || item.id === integrationId)))
@@ -72,6 +74,7 @@ export function terminalControlCenterState(context, executionAgents) {
   if (!agentId) return { available: false, reason: 'missing', agent: null }
   const agent = executionAgents.byId(agentId)
   if (!agent) return { available: false, reason: 'missing', agent: null }
+  if (agent.updateRequired) return { available: false, reason: 'updateRequired', agent }
   if (!agent.connected) return { available: false, reason: 'offline', agent }
   const available = TERMINAL_OPERATIONS.every((operation) => agent.operations?.includes(operation))
   return { available, reason: available ? null : 'unsupported', agent }

@@ -164,8 +164,8 @@ async def _execute(
     async def reload_access_key() -> str:
         refreshed: ResolvedCredential = await resolve_credential(
             data_dir=config.data_dir,
-            backend_url=None,
-            agent_id=None,
+            backend_url=config.backend_url,
+            agent_id=config.agent_id,
             pairing_token=None,
             store_factory=platform.credential_store,
         )

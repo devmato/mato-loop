@@ -103,7 +103,7 @@ async def _list_execution_agents(
     integrations = await context.configured_integrations()
     return ToolResult.json({"items": [
         {"id": str(agent.id), "alias": agent.display_name, "platform": agent.platform,
-         "connected": execution_agent_connections.is_connected(agent.id),
+         "connected": execution_agent_connections.snapshot(agent.id) is not None,
          "selected": agent.id == context.session.preferred_execution_agent_id,
          "integrations": [
              {"type": item.integration_type, "name": item.name}

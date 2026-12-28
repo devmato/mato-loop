@@ -1,6 +1,7 @@
 import { computed, toValue, watch } from 'vue'
 import { useChatStore } from 'src/features/chat/store'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { agentAvailable } from 'src/features/computers/display'
 import { useProjectStore } from 'stores/projects'
 import { useCommandStore } from './store'
 
@@ -17,7 +18,7 @@ export function useCommandCatalog(enabled = true) {
   const projectConfiguration = computed(() => Object.entries(projects.items.find(project => project.id === context.value.project_id) || {})
     .filter(([name]) => !['sessionCount', 'hasUnreadMessages', 'updatedAt'].includes(name)))
   const key = computed(() => JSON.stringify([context.value, chat.current?.codingWorkspace,
-    chat.activeContext?.preferredExecutionAgentId ? agents.byId(chat.activeContext.preferredExecutionAgentId)?.connected : false,
+    agentAvailable(agents.byId(context.value.execution_agent_id)),
     projectConfiguration.value]))
   const refresh = () => commands.load(context.value, key.value, true)
   watch([() => toValue(enabled), key], ([shown]) => {

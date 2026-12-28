@@ -60,7 +60,7 @@ import { computed, defineComponent, h, ref, watch } from 'vue'
 import { QBanner, QBtn, QIcon, QInput, useQuasar } from 'quasar'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import ExecutionAgentDirectoryPickerDialog from 'src/features/computers/ExecutionAgentDirectoryPickerDialog.vue'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentOption, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
@@ -145,8 +145,8 @@ const selectedExecutionAgent = computed(() => (
   executionAgents.byId(props.session?.preferredExecutionAgentId)
 ))
 const directoryPickerOpen = ref(false)
-const directoryPickerAvailable = computed(() => !props.disabled && selectedExecutionAgent.value?.connected === true
-  && selectedExecutionAgent.value.operations?.includes('filesystem.list'))
+const liveWorkspaceContext = computed(() => executionAgents.workspaceContextFor(props.session))
+const directoryPickerAvailable = computed(() => !props.disabled && liveWorkspaceContext.value.operations.includes('filesystem.list'))
 watch([() => props.session?.id, () => props.session?.preferredExecutionAgentId], () => {
   directoryPickerOpen.value = false
 })
@@ -154,8 +154,7 @@ const executionAgentOptions = computed(() => {
   const options = [
     { label: 'Kein Computer', value: null, connected: null, icon: 'computer', caption: 'Nur Backend-Funktionen verwenden' },
     ...executionAgents.items.map((agent) => ({
-      label: agentDisplayName(agent),
-      value: agent.id,
+      ...agentOption(agent),
       connected: agent.connected,
       icon: agent.connected === false ? 'cloud_off' : 'computer',
       caption: agent.pairingState === 'pending'
@@ -176,11 +175,11 @@ const executionAgentOptions = computed(() => {
   }
   return options
 })
-const liveWorkspaceContext = computed(() => executionAgents.workspaceContextFor(props.session))
 const executionAgentMessage = computed(() => {
   if (executionAgents.loadFailed) return 'Der Status der Computer konnte nicht geladen werden.'
   if (!props.session?.preferredExecutionAgentId) return 'Ohne Computer stehen keine lokalen Datei- und Shell-Funktionen zur Verfügung.'
   if (!selectedExecutionAgent.value) return 'Der ausgewählte Computer ist nicht mehr eingerichtet.'
+  if (selectedExecutionAgent.value.updateRequired) return UPDATE_REQUIRED
   if (selectedExecutionAgent.value.pairingState === 'pending') return 'Die Kopplung des ausgewählten Computers steht noch aus.'
   if (selectedExecutionAgent.value.pairingState === 'unpaired') return 'Der ausgewählte Computer ist nicht gekoppelt.'
   if (!selectedExecutionAgent.value.connected) return 'Der ausgewählte Computer ist offline. Es erfolgt kein automatischer Wechsel.'
@@ -303,6 +302,7 @@ function selectReasoning(reasoningEffort) {
 
 function selectExecutionAgent(value) {
   const agent = executionAgents.byId(value)
+  if (agent?.updateRequired) return
   if (!props.session?.id) update({ preferred_execution_agent_id: value, current_directory: agent?.homeDirectory || null })
   else if (!value || agent) void selectComputer(agent)
 }
@@ -421,7 +421,7 @@ const ComputerField = defineComponent(() => () => [
 const DirectoryField = defineComponent(() => () => h(QInput, {
   modelValue: props.session?.currentDirectory || '',
   outlined: true, dense: true, readonly: true, label: 'Arbeitsverzeichnis', class: 'session-directory',
-  disable: props.disabled || !selectedExecutionAgent.value?.connected
+  disable: props.disabled || !liveWorkspaceContext.value.connected
 }, {
   append: () => h(QBtn, {
     flat: true, round: true, dense: true, icon: 'folder_open', 'aria-label': 'Arbeitsverzeichnis auswählen',

@@ -6,13 +6,14 @@
         rounded dense unelevated no-caps no-wrap size="sm"
         class="col-auto q-px-sm text-weight-regular"
         :class="session.preferredExecutionAgentId === computer.id ? 'app-surface-tonal text-primary' : 'computer-choice app-muted'"
-        :disable="disabled"
+        :disable="disabled || (computer.updateRequired && session.preferredExecutionAgentId !== computer.id)"
         :aria-pressed="session.preferredExecutionAgentId === computer.id"
-        :aria-label="`${agentDisplayName(computer)}: ${computer.connected ? 'Online' : 'Offline'}. ${session.preferredExecutionAgentId === computer.id ? 'Computer abwählen' : 'Computer auswählen'}`"
+        :aria-label="`${agentDisplayName(computer)}: ${computer.updateRequired ? UPDATE_REQUIRED : computer.connected ? 'Online' : 'Offline'}. ${session.preferredExecutionAgentId === computer.id ? 'Computer abwählen' : 'Computer auswählen'}`"
         @click="selectComputer(computer)"
       >
-        <q-icon :name="computer.connected ? 'computer' : 'desktop_access_disabled'" :color="computer.connected ? 'positive' : undefined" size="16px" class="q-mr-xs" />
-        <span class="text-caption">{{ agentDisplayName(computer) }}</span>
+        <q-icon v-if="computer.updateRequired" name="system_update" color="warning" size="16px" class="q-mr-xs" />
+        <q-icon v-else :name="computer.connected ? 'computer' : 'desktop_access_disabled'" :color="computer.connected ? 'positive' : undefined" size="16px" class="q-mr-xs" />
+        <span class="text-caption">{{ agentChoiceLabel(computer) }}</span>
       </q-btn>
     </div>
   </div>
@@ -20,7 +21,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentChoiceLabel, agentDisplayName, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 
 const props = defineProps({ session: { type: Object, required: true }, disabled: Boolean })

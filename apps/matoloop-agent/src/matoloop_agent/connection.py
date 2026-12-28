@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from .browser_contracts import BROWSER_ARGUMENT_MODELS, BrowserProfileArguments
 from .config import AgentConfig
+from .credentials import CredentialError, ResolvedCredential, confirm_signing_key
 from .errors import AgentError, argument_details, filesystem_error_code
 from .maintenance_results import replay_maintenance_results
 from .platform import RuntimeServices, TransferAdapter, current_platform
@@ -63,11 +64,10 @@ from .protocol import (
     TerminalRunArguments,
     TerminalWriteArguments,
     UpsertArguments,
-    Welcome,
     WriteArguments,
-    parse_inbound,
     validate_arguments,
 )
+from .signed_frames import SignedFrames
 from .sleep_inhibitor import SleepInhibitor
 
 logger = logging.getLogger(__name__)
@@ -655,15 +655,19 @@ class MatoLoopAgent:
                 async with send_lock:
                     await socket.send(serialize_message(message, self.config.max_message_bytes))
 
-            await send(self.hello())
+            hello = self.hello()
+            await send(hello)
             try:
-                first = parse_inbound(await asyncio.wait_for(socket.recv(), 15))
-            except (ValidationError, TimeoutError) as exc:
+                frames = SignedFrames(hello, await asyncio.wait_for(socket.recv(), 15))
+                await asyncio.to_thread(
+                    confirm_signing_key,
+                    self.platform.credential_store(self.config.data_dir),
+                    ResolvedCredential(self.config.backend_url, hello.agent_id, self._access_key),
+                    frames.signing_key,
+                )
+            except (ValueError, RecursionError, CredentialError, OSError) as exc:
+                await socket.close(code=1007, reason="Invalid backend welcome")
                 raise AgentError("protocol.invalid", "Backend welcome was invalid") from exc
-            if not isinstance(first, Welcome):
-                raise AgentError("protocol.invalid", "Backend did not send welcome")
-            if first.agent_id != self.config.agent_id:
-                raise AgentError("protocol.invalid", "Backend welcomed a different agent")
             connected.set()
 
             tasks: dict[str, asyncio.Task] = {}
@@ -674,7 +678,7 @@ class MatoLoopAgent:
                     await send(Event(id=request.id, event=channel, data=data))
 
                 try:
-                    result = await self.dispatch(request, stream, backend_id=first.agent_id)
+                    result = await self.dispatch(request, stream, backend_id=hello.agent_id)
                     await send(Response(id=request.id, ok=True, result=result))
                 except asyncio.CancelledError:
                     with suppress(Exception):
@@ -745,8 +749,8 @@ class MatoLoopAgent:
             try:
                 async for raw in socket:
                     try:
-                        message = parse_inbound(raw)
-                    except ValidationError:
+                        message = frames.receive(raw)
+                    except (ValueError, RecursionError):
                         await socket.close(code=1007, reason="Invalid protocol message")
                         break
                     if isinstance(message, Request):
@@ -764,9 +768,6 @@ class MatoLoopAgent:
                         task = tasks.get(message.id)
                         if task is not None:
                             task.cancel()
-                    else:
-                        await socket.close(code=1007, reason="Unexpected protocol message")
-                        break
             finally:
                 try:
                     reporter.cancel()

@@ -21,14 +21,16 @@ from mato_loop_backend.execution.protocol import (
     MAX_OUTPUT_BYTES,
     MAX_REQUEST_BYTES,
     MCP_MANAGE_OPERATION,
-    SUPPORTED_OPERATIONS,
+    UPDATE_OPERATIONS,
     CancelMessage,
     EventMessage,
     HelloMessage,
     RequestMessage,
     ResponseMessage,
     SystemInfo,
+    WelcomeMessage,
 )
+from mato_loop_backend.execution.signing import AgentSigner
 
 EventHandler = Callable[[EventMessage], Awaitable[None] | None]
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -75,7 +77,7 @@ def disconnect_error_code(
         return "browser.outcomeUnknown"
     if operation in _MUTATING_FILESYSTEM_OPERATIONS:
         return "executionAgent.outcomeUnknown"
-    if operation in {"maintenance.start", "maintenance.update", "maintenance.update.interrupt"}:
+    if operation in UPDATE_OPERATIONS:
         return "executionAgent.outcomeUnknown"
     if operation.startswith("shell.") or operation == "terminal.run":
         return "process.outcomeUnknown"
@@ -98,10 +100,15 @@ class _Connection:
     generation: int
     operations: frozenset[str]
     owner_id: UUID | None
+    signer: AgentSigner | None
     system_info: SystemInfo | None = None
     pending: dict[UUID, _PendingRequest] = field(default_factory=dict)
     ignored: dict[UUID, None] = field(default_factory=dict)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def send(self, payload: str) -> None:
+        # Welcome precedes publication. All subsequent frames hold send_lock.
+        await self.websocket.send_text(self.signer.frame(payload) if self.signer else payload)
 
 
 class ExecutionAgentConnectionManager:
@@ -123,7 +130,7 @@ class ExecutionAgentConnectionManager:
 
     def snapshot(self, agent_id: UUID) -> frozenset[str] | None:
         connection = self._connections.get(agent_id)
-        return connection.operations if connection else None
+        return connection.operations if connection and connection.signer else None
 
     def generation(self, agent_id: UUID) -> int | None:
         connection = self._connections.get(agent_id)
@@ -156,18 +163,30 @@ class ExecutionAgentConnectionManager:
         )
 
     async def register(self, hello: HelloMessage, websocket: WebSocket, *, owner_id: UUID | None = None) -> None:
+        signer = None
+        if hello.protocol_version != 1:
+            if hello.nonce is None:
+                raise ExecutionAgentError("executionAgent.protocolError")
+            signer = AgentSigner(hello.agent_id, hello.nonce)
+        connection = _Connection(
+            websocket=websocket,
+            generation=0,
+            operations=hello.effective_operations,
+            owner_id=owner_id,
+            signer=signer,
+            system_info=hello.system_info if signer else None,
+        )
+        welcome = WelcomeMessage(
+            agent_id=hello.agent_id, protocol_version=hello.protocol_version,
+            signing_key=signer.public_key if signer else None,
+        )
+        await connection.send(welcome.model_dump_json(by_alias=True, exclude_none=True))
         async with self._lock:
             self._generation += 1
-            connection = _Connection(
-                websocket=websocket,
-                generation=self._generation,
-                operations=frozenset(hello.operations) & SUPPORTED_OPERATIONS,
-                owner_id=owner_id,
-                system_info=hello.system_info,
-            )
+            connection.generation = self._generation
             old = self._connections.get(hello.agent_id)
             self._connections[hello.agent_id] = connection
-            if old is None or old.operations != connection.operations:
+            if old is None or old.operations != connection.operations or bool(old.signer) != bool(signer):
                 self._publish_status(connection)
         if old is not None:
             self._fail_connection(old, "executionAgent.replaced")
@@ -233,6 +252,9 @@ class ExecutionAgentConnectionManager:
                 raise ExecutionAgentError("executionAgent.replaced")
             if operation not in connection.operations:
                 raise ExecutionAgentError("executionAgent.operationUnavailable")
+            # V1 migration only: maintenance.start also supports uninstall.
+            if connection.signer is None and request.arguments.get("action") != "update":
+                raise ExecutionAgentError("executionAgent.operationUnavailable")
             generation = connection.generation
             pending = _PendingRequest(
                 operation=operation,
@@ -256,7 +278,7 @@ class ExecutionAgentConnectionManager:
                         ):
                             raise ExecutionAgentError("executionAgent.replaced")
                     pending.dispatched = True
-                    await connection.websocket.send_text(payload)
+                    await connection.send(payload)
                     if on_dispatched is not None:
                         on_dispatched()
                 if operation == INTERACTIVE_SHELL_RUN_OPERATION and timeout is None:
@@ -306,6 +328,8 @@ class ExecutionAgentConnectionManager:
         generation: int,
         request_id: UUID,
     ) -> bool:
+        if connection.signer is None:
+            return False
         payload = CancelMessage(id=request_id).model_dump_json(by_alias=True)
         try:
             async with connection.send_lock:
@@ -315,7 +339,7 @@ class ExecutionAgentConnectionManager:
                         or connection.generation != generation
                     ):
                         return False
-                await connection.websocket.send_text(payload)
+                await connection.send(payload)
         except Exception:
             return False
         return True

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ValidationError
 
 from mato_loop_backend.execution.client import (
@@ -31,6 +32,9 @@ from mato_loop_backend.execution.protocol import (
     SystemInfo,
 )
 
+pytestmark = pytest.mark.usefixtures("agent_signing_dir")
+NONCE = "ab" * 32
+
 
 class FakeWebSocket:
     def __init__(self) -> None:
@@ -38,7 +42,18 @@ class FakeWebSocket:
         self.closed: list[tuple[int, str]] = []
 
     async def send_text(self, payload: str) -> None:
-        self.sent.append(payload)
+        signature, raw = payload.split(":", 1)
+        message = json.loads(raw)
+        if message["type"] == "welcome":
+            assert message["protocolVersion"] == 2
+            self.key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(message["signingKey"]))
+            self.agent_id = message["agentId"]
+            self.sequence = 0
+        data = f"matoloop-agent-v2:{self.agent_id}:{NONCE}:{self.sequence}:{raw}".encode()
+        self.key.verify(bytes.fromhex(signature), data)
+        self.sequence += 1
+        if message["type"] != "welcome":
+            self.sent.append(raw)
 
     async def close(self, *, code: int, reason: str) -> None:
         self.closed.append((code, reason))
@@ -48,7 +63,8 @@ def _hello(agent_id=None, *, operations=None) -> HelloMessage:
     return HelloMessage.model_validate(
         {
             "type": "hello",
-            "protocolVersion": 1,
+            "protocolVersion": 2,
+            "nonce": NONCE,
             "agentId": agent_id or uuid4(),
             "agentVersion": "1.0.0",
             "computerName": "test-host",
@@ -58,6 +74,36 @@ def _hello(agent_id=None, *, operations=None) -> HelloMessage:
             "homeDirectory": "/home/test",
         }
     )
+
+
+@pytest.mark.parametrize("version, nonce", [(2, None), (2, "ab"), (1, NONCE)])
+def test_handshake_requires_nonce_only_on_v2(version, nonce):
+    with pytest.raises(ValidationError):
+        HelloMessage.model_validate({**_hello().model_dump(), "protocolVersion": version, "nonce": nonce})
+
+
+async def test_v1_can_only_receive_updates():
+    manager = ExecutionAgentConnectionManager()
+    socket = AsyncMock()
+    hello = _hello(operations=["maintenance.start", "shell.run"]).model_copy(
+        update={"protocol_version": 1, "nonce": None},
+    )
+    await manager.register(hello, socket)
+    assert manager.is_connected(hello.agent_id) and manager.snapshot(hello.agent_id) is None
+    assert json.loads(socket.send_text.await_args.args[0]) == {
+        "type": "welcome", "agentId": str(hello.agent_id), "protocolVersion": 1,
+    }
+    for operation, arguments in [("shell.run", {"action": "update"}), ("maintenance.start", {"action": "uninstall"})]:
+        with pytest.raises(ExecutionAgentError, match="operationUnavailable"):
+            await manager.request(hello.agent_id, operation, arguments)
+    update = asyncio.create_task(manager.request(hello.agent_id, "maintenance.start", {"action": "update"}))
+    await asyncio.sleep(0)
+    message = json.loads(socket.send_text.await_args.args[0])
+    assert message["arguments"] == {"action": "update"}
+    await manager.receive(hello.agent_id, socket, json.dumps({
+        "type": "response", "id": message["id"], "ok": True, "result": {},
+    }))
+    assert (await update).ok and socket.send_text.await_count == 2
 
 
 def test_protocol_is_strict_and_requires_unique_operations() -> None:

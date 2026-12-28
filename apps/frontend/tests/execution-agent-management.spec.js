@@ -130,6 +130,12 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   ;[...document.querySelectorAll('.q-dialog button')].find(button => button.textContent.trim() === 'Abbrechen').click()
   await vi.waitFor(() => expect(document.querySelectorAll('.q-dialog')).toHaveLength(1))
   expect(api.post).not.toHaveBeenCalled()
+  api.get.mockResolvedValueOnce({ data: { items: [{
+    id: agent.id, connected: true, updateRequired: true, operations: ['maintenance.start', 'maintenance.update.interrupt']
+  }] } })
+  await useExecutionAgentStore(pinia).fetchStatus()
+  expect(root.querySelector('.q-badge').textContent).toBe('Update erforderlich')
+  expect(document.querySelector('.q-dialog').textContent).not.toContain('Agent deinstallieren')
   api.post.mockResolvedValue({ data: { maintenance: null } })
   click('Agent aktualisieren')
   await vi.waitFor(() => expect(document.body.textContent).toContain('auch aus anderen Chats'))

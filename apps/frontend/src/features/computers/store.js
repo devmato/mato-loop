@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
 import { api } from 'src/boot/axios'
+import { agentAvailable } from './display'
 
 let fetchPromise = null
 let statusPromise = null
@@ -37,7 +38,7 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
     workspaceContextFor: (state) => (preferences) => {
       const executionAgentId = preferences?.preferredExecutionAgentId || null
       const agent = state.items.find((item) => item.id === executionAgentId)
-      const connected = Boolean(agent?.connected)
+      const connected = agentAvailable(agent)
       return {
         executionAgentId,
         connected,
@@ -89,8 +90,8 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
       if (statusPromise) return statusPromise
       if (fetchPromise) await fetchPromise.catch(() => {})
       statusPromise = api.get('/execution-agents/status', config).then(({ data }) => {
-        const byId = new Map(data.items.map(({ id, connected, lastSeenAt, operations, revision }) => (
-          [id, { connected, lastSeenAt, operations, revision }]
+        const byId = new Map(data.items.map(({ id, connected, updateRequired, lastSeenAt, operations, revision }) => (
+          [id, { connected, updateRequired, lastSeenAt, operations, revision }]
         )))
         this.items = this.items.map((agent) => {
           const status = byId.get(agent.id)

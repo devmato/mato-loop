@@ -6,7 +6,7 @@ Ein verbundener MatoLoop Agent ermöglicht Datei- und Shell-Zugriffe auf deinem 
 
 1. Öffne **Einstellungen > Computer > Geräte > Computer hinzufügen**.
 2. Wähle Plattform, Installationsweg und Zugriffsrichtlinien.
-3. Installiere und kopple den Agenten wie im passenden Abschnitt unten beschrieben. Du benötigst Backend-Adresse, Computer-ID und das einmalig sichtbare Token mit begrenzter Gültigkeit.
+3. Prüfe die Backend-Adresse. Installiere und kopple den Agenten wie unten beschrieben über eine vertrauenswürdige Verbindung. Beim Koppeln speichert er den öffentlichen Schlüssel, mit dem er signierte Aufträge prüft. Du benötigst die Computer-ID und das einmalig sichtbare Token mit begrenzter Gültigkeit.
 4. Wähle den verbundenen Computer und den [Arbeitsordner der Session](dateien-und-arbeitsordner.md#arbeitsordner-auswahlen).
 
 Computer gehören deinem MatoLoop-Konto. Eine erneute Kopplung erfordert vorheriges Entkoppeln. Übersicht, Einstellungen und Wartungsaktionen öffnest du über den Computernamen oder das Zahnrad.

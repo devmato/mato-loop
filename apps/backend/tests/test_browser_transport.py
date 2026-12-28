@@ -79,14 +79,16 @@ def test_different_chats_have_independent_browser_bindings(env):
 
 
 @pytest.fixture
-def wire(env, monkeypatch):
+def wire(env, monkeypatch, agent_signing_dir):
     """Exercise real request/cancel frames while keeping agent replies and storage fake."""
     manager = ExecutionAgentConnectionManager()
     request = execution.execution_agent_connections.request
     sent, responders = [], []
 
     async def send_text(raw):
-        message = json.loads(raw)
+        message = json.loads(raw.split(":", 1)[1])
+        if message["type"] == "welcome":
+            return
         sent.append(message)
         if message["type"] == "request":
             async def respond():
@@ -99,7 +101,7 @@ def wire(env, monkeypatch):
         await asyncio.sleep(0.01 if message["type"] == "cancel" else 0)
 
     socket = SimpleNamespace(send_text=send_text)
-    hello = HelloMessage(type="hello", protocol_version=1, agent_id=env.agent.id, agent_version="test",
+    hello = HelloMessage(type="hello", protocol_version=2, nonce="ab" * 32, agent_id=env.agent.id, agent_version="test",
                          computer_name="test", platform="linux", operations=list(SUPPORTED_OPERATIONS),
                          home_directory="/home/user")
     env.client.portal.call(manager.register, hello, socket)
@@ -1355,18 +1357,18 @@ def test_setup_only_explicit_start_and_viewer_close_does_not_cancel_installer(en
     assert not any("cancel" in op or op == "integration.browser.close" for op, _ in env.calls)
 
 
-def test_closing_viewer_during_setup_start_never_sends_wire_cancel(env, monkeypatch):
+def test_closing_viewer_during_setup_start_never_sends_wire_cancel(env, monkeypatch, agent_signing_dir):
     manager = ExecutionAgentConnectionManager()
     sent, started = [], asyncio.Event()
 
     async def send_text(raw):
-        message = json.loads(raw)
+        message = json.loads(raw.split(":", 1)[1])
         sent.append(message)
         if message.get("operation") == "integration.browser.setup":
             started.set()
 
     agent_socket = SimpleNamespace(send_text=send_text)
-    hello = HelloMessage(type="hello", protocol_version=1, agent_id=env.agent.id, agent_version="test",
+    hello = HelloMessage(type="hello", protocol_version=2, nonce="cd" * 32, agent_id=env.agent.id, agent_version="test",
                          computer_name="test", platform="linux", operations=list(SUPPORTED_OPERATIONS),
                          home_directory="/home/user")
     env.client.portal.call(manager.register, hello, agent_socket)

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from pydantic import ValidationError
+from signed_backend import Backend
 
 from matoloop_agent.protocol import (
     Hello,
@@ -12,6 +13,7 @@ from matoloop_agent.protocol import (
     parse_inbound,
     validate_arguments,
 )
+from matoloop_agent.signed_frames import SignedFrames
 
 REQUEST_ID = "bbc46aa8-698d-4554-92c2-1cd5c6cc33a6"
 AGENT_ID = "2ea504cc-e3c6-4e0d-aa05-080328100fe8"
@@ -173,7 +175,37 @@ class ProtocolTests(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         validate_arguments(request)
 
-    def test_protocol_version_one_and_hello_shape_are_strict(self) -> None:
+    def test_signed_commands_bind_raw_utf8_and_include_cancels_in_sequence(self) -> None:
+        hello = Hello(
+            agentId=AGENT_ID,
+            agentVersion="1.2.3",
+            computerName="host",
+            platform="linux",
+            homeDirectory="/home/user",
+            operations=[],
+        )
+        backend = Backend(hello.model_dump(by_alias=True))
+        welcome = backend.welcome()
+        request = backend.sign(
+            {
+                "type": "request",
+                "id": REQUEST_ID,
+                "operation": "filesystem.read",
+                "arguments": {"path": "/ä"},
+            }
+        )
+        cancel = backend.sign({"type": "cancel", "id": REQUEST_ID})
+        uppercase = request[:128].upper() + request[128:]
+        for invalid in (cancel, request.encode(), request[129:], uppercase):
+            with self.assertRaises(ValueError):
+                SignedFrames(hello, welcome).receive(invalid)
+        for invalid in (request, cancel + " ", cancel[129:]):
+            frames = SignedFrames(hello, welcome)
+            self.assertEqual(frames.receive(request).arguments["path"], "/ä")
+            with self.assertRaises(ValueError):
+                frames.receive(invalid)
+
+    def test_protocol_version_two_and_hello_shape_are_strict(self) -> None:
         hello = Hello(
             agentId=AGENT_ID,
             agentVersion="1.2.3",
@@ -182,12 +214,19 @@ class ProtocolTests(unittest.TestCase):
             homeDirectory="/home/user",
             operations=["filesystem.read"],
         )
-        self.assertEqual(hello.protocol_version, 1)
+        self.assertEqual(hello.protocol_version, 2)
         self.assertIsNone(hello.system_info)
         self.assertNotIn("systemInfo", hello.model_dump(by_alias=True, exclude_none=True))
         with self.assertRaises(ValidationError):
             parse_inbound(
-                json.dumps({"type": "welcome", "protocolVersion": 3, "agentId": AGENT_ID})
+                json.dumps(
+                    {
+                        "type": "welcome",
+                        "protocolVersion": 1,
+                        "agentId": AGENT_ID,
+                        "signingKey": "a" * 64,
+                    }
+                )
             )
         with self.assertRaises(ValidationError):
             Hello.model_validate({**hello.model_dump(by_alias=True), "roots": []})

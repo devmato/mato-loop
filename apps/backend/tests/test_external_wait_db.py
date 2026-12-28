@@ -232,7 +232,7 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
             finish.set()
 
 
-async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(one_connection, monkeypatch):
+async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(one_connection, monkeypatch, agent_signing_dir):
     sessions, owner_id, workspace_id, agent_id = one_connection
     chat_id = uuid4()
     async with sessions.begin() as db:
@@ -249,9 +249,10 @@ async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(on
     agent_socket = AsyncMock(spec=WebSocket)
     agent_socket.send_text.side_effect = sent.put
     await manager.register(HelloMessage(
-        type="hello", protocol_version=PROTOCOL_VERSION, agent_id=agent_id, agent_version="test",
+        type="hello", protocol_version=PROTOCOL_VERSION, nonce="ab" * 32, agent_id=agent_id, agent_version="test",
         computer_name="slow agent", platform="linux", operations=["git.changes"], home_directory="/repo",
     ), agent_socket, owner_id=owner_id)
+    await sent.get()  # Signed welcome.
 
     app = FastAPI()
     app.include_router(workspace.router, prefix="/api")
@@ -263,7 +264,7 @@ async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(on
         pending_git = tasks.create_task(client.get("/api/workspace/git-changes", params={
             "session_id": str(workspace_id), "execution_agent_id": str(agent_id), "current_directory": "/repo",
         }))
-        wire = RequestMessage.model_validate_json(await sent.get())
+        wire = RequestMessage.model_validate_json((await sent.get()).split(":", 1)[1])
         assert (wire.operation, wire.arguments) == ("git.changes", {"path": "/repo"})
         async with asyncio.timeout(1):
             detail = (await client.get(f"/api/sessions/{chat_id}")).raise_for_status().json()

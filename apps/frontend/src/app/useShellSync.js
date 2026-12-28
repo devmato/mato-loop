@@ -10,6 +10,7 @@ import { useShellJobsStore } from 'src/features/chat/shell-jobs'
 import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { useControlCenterStore } from 'stores/control-center'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { agentAvailable } from 'src/features/computers/display'
 import { useInAppNotificationStore } from 'stores/in-app-notifications'
 import { useIntegrationStore } from 'stores/integrations'
 import { useOneDriveStore } from 'stores/onedrive'
@@ -522,7 +523,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
 
   watch(() => [
     chat.current?.id, chat.current?.preferredExecutionAgentId, browser.sessionId,
-    executionAgents.byId(browser.agentId)?.connected === true,
+    agentAvailable(executionAgents.byId(browser.agentId)),
     (integrations.catalogLoaded && !integrations.catalogLoadFailed && !integrations.adapterAvailable('browser', 'personal'))
       || (integrations.browserLoaded && !integrations.browser.instances.some((item) => item.id === browser.integrationId
         && item.executionAgentId === browser.agentId && item.enabled)),

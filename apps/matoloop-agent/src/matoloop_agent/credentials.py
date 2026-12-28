@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from .protocol import HEX_32_PATTERN, PROTOCOL_VERSION
 
 
 class CredentialError(Exception):
@@ -46,9 +50,10 @@ class PendingCredential(BaseModel):
 class CredentialState(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    version: Literal[1]
+    version: Literal[1, 2]
     backend_url: str = Field(alias="backendUrl", min_length=1, max_length=4096)
     agent_id: str = Field(alias="agentId", min_length=1, max_length=128)
+    signing_key: str | None = Field(default=None, alias="signingKey", pattern=HEX_32_PATTERN)
     access_key: SecretStr | None = Field(
         default=None, alias="accessKey", min_length=1, max_length=256
     )
@@ -59,11 +64,24 @@ class CredentialState(BaseModel):
 
     @model_validator(mode="after")
     def valid_lifecycle(self) -> Self:
+        if (self.version == 2) != (self.signing_key is not None):
+            raise ValueError("credential version and signing key must match")
         if (self.access_key is None) != (self.last_pairing_token_hash is None):
             raise ValueError("finalized credential fields must be paired")
         if self.access_key is None and self.pending is None:
             raise ValueError("credential state is empty")
         return self
+
+    def storage_bytes(self) -> bytes:
+        data = self.model_dump(by_alias=True, exclude_none=True)
+        if self.access_key is not None:
+            data["accessKey"] = self.access_key.get_secret_value()
+        if self.pending is not None:
+            data["pending"] = {
+                "accessKey": self.pending.access_key.get_secret_value(),
+                "pairingToken": self.pending.pairing_token.get_secret_value(),
+            }
+        return json.dumps(data, separators=(",", ":")).encode()
 
 
 def select_pairing_token(
@@ -97,6 +115,29 @@ class CredentialStore(Protocol):
 CredentialStoreFactory = Callable[[Path], CredentialStore]
 
 
+def confirm_signing_key(
+    store: CredentialStore, credential: ResolvedCredential, signing_key: str
+) -> None:
+    """Check the live credential and atomically upgrade only an unpinned legacy pairing."""
+    with store:
+        state = store.load()
+        if (
+            state is None
+            or state.pending is not None
+            or state.backend_url != credential.backend_url
+            or state.agent_id.lower() != credential.agent_id.lower()
+            or state.access_key is None
+            or state.access_key.get_secret_value() != credential.access_key
+        ):
+            raise CredentialError("MatoLoop Agent credential changed during connection")
+        if state.version == 1:
+            state.version = 2
+            state.signing_key = signing_key
+            store.save(state)
+        elif state.signing_key != signing_key:
+            raise CredentialError("MatoLoop Agent backend signing key changed")
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -106,18 +147,18 @@ async def _pair(
     agent_id: str,
     pending: PendingCredential,
     client: httpx.AsyncClient,
-) -> int:
-    response = await client.post(
+) -> httpx.Response:
+    return await client.post(
         derive_pairing_url(backend_url),
         headers={"Authorization": f"Bearer {pending.pairing_token.get_secret_value()}"},
         json={
-            "agentId": agent_id,
+            "agentId": agent_id.lower(),
+            "protocolVersion": PROTOCOL_VERSION,
             "accessKeyHash": hashlib.sha256(
                 pending.access_key.get_secret_value().encode()
             ).hexdigest(),
         },
     )
-    return response.status_code
 
 
 async def resolve_credential(
@@ -137,7 +178,7 @@ async def resolve_credential(
         state = store.load()
         if state is not None:
             if (backend_url is not None and state.backend_url != backend_url) or (
-                agent_id is not None and state.agent_id != agent_id
+                agent_id is not None and state.agent_id.lower() != agent_id.lower()
             ):
                 raise CredentialError(
                     "MatoLoop Agent credential belongs to different configuration"
@@ -179,7 +220,7 @@ async def resolve_credential(
         http = client or httpx.AsyncClient(trust_env=False, follow_redirects=False)
         try:
             try:
-                status = await _pair(state.backend_url, state.agent_id, state.pending, http)
+                response = await _pair(state.backend_url, state.agent_id, state.pending, http)
             except httpx.HTTPError:
                 raise PairingTemporaryError(
                     "MatoLoop Agent pairing is temporarily unavailable"
@@ -188,11 +229,19 @@ async def resolve_credential(
             if owns_client:
                 await http.aclose()
 
-        if status == 204:
+        status = response.status_code
+        signing_key = response.headers.get("X-MatoLoop-Signing-Key", "")
+        if (
+            status == 204
+            and re.fullmatch(HEX_32_PATTERN, signing_key)
+            and (state.version == 1 or state.signing_key == signing_key)
+        ):
             access_key = state.pending.access_key.get_secret_value()
             token_hash = _token_hash(state.pending.pairing_token.get_secret_value())
             state.access_key = SecretStr(access_key)
             state.last_pairing_token_hash = token_hash
+            state.version = 2
+            state.signing_key = signing_key
             state.pending = None
             store.save(state)
             return ResolvedCredential(
@@ -208,4 +257,6 @@ async def resolve_credential(
             store.delete()
         else:
             store.save(state)
+        if status == 204:
+            raise PairingPermanentError("MatoLoop Agent backend signing key is missing or invalid")
         raise PairingPermanentError("MatoLoop Agent pairing was rejected")

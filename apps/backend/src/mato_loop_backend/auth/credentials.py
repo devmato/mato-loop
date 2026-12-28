@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.key_files import load_key_file
 from mato_loop_backend.models import Credential
 
 
@@ -18,17 +19,8 @@ class CredentialCipher:
     def __init__(self, key_path: Path | None = None) -> None:
         config = get_runtime_config()
         self.key_path = key_path or config.secrets_dir / "credential.key"
-        self._key = self._load_or_create_key()
+        self._key = load_key_file(self.key_path, lambda: Fernet.generate_key() + b"\n").strip()
         self._fernet = Fernet(self._key)
-
-    def _load_or_create_key(self) -> bytes:
-        self.key_path.parent.mkdir(parents=True, exist_ok=True)
-        if self.key_path.exists():
-            return self.key_path.read_bytes().strip()
-        key = Fernet.generate_key()
-        self.key_path.write_bytes(key + b"\n")
-        self.key_path.chmod(0o600)
-        return key
 
     def encrypt(self, payload: dict[str, Any]) -> bytes:
         serialized = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode()

@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import websockets
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import ValidationError
+from signed_backend import PUBLIC_KEY, Backend, store_legacy
 
 from matoloop_agent.config import AgentConfig
 from matoloop_agent.connection import MatoLoopAgent, serialize_message
@@ -87,7 +89,7 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                         AgentConfig.load(path)
                     self.assertEqual(rejected.exception.errors()[0]["type"], "extra_forbidden")
 
-    async def test_hello_uses_protocol_one_public_agent_fields(self) -> None:
+    async def test_hello_refreshes_nonce_and_migrates_legacy_pairing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             config_path = base / "config.json"
@@ -95,10 +97,8 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
 
             async def handler(websocket) -> None:
                 received["authorization"] = websocket.request.headers["Authorization"]
-                received["hellos"].append(json.loads(await websocket.recv()))
-                await websocket.send(
-                    json.dumps({"type": "welcome", "protocolVersion": 1, "agentId": AGENT_ID})
-                )
+                backend = await Backend.connect(websocket)
+                received["hellos"].append(backend.hello)
                 await websocket.close()
 
             async with websockets.serve(handler, "127.0.0.1", 0) as server:
@@ -107,13 +107,14 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     json.dumps(
                         {
                             "backendUrl": f"ws://127.0.0.1:{port}/api/execution-agents/connect",
-                            "agentId": AGENT_ID,
+                            "agentId": AGENT_ID.upper(),
                             "homeDirectory": os.fspath(base),
                             "allowInsecure": True,
                         }
                     )
                 )
                 config = AgentConfig.load(config_path)
+                store_legacy(config, "agent-secret")
                 agent = MatoLoopAgent(config, "agent-secret")
                 snapshots = [
                     {
@@ -137,15 +138,21 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     ],
                 ) as collect:
                     await agent._connect_once(asyncio.Event())
+                    with agent.platform.credential_store(base) as store:
+                        saved = store.load()
+                        self.assertEqual((saved.version, saved.signing_key), (2, PUBLIC_KEY))
                     await agent._connect_once(asyncio.Event())
                 self.assertEqual([call.args for call in collect.call_args_list], [(None,), (None,)])
 
             for hello, info in zip(received["hellos"], snapshots, strict=True):
+                self.assertEqual(hello["agentId"], AGENT_ID)
+                self.assertRegex(hello["nonce"], r"^[0-9a-f]{64}$")
                 self.assertEqual(hello["systemInfo"], info)
                 self.assertIsInstance(Hello.model_validate(hello).system_info, SystemInfo)
             hello = received["hellos"][-1]
             self.assertEqual(received["authorization"], "Bearer agent-secret")
-            self.assertEqual(hello["protocolVersion"], 1)
+            self.assertEqual(hello["protocolVersion"], 2)
+            self.assertNotEqual(hello["nonce"], received["hellos"][0]["nonce"])
             self.assertEqual(hello["computerName"], socket.gethostname())
             self.assertEqual(hello["homeDirectory"], os.fspath(base))
             self.assertIn("agentVersion", hello)
@@ -153,11 +160,67 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("roots", hello)
             self.assertNotIn("dataDir", hello)
 
+    async def test_failed_authentication_closes_before_dispatch(self) -> None:
+        captured = None
+        closed = []
+
+        async def handler(websocket):
+            nonlocal captured
+            hello = json.loads(await websocket.recv())
+            signer = Backend(hello)
+            if case == "changed":
+                signer = Backend(hello, Ed25519PrivateKey.generate())
+            welcome = signer.welcome()
+            if case == "replay":
+                welcome = captured
+            elif case == "tamper":
+                welcome += " "
+            await websocket.send(welcome)
+            if case == "request":
+                captured = welcome
+                request = signer.sign(
+                    {
+                        "type": "request",
+                        "id": REQUEST_ID,
+                        "operation": "cache.clear",
+                        "arguments": {},
+                    }
+                )
+                await websocket.send(request + " ")
+            await websocket.wait_closed()
+            closed.append(websocket.close_code)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            async with (
+                asyncio.timeout(10),
+                websockets.serve(handler, "localhost", 0, family=socket.AF_INET) as server,
+            ):
+                port = server.sockets[0].getsockname()[1]
+                config = configuration(
+                    Path(temporary),
+                    backendUrl=f"ws://localhost:{port}/api/execution-agents/connect",
+                )
+                agent = MatoLoopAgent(config, "original")
+                with patch.object(agent, "dispatch") as dispatch:
+                    for case, access in (("tamper", "original"), ("stale", "rotated")):
+                        store_legacy(config, access)
+                        with self.subTest(reason=case), self.assertRaises(AgentError):
+                            await agent._connect_once(asyncio.Event())
+                        with agent.platform.credential_store(config.data_dir) as store:
+                            self.assertIsNone(store.load().signing_key)
+                    store_legacy(config, "original")
+                    case = "request"
+                    await agent._connect_once(asyncio.Event())
+                    for case in ("replay", "changed"):
+                        with self.subTest(reason=case), self.assertRaises(AgentError):
+                            await agent._connect_once(asyncio.Event())
+                    dispatch.assert_not_called()
+            self.assertEqual(closed, [1007] * 5)
+
     async def test_maintenance_results_are_delivered_before_hello_and_while_connected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             outcomes = home / "agent-state"
-            outcomes.mkdir()
             after_welcome = "bc7f3dfd-d674-4781-b5fa-22ee0c6e5eb0"
             events = []
             delivered = asyncio.Event()
@@ -175,11 +238,8 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             async def handler(websocket):
-                await websocket.recv()
+                await Backend.connect(websocket)
                 events.append("hello")
-                await websocket.send(
-                    json.dumps({"type": "welcome", "protocolVersion": 1, "agentId": AGENT_ID})
-                )
                 save_result(after_welcome)
                 await asyncio.wait_for(delivered.wait(), 2)
                 await websocket.close()
@@ -203,6 +263,7 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     backendUrl=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/api/execution-agents/connect",
                 )
                 agent = MatoLoopAgent(config, "key")
+                store_legacy(config, "key")
                 save_result(REQUEST_ID)
                 with (
                     patch("matoloop_agent.connection.sleep", new=fast_sleep),
@@ -215,7 +276,8 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     await asyncio.wait_for(agent._connect_once(asyncio.Event()), 5)
             self.assertEqual(
-                (events, list(outcomes.iterdir())), ([REQUEST_ID, "hello", after_welcome], [])
+                (events, list(outcomes.glob("maintenance-*.json"))),
+                ([REQUEST_ID, "hello", after_welcome], []),
             )
 
     def test_system_info_refreshes_linux_probes_and_preserves_live_fields(self) -> None:
@@ -347,12 +409,9 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 }
 
             async def handler(websocket) -> None:
-                await websocket.recv()
+                backend = await Backend.connect(websocket)
                 await websocket.send(
-                    json.dumps({"type": "welcome", "protocolVersion": 1, "agentId": AGENT_ID})
-                )
-                await websocket.send(
-                    json.dumps(
+                    backend.sign(
                         {
                             "type": "request",
                             "id": REQUEST_ID,
@@ -365,7 +424,7 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     )
                 )
                 await asyncio.to_thread(started.wait, 1)
-                await websocket.send(json.dumps({"type": "cancel", "id": REQUEST_ID}))
+                await websocket.send(backend.sign({"type": "cancel", "id": REQUEST_ID}))
                 try:
                     with self.assertRaises(TimeoutError):
                         await asyncio.wait_for(websocket.recv(), 0.05)
@@ -383,6 +442,7 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     "secret",
                 )
+                store_legacy(agent.config, "secret")
                 agent.filesystem.write = delayed_write
                 await agent._connect_once(asyncio.Event())
 
@@ -394,18 +454,9 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
             received = {}
 
             async def handler(websocket):
-                await websocket.recv()
+                backend = await Backend.connect(websocket)
                 await websocket.send(
-                    json.dumps(
-                        {
-                            "type": "welcome",
-                            "protocolVersion": 1,
-                            "agentId": AGENT_ID,
-                        }
-                    )
-                )
-                await websocket.send(
-                    json.dumps(
+                    backend.sign(
                         {
                             "type": "request",
                             "id": REQUEST_ID,
@@ -428,6 +479,7 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     "secret",
                 )
+                store_legacy(agent.config, "secret")
                 with patch.object(
                     agent.filesystem, "delete", side_effect=PermissionError("private detail")
                 ):

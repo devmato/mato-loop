@@ -31,7 +31,7 @@
 import { computed, onMounted } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useExecutionAgentStore } from 'stores/execution-agents'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentOption } from 'src/features/computers/display'
 import { usePersonalVariableStore } from 'src/features/personal-variables/store'
 import { absolutePathRule, argsRule, environmentRule } from './stdio-config'
 
@@ -43,7 +43,11 @@ const variableOptions = computed(() => variables.variables.map(({ id, name, secr
   value: id, label: name, caption: secret ? 'Secret' : 'Variable'
 })))
 const computerOptions = computed(() => {
-  const options = computers.items.map((computer) => ({ label: `${agentDisplayName(computer)}${computer.connected ? '' : ' (offline)'}`, value: computer.id }))
+  const options = computers.items.map((computer) => {
+    const option = agentOption(computer)
+    if (!computer.connected) option.label += ' (offline)'
+    return option
+  })
   if (form.value.executionAgentId && !computers.byId(form.value.executionAgentId)) {
     options.unshift({ label: 'Nicht verfügbarer Computer', value: form.value.executionAgentId })
   }

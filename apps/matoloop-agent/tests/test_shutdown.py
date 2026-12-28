@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import websockets
+from signed_backend import Backend, store_legacy
 
 from matoloop_agent.browser import BrowserManager
 from matoloop_agent.browser_contracts import BrowserOpenArguments
@@ -302,12 +303,9 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                 await closed.wait()
 
         async def backend(socket):
-            await socket.recv()
+            signer = await Backend.connect(socket)
             await socket.send(
-                json.dumps({"type": "welcome", "protocolVersion": 1, "agentId": self.agent_id})
-            )
-            await socket.send(
-                json.dumps(
+                signer.sign(
                     {
                         "type": "request",
                         "id": str(uuid4()),
@@ -323,6 +321,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             self.config.backend_url = (
                 f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/api/execution-agents/connect"
             )
+            store_legacy(self.config, "synthetic")
             agent = MatoLoopAgent(self.config, "synthetic")
             acquire_sleep = Mock(return_value=release_sleep)
             agent._sleep_inhibitor = SleepInhibitor(acquire_sleep)
@@ -364,10 +363,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
 
         async def backend(socket):
             try:
-                await socket.recv()
-                await socket.send(
-                    json.dumps({"type": "welcome", "protocolVersion": 1, "agentId": self.agent_id})
-                )
+                signer = await Backend.connect(socket)
                 for operation, arguments in (
                     (
                         "open",
@@ -387,7 +383,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 ):
                     await socket.send(
-                        json.dumps(
+                        signer.sign(
                             {
                                 "type": "request",
                                 "id": str(uuid4()),
@@ -411,6 +407,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             self.config.backend_url = (
                 f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/api/execution-agents/connect"
             )
+            store_legacy(self.config, "synthetic-access-key")
             for _restart in range(2):
                 cookies.clear()
                 process = await self.child("browser")

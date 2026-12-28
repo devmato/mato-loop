@@ -342,7 +342,8 @@ class WindowsRuntimeTests(unittest.TestCase):
         from matoloop_agent.credentials_windows import WindowsCredentialStore
 
         state = CredentialState(
-            version=1,
+            version=2,
+            signingKey="b" * 64,
             backendUrl="wss://example.test/api/execution-agents/connect",
             agentId="2ea504cc-e3c6-4e0d-aa05-080328100fe8",
             accessKey=SecretStr("private-access-key"),
@@ -350,7 +351,7 @@ class WindowsRuntimeTests(unittest.TestCase):
         )
         with WindowsCredentialStore(Path(self.temporary.name)) as store:
             store.save(state)
-            self.assertEqual(store.load().access_key.get_secret_value(), "private-access-key")
+            self.assertEqual(store.load(), state)
         self.assertNotIn(
             b"private-access-key",
             (Path(self.temporary.name) / "agent-state" / "credential.dat").read_bytes(),

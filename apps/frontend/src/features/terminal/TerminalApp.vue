@@ -47,6 +47,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import '@xterm/xterm/css/xterm.css'
 import { terminalControlCenterState } from 'src/app/control-center/manifest'
+import { UPDATE_REQUIRED } from 'src/features/computers/display'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -81,6 +82,7 @@ const unavailableMessage = computed(() => {
   if (!chat.current.preferredExecutionAgentId) return 'Für diese Session ist kein Agent ausgewählt.'
   return ({
     missing: 'Der ausgewählte Agent ist nicht mehr verfügbar.',
+    updateRequired: UPDATE_REQUIRED,
     offline: 'Der ausgewählte Agent ist nicht erreichbar.',
     unsupported: 'Der ausgewählte Agent unterstützt das Terminal nicht.'
   })[contextState.value.reason]

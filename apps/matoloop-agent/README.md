@@ -249,9 +249,23 @@ Run repository checks from the root through the development stack:
 ./scripts/dev.sh test matoloop-agent
 ```
 
-## Protocol v1
+## Protocol v2
 
-The authenticated WebSocket sends strict `hello`, `request`, `cancel`, `response`, and `event` messages with `protocolVersion: 1`. Hello advertises `agentId`, `agentVersion`, `computerName`, `platform`, canonical `homeDirectory`, and operations.
+The Agent accepts only v2. Each authenticated WebSocket connection starts with
+`hello` (`protocolVersion: 2`), advertising `agentId`, `agentVersion`, `computerName`,
+`platform`, canonical `homeDirectory`, operations and a fresh 32-byte Agent nonce.
+The Agent verifies the backend's Ed25519 signature on each `welcome`, `request`
+and `cancel` before acting. Each signature covers the Agent UUID, nonce, implicit
+per-connection sequence number (starting at 0 for `welcome`) and exact JSON bytes.
+
+The backend keeps its private key at `/data/secrets/signing.key`. The Agent
+pins the public key from the `X-MatoLoop-Signing-Key` pairing response header.
+With an unpinned legacy credential, it pins the key once on the first valid signed
+v2 `welcome`. Use a trusted path for pairing and the entire
+[upgrade](../../docs/user/aktualisierung.md#agent-protokoll-auf-v2-umstellen).
+Signatures cannot protect against a compromised first contact or backend. TLS
+remains essential for confidentiality, Agent `response` and `event` messages,
+and update downloads.
 
 Linux filesystem operations use normalized absolute POSIX paths and traverse from an open `/` descriptor with `O_NOFOLLOW` on every component. Windows uses normalized forward-slash drive paths and rejects reparse-point traversal. Copy and move use absolute source and destination paths. Process and shell working directories are absolute. `shell.inspect` returns absolute targets and an inspection revision without root metadata.
 

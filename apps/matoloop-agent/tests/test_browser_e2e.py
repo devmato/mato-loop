@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import os
 import secrets
@@ -92,6 +91,7 @@ async def smoke(seed):
 
     from matoloop_agent.config import AgentConfig
     from matoloop_agent.connection import MatoLoopAgent
+    from matoloop_agent.credentials import resolve_credential
 
     assert os.getuid() != 0, "Run as matoloop-browser with the Chromium sandbox enabled"
     expect.set_options(timeout=30000)
@@ -207,16 +207,6 @@ async def smoke(seed):
                     )
                     pairing = await api("POST", "/execution-agents", {"alias": seed["username"]})
                     agent_id = pairing["agent"]["id"]
-                    key = secrets.token_urlsafe(48)
-                    response = await context.request.post(
-                        frontend + "/api/execution-agents/pair",
-                        headers={"Authorization": "Bearer " + pairing["pairingToken"]},
-                        data={
-                            "agentId": agent_id,
-                            "accessKeyHash": hashlib.sha256(key.encode()).hexdigest(),
-                        },
-                    )
-                    assert response.status == 204
                     config = home / "config.json"
                     config.write_text(
                         json.dumps(
@@ -228,7 +218,14 @@ async def smoke(seed):
                             }
                         )
                     )
-                    agent = MatoLoopAgent(AgentConfig.load(config), key)
+                    settings = AgentConfig.load(config)
+                    credential = await resolve_credential(
+                        data_dir=settings.data_dir,
+                        backend_url=settings.backend_url,
+                        agent_id=agent_id,
+                        pairing_token=pairing["pairingToken"],
+                    )
+                    agent = MatoLoopAgent(settings, credential.access_key)
                     task = asyncio.create_task(agent.run_forever())
                     while not (await api("GET", f"/execution-agents/{agent_id}"))["connected"]:
                         await asyncio.sleep(0.1)

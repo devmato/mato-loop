@@ -315,8 +315,11 @@ installer prepares a temporary Git snapshot. On Windows, an empty `packageRevisi
 marks `-FromSource`; update these installations from the checkout with `-FromSource`.
 Legacy Windows snapshots lack that field and are treated as managed. Re-run the
 local setup before enabling updates if an old snapshot should stay in source mode.
-Both sides must support this update protocol, but do not require equal versions to
-connect: an older Agent must remain reachable long enough to be synchronized.
+
+Agent and backend versions need not match. For one transition release, the backend
+accepts v1 only for manual or configured automatic updates (**Update erforderlich**).
+Once a computer connects over [v2](../apps/matoloop-agent/README.md#protocol-v2),
+the backend rejects v1 for that pairing, even after an Agent rollback.
 
 ## Compact source snapshots
 
