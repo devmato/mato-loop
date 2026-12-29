@@ -66,6 +66,7 @@ def test_model_tool_references_replace_registered_tokens_only() -> None:
             "task_token",
             "task",
         ),
+        ("knowledge_read_page", "knowledge_update_page", "page", "pageToken", "page_token", "page"),
         ("mail_search", "mail_get_message", "messages", "messageToken", "message_token", "mail"),
         ("mail_get_message", "mail_delete_message", "message", "messageToken", "message_token", "mail"),
         ("mail_create_draft", "mail_update_draft", None, "messageToken", "message_token", "mail"),
