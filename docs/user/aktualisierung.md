@@ -56,6 +56,8 @@ In beiden Fällen verschiebt **Später** die Meldung um eine Stunde. Wenn du ang
 
 ## Computer-Agents aktualisieren
 
+Der integrierte Computer wird ausschließlich über das Image des mitgelieferten Containers aktualisiert. Die folgenden Schritte gelten für eigene Computer.
+
 Aktualisiere einen Agent, wenn seine Version vom vorgesehenen Agent-Stand abweicht. Die Versionsnummern von Server und Agent können unterschiedlich sein, obwohl beide aktuell sind. Bei fehlenden Funktionen weist dich MatoLoop auf das nötige Update hin.
 
 Öffne **Einstellungen > Computer > Geräte > Verwalten > Aktionen > Agent aktualisieren**. **Agents aktualisieren (N)** neben **Computer hinzufügen** startet mehrere verbundene, updatefähige Computer nach einer gemeinsamen Bestätigung. Eine gemeinsame Meldung zeigt den Fortschritt und fasst die bestätigten Ergebnisse zusammen. Erwartete Verbindungsfehler der betroffenen Computer erscheinen währenddessen nicht als separate rote Meldungen. Details findest du im Wartungsstatus des jeweiligen Computers.
@@ -66,7 +68,7 @@ Verwaltete native Agents wechseln beim nächsten Update mit dem neuen Installer 
 
 Für lokale Entwicklung deaktiviere automatische Updates am Gerät und führe das Setup im Checkout mit `--from-source` bzw. `-FromSource` unter Windows aus. Wiederhole das bei alten Entwicklungsinstallationen vor dem nächsten Update, falls sie noch als verwaltete Installation gespeichert sind.
 
-Alternativ verwendest du bei Docker `docker compose exec matoloop-agent matoloop-agent update`, bei nativen Agents `matoloop-agent update`. Ein Containerupdate überlebt Neustarts, aber die Neuerstellung des Containers stellt dessen Imageversion wieder her. Zugangsdaten und Workspaces bleiben in ihren Mounts.
+Alternativ verwendest du bei separaten Docker-Agents `docker compose exec matoloop-agent matoloop-agent update`, bei nativen Agents `matoloop-agent update`. Ein Containerupdate überlebt Neustarts, aber die Neuerstellung des Containers stellt dessen Imageversion wieder her. Zugangsdaten und Workspaces bleiben in ihren Mounts.
 
 !!! warning "Manuelle Updates unterbrechen Arbeit"
     Laufende MatoLoop-Aktionen auf dem Computer werden abgebrochen; Terminals, Browser und Browser-Setup werden geschlossen, auch aus anderen Chats. Ungespeicherte Eingaben können verloren gehen. Voraussetzungen und nötige sudo-Eingaben werden vorher geprüft. Bereits gestartete geschützte Dateischreibvorgänge dürfen abschließen; bei zu langer Wartezeit startet das Update nicht. Bei älteren Agents musst du laufende Vorgänge vorher selbst beenden.
@@ -79,7 +81,7 @@ Wartungsergebnisse werden lokal gespeichert und bei vorübergehender Nichterreic
 
 ### Automatische Agent-Updates
 
-**Administration > Grundeinstellungen > Agents automatisch aktualisieren** setzt den Instanzstandard; er ist anfangs ausgeschaltet. Pro Computer wählst du unter **Automatische Agent-Updates** **Instanzstandard**, **An** oder **Aus**.
+**Administration > Computer > Agents automatisch aktualisieren** setzt den Instanzstandard; er ist anfangs ausgeschaltet. Pro eigenem Computer wählst du unter **Automatische Agent-Updates** **Instanzstandard**, **An** oder **Aus**.
 
 Eine gemeinsame Meldung zeigt den Fortschritt der automatischen Updates. **Zu den Geräten** öffnet die Geräteliste mit dem Wartungsstatus pro Computer. Wenn du die Meldung schließt, laufen die Updates weiter.
 

@@ -51,6 +51,7 @@ from .browser_storage import (
 )
 from .errors import AgentError
 from .platform import FilesystemAdapter
+from .temporary import integrated_environment
 from .terminal import MAX_BUFFER_BYTES, TerminalManager
 
 logger = logging.getLogger(__name__)
@@ -127,9 +128,11 @@ class BrowserRuntime:
         self.last_status = BrowserStatus(state="missing")
 
     @property
-    def maintenance_busy(self) -> bool:
-        return self.browser_id is not None or (
-            self.setup is not None and self.setup.exit_code is None
+    def is_busy(self) -> bool:
+        return (
+            self.browser_id is not None
+            or (self.setup is not None and self.setup.exit_code is None)
+            or (self.setup_task is not None and not self.setup_task.done())
         )
 
     def environment(self) -> tuple[dict[str, str], dict]:
@@ -144,6 +147,7 @@ class BrowserRuntime:
             "LANG": "C.UTF-8",
             "PLAYWRIGHT_BROWSERS_PATH": str(self.installation),
             "MATOLOOP_AGENT_CONTAINER": "1" if self.container else "0",
+            **integrated_environment(),
         }
         options = (
             {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": []}
@@ -553,6 +557,7 @@ class BrowserRuntime:
             "MATOLOOP_BROWSER_EXECUTABLE": sys.executable,
             "MATOLOOP_BROWSER_FROZEN": "1" if getattr(sys, "frozen", False) else "0",
             "MATOLOOP_AGENT_CONTAINER": "1" if self.container else "0",
+            **integrated_environment(),
         }
         if not self.private and not self.container:
             uv = self.config.data_dir.parent / "tools/bin/uv"
@@ -960,8 +965,8 @@ class BrowserManager(BrowserRuntime):
             logger.warning("Browser tab checkpoints could not be pruned")
 
     @property
-    def maintenance_busy(self) -> bool:
-        return bool(self.runtimes) or super().maintenance_busy
+    def is_busy(self) -> bool:
+        return bool(self.runtimes) or super().is_busy
 
     def session_runtime(self, session_id: str) -> tuple[str, BrowserRuntime] | None:
         for key, runtime in self.runtimes.items():

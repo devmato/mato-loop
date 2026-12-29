@@ -65,6 +65,7 @@ services:
       MATO_LOOP_MCP_OAUTH_CLIENT_METADATA_URL: ${MATO_LOOP_MCP_OAUTH_CLIENT_METADATA_URL:-}
     volumes:
       - ${MATO_LOOP_HOST_DATA_PATH:-./data}:/data
+      - ${MATO_LOOP_HOST_PROVISIONING_PATH:-./agent-data/provisioning}:/provisioning
     ports:
       - "${MATO_LOOP_HOST_ADDRESS:-0.0.0.0}:${MATO_LOOP_HOST_PORT:-10020}:6020"
     depends_on:
@@ -79,21 +80,22 @@ services:
 
   matoloop-agent:
     image: ${MATOLOOP_AGENT_IMAGE:?MATOLOOP_AGENT_IMAGE is required}
+    entrypoint: ["matoloop-agent-entrypoint", "integrated"]
+    command: ["python", "-m", "matoloop_agent.supervisor"]
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     shm_size: 256mb
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt:
       - no-new-privileges:true
       - seccomp:unconfined
     environment:
       MATOLOOP_AGENT_BACKEND_URL: ws://mato-loop:6020/api/execution-agents/connect
-      MATOLOOP_AGENT_CONTAINER: "1"
-      MATOLOOP_AGENT_ID: ${MATOLOOP_AGENT_ID:-}
-      MATOLOOP_AGENT_PAIRING_TOKEN: ${MATOLOOP_AGENT_PAIRING_TOKEN:-}
     volumes:
-      - ${MATOLOOP_AGENT_DATA:-./data/matoloop-agent}:/data
-      - ${MATOLOOP_AGENT_HOME:-./data/home}:/workspace
+      - ${MATO_LOOP_HOST_AGENT_HOMES_PATH:-./agent-data/homes}:/home
+      - ${MATO_LOOP_HOST_PROVISIONING_PATH:-./agent-data/provisioning}:/provisioning
     depends_on:
       mato-loop:
         condition: service_healthy

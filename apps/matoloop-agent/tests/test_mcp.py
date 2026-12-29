@@ -304,7 +304,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     call.cancel()
                     closing.cancel()
                 await asyncio.sleep(0.01)
-                self.assertTrue(self.processes.maintenance_busy)
+                self.assertTrue(self.processes.is_busy)
                 self.assertFalse(worker.done())
                 release.set()
                 results = await asyncio.gather(call, closing, return_exceptions=True)
@@ -354,13 +354,13 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         try:
             await self.wait_for_marker(marker)
             workers = [item.task for item in self.processes.sessions.values()]
-            self.assertTrue(self.processes.maintenance_busy)
+            self.assertTrue(self.processes.is_busy)
             await asyncio.wait_for(self.processes.close_all(), timeout=5)
             with self.assertRaises(AgentError) as raised:
                 await first
             self.assertEqual(raised.exception.code, "mcp.outcomeUnknown")
             self.assertTrue(all(worker.done() for worker in workers))
-            self.assertFalse(self.processes.maintenance_busy)
+            self.assertFalse(self.processes.is_busy)
             self.assertEqual((await self.dispatch("sessions"))["sessions"], [])
         finally:
             await self.processes.close_all()

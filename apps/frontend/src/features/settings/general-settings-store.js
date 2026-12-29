@@ -6,6 +6,8 @@ export const useGeneralSettingsStore = defineStore('general-settings', {
   state: () => ({
     publicBaseUrl: null, effectivePublicBaseUrl: '', publicUrlSource: 'automatic',
     modelTrustEnabled: true, publicModelSwitch: 'warn', sessionTrustOnSwitch: 'private', hideSessionTrust: false,
+    integratedComputerEnabled: false, integratedComputerStatus: 'missing', integratedComputerIdleMinutes: 30,
+    personalComputersAllowed: true,
     agentAutoUpdateEnabled: false, backgroundCompactionEnabled: true, warnChatInteractivePreview: false,
     warnFileHtmlPreview: true, debugStorageBudgetMb: null, loading: false, loaded: false, loadFailed: false, saving: false
   }),

@@ -150,9 +150,9 @@ async def test_external_wait_leaves_connection_for_session_query(one_connection,
         await hold()
         return None
 
-    monkeypatch.setattr(workspace.execution_agent_connections, "request", agent_request)
-    monkeypatch.setattr(workspace.execution_agent_connections, "snapshot", lambda _: frozenset({"git.changes"}))
-    monkeypatch.setattr(workspace.execution_agent_connections, "system_info", lambda _: None)
+    monkeypatch.setattr(workspace_service.execution_agent_connections, "request", agent_request)
+    monkeypatch.setattr(workspace_service.execution_agent_connections, "snapshot", lambda _: frozenset({"git.changes"}))
+    monkeypatch.setattr(workspace_service.execution_agent_connections, "system_info", lambda _: None)
     monkeypatch.setattr(memory_context.embedding_client, "embed_query", embed)
     monkeypatch.setattr(memory_context.MemoryRetrievalService, "retrieve", AsyncMock(return_value=SimpleNamespace(items=[])))
 

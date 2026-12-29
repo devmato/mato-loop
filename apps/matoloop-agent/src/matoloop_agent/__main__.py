@@ -8,6 +8,7 @@ import sys
 from asyncio import sleep
 from collections.abc import Coroutine
 from pathlib import Path
+from typing import BinaryIO
 
 from . import __version__
 from .config import AgentConfig, ConnectionConfig
@@ -119,6 +120,8 @@ async def _execute(
     config: AgentConfig,
     connection: ConnectionConfig | None,
     pairing_token: str | None,
+    *,
+    idle_pipe: BinaryIO | None = None,
 ) -> None:
     waiting = False
     platform = current_platform()
@@ -171,7 +174,13 @@ async def _execute(
         )
         return refreshed.access_key
 
-    await MatoLoopAgent(config, credential.access_key).run_forever(reload_access_key)
+    agent = MatoLoopAgent(config, credential.access_key)
+    if idle_pipe is None:
+        await agent.run_forever(reload_access_key)
+    else:
+        from .integrated_idle import run_until_idle
+
+        await run_until_idle(agent, reload_access_key, idle_pipe)
 
 
 def _run(coroutine: Coroutine) -> None:

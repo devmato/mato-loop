@@ -11,9 +11,17 @@ from .errors import AgentError
 logger = logging.getLogger(__name__)
 
 
+def integrated_environment() -> dict[str, str]:
+    if os.environ.get("MATOLOOP_AGENT_INTEGRATED") != "1":
+        return {}
+    return dict.fromkeys(("TMPDIR", "TEMP", "TMP"), os.environ["TMPDIR"])
+
+
 def temporary_directory() -> str:
     base = Path(tempfile.gettempdir()) if os.name == "nt" else Path("/tmp")
-    if sys.platform == "darwin":
+    if os.environ.get("MATOLOOP_AGENT_INTEGRATED") == "1":
+        base = Path(os.environ["TMPDIR"])
+    elif sys.platform == "darwin":
         # TMPDIR is normally a per-user /var/folders path; canonicalize trusted
         # scratch configuration, not arbitrary user filesystem operation paths.
         base = Path(tempfile.gettempdir()).resolve()

@@ -25,6 +25,8 @@ class MaintenanceResult(BaseModel):
 
 
 async def replay_maintenance_results(config: AgentConfig, access_key: str) -> None:
+    if os.environ.get("MATOLOOP_AGENT_INTEGRATED") == "1":
+        return
     state = config.data_dir / "agent-state"
     if state.is_symlink() or not state.is_dir():
         return

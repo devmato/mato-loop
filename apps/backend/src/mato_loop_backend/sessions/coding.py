@@ -22,6 +22,7 @@ from mato_loop_backend.execution.client import (
 )
 from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.paths import absolute_path, within
+from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
 from mato_loop_backend.models import AgentRun, ChatSession, ExecutionAgent, Message, Project
 
 WORKSPACE_ERROR_MESSAGES = {
@@ -205,13 +206,10 @@ async def coding_client(db: AsyncSession, user_id: UUID, agent_id: UUID | None) 
 
     if agent_id is None:
         raise SessionServiceError(409, "file.workspaceNotSelected")
-    agent = await db.scalar(select(ExecutionAgent).where(
-        ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id,
-        ExecutionAgent.revoked_at.is_(None),
-    ))
+    agent = await owned_computer(db, user_id, agent_id)
     if agent is None:
         raise SessionServiceError(404, "executionAgent.notFound")
-    operations = execution_agent_connections.snapshot(agent_id)
+    operations = execution_agent_connections.snapshot(agent_id) if await ensure_awake(db, agent) else None
     if operations is None:
         raise SessionServiceError(409, "executionAgent.unavailable")
     return ExecutionClient(agent_id, operations)

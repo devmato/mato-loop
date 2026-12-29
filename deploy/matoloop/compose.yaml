@@ -29,6 +29,7 @@ services:
       MATO_LOOP_EMBEDDING_BASE_URL: http://embedding:7997
     volumes:
       - ./data/server:/data
+      - ./data/agent/provisioning:/provisioning
     ports:
       - "${MATO_LOOP_HOST_ADDRESS:-127.0.0.1}:${MATO_LOOP_HOST_PORT:-10020}:6020"
     healthcheck:
@@ -76,10 +77,14 @@ services:
   matoloop-agent:
     profiles: [agent]
     image: ghcr.io/devmato/mato-loop/matoloop-agent:${MATOLOOP_VERSION:?Set a published date/SHA tag}
+    entrypoint: ["matoloop-agent-entrypoint", "integrated"]
+    command: ["python", "-m", "matoloop_agent.supervisor"]
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     shm_size: 256mb
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt:
       - no-new-privileges:true
       - seccomp:unconfined
@@ -89,11 +94,11 @@ services:
     environment:
       MATOLOOP_AGENT_BACKEND_URL: ws://mato-loop:6020/api/execution-agents/connect
     volumes:
-      - ./data/agent/state:/data
-      - ./data/agent/workspace:/workspace
+      - ./data/agent/homes:/home
+      - ./data/agent/provisioning:/provisioning
     healthcheck:
-      # The launcher supervises the worker even while it waits for initial pairing.
-      test: ["CMD-SHELL", 'kill -0 "$$(cat /opt/matoloop-agent/launcher.pid)"']
+      # Monitor the supervisor, not individual computer connections.
+      test: ["CMD", "python", "-c", "import os, time; raise SystemExit(not 0 <= time.time() - os.stat('/provisioning/heartbeat').st_mtime < 35)"]
       interval: 30s
       timeout: 5s
       retries: 3

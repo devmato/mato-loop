@@ -30,6 +30,7 @@ from mcp.types import (
 )
 
 from .errors import AgentError
+from .temporary import integrated_environment
 
 # The SDK's public stdio client parses unbounded text and logs rejected inputs.
 # These private helpers retain its Windows Job Object / POSIX process-group support
@@ -154,7 +155,11 @@ async def bounded_stdio_client(server: StdioServerParameters, max_frame_bytes: i
                     _create_platform_compatible_process(
                         command=_get_executable_command(server.command),
                         args=server.args,
-                        env={**get_default_environment(), **(server.env or {})},
+                        env={
+                            **get_default_environment(),
+                            **integrated_environment(),
+                            **(server.env or {}),
+                        },
                         errlog=stderr,
                         cwd=server.cwd,
                     )

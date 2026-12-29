@@ -45,7 +45,7 @@ const variableOptions = computed(() => variables.variables.map(({ id, name, secr
 const computerOptions = computed(() => {
   const options = computers.items.map((computer) => {
     const option = agentOption(computer)
-    if (!computer.connected) option.label += ' (offline)'
+    if (!computer.integrated && !computer.connected) option.label += ' (offline)'
     return option
   })
   if (form.value.executionAgentId && !computers.byId(form.value.executionAgentId)) {

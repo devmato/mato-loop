@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover - exercised only on non-POSIX hosts
 from .config import AgentConfig
 from .errors import AgentError
 from .process import EXECUTION_PATH, ProcessRunner
+from .temporary import integrated_environment
 
 PTY_AVAILABLE = (
     os.name == "posix"
@@ -68,7 +69,7 @@ class TerminalManager:
         return PTY_AVAILABLE and self.shell is not None
 
     @property
-    def maintenance_busy(self) -> bool:
+    def is_busy(self) -> bool:
         return any(
             entry.exit_code is None for entry in (*self._terminals.values(), *self._runs.values())
         )
@@ -84,6 +85,7 @@ class TerminalManager:
             "PATH": EXECUTION_PATH,
             "USER": username,
             "LOGNAME": username,
+            **integrated_environment(),
         }
 
     def _spawn(

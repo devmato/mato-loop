@@ -408,7 +408,7 @@ async def browser_setup(websocket: WebSocket, integration_id: UUID) -> None:
         if login is None:
             return
         instance, _ = await validate_browser_access(
-            login.user.id, integration_id, login_id=login.login_id, require_enabled=False,
+            login.user.id, integration_id, login_id=login.login_id, require_enabled=False, wake=True,
         )
         agent_id = instance.execution_agent_id
         if agent_id in _setup_viewers:

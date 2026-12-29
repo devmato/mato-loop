@@ -14,12 +14,12 @@ from uuid import uuid4
 import websockets
 from signed_backend import Backend, store_legacy
 
+from matoloop_agent.activity import AgentActivity
 from matoloop_agent.browser import BrowserManager
 from matoloop_agent.browser_contracts import BrowserOpenArguments
 from matoloop_agent.browser_worker import BrowserWorker
 from matoloop_agent.config import AgentConfig
 from matoloop_agent.connection import MatoLoopAgent
-from matoloop_agent.sleep_inhibitor import SleepInhibitor
 
 # Run the actual CLI and signal handling, replacing only pairing and test-specific I/O.
 CHILD = """
@@ -324,7 +324,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             store_legacy(self.config, "synthetic")
             agent = MatoLoopAgent(self.config, "synthetic")
             acquire_sleep = Mock(return_value=release_sleep)
-            agent._sleep_inhibitor = SleepInhibitor(acquire_sleep)
+            agent.activity = AgentActivity(acquire_sleep)
             with (
                 patch.object(agent, "_execute_operation", side_effect=execute),
                 patch.object(agent.browser, "close", side_effect=closed.set) as close,

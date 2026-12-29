@@ -240,7 +240,7 @@ disappears five minutes after the work finishes or immediately when the Agent di
 
 ## Container updates and development checks
 
-Managed Docker Agents can update to the running backend's Agent target through **Agent aktualisieren** or `matoloop-agent update`. Updates survive restart; recreation restores the selected image version. Data and workspaces remain in their mounts. See [computer maintenance](../../docs/computer-maintenance.md) for lifecycle and recovery details and [Windows acceptance](../../docs/windows-agent-acceptance.md) for native validation.
+The bundled supervisor provisions [integrated computers](../../docs/computer-maintenance.md#integrated-computers) automatically and updates only through the image. Standalone Docker Agents can update to the running backend's Agent target through **Agent aktualisieren** or `matoloop-agent update`. Updates survive restart; recreation restores the selected image version. Data and workspaces remain in their mounts. See [computer maintenance](../../docs/computer-maintenance.md) for lifecycle and recovery details and [Windows acceptance](../../docs/windows-agent-acceptance.md) for native validation.
 
 Run repository checks from the root through the development stack:
 

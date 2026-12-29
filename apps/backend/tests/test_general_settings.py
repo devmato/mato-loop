@@ -266,6 +266,28 @@ async def test_auto_update_default_triggers_connected_agents_only_on_change(monk
     schedule.assert_called_once_with()
 
 
+async def test_missing_launcher_blocks_activation_but_preserves_existing_choice(monkeypatch, http_request, tmp_path):
+    from mato_loop_backend.execution import provisioning
+
+    settings = GeneralSettings()
+    monkeypatch.setattr(provisioning, "CONTROL", tmp_path)
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+    disconnect = AsyncMock()
+    monkeypatch.setattr(general_settings, "disconnect_disabled", disconnect)
+    with pytest.raises(ApiError, match="executionAgent.integratedOffline"):
+        await general_settings.update_general_settings(
+            general_settings.GeneralSettingsUpdate(integratedComputerEnabled=True), http_request, AsyncMock(),
+        )
+    settings.integrated_computer_enabled = True
+    result = await general_settings.update_general_settings(
+        general_settings.GeneralSettingsUpdate(personalComputersAllowed=False), http_request, AsyncMock(),
+    )
+    assert result["integratedComputerStatus"] == "missing" and result["integratedComputerEnabled"]
+    assert not result["personalComputersAllowed"]
+    disconnect.assert_awaited_once_with(settings)
+
+
 async def test_background_compaction_can_be_disabled_for_the_instance(monkeypatch, http_request):
     settings = GeneralSettings()
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -19,6 +20,7 @@ from signed_backend import PUBLIC_KEY, Backend, store_legacy
 from matoloop_agent.config import AgentConfig
 from matoloop_agent.connection import MatoLoopAgent, serialize_message
 from matoloop_agent.filesystem import AgentError
+from matoloop_agent.integrated_idle import run_until_idle
 from matoloop_agent.protocol import Error, Hello, Request, Response, SystemInfo
 
 AGENT_ID = "2ea504cc-e3c6-4e0d-aa05-080328100fe8"
@@ -487,6 +489,31 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(received["error"], {"code": "path.accessDenied"})
 
+    async def test_passive_requests_block_shutdown_without_renewing_idle_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            agent = MatoLoopAgent(configuration(Path(temporary)), "secret")
+            agent.activity.last_active = 0
+
+            async def probe(*args):
+                self.assertTrue(agent.is_busy)
+                return {}
+
+            with patch.object(agent, "_execute_operation", side_effect=probe):
+                for operation, args in (
+                    ("system.info", {}),
+                    ("integration.mcp.manage", {"action": "list"}),
+                    ("integration.browser.status", {}),
+                ):
+                    await agent.dispatch(
+                        Request(type="request", id=REQUEST_ID, operation=operation, arguments=args)
+                    )
+            self.assertFalse(agent.is_busy)
+            self.assertEqual(agent.activity.last_active, 0)
+            await agent.dispatch(
+                Request(type="request", id=REQUEST_ID, operation="cache.clear", arguments={})
+            )
+            self.assertGreater(agent.activity.last_active, 0)
+
     async def test_cancelled_mutation_reports_its_actual_error(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -747,6 +774,29 @@ class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):
                 await agent.run_forever(loader)
             self.assertEqual(agent._access_key, "rotated-key")
             self.assertEqual(agent.transfer._access_key, "rotated-key")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Supervised Linux worker")
+    async def test_integrated_idle_expiry_unwinds_the_connection_loop(self):
+        read_fd, write_fd = os.pipe()
+        with (
+            os.fdopen(read_fd, "rb", buffering=0) as pipe,
+            os.fdopen(write_fd, "wb", buffering=0) as supervisor,
+            tempfile.TemporaryDirectory() as temporary,
+            patch("matoloop_agent.integrated_idle._other_user_processes", return_value=False),
+        ):
+            agent = MatoLoopAgent(configuration(Path(temporary)), "secret")
+
+            async def connect(_):
+                supervisor.write(b"0\n60\n1\n")
+                await asyncio.Future()
+
+            with (
+                patch.object(agent, "_connect_once", side_effect=connect),
+                patch.object(agent.terminal, "close_all") as close,
+            ):
+                async with asyncio.timeout(5):
+                    await run_until_idle(agent, AsyncMock(return_value="secret"), pipe)
+            close.assert_awaited_once()
 
     async def test_connection_backoff_resets_after_successful_handshake(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

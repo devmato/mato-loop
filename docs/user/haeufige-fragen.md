@@ -30,7 +30,7 @@ Nein. Bilder aus MatoLoop-Anhängen werden lokal geladen. Für externe Bildurspr
 
 ## Wo liegen meine Dateien?
 
-Computer-Dateien liegen unter gewöhnlichen absoluten Pfaden des jeweiligen MatoLoop Agent. Beim Compose-Computer wird `MATOLOOP_AGENT_HOME` als `/workspace` eingebunden; Zustand und `/data/config.json` liegen unter `MATOLOOP_AGENT_DATA`. Die Produktionsvorlage verwendet dafür `/opt/matoloop-agent/home` und `/opt/matoloop-agent/data`. Das Backend greift nicht direkt auf diese Host-Pfade zu. Backend-Dateien einer eigenständigen Session liegen unter `/data/sessions/<session-id>/files`; Projekt-Sessions liegen getrennt unter `/data/projects/<project-id>/sessions/<session-id>/files`.
+Computer-Dateien liegen unter gewöhnlichen absoluten Pfaden des jeweiligen MatoLoop Agent. Der integrierte Computer hat ein persönliches Home, etwa `/home/mato10002`, der separate Docker-Agent verwendet `/workspace`. Backend-Dateien einer eigenständigen Session liegen unter `/data/sessions/<session-id>/files`; Projekt-Sessions liegen getrennt unter `/data/projects/<project-id>/sessions/<session-id>/files`.
 
 ## Ist die Dokumentation nur nach Anmeldung erreichbar?
 

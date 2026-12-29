@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ from mato_loop_backend.execution.browser_contracts import (
 )
 from mato_loop_backend.execution.client import ExecutionClientError
 from mato_loop_backend.execution.protocol import WireModel
+from mato_loop_backend.execution.provisioning import ensure_awake
 from mato_loop_backend.integrations.browser.adapter import (
     BrowserIntegrationService,
     browser_client,
@@ -113,10 +114,14 @@ async def delete_browser_integration(integration_id: UUID, db: Db, user: User, s
 
 @router.get("/{integration_id}/status")
 @router.post("/{integration_id}/test")
-async def browser_integration_status(integration_id: UUID, db: Db, user: User, scope: Literal["personal"] = "personal") -> BrowserStatusResult:
+async def browser_integration_status(
+    integration_id: UUID, request: Request, db: Db, user: User, scope: Literal["personal"] = "personal",
+) -> BrowserStatusResult:
     try:
-        instance = await load_browser_integration(db, user.id, integration_id, require_enabled=False)
-        return await browser_client(instance.execution_agent_id).request(
+        _, agent = await load_browser_integration(db, user.id, integration_id, require_enabled=False)
+        if request.method == "POST" and not await ensure_awake(db, agent):
+            raise ExecutionClientError("browser.unavailable")
+        return await browser_client(agent.id).request(
             "integration.browser.status", {}, BrowserStatusResult,
         )
     except ExecutionClientError as exc:

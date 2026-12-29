@@ -31,6 +31,8 @@ from .transfer import TransferClient
 
 
 class _Unavailable:
+    is_busy = False
+
     async def close(self, *, stop_setup: bool = False) -> None:
         return None
 

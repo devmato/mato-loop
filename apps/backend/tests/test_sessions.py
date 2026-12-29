@@ -551,9 +551,9 @@ async def test_session_list_batches_payload_inputs_without_changing_payloads(mon
     ai = AsyncMock(return_value=AiSettings(
         providers=[provider], models=[model, denied_model], default_model_id=model.id,
     ))
-    memory = AsyncMock(return_value=MemorySettings())
+    settings = AsyncMock(side_effect=lambda _db, kind, **_: kind())
     monkeypatch.setattr(route, "load_effective_ai", ai)
-    monkeypatch.setattr(SettingsStore, "load", memory)
+    monkeypatch.setattr(SettingsStore, "load", settings)
     monkeypatch.setattr(route.execution_agent_connections, "snapshot", lambda _id: {"filesystem.read": {}})
     sessions = [ChatSession(
         id=uuid4(), user_id=user.id, project_id=project_id,
@@ -567,14 +567,14 @@ async def test_session_list_batches_payload_inputs_without_changing_payloads(mon
     ]]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [
-        project_id, SimpleNamespace(id=agent_id),
-        project_id, SimpleNamespace(id=agent_id),
+        project_id, SimpleNamespace(id=agent_id, integrated=False),
+        project_id, SimpleNamespace(id=agent_id, integrated=False),
         project_id, None,
     ]
     expected = [await route._session_payload(db, item, last_message_at=None, has_unread_messages=False)
                 for item in sessions]
     ai.reset_mock()
-    memory.reset_mock()
+    settings.reset_mock()
     db.scalar.side_effect = AssertionError("Per-session state query")
     db.scalars.side_effect = [
         MagicMock(all=MagicMock(return_value=[project_id])),
@@ -591,9 +591,8 @@ async def test_session_list_batches_payload_inputs_without_changing_payloads(mon
     payloads = [{key: value for key, value in item.items()
                  if key not in {"activeRunStatus", "lastUserMessageAt", "activityAt"}}
                 for item in result["items"]]
-    assert (payloads, ai.await_count, memory.await_count, db.scalars.await_count) == (
-        expected, 1, 1, 2,
-    )
+    assert (payloads, ai.await_count, db.scalars.await_count) == (expected, 1, 2)
+    assert [call.args[1] for call in settings.await_args_list] == [GeneralSettings, MemorySettings]
 
 
 async def test_home_sessions_include_relevant_and_retained_sessions_without_page_limit() -> None:
@@ -1470,7 +1469,8 @@ async def test_session_defaults_report_effective_memory_state(monkeypatch) -> No
     assert "trustLevel" not in result
 
 
-async def test_session_defaults_use_project_execution_preferences(monkeypatch) -> None:
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_session_defaults_use_project_execution_preferences(monkeypatch, allowed) -> None:
     user = _user()
     agent = ExecutionAgent(id=uuid4(), user_id=user.id, alias="Workstation")
     project = Project(
@@ -1485,7 +1485,9 @@ async def test_session_defaults_use_project_execution_preferences(monkeypatch) -
         if settings_type is AiProviderSettings:
             return AiSettings()
         if settings_type is UserPreferences:
-            return UserPreferences()
+            return UserPreferences(default_execution_agent_id=uuid4())
+        if settings_type is GeneralSettings:
+            return GeneralSettings(personal_computers_allowed=allowed)
         return MemorySettings()
 
     monkeypatch.setattr(SettingsStore, "load", load_settings)
@@ -1494,8 +1496,8 @@ async def test_session_defaults_use_project_execution_preferences(monkeypatch) -
 
     result = await session_defaults(user, db, SessionOptionsRequest(project_id=project.id))
 
-    assert result["preferredExecutionAgentId"] == str(agent.id)
-    assert result["currentDirectory"] == "/srv/project"
+    assert result["preferredExecutionAgentId"] == (str(agent.id) if allowed else None)
+    assert result["currentDirectory"] == ("/srv/project" if allowed else None)
 
 
 async def test_session_is_not_created_for_blank_first_message() -> None:

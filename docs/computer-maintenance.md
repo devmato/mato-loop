@@ -169,9 +169,19 @@ without a terminal outcome still becomes unknown; version equality is not proof 
 successful maintenance. A removed Agent can replay retained results after reinstall
 with its existing identity, but does not run a retry service after uninstallation.
 
+## Integrated computers
+
+**Administration > Computer** controls integrated computers (off by default) and independently permits personal computers (on by default). The bundled container runs `matoloop_agent.supervisor`, not the standalone update launcher. Update it through the image. Only the supervisor needs elevated privileges. It assigns a persistent, non-recycled UID/GID per account, creates a private home and drops supplementary groups and privileges before starting each Agent. Back up the entire `/home` mount including `.matoloop-uids.json` with the matching database. Do not share either mount across instances. Separate UIDs protect private files, not loopback services, process visibility or resource usage.
+
+The supervisor updates `heartbeat` in the root-only `/provisioning` directory every ten seconds. The backend atomically publishes `agents.json` for active accounts. Only the backend assigns the integrated flag; a partial unique index allows one integrated Agent per owner. Removing an assignment stops the user's processes without deleting their home.
+
+By default, opening a session starts its selected integrated computer in the background. Explicit operations and automations can also wake it after idle shutdown. Concurrent requests share one start. The first start includes a short-lived registration token. Operations require a signed connection and a live capability snapshot, never just the stored operations.
+
+`integratedComputerIdleMinutes` defaults to 30. Zero keeps every assigned worker running. An active backend run temporarily sets the same hold for its computer. The supervisor forwards timeout changes through the worker's stdin. The worker exits only when idle and free of in-flight requests, open resources and other processes under its UID. `AgentActivity` tracks real operations separately from resources that block shutdown or maintenance. Only real operations extend native sleep inhibition; passive status checks do not renew either timer.
+
 ## Managed container updates
 
-Production Docker Agents advertise `maintenance.update`, which permits updates
+Standalone production Docker Agents advertise `maintenance.update`, which permits updates
 but not native uninstallation. The WebUI shows only supported actions; the backend
 and Agent enforce the same restriction. Development containers keep their existing
 bind-mounted source and reload workflow and do not advertise managed updates.

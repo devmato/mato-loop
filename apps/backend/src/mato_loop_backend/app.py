@@ -217,8 +217,12 @@ async def _application_lifespan(_app: FastAPI):
     from mato_loop_backend.api.trash_retention import purge_expired
     from mato_loop_backend.execution import shell_jobs
     from mato_loop_backend.execution.cleanup import process_pending as cleanup_computer_data
+    from mato_loop_backend.execution.provisioning import reconcile as reconcile_computers
 
-    BackgroundProcessing.start((("trash", purge_expired, 3600), ("computer cleanup", cleanup_computer_data, 30)))
+    BackgroundProcessing.start((
+        ("trash", purge_expired, 3600), ("computer cleanup", cleanup_computer_data, 30),
+        ("integrated computers", reconcile_computers, 5),
+    ))
     MemoryIndexScheduler.start()
     EpisodeIndexScheduler.start()
     CodingScheduler.start()

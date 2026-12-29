@@ -13,4 +13,5 @@ apps/frontend/.quasar
 apps/frontend/dist
 apps/frontend/node_modules
 data
+agent-data
 db

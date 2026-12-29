@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, BinaryIO, Protocol
 
+from .activity import BusyResource
 from .config import AgentConfig
 from .credentials import CredentialStore
 
@@ -57,7 +58,7 @@ class ProcessAdapter(Protocol):
     async def exec(self, **kwargs) -> dict: ...
 
 
-class TerminalAdapter(Protocol):
+class TerminalAdapter(BusyResource, Protocol):
     async def open(self, rows: int, columns: int, *, terminal_id: str | None = None) -> dict: ...
     async def read(self, terminal_id: str, max_bytes: int, wait_seconds: float) -> dict: ...
     async def write(self, terminal_id: str, data: str) -> dict: ...
@@ -83,7 +84,7 @@ class SearchAdapter(Protocol):
     ) -> dict: ...
 
 
-class BrowserAdapter(Protocol):
+class BrowserAdapter(BusyResource, Protocol):
     setup_task: Task[None] | None
     hold_setup_awake: Callable[[], AbstractContextManager[None]]
 

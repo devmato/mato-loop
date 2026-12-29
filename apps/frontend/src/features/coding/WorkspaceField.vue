@@ -9,7 +9,7 @@
     label="Arbeitsbereich" aria-label="Arbeitsbereich"
     borderless dense stack-label emit-value map-options hide-bottom-space
     class="chat-start-select q-px-sm text-body2"
-    @popup-show="refresh"
+    @popup-show="refresh({ wake: session.sessionProfile?.worktreesEnabled })"
     @update:model-value="select"
   >
     <template #prepend><q-icon name="workspaces" size="18px" /></template>
@@ -20,6 +20,7 @@
 import { computed, watch } from 'vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { agentStatusLabel, canWake } from 'src/features/computers/display'
 import { useProjectStore } from 'stores/projects'
 import { useControlCenterStore } from 'stores/control-center'
 import { useRepositoryProbe } from './repository'
@@ -45,6 +46,7 @@ watch([repository, () => controlCenter.gitAutoAdded], ([info]) => {
   if (props.session.id || !project.value) return
   void controlCenter.autoAddGit(info?.repository).catch(() => {})
 })
+const computer = computed(() => agents.byId(props.session.preferredExecutionAgentId))
 function select(value) {
   emit('update', { workspace_mode: value === 'local' ? 'local' : 'worktree', workspace_path: ['local', 'new'].includes(value) ? null : value })
 }
@@ -52,10 +54,11 @@ const options = computed(() => {
   const target = project.value?.gitTargetBranch || repository.value?.defaultBranch
   const reason = !props.session.sessionProfile?.worktreesEnabled ? apiErrorMessage({ error: { code: 'sessionTemplate.worktreesDisabled' } })
     : !project.value ? 'Projekt mit passendem Computer und Repository erforderlich.'
-    : !agents.byId(props.session.preferredExecutionAgentId)?.connected ? 'Der Computer ist offline.'
+    : canWake(computer.value) ? agentStatusLabel(computer.value)
+    : !computer.value?.connected ? 'Der Computer ist offline.'
       : error.value ? apiErrorMessage(error.value)
       : loading.value || !repository.value ? 'Repository wird geprüft.'
-        : !agents.byId(props.session.preferredExecutionAgentId)?.operations?.includes('git.worktree') ? 'Der Computer bietet keine Worktrees an.'
+        : !computer.value.operations?.includes('git.worktree') ? 'Der Computer bietet keine Worktrees an.'
           : !repository.value.repository ? 'Ein Git-Repository ist erforderlich.'
             : null
   const creationReason = reason || (!target ? 'Ein Zielbranch ist erforderlich.' : repository.value?.targetHasCommit === false ? 'Der lokale Zielbranch benötigt einen Commit.' : null)

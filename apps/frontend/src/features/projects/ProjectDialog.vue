@@ -61,13 +61,13 @@
             class="q-mb-md"
           />
           <AppSelect dense
-            v-model="executionAgentId"
+            :model-value="executionAgentId"
             outlined
             emit-value
             map-options
             label="Computer"
             :options="executionAgentOptions"
-            :loading="executionAgents.loading"
+            :loading="executionAgents.loading || Boolean(waking)"
             @update:model-value="selectExecutionAgent"
           />
           <q-input dense
@@ -76,7 +76,7 @@
             class="q-mt-md"
             label="Arbeitsverzeichnis"
             maxlength="4096"
-            :disable="!agentAvailable(selectedAgent)"
+            :disable="Boolean(waking) || !canLaunch(selectedAgent)"
             hint="Wird für neue Sessions übernommen und kann dort geändert werden."
           >
             <template #append>
@@ -86,7 +86,7 @@
                 dense
                 icon="folder_open"
                 aria-label="Arbeitsverzeichnis auswählen"
-                :disable="!directoryPickerAvailable"
+                :disable="!canLaunch(selectedAgent, 'filesystem.list')"
                 @click="directoryPickerOpen = true"
               >
                 <q-tooltip>Arbeitsverzeichnis auswählen</q-tooltip>
@@ -95,9 +95,9 @@
           </q-input>
           <div v-if="executionAgentId && currentDirectory && !selectedAgent?.updateRequired" class="row items-center q-mt-sm">
             <div class="col text-caption app-muted" role="status">
-              {{ !selectedAgent?.connected ? 'Computer offline; Git-Status nicht geprüft.' : !repositoryAvailable ? 'Git-Prüfung nicht verfügbar. Agent-Version und Git-Installation prüfen.' : repositoryError ? apiErrorMessage(repositoryError) : repository?.repository ? 'Git-Repository erkannt.' : repositoryLoading ? 'Git wird geprüft …' : repository ? 'Kein Git-Repository erkannt.' : 'Git-Status nicht geprüft.' }}
+              {{ canWake(selectedAgent) ? 'Git-Status nicht geprüft.' : !selectedAgent?.connected ? 'Computer offline; Git-Status nicht geprüft.' : !repositoryAvailable ? 'Git-Prüfung nicht verfügbar. Agent-Version und Git-Installation prüfen.' : repositoryError ? apiErrorMessage(repositoryError) : repository?.repository ? 'Git-Repository erkannt.' : repositoryLoading ? 'Git wird geprüft …' : repository ? 'Kein Git-Repository erkannt.' : 'Git-Status nicht geprüft.' }}
             </div>
-            <q-btn flat round dense icon="refresh" aria-label="Git-Repository erneut prüfen" :loading="repositoryLoading" :disable="!repositoryAvailable" @click="refreshRepository" />
+            <q-btn flat round dense icon="refresh" aria-label="Git-Repository erneut prüfen" :loading="repositoryLoading" :disable="Boolean(waking) || !repositoryAvailable" @click="refreshRepository({ wake: true })" />
           </div>
           <template v-if="repository?.repository || (!repository && project?.gitTargetBranch)">
             <q-separator class="q-my-lg" />
@@ -129,7 +129,7 @@
         <q-banner v-if="saveError" dense rounded class="app-surface-tonal q-mx-md q-mb-sm" role="alert">{{ saveError }}</q-banner>
         <q-card-actions align="right" class="q-pa-md q-pt-none">
           <q-btn flat no-caps label="Abbrechen" :disable="saving" v-close-popup />
-          <q-btn unelevated no-caps color="primary" label="Speichern" type="submit" :loading="saving" />
+          <q-btn unelevated no-caps color="primary" label="Speichern" type="submit" :loading="saving" :disable="Boolean(waking)" />
         </q-card-actions>
       </q-form>
     </q-card>
@@ -150,7 +150,7 @@ import { useProjectStore } from 'stores/projects'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
 import ExecutionAgentDirectoryPickerDialog from 'src/features/computers/ExecutionAgentDirectoryPickerDialog.vue'
-import { agentAvailable, agentChoiceLabel } from 'src/features/computers/display'
+import { agentAvailable, agentOption, canLaunch, canWake } from 'src/features/computers/display'
 import { useRepositoryProbe } from 'src/features/coding/repository'
 import { apiErrorMessage } from 'src/utils/api-errors'
 import ProjectIcon from './ProjectIcon.vue'
@@ -182,6 +182,7 @@ const previewInitials = computed(() => initialsRule(iconInitials.value) === true
 const instructions = ref('')
 const executionAgentId = ref(null)
 const currentDirectory = ref(null)
+const waking = ref(null)
 const gitTargetBranch = ref(null)
 const gitWorkspaceMode = ref('local')
 const gitFetchBeforeActions = ref(true)
@@ -200,27 +201,24 @@ const directoryPickerOpen = ref(false)
 const saving = ref(false)
 const saveError = ref('')
 const selectedAgent = computed(() => executionAgents.byId(executionAgentId.value))
-const repositoryAvailable = computed(() => agentAvailable(selectedAgent.value)
-  && selectedAgent.value.operations?.includes('git.repository') === true)
+const repositoryAvailable = computed(() => canLaunch(selectedAgent.value, 'git.repository'))
 const executionAgentOptions = computed(() => {
   const options = [
-    { label: 'Keine Projektvorgabe', value: null, connected: null, caption: 'Allgemeine Session-Vorgabe verwenden' },
+    { label: 'Keine Projektvorgabe', value: null, icon: 'computer', caption: 'Allgemeine Session-Vorgabe verwenden' },
     ...executionAgents.items.map(agent => ({
-      label: agentChoiceLabel(agent), value: agent.id, connected: agent.connected,
-      disable: agent.updateRequired || (!agent.connected && agent.id !== executionAgentId.value),
-      caption: agent.connected ? agent.computerName || agent.platform : 'Offline'
+      ...agentOption(agent),
+      disable: agent.updateRequired || (!canLaunch(agent) && agent.id !== executionAgentId.value)
     }))
   ]
   if (executionAgentId.value && !selectedAgent.value) {
-    options.push({ label: 'Nicht verfügbarer Computer', value: executionAgentId.value, connected: false, caption: 'Nicht mehr eingerichtet' })
+    options.push({ label: 'Nicht verfügbarer Computer', value: executionAgentId.value, icon: 'computer_off', caption: 'Nicht mehr eingerichtet' })
   }
-  return options.map((option) => ({ ...option, icon: option.connected === false ? 'computer_off' : 'computer' }))
+  return options
 })
-const directoryPickerAvailable = computed(() => agentAvailable(selectedAgent.value)
-  && selectedAgent.value.operations?.includes('filesystem.list'))
 const requiredRule = value => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 
 watch(open, (shown) => {
+  waking.value = null
   if (!shown) return
   saveError.value = ''
   name.value = props.project?.name || ''
@@ -239,14 +237,21 @@ watch(open, (shown) => {
   void templates.load().catch(() => {})
 }, { immediate: true })
 
-function selectExecutionAgent(id) {
+async function selectExecutionAgent(id) {
   directoryPickerOpen.value = false
-  currentDirectory.value = executionAgents.byId(id)?.homeDirectory || null
+  const request = id ? executionAgents.wake(id) : null
+  waking.value = request
+  const agent = await request
+  if (request !== waking.value || !open.value) return
+  waking.value = null
+  if (id && !agent) return
+  executionAgentId.value = id
+  currentDirectory.value = agent?.homeDirectory || null
 }
 
 async function save() {
   const title = name.value.trim()
-  if (!title || saving.value) return
+  if (!title || saving.value || waking.value) return
   const defaults = {
     iconInitials: previewInitials.value,
     iconColor: iconColor.value === 'auto' ? null : iconColor.value,

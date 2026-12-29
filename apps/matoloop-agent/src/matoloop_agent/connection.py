@@ -10,6 +10,7 @@ from typing import Any
 import websockets
 from pydantic import ValidationError
 
+from .activity import AgentActivity
 from .browser_contracts import BROWSER_ARGUMENT_MODELS, BrowserProfileArguments
 from .config import AgentConfig
 from .credentials import CredentialError, ResolvedCredential, confirm_signing_key
@@ -39,6 +40,7 @@ from .protocol import (
     InteractiveShellArguments,
     ListArguments,
     MaintenanceStartArguments,
+    McpSessionsArguments,
     MkdirArguments,
     OpenScadDiscoverArguments,
     OpenScadRenderArguments,
@@ -68,7 +70,6 @@ from .protocol import (
     validate_arguments,
 )
 from .signed_frames import SignedFrames
-from .sleep_inhibitor import SleepInhibitor
 
 logger = logging.getLogger(__name__)
 MAX_WIRE_BYTES = 1024 * 1024
@@ -143,10 +144,21 @@ class MatoLoopAgent:
         self.mcp = McpProcesses(self.cache, self.filesystem)
         self._access_key = access_key
         self.operations = list(self.runtime.operations)
-        self._request_tasks: set[asyncio.Task] = set()
+        self._pending: dict[str, asyncio.Task] = {}
         self._maintenance_starting = False
-        self._sleep_inhibitor = SleepInhibitor(self.platform.inhibit_idle_sleep)
-        self.browser.hold_setup_awake = self._sleep_inhibitor.hold
+        self.activity = AgentActivity(
+            self.platform.inhibit_idle_sleep, self.terminal, self.browser, self.mcp
+        )
+        self.browser.hold_setup_awake = self.activity.hold
+
+    @property
+    def _in_maintenance(self) -> bool:
+        return self._maintenance_starting or self.platform.maintenance_running(self.config)
+
+    @property
+    def is_busy(self) -> bool:
+        # Wire requests include queued dispatches and responses still being sent.
+        return bool(self._pending) or self.activity.is_busy or self._in_maintenance
 
     def hello(self) -> Hello:
         home = self.filesystem.resolve_directory(self.config.home_directory.as_posix())
@@ -177,31 +189,16 @@ class MatoLoopAgent:
             raise AgentError("operation.unsupported", "Operation is not supported")
         interrupt = request.operation == "maintenance.update.interrupt"
         maintenance = interrupt or request.operation in {"maintenance.start", "maintenance.update"}
-        if (
-            self._maintenance_starting
-            or self.platform.maintenance_running(self.config)
-            or (
-                maintenance
-                and not interrupt
-                and (
-                    self._request_tasks
-                    or getattr(self.terminal, "maintenance_busy", False)
-                    or getattr(self.browser, "maintenance_busy", False)
-                    or self.mcp.maintenance_busy
-                )
-            )
-        ):
+        if self._in_maintenance or (maintenance and not interrupt and self.activity.is_busy):
             raise AgentError(
                 "maintenance.busy", "Agent operations or maintenance are still running"
             )
-        if maintenance:
-            self._maintenance_starting = True
-        task = asyncio.current_task()
         if not maintenance:
-            self._request_tasks.add(task)
-        try:
-            if not maintenance:
+            with self.activity.request():
                 return await self._dispatch(request, stream, backend_id=backend_id)
+
+        self._maintenance_starting = True
+        try:
             worker = asyncio.create_task(self._dispatch(request, stream, backend_id=backend_id))
             # Resolve launch admission even if the backend cancels its request.
             while not worker.done():
@@ -211,12 +208,10 @@ class MatoLoopAgent:
                     pass
             return worker.result()
         finally:
-            self._request_tasks.discard(task)
-            if maintenance:
-                self._maintenance_starting = False
+            self._maintenance_starting = False
 
     async def _interrupt_operations(self) -> None:
-        tasks = tuple(self._request_tasks)
+        tasks = tuple(self.activity.requests)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -248,10 +243,11 @@ class MatoLoopAgent:
 
         passive = (
             request.operation in PASSIVE_OPERATIONS
+            or isinstance(arguments, McpSessionsArguments)
             or (isinstance(arguments, GitChangesArguments) and arguments.status_only)
             or (isinstance(arguments, BrowserProfileArguments) and arguments.action == "status")
         )
-        with nullcontext() if passive else self._sleep_inhibitor.hold():
+        with nullcontext() if passive else self.activity.hold():
             return await self._execute_operation(request.operation, arguments, stream, backend_id)
 
     async def _execute_operation(
@@ -628,7 +624,7 @@ class MatoLoopAgent:
                         await sleep(delay)
                         delay = min(delay * 2, 30.0)
         finally:
-            self._sleep_inhibitor.close()
+            self.activity.close()
             try:
                 await self.mcp.close_all()
             finally:
@@ -670,8 +666,15 @@ class MatoLoopAgent:
                 raise AgentError("protocol.invalid", "Backend welcome was invalid") from exc
             connected.set()
 
-            tasks: dict[str, asyncio.Task] = {}
+            tasks = self._pending
             completed: set[str] = set()
+
+            def finish(request_id: str) -> None:
+                # Cancellation may arrive before execute() even starts.
+                tasks.pop(request_id, None)
+                completed.add(request_id)
+                if len(completed) > 10_000:
+                    completed.clear()
 
             async def execute(request: Request) -> None:
                 async def stream(channel: str, data: str) -> None:
@@ -733,11 +736,6 @@ class MatoLoopAgent:
                             ),
                         )
                     )
-                finally:
-                    tasks.pop(request.id, None)
-                    completed.add(request.id)
-                    if len(completed) > 10_000:
-                        completed.clear()
 
             async def report_maintenance() -> None:
                 while True:
@@ -764,6 +762,9 @@ class MatoLoopAgent:
                             )
                         else:
                             tasks[message.id] = asyncio.create_task(execute(message))
+                            tasks[message.id].add_done_callback(
+                                lambda _, key=message.id: finish(key)
+                            )
                     elif isinstance(message, Cancel):
                         task = tasks.get(message.id)
                         if task is not None:
@@ -792,4 +793,4 @@ class MatoLoopAgent:
                     # Browser setup is deliberately independent of the backend connection.
                     setup = self.browser.setup_task
                     if setup is None or setup.done():
-                        self._sleep_inhibitor.close()
+                        self.activity.close()

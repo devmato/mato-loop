@@ -1,4 +1,4 @@
-import { agentAvailable } from 'src/features/computers/display'
+import { agentAvailable, canLaunch, canWake } from 'src/features/computers/display'
 
 export const controlCenterIntegrationManifest = Object.freeze([
   { id: 'session', label: 'Session', icon: 'tune', fixed: true },
@@ -44,8 +44,7 @@ export function codingControlCenterAvailable(project) {
 }
 
 export function computerFilesControlCenterAvailable(context, executionAgents) {
-  const agent = executionAgents.byId(context?.preferredExecutionAgentId)
-  return Boolean(agentAvailable(agent) && agent.operations?.includes('filesystem.list'))
+  return canLaunch(executionAgents.byId(context?.preferredExecutionAgentId), 'filesystem.list')
 }
 
 export function gitControlCenterAvailable(context, executionAgents) {
@@ -55,10 +54,19 @@ export function gitControlCenterAvailable(context, executionAgents) {
 
 export function browserControlCenterAvailable(context, executionAgents, integrations, integrationId = null) {
   return Boolean(context?.preferredExecutionAgentId && integrations.adapterAvailable('browser', 'personal')
-    && agentAvailable(executionAgents.byId(context.preferredExecutionAgentId))
+    && canLaunch(executionAgents.byId(context.preferredExecutionAgentId))
     && integrations.browser.instances.some((item) => item.enabled
       && item.executionAgentId === context.preferredExecutionAgentId
       && (!integrationId || item.id === integrationId)))
+}
+
+export function gitLaunchAvailable(context, agents) {
+  return Boolean(context?.currentDirectory && canLaunch(agents.byId(context.preferredExecutionAgentId), 'git.repository'))
+}
+
+export function terminalLaunchAvailable(context, agents) {
+  const { available, agent } = terminalControlCenterState(context, agents)
+  return available || canWake(agent)
 }
 
 export const TERMINAL_OPERATIONS = Object.freeze([

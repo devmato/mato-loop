@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import BinaryIO
@@ -21,11 +21,11 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.execution.paths import absolute_path, parts
+from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
 from mato_loop_backend.files.service import FileRoot, RootFileError, RootFileService
 from mato_loop_backend.files.vfs import VFS
 from mato_loop_backend.models import (
     ChatSession,
-    ExecutionAgent,
     PermissionGrant,
     UserAccount,
 )
@@ -116,18 +116,23 @@ async def _agent_context(
     user: UserAccount,
     agent_id: UUID,
     *,
+    instance_limits: InstanceLimits,
     current_directory: str | None = None,
     writable: bool = True,
+    wake: bool = True,
+    lock_session: ChatSession | None = None,
 ) -> _FileContext:
-    owned = await db.scalar(
-        select(ExecutionAgent).where(
-            ExecutionAgent.id == agent_id,
-            ExecutionAgent.user_id == user.id,
-            ExecutionAgent.revoked_at.is_(None),
-        )
-    )
+    binding = (lock_session.preferred_execution_agent_id, lock_session.current_directory) if lock_session else None
+    owned = await owned_computer(db, user.id, agent_id)
     if owned is None:
         raise ApiError(404, "executionAgent.notFound")
+    if wake and not await ensure_awake(db, owned):
+        raise ApiError(503, "executionAgent.unavailable")
+    if lock_session is not None:
+        # A cold start must not hold the session lock or outlive a workspace switch.
+        locked = await _write_session(db, lock_session.id, user, lock=True)
+        if binding != (locked.preferred_execution_agent_id, locked.current_directory):
+            raise ApiError(409, "file.changed")
     snapshot = execution_agent_connections.snapshot(agent_id)
     if snapshot is None:
         raise ApiError(503, "executionAgent.unavailable")
@@ -137,7 +142,18 @@ async def _agent_context(
         agent_id=agent_id,
         agent_writable=writable,
         agent_operations=snapshot,
+        instance_limits=instance_limits,
     )
+
+
+async def _write_session(db: AsyncSession, session_id: UUID, user: UserAccount, *, lock: bool) -> ChatSession:
+    try:
+        session = await get_owned_session(db, session_id, user.id, for_update=lock)
+    except SessionServiceError as exc:
+        raise ApiError(exc.status_code, exc.code) from exc
+    if session is None or session.user_id != user.id:
+        raise ApiError(404, "session.notFound")
+    return session
 
 
 async def _file_context(
@@ -150,6 +166,7 @@ async def _file_context(
     root_identity: str | None = None,
     execution_agent_id: UUID | None = None,
     for_update: bool = False,
+    wake: bool = True,
     instance_limits: InstanceLimits | None = None,
 ) -> _FileContext:
     if scope is FileScope.VFS:
@@ -163,79 +180,66 @@ async def _file_context(
     session = None
     if session_id is not None:
         if for_update:
-            try:
-                candidate = await get_owned_session(db, session_id, user.id, for_update=True)
-            except SessionServiceError as exc:
-                raise ApiError(exc.status_code, exc.code) from exc
+            session = await _write_session(db, session_id, user, lock=scope is FileScope.SESSION or not wake)
         else:
-            candidate = await db.scalar(select(ChatSession).where(
-                ChatSession.id == session_id, ~deleted_session_clause(),
+            session = await db.scalar(select(ChatSession).where(
+                ChatSession.id == session_id, ChatSession.user_id == user.id, ~deleted_session_clause(),
             ))
-        if candidate is None or candidate.user_id != user.id:
-            raise ApiError(404, "session.notFound")
-        session = candidate
+            if session is None or session.user_id != user.id:
+                raise ApiError(404, "session.notFound")
     if scope is FileScope.SESSION:
         if session is None:
             raise ApiError(400, "file.sessionRequired")
-        root_session = session
-        if root_identity is not None and root_identity != str(session.id):
-            try:
-                root_session_id = UUID(root_identity)
-            except (TypeError, ValueError) as exc:
-                raise ApiError(404, "file.fileNotFound") from exc
-            if str(root_session_id) != root_identity:
-                raise ApiError(404, "file.fileNotFound")
-            # Only the authenticated owner's explorer may cross project boundaries.
-            # Model tools use the stricter files.access.project_read_files scope.
-            statement = select(ChatSession).where(
-                ChatSession.id == root_session_id,
-                ~deleted_session_clause(),
-                ChatSession.user_id == user.id,
-                ChatSession.parent_session_id.is_(None),
-                ChatSession.session_type == "chat",
-            )
-            if for_update:
-                statement = statement.with_for_update()
-            root_session = await db.scalar(statement)
-            if root_session is None or root_session.id != root_session_id or root_session.user_id != user.id:
-                raise ApiError(404, "file.fileNotFound")
-        return _FileContext(
-            root_files=RootFileService(
-                root_session.id,
-                project_id=root_session.project_id,
-                user_id=user.id,
-                user_quota_bytes=instance_limits.user_quota_bytes,
-                max_editable_text_bytes=instance_limits.max_editable_text_bytes,
-            ),
-            root=FileRoot.SESSION,
-            instance_limits=instance_limits,
-        )
+        root = await _session_root(db, user, session, root_identity, for_update=for_update)
+        return _session_context(root, instance_limits)
     if root_identity is not None:
         raise ApiError(400, "file.invalidRoot")
-    if execution_agent_id is not None:
-        return replace(
-            await _agent_context(
-                db,
-                user,
-                execution_agent_id,
-                current_directory=current_directory,
-            ),
-            instance_limits=instance_limits,
-        )
-    if session is not None:
-        selected_agent_id = session.preferred_execution_agent_id
-        if selected_agent_id is None:
-            raise ApiError(400, "file.workspaceNotSelected")
-        return replace(
-            await _agent_context(
-                db,
-                user,
-                selected_agent_id,
-                current_directory=current_directory or session.current_directory,
-            ),
-            instance_limits=instance_limits,
-        )
-    raise ApiError(400, "file.workspaceNotSelected")
+    agent_id = execution_agent_id
+    if agent_id is None and session is not None:
+        agent_id = session.preferred_execution_agent_id
+        current_directory = current_directory or session.current_directory
+    if agent_id is None:
+        raise ApiError(400, "file.workspaceNotSelected")
+    return await _agent_context(
+        db, user, agent_id, instance_limits=instance_limits, current_directory=current_directory, wake=wake,
+        lock_session=session if for_update and wake else None,
+    )
+
+
+async def _session_root(
+    db: AsyncSession, user: UserAccount, session: ChatSession, root_identity: str | None, *, for_update: bool,
+) -> ChatSession:
+    if root_identity is None or root_identity == str(session.id):
+        return session
+    try:
+        root_id = UUID(root_identity)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(404, "file.fileNotFound") from exc
+    if str(root_id) != root_identity:
+        raise ApiError(404, "file.fileNotFound")
+    # Only the authenticated owner's explorer may cross project boundaries.
+    # Model tools use the stricter files.access.project_read_files scope.
+    statement = select(ChatSession).where(
+        ChatSession.id == root_id, ~deleted_session_clause(), ChatSession.user_id == user.id,
+        ChatSession.parent_session_id.is_(None), ChatSession.session_type == "chat",
+    )
+    if for_update:
+        statement = statement.with_for_update().execution_options(populate_existing=True)
+    root = await db.scalar(statement)
+    if root is None or root.id != root_id or root.user_id != user.id:
+        raise ApiError(404, "file.fileNotFound")
+    return root
+
+
+def _session_context(root: ChatSession, limits: InstanceLimits) -> _FileContext:
+    return _FileContext(
+        root_files=RootFileService(
+            root.id, project_id=root.project_id, user_id=root.user_id,
+            user_quota_bytes=limits.user_quota_bytes, max_editable_text_bytes=limits.max_editable_text_bytes,
+        ),
+        root=FileRoot.SESSION,
+        instance_limits=limits,
+    )
 
 
 def _context_error(exc: RootFileError | ExecutionClientError) -> ApiError:

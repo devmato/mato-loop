@@ -33,7 +33,10 @@ from mato_loop_backend.api.workspace_service import (
     _normalize_agent_path,
     _prepare_mutation,
     _require_agent_operations,
+    _session_context,
+    _session_root,
     _stream_file,
+    _write_session,
 )
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import (
@@ -41,12 +44,12 @@ from mato_loop_backend.execution import (
     ExecutionClient,
     ExecutionClientError,
     TransferError,
-    execution_agent_connections,
     stream_ticket,
     transfer_tickets,
 )
 from mato_loop_backend.execution.client import ExecutionResult
 from mato_loop_backend.execution.paths import parent as computer_parent
+from mato_loop_backend.execution.provisioning import allowed_agents
 from mato_loop_backend.files.adapters import SessionStorageAdapter, StorageAdapter, copy_file
 from mato_loop_backend.files.archives import (
     ArchiveEntry,
@@ -82,7 +85,12 @@ from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserA
 from mato_loop_backend.security import hash_token, require_user
 from mato_loop_backend.sessions.serialization import public_file_actions
 from mato_loop_backend.sessions.state import deleted_session_clause
-from mato_loop_backend.settings import load_effective_integrations
+from mato_loop_backend.settings import (
+    GeneralSettings,
+    InstanceLimits,
+    SettingsStore,
+    load_effective_integrations,
+)
 
 router = APIRouter(prefix="/workspace")
 _validate_svg = validate_svg
@@ -488,6 +496,7 @@ async def _transfer_agent(db: AsyncSession, authorization: str | None) -> UUID:
         select(ExecutionAgent.id).where(
             ExecutionAgent.token_hash == hash_token(_bearer_token(authorization)),
             ExecutionAgent.revoked_at.is_(None),
+            allowed_agents(await SettingsStore.load(db, GeneralSettings)),
         )
     )
     if agent_id is None:
@@ -1099,50 +1108,7 @@ async def preview_image(
     return Response(content=data, media_type=mime_type, headers=headers)
 
 
-async def _openscad_client(
-    db: AsyncSession,
-    user: UserAccount,
-    context: _FileContext,
-    session: ChatSession | None,
-) -> tuple[ExecutionClient, OpenScadConfig]:
-    if context.agent_id is not None:
-        agent_id = context.agent_id
-        current_directory = context.current_directory
-    elif session is not None and session.preferred_execution_agent_id is not None:
-        agent_context = await _agent_context(
-            db,
-            user,
-            session.preferred_execution_agent_id,
-            current_directory=session.current_directory,
-            writable=False,
-        )
-        agent_id = agent_context.agent_id
-        current_directory = agent_context.current_directory
-    else:
-        raise ApiError(409, "openscad.notConfigured")
-    assert agent_id is not None
-
-    agent = await db.scalar(
-        select(ExecutionAgent).where(
-            ExecutionAgent.id == agent_id,
-            ExecutionAgent.user_id == user.id,
-            ExecutionAgent.revoked_at.is_(None),
-        )
-    )
-    if agent is None:
-        raise ApiError(404, "executionAgent.notFound")
-    current_directory = current_directory or (
-        session.current_directory if session is not None else None
-    )
-    if current_directory is None or not current_directory.startswith("/"):
-        raise ApiError(400, "file.workspaceNotSelected")
-
-    snapshot = execution_agent_connections.snapshot(agent_id)
-    required = {"integration.openscad.render", "cache.export"}
-    if snapshot is None:
-        raise ApiError(503, "executionAgent.unavailable")
-    if not required <= snapshot:
-        raise ApiError(503, "executionAgent.operationUnavailable")
+async def _openscad_config(db: AsyncSession, user: UserAccount, agent_id: UUID) -> OpenScadConfig:
     settings = await load_effective_integrations(db, user.id)
     instance = next(
         (
@@ -1158,17 +1124,9 @@ async def _openscad_client(
     if instance is None:
         raise ApiError(409, "openscad.notConfigured")
     try:
-        config = OpenScadConfig.model_validate(instance.config)
+        return OpenScadConfig.model_validate(instance.config)
     except ValueError as exc:
         raise ApiError(409, "integration.invalidConfiguration") from exc
-    return (
-        ExecutionClient(
-            agent_id,
-            snapshot,
-            current_directory,
-        ),
-        config,
-    )
 
 
 def _openscad_render_api_error(exc: ExecutionClientError) -> ApiError:
@@ -1230,18 +1188,39 @@ async def render_openscad_file(
     root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
     execution_agent_id: UUID | None = None,
 ) -> Response:
-    if scope is FileScope.VFS:
+    if scope is FileScope.VFS or (scope is FileScope.FILESYSTEM and root_identity is not None):
         raise ApiError(400, "file.invalidRoot")
-    context = await _file_context(
-        scope,
-        session_id,
-        user,
-        db,
-        current_directory=current_directory,
-        root_identity=root_identity,
-        execution_agent_id=execution_agent_id,
-        for_update=session_id is not None,
+    session = await _write_session(db, session_id, user, lock=False) if session_id is not None else None
+    if scope is FileScope.SESSION:
+        if session is None:
+            raise ApiError(400, "file.sessionRequired")
+        await _session_root(db, user, session, root_identity, for_update=False)
+        if session.preferred_execution_agent_id is None:
+            raise ApiError(409, "openscad.notConfigured")
+        execution_agent_id = session.preferred_execution_agent_id
+        current_directory = session.current_directory
+    agent_id = execution_agent_id or (session.preferred_execution_agent_id if session else None)
+    directory = current_directory or (session.current_directory if session else None)
+    if agent_id is None or not directory or not directory.startswith("/"):
+        raise ApiError(400, "file.workspaceNotSelected")
+    try:
+        arguments = OpenScadRenderArguments(
+            root="session" if scope is FileScope.SESSION else "workspace",
+            path=payload.path,
+            output=payload.output,
+        )
+    except ValueError as exc:
+        raise ApiError(422, "validation.invalid", field="path") from exc
+    config = await _openscad_config(db, user, agent_id)
+    limits = await SettingsStore.load(db, InstanceLimits)
+    context = await _agent_context(
+        db, user, agent_id, instance_limits=limits, current_directory=directory, writable=False, lock_session=session,
     )
+    _require_agent_operations(context, "integration.openscad.render", "cache.export")
+    client = ExecutionClient(agent_id, context.agent_operations, directory)
+    if scope is FileScope.SESSION:
+        root = await _session_root(db, user, session, root_identity, for_update=True)
+        context = _session_context(root, limits)
     if payload.expected_revision is not None:
         try:
             if context.agent_id is not None:
@@ -1255,21 +1234,6 @@ async def render_openscad_file(
             raise _context_error(exc) from exc
         if revision != payload.expected_revision:
             raise ApiError(409, "file.changed")
-    session = None
-    if session_id is not None:
-        candidate = await db.get(ChatSession, session_id)
-        if candidate is None or candidate.user_id != user.id:
-            raise ApiError(404, "session.notFound")
-        session = candidate
-    client, config = await _openscad_client(db, user, context, session)
-    try:
-        arguments = OpenScadRenderArguments(
-            root="session" if scope is FileScope.SESSION else "workspace",
-            path=payload.path,
-            output=payload.output,
-        )
-    except ValueError as exc:
-        raise ApiError(422, "validation.invalid", field="path") from exc
     root_files = context.root_files or RootFileService(session_id or UUID(int=0))
     try:
         rendered = await render_project(
@@ -1618,6 +1582,8 @@ async def _copy_or_move_entry(
         current_directory=payload.destination_current_directory,
         execution_agent_id=payload.destination_execution_agent_id,
         for_update=destination_session_id is not None,
+        # A move can only target the already resolved source computer.
+        wake=not move,
     )
     try:
         source_path = source.normalize_path(payload.path)

@@ -5,6 +5,25 @@ x-dev-volume: &dev-volume
     matoloop.dev.worktree: ${MATO_LOOP_DEV_WORKTREE:?Use ./scripts/dev.sh}
     matoloop.dev.repository: ${MATO_LOOP_DEV_REPOSITORY:?Use ./scripts/dev.sh}
 
+x-agent-dev: &agent-dev
+  <<: *dev-volume
+  image: ${MATOLOOP_AGENT_DEV_IMAGE:-${COMPOSE_PROJECT_NAME}-matoloop-agent-dev}
+  build:
+    context: ./apps/matoloop-agent
+    dockerfile: Dockerfile.dev
+  working_dir: /root/source/apps/matoloop-agent
+  init: true
+  shm_size: 256mb
+  security_opt:
+    - no-new-privileges:true
+    - seccomp:unconfined
+  environment: &agent-environment
+    UV_PROJECT_ENVIRONMENT: /opt/matoloop-agent/venv
+    UV_CACHE_DIR: /root/.cache/uv
+    UV_LINK_MODE: copy
+  networks:
+    - mato-loop
+
 services:
   relay:
     <<: *dev-volume
@@ -59,12 +78,13 @@ services:
     entrypoint: [sh, -eu, -c]
     command:
       - >-
-        mkdir -p /app-data/backend /app-data/agent/state /app-data/agent/workspace
+        mkdir -p /app-data/backend /app-data/agent/homes /app-data/agent/provisioning
         /app-data/teams/spool /app-data/teams/secrets
         /dev-data/backend /dev-data/agent /dev-data/frontend/node_modules
         /dev-data/frontend/quasar /dev-data/frontend/dist /dev-data/frontend/yarn
         /download-cache/uv /download-cache/yarn /download-cache/embedding;
-        chmod 755 /download-cache /download-cache/embedding
+        chmod 700 /app-data/agent/provisioning;
+        chmod 755 /app-data/agent/homes /download-cache /download-cache/embedding
 
   db:
     <<: *dev-volume
@@ -162,6 +182,12 @@ services:
         target: /data
         volume:
           subpath: backend
+          nocopy: true
+      - type: volume
+        source: app_data
+        target: /provisioning
+        volume:
+          subpath: agent/provisioning
           nocopy: true
       - type: volume
         source: dev_data
@@ -263,41 +289,29 @@ services:
       start_period: 30s
 
   matoloop-agent:
-    <<: *dev-volume
-    image: ${MATOLOOP_AGENT_DEV_IMAGE:-${COMPOSE_PROJECT_NAME}-matoloop-agent-dev}
-    build:
-      context: ./apps/matoloop-agent
-      dockerfile: Dockerfile.dev
+    <<: *agent-dev
     restart: unless-stopped
-    init: true
     stop_grace_period: 30s
-    shm_size: 256mb
-    security_opt:
-      - no-new-privileges:true
-      - seccomp:unconfined
+    cap_drop: [ALL]
+    # Only the dev watcher needs DAC_OVERRIDE to read private (0700/0600) host checkouts.
+    cap_add: [SETUID, SETGID, CHOWN, KILL, DAC_OVERRIDE]
     environment:
-      UV_PROJECT_ENVIRONMENT: /opt/matoloop-agent/venv
-      MATOLOOP_AGENT_CONTAINER: "1"
-      UV_CACHE_DIR: /opt/matoloop-agent/uv-cache
-      UV_LINK_MODE: copy
-      PYTHONPYCACHEPREFIX: /tmp/python-cache
-      RUFF_CACHE_DIR: /tmp/ruff-cache
+      <<: *agent-environment
       MATOLOOP_AGENT_BACKEND_URL: ws://backend:${MATO_LOOP_BIND_BACKEND_PORT:-6020}/api/execution-agents/connect
-      MATOLOOP_AGENT_ID: ${MATOLOOP_AGENT_ID:-}
-      MATOLOOP_AGENT_PAIRING_TOKEN: ${MATOLOOP_AGENT_PAIRING_TOKEN:-}
     volumes:
-      - .:/source
+      - ./apps/matoloop-agent:/root/source/apps/matoloop-agent:ro
+      - ./libs/python/version:/root/source/libs/python/version:ro
       - type: volume
         source: app_data
-        target: /data
+        target: /home
         volume:
-          subpath: agent/state
+          subpath: agent/homes
           nocopy: true
       - type: volume
         source: app_data
-        target: /workspace
+        target: /provisioning
         volume:
-          subpath: agent/workspace
+          subpath: agent/provisioning
           nocopy: true
       - type: volume
         source: dev_data
@@ -305,24 +319,41 @@ services:
         volume:
           subpath: agent
           nocopy: true
-      - type: volume
+      - &agent-downloads
+        type: volume
         source: download_cache
-        target: /opt/matoloop-agent/uv-cache
+        target: /root/.cache/uv
         volume:
           subpath: uv
           nocopy: true
     depends_on:
       backend:
         condition: service_healthy
-    working_dir: /source/apps/matoloop-agent
+    entrypoint: ["matoloop-agent-entrypoint", "integrated"]
+    # Install wheels rather than pointing unprivileged workers at the private checkout.
     command:
-      [
-        "sh",
-        "-c",
-        "uv sync --frozen && exec uv run --no-sync watchfiles --filter python 'matoloop-agent run' src",
-      ]
-    networks:
-      - mato-loop
+      - sh
+      - -ec
+      - |
+        uv sync --frozen --no-install-local
+        exec watchfiles --filter python 'uv run --frozen --no-editable --reinstall-package matoloop-agent python -m matoloop_agent.supervisor' src
+
+  # Formatting needs a writable checkout; tests also use ownership and device fixtures.
+  # Never give this one-off service access to the integrated homes or provisioning.
+  matoloop-agent-tools:
+    <<: *agent-dev
+    profiles: [tools]
+    entrypoint: [sh, -lc]
+    environment:
+      <<: *agent-environment
+      PYTHONPYCACHEPREFIX: /tmp/python-cache
+      RUFF_CACHE_DIR: /tmp/ruff-cache
+    volumes:
+      - ./apps/matoloop-agent:/root/source/apps/matoloop-agent
+      - ./libs/python/version:/root/source/libs/python/version:ro
+      - ./scripts:/root/source/scripts
+      - ./LICENSE:/root/source/LICENSE:ro
+      - *agent-downloads
 
 volumes:
   app_data:

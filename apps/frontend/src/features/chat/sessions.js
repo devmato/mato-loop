@@ -2,6 +2,7 @@ import { markRaw, toRaw, watch } from 'vue'
 import { api } from 'src/boot/axios'
 import { useApprovalStore } from 'src/stores/approvals'
 import { controlCenterRequestState, useControlCenterStore } from 'src/stores/control-center'
+import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useQuestionStore } from 'src/stores/questions'
 import { downloadMessageAttachmentFiles, releaseAttachmentDrafts } from 'src/features/chat/attachments'
 import { compareSessions, defaultSessionOptions, lastAssistantMessage, mergeSessionSummary, sanitizedSessionOptions, sessionBeforeUserMessage, sessionCreatePayload, sessionScopeKey, sessionScopeParams, sortSessions } from 'src/features/chat/state'
@@ -539,6 +540,17 @@ export const sessionsActions = {
             this.cachedTranscript = false
             this.sessionVerifying = false
             this.loading = false
+            const computer = session.preferredExecutionAgentId
+            if (computer && !session.archived && !session.archivedAt && !session.readOnly) {
+              // Only this verified open, never a cached view, draft default or refresh.
+              const agents = useExecutionAgentStore()
+              const quiet = { suppressErrorToast: true }
+              const inventory = agents.loaded ? Promise.resolve() : agents.fetchAll(quiet)
+              void inventory.then(() => {
+                if (this.selectedSessionId === id && this.current?.id === id && !this.sessionVerifying
+                  && this.current.preferredExecutionAgentId === computer) return agents.wake(computer, quiet)
+              }).catch(() => {})
+            }
             if (session.activeRun && this.runId !== session.activeRun.id) {
               this.watchRun(id, session.activeRun.id, session.activeRun)
             } else if (!session.activeRun && !this.running) {

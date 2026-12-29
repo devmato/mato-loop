@@ -216,7 +216,7 @@ it('selects, switches and clears a computer while keeping offline computers last
   ] })
   const chat = useChatStore()
   root = document.createElement('div'); document.body.append(root)
-  app = createApp({ render: () => h(ComputerChoiceStrip, { session: chat.activeContext, onUpdate: chat.updateActive }) })
+  app = createApp({ render: () => h(ComputerChoiceStrip, { session: chat.activeContext, disabled: chat.outboxSaving, onUpdate: chat.updateActive }) })
   app.use(pinia).use(Quasar, { components: { QBtn, QIcon } })
   app.mount(root)
   await nextTick()
@@ -241,4 +241,20 @@ it('selects, switches and clears a computer while keeping offline computers last
   useExecutionAgentStore().byId('one').updateRequired = true
   await nextTick()
   expect(root.querySelector('[aria-label^="Notebook: Update erforderlich"]').disabled).toBe(true)
+
+  const computer = { id: 'linux', integrated: true, connected: false, powerState: 'sleeping' }
+  useExecutionAgentStore().items = [computer]
+  await nextTick()
+  let finish
+  mocks.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  root.querySelector('[aria-label*="Ruhezustand"]').click()
+  expect(chat.sessionSettingsPending).toBe(1)
+  chat.drafts.newSession.options = { ...chat.activeContext }
+  chat.outboxSaving = true
+  await nextTick()
+  chat.outboxSaving = false
+  await nextTick()
+  finish({ data: { ...computer, connected: true, pairingState: 'paired', powerState: 'connected', homeDirectory: '/home/user' } })
+  await vi.waitFor(() => expect(chat.activeContext).toMatchObject({ preferredExecutionAgentId: 'linux', currentDirectory: '/home/user' }))
+  expect(chat.sessionSettingsPending).toBe(0)
 })

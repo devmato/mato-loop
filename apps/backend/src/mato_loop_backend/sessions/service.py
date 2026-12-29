@@ -49,6 +49,7 @@ from mato_loop_backend.execution import (
 )
 from mato_loop_backend.execution.client import _absolute_path
 from mato_loop_backend.execution.paths import is_absolute_path, within
+from mato_loop_backend.execution.provisioning import enabled, ensure_awake, owned_computer
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionMoveReceipt, SessionStorageError
 from mato_loop_backend.media.attachments import AttachmentInput, AttachmentService
@@ -77,6 +78,7 @@ from mato_loop_backend.permissions.resolution import tool_execution_policy
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     AiSettings,
+    GeneralSettings,
     InstanceLimits,
     SettingsStore,
     ToolExecutionPolicy,
@@ -322,15 +324,21 @@ async def validate_execution_preferences(
             ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id
         )
     )
-    if agent is None:
+    if agent is None or not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
         raise SessionServiceError(
             404, "executionAgent.notFound", field="preferredExecutionAgentId"
         )
-    if agent.revoked_at is not None and not defer_unavailable:
+    unavailable = agent.revoked_at is not None
+    if unavailable and not defer_unavailable:
         raise SessionServiceError(
             409, "executionAgent.revoked", field="preferredExecutionAgentId"
         )
-    snapshot = execution_agent_connections.snapshot(agent.id) if switching_computer else None
+    # Switches already woke the target before recording its revision and generation.
+    if not switching_computer and not unavailable:
+        unavailable = not await ensure_awake(db, agent)
+        if unavailable and (not defer_unavailable or agent.user_id != user_id):
+            raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
+    snapshot = execution_agent_connections.snapshot(agent.id)
     if switching_computer and snapshot is None:
         raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
     if switching_computer and not current_directory:
@@ -339,19 +347,15 @@ async def validate_execution_preferences(
         await db.commit()
         home = await execution_home(db, agent, switching_computer=True)
         return (home, agent.home_filesystem_policy) if home is not None else (None, None)
-    selected = current_directory or (
-        agent.home_directory if agent.revoked_at is not None else await execution_home(db, agent)
-    )
+    selected = current_directory or (agent.home_directory if unavailable else await execution_home(db, agent))
     if selected is None:
         return None, None
     try:
         selected = _absolute_path(selected)
     except ValueError as exc:
         raise SessionServiceError(400, "session.invalidWorkingDirectory", field="currentDirectory") from exc
-    if agent.revoked_at is not None:
+    if unavailable:
         return selected, None
-    if not switching_computer:
-        snapshot = execution_agent_connections.snapshot(agent.id)
     if snapshot is None or "filesystem.resolve" not in snapshot:
         if defer_unavailable:
             return selected, None
@@ -393,6 +397,16 @@ def remember_computer_directory(
     return updated or None
 
 
+async def computer_switch_binding(db: AsyncSession, user_id: UUID, target_id: UUID) -> tuple[int, int | None]:
+    """Wake an owned switch target before probing paths or locking either row."""
+    agent = await owned_computer(db, user_id, target_id)
+    if agent is None:
+        raise SessionServiceError(404, "executionAgent.notFound", field="preferredExecutionAgentId")
+    if not await ensure_awake(db, agent) or execution_agent_connections.snapshot(agent.id) is None:
+        raise SessionServiceError(409, "executionAgent.unavailable", field="currentDirectory")
+    return agent.revision, execution_agent_connections.generation(agent.id)
+
+
 async def resolve_computer_switch(
     db: AsyncSession, user_id: UUID, target_id: UUID, source_id: UUID | None,
     current_directory: str | None, coding_workspace: dict[str, Any] | None,
@@ -428,13 +442,7 @@ async def workspace_context(db: AsyncSession, item: ChatSession) -> dict[str, An
     }
     if agent_id is None:
         return context
-    agent = await db.scalar(
-        select(ExecutionAgent).where(
-            ExecutionAgent.id == agent_id,
-            ExecutionAgent.user_id == item.user_id,
-            ExecutionAgent.revoked_at.is_(None),
-        )
-    )
+    agent = await owned_computer(db, item.user_id, agent_id)
     snapshot = execution_agent_connections.snapshot(agent_id)
     if agent is None or snapshot is None:
         return context
@@ -2509,13 +2517,7 @@ async def update_session(
         source_binding = (source.preferred_execution_agent_id, source.current_directory, source.workspace_mode,
                           source.project_id, source.coding_workspace)
         if target_id != source.preferred_execution_agent_id:
-            target_query = select(ExecutionAgent).where(
-                ExecutionAgent.id == target_id, ExecutionAgent.user_id == user.id,
-            ).execution_options(populate_existing=True)
-            target = await db.scalar(target_query)
-            if target is None:
-                raise SessionServiceError(404, "executionAgent.notFound", field="preferredExecutionAgentId")
-            target_binding = (target.revision, execution_agent_connections.generation(target_id))
+            target_binding = await computer_switch_binding(db, user.id, target_id)
             if "current_directory" in fields:
                 resolved_switch = await validate_execution_preferences(
                     db, user.id, target_id, payload.current_directory, switching_computer=True,
@@ -2796,9 +2798,9 @@ async def update_session(
         )
         previous_directory = item.current_directory
         if resolved_switch is not None:
-            target = await db.scalar(target_query.with_for_update(read=True))
+            target = await owned_computer(db, user.id, target_id, lock="share")
             generation = execution_agent_connections.generation(target_id)
-            if target is None or target.revoked_at is not None or generation is None:
+            if target is None or generation is None:
                 raise SessionServiceError(409, "executionAgent.unavailable")
             if target_binding != (target.revision, generation):
                 raise SessionServiceError(409, "session.workspaceChanged")

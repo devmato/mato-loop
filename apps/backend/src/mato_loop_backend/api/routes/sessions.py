@@ -53,6 +53,7 @@ from mato_loop_backend.diagnostics.timing import (
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections, shell_jobs
+from mato_loop_backend.execution.provisioning import allowed_agents, owned_computer
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.media.attachments import (
@@ -127,6 +128,7 @@ from mato_loop_backend.sessions.state import deleted_session_clause
 from mato_loop_backend.sessions.templates import load_template, without_retired_agent_models
 from mato_loop_backend.settings import (
     AiSettings,
+    GeneralSettings,
     InstanceLimits,
     MemorySettings,
     SettingsStore,
@@ -413,6 +415,7 @@ async def _session_list_serializer(
         ExecutionAgent.id.in_(agent_ids),
         ExecutionAgent.user_id == user_id,
         ExecutionAgent.revoked_at.is_(None),
+        allowed_agents(await SettingsStore.load(db, GeneralSettings)),
     ))).all() if agent_ids else []
     snapshots = {
         agent_id: execution_agent_connections.snapshot(agent_id)
@@ -678,14 +681,10 @@ async def session_defaults(
             preferred_agent_id = project.default_execution_agent_id
             current_directory = project.default_current_directory
     if preferred_agent_id is not None:
-        agent = await db.scalar(
-            select(ExecutionAgent).where(
-                ExecutionAgent.id == preferred_agent_id,
-                ExecutionAgent.user_id == user.id,
-                ExecutionAgent.revoked_at.is_(None),
-            )
-        )
-        if agent is not None and current_directory is None:
+        agent = await owned_computer(db, user.id, preferred_agent_id)
+        if agent is None:
+            preferred_agent_id = current_directory = None
+        elif current_directory is None:
             current_directory = await _execution_home(db, agent)
     return {
         "modelId": str(configured_model) if configured_model else None,

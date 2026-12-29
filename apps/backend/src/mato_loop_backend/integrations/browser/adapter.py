@@ -36,6 +36,7 @@ from mato_loop_backend.execution.browser_contracts import (
 from mato_loop_backend.execution.client import ExecutionClient, ExecutionClientError
 from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.protocol import WireModel
+from mato_loop_backend.execution.provisioning import owned_computer
 from mato_loop_backend.files.service import FileRoot
 from mato_loop_backend.integrations.contracts import IntegrationAdapterDefinition, ToolContribution
 from mato_loop_backend.integrations.service import _load_integrations
@@ -79,23 +80,16 @@ def _find(settings: UserIntegrationSettings, integration_id: UUID) -> Integratio
     return instance
 
 
-async def _owned_agent(db: AsyncSession, owner_id: UUID, agent_id: UUID | None) -> None:
-    if agent_id is None or await db.scalar(select(ExecutionAgent.id).where(
-        ExecutionAgent.id == agent_id,
-        ExecutionAgent.user_id == owner_id,
-        ExecutionAgent.revoked_at.is_(None),
-    )) is None:
-        raise ExecutionClientError("executionAgent.notFound")
-
-
 async def load_browser_integration(
     db: AsyncSession, owner_id: UUID, integration_id: UUID, *, require_enabled: bool = True,
-) -> IntegrationInstance:
+) -> tuple[IntegrationInstance, ExecutionAgent]:
     instance = _find(await browser_settings(db, owner_id), integration_id)
-    await _owned_agent(db, owner_id, instance.execution_agent_id)
+    agent = await owned_computer(db, owner_id, instance.execution_agent_id)
+    if agent is None:
+        raise ExecutionClientError("executionAgent.notFound")
     if require_enabled and not instance.enabled:
         raise ExecutionClientError("browser.unavailable")
-    return instance
+    return instance, agent
 
 
 def browser_client(agent_id: UUID) -> ExecutionClient:
@@ -113,7 +107,8 @@ class BrowserIntegrationService:
         name: str, enabled: bool,
     ) -> UserIntegrationSettings:
         settings = await browser_settings(db, owner_id, for_update=True)
-        await _owned_agent(db, owner_id, execution_agent_id)
+        if await owned_computer(db, owner_id, execution_agent_id) is None:
+            raise ExecutionClientError("executionAgent.notFound")
         if any(item.adapter_type == "browser" and item.execution_agent_id == execution_agent_id
                for item in settings.instances):
             raise ExecutionClientError("browser.busy")
@@ -132,7 +127,13 @@ class BrowserIntegrationService:
     ) -> UserIntegrationSettings:
         settings = await browser_settings(db, owner_id, for_update=True, expected_instance=expected_instance)
         instance = _find(settings, integration_id)
-        await _owned_agent(db, owner_id, instance.execution_agent_id)
+        # Existing bindings can still be managed while the computer is disabled.
+        if await db.scalar(select(ExecutionAgent.id).where(
+            ExecutionAgent.id == instance.execution_agent_id,
+            ExecutionAgent.user_id == owner_id,
+            ExecutionAgent.revoked_at.is_(None),
+        )) is None:
+            raise ExecutionClientError("executionAgent.notFound")
         if changes.get("execution_agent_id", instance.execution_agent_id) != instance.execution_agent_id:
             raise ExecutionClientError("browser.bindingChanged")
         if "name" in changes:

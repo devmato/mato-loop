@@ -4,6 +4,7 @@ import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { reorderedTabs } from 'src/shared/ui/useTabReorder'
 import { api } from 'src/boot/axios'
 import { useChatStore } from 'src/features/chat/store'
+import { useExecutionAgentStore } from 'stores/execution-agents'
 import {
   controlCenterFixedAppIds,
   controlCenterGlobalSectionIds,
@@ -284,6 +285,14 @@ export const useControlCenterStore = defineStore('control-center', {
       || (Screen.lt.md ? state.mobileOpen : useSessionTabsStore().controlCenterOpen),
     activeContentId: (state) => state.activeGlobalSectionId || state.activeAppId,
     activeTab: (state) => state.tabs.find((tab) => tab.tabId === state.activeAppId) || null,
+    tabComputerId: state => id => {
+      if (['terminal', 'computer-files', 'git', 'browser'].includes(id)) {
+        const chat = useChatStore()
+        return (state.sessionId ? chat.current : chat.activeContext)?.preferredExecutionAgentId
+      }
+      const file = state.tabs.find(tab => tab.tabId === id)?.fileTarget
+      return file?.scope === 'filesystem' ? file.executionAgentId : null
+    },
     fileTabs: (state) => state.tabs.filter((tab) => tab.kind === 'file'),
     fileTabsForTarget: (state) => (value) => {
       const target = normalizedFileTarget(value)
@@ -488,7 +497,7 @@ export const useControlCenterStore = defineStore('control-center', {
       this.gitAutoAdded = true
       return this.ensureApp('git')
     },
-    async openApp(appId) {
+    async openApp(appId, { reveal = true } = {}) {
       if (appId === 'approvals') appId = 'notifications'
       if (appId === 'file-viewer') return null
       if (controlCenterGlobalSectionIds.has(appId)) {
@@ -501,6 +510,8 @@ export const useControlCenterStore = defineStore('control-center', {
         this.requestedAppId = null
         return this.setOpen(true)
       }
+      const computer = this.ready && this.tabComputerId(appId)
+      if (computer) void useExecutionAgentStore().wake(computer)
       if (!this.sessionId && this.ready && !['session', 'git'].includes(appId) && controlCenterIntegrationIds.has(appId)) {
         const session = await useChatStore().createEmptySession({
           tabs: this.tabs.some((tab) => tab.appId === appId) ? this.tabs : [...this.tabs, appTab(appId)],
@@ -515,6 +526,7 @@ export const useControlCenterStore = defineStore('control-center', {
       const exists = this.tabs.some((tab) => tab.tabId === appId)
       if (!exists && !controlCenterIntegrationIds.has(appId)) return
       this.activeGlobalSectionId = null
+      if (!reveal && appId === this.activeAppId) return
       if (!this.ready) {
         this.requestedAppId = appId
         this.pendingReveal = { mode: visibilityMode() }
@@ -529,7 +541,7 @@ export const useControlCenterStore = defineStore('control-center', {
         tabs: exists ? this.tabs : [...this.tabs, appTab(appId)],
         activeAppId: appId,
         fileView: this.fileView
-      }, { reveal: true, browserTabAction: appId === 'browser' && !exists ? 'add' : null })
+      }, { reveal, browserTabAction: appId === 'browser' && !exists ? 'add' : null })
     },
     ensureApp(appId) {
       if (!controlCenterIntegrationIds.has(appId) || this.tabs.some((tab) => tab.appId === appId)) return
@@ -568,11 +580,8 @@ export const useControlCenterStore = defineStore('control-center', {
       })
     },
     async activate(appId) {
-      if (!this.tabs.some((tab) => tab.tabId === appId)) return
-      if (!this.sessionId && appId !== 'session') return this.openApp(appId)
-      this.activeGlobalSectionId = null
-      if (appId === this.activeAppId) return
-      return this.save({ tabs: this.tabs, activeAppId: appId, fileView: this.fileView })
+      if (!this.ready || !this.tabs.some((tab) => tab.tabId === appId)) return
+      return this.openApp(appId, { reveal: !this.sessionId && appId !== 'session' })
     },
     async removeIntegration(appId) {
       if (controlCenterFixedAppIds.has(appId)) return
@@ -622,6 +631,7 @@ export const useControlCenterStore = defineStore('control-center', {
         if (existing) {
           await this.openApp(tabId)
         } else {
+          if (target.scope === 'filesystem') void useExecutionAgentStore().wake(target.executionAgentId)
           await this.save({
             tabs: [...this.tabs, { tabId, kind: 'file', appId: 'file-viewer', pinned: false, fileTarget: target }],
             activeAppId: tabId, fileView: this.fileView

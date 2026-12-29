@@ -32,7 +32,7 @@
         <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary">
           <q-tab name="overview" label="Übersicht" :disable="blocked" />
           <q-tab name="settings" label="Einstellungen" :disable="blocked" />
-          <q-tab name="actions" label="Aktionen" :disable="blocked" />
+          <q-tab v-if="!agent.integrated" name="actions" label="Aktionen" :disable="blocked" />
         </q-tabs>
         <q-separator />
       </template>
@@ -119,7 +119,7 @@
                 </div>
               </template>
               <AppSelect dense
-                v-else
+                v-else-if="!isEditing"
                 v-model="pairingDurationSeconds"
                 outlined
                 emit-value
@@ -127,24 +127,26 @@
                 :options="pairingDurationOptions"
                 label="Gültigkeitsdauer des Kopplungstokens"
               />
-              <q-separator />
-              <AppSelect
-                v-model="autoUpdateEnabled" dense outlined emit-value map-options stack-label
-                :display-value="autoUpdateEnabled === null ? autoUpdateOptions[0].label : undefined"
-                label="Automatische Agent-Updates" :options="autoUpdateOptions"
-              />
-              <AppSelect
-                v-if="(agent?.platform || installationPlatform) !== 'darwin'"
-                v-model="sudoCredentialId" dense outlined emit-value map-options stack-label
-                label="sudo-Passwort" :options="sudoOptions" :loading="variables.loading"
-                :disable="blocked || variables.loading || variables.loadFailed"
-                :display-value="sudoOptions.find(option => option.value === sudoCredentialId)?.label || 'Secret nicht mehr verfügbar'"
-                hint="Vorhandenes Secret für Linux-Updates und berechtigte Admin-Ausführungen. Verwaltung unter Variablen & Secrets."
-              />
-              <q-btn v-if="variables.loadFailed" flat no-caps label="Secrets erneut laden" @click="loadSecrets" />
+              <template v-if="!agent?.integrated">
+                <q-separator />
+                <AppSelect
+                  v-model="autoUpdateEnabled" dense outlined emit-value map-options stack-label
+                  :display-value="autoUpdateEnabled === null ? autoUpdateOptions[0].label : undefined"
+                  label="Automatische Agent-Updates" :options="autoUpdateOptions"
+                />
+                <AppSelect
+                  v-if="(agent?.platform || installationPlatform) !== 'darwin'"
+                  v-model="sudoCredentialId" dense outlined emit-value map-options stack-label
+                  label="sudo-Passwort" :options="sudoOptions" :loading="variables.loading"
+                  :disable="blocked || variables.loading || variables.loadFailed"
+                  :display-value="sudoOptions.find(option => option.value === sudoCredentialId)?.label || 'Secret nicht mehr verfügbar'"
+                  hint="Vorhandenes Secret für Linux-Updates und berechtigte Admin-Ausführungen. Verwaltung unter Variablen & Secrets."
+                />
+                <q-btn v-if="variables.loadFailed" flat no-caps label="Secrets erneut laden" @click="loadSecrets" />
+              </template>
             </q-card-section>
           </q-tab-panel>
-          <q-tab-panel v-if="isEditing" name="actions" class="q-pa-none">
+          <q-tab-panel v-if="isEditing && !agent.integrated" name="actions" class="q-pa-none">
             <q-card-section class="q-gutter-y-md">
               <slot name="actions" />
             </q-card-section>
@@ -254,12 +256,15 @@ let initialization = 0
 async function save() {
   if (
     blocked.value || tab.value !== 'settings'
-    || (!isEditing.value && pairingDurationSeconds.value === null)
+    || (!isEditing.value && (!agents.personalComputersAllowed || pairingDurationSeconds.value === null))
     || !await formRef.value?.validate()
   ) return
   const agent = props.agent
-  const values = { alias: alias.value.trim(), ...settings, autoUpdateEnabled: autoUpdateEnabled.value }
-  if (sudoCredentialId.value !== (agent?.sudoCredentialId ?? null)) values.sudoCredentialId = sudoCredentialId.value
+  const values = { alias: alias.value.trim(), ...settings }
+  if (!agent?.integrated) {
+    values.autoUpdateEnabled = autoUpdateEnabled.value
+    if (sudoCredentialId.value !== (agent?.sudoCredentialId ?? null)) values.sudoCredentialId = sudoCredentialId.value
+  }
   const submittedDefault = useAsDefault.value
   saving.value = true
   try {
@@ -269,8 +274,7 @@ async function save() {
       emit('created', result)
       return
     }
-    if ([...policyFields, ...shellFields].some(({ key }) => values[key] !== agent[key]) || values.alias !== agent.alias
-      || values.autoUpdateEnabled !== (agent.autoUpdateEnabled ?? null) || Object.hasOwn(values, 'sudoCredentialId')) {
+    if (Object.entries(values).some(([key, value]) => value !== (agent[key] ?? null))) {
       await agents.update(agent.id, values)
     }
     if (submittedDefault !== initialDefault.value && !(submittedDefault && props.agent?.updateRequired)) {
@@ -301,7 +305,7 @@ watch(() => props.modelValue, async (open) => {
   alias.value = props.agent?.alias || ''
   autoUpdateEnabled.value = props.agent?.autoUpdateEnabled ?? null
   sudoCredentialId.value = props.agent?.sudoCredentialId ?? null
-  void loadSecrets()
+  if (!props.agent?.integrated) void loadSecrets()
   for (const { key } of [...policyFields, ...shellFields]) {
     settings[key] = props.agent?.[key] ?? (key.endsWith('Enabled') ? true : key === 'homeFilesystemPolicy' ? 'auto' : 'ask')
   }

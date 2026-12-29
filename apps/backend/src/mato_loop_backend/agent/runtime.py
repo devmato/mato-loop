@@ -55,6 +55,7 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
+from mato_loop_backend.execution.provisioning import ensure_awake
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorageError
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
@@ -97,6 +98,7 @@ from mato_loop_backend.sessions.trust import handoff_model_binding
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     AiSettings,
+    GeneralSettings,
     InstanceLimits,
     SettingsStore,
     ToolExecutionPolicy,
@@ -152,6 +154,13 @@ class _AuthorizationInputs:
     profile: AgentProfile
     integrations: IntegrationSettings
     session_write_paths: list[str] | None
+
+
+async def _wake_run_computer(db: AsyncSession, agent: ExecutionAgent) -> None:
+    if not (await SettingsStore.load(db, GeneralSettings)).integrated_computer_enabled:
+        raise AgentRunError("executionAgent.unavailable")
+    if not await ensure_awake(db, agent):
+        raise AgentRunError("session.computerOffline")
 
 
 class AgentRuntime:
@@ -464,6 +473,10 @@ class AgentRuntime:
             if execution_agent is None:
                 raise AgentRunError("executionAgent.unavailable")
             if execution_agent.revoked_at is None:
+                # Shell delivery preflights before commit. Wake before the new run's
+                # foreign key can block registration and before checking the binding.
+                if shell_continuation is not None and execution_agent.integrated:
+                    await _wake_run_computer(db, execution_agent)
                 snapshot = execution_agent_connections.snapshot(execution_agent.id)
         if agent_profile_id_override is not None and profile_id != chat_session.agent_profile_id:
             await db.execute(
@@ -699,7 +712,6 @@ class AgentRuntime:
             current_directory_snapshot=current_directory,
             execution_operations=sorted(snapshot) if snapshot is not None else [],
         )
-        db.add(run)
         commit_task: asyncio.Task[None] | None = None
         try:
             await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
@@ -754,6 +766,8 @@ class AgentRuntime:
                 agent_run_support._snapshot_tool_call_limit(input_message, failed_run.id, metadata["maxToolCalls"])
             agent_run_support._snapshot_tool_call_limit(input_message, run.id, profile.max_tool_calls if profile is not None else 25)
             run.input_message_id = input_message.id
+            # Retried Git commands may need to wake the computer before this FK is inserted.
+            db.add(run)
             await db.flush()
             commit_task = asyncio.create_task(db.commit())
             await asyncio.shield(commit_task)
@@ -1195,6 +1209,13 @@ class AgentRuntime:
         agent = await db.get(ExecutionAgent, run.execution_agent_id) if run.execution_agent_id is not None else None
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
             raise AgentRunError("executionAgent.unavailable")
+        if agent is not None and agent.integrated and not keep_transaction:
+            await _wake_run_computer(db, agent)
+            # Admission may have seen an unpaired computer. Bind the first turn to
+            # the registered revision, but retain an existing retry's binding.
+            if input_message is not None or run.execution_agent_revision is None:
+                run.execution_agent_revision = agent.revision
+            run.execution_operations = sorted(execution_agent_connections.snapshot(agent.id) or ())
         base_profile = profile.base_profile_id or profile.id
         needs_workspace = base_profile in {PLAN_PROFILE_ID, BUILD_PROFILE_ID, INTERACTIVE_PROFILE_ID}
         path = run.current_directory_snapshot

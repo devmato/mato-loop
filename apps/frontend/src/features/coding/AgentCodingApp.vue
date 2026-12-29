@@ -42,8 +42,8 @@ import {
   controlCenterIntegrationManifest,
   codingControlCenterAvailable,
   computerFilesControlCenterAvailable,
-  gitControlCenterAvailable,
-  terminalControlCenterState
+  gitLaunchAvailable,
+  terminalLaunchAvailable
 } from 'src/app/control-center/manifest'
 import { useChatStore } from 'src/features/chat/store'
 import { useControlCenterStore } from 'stores/control-center'
@@ -62,10 +62,10 @@ const activeProject = computed(() => projects.items.find(
   (project) => project.id === (chat.current ? chat.current.projectId : chat.sessionsProjectId)
 ))
 const actions = computed(() => [
-  { id: 'git', label: 'Git', caption: 'Arbeitsbereich, Repository-Status und Git-Aktionen öffnen', icon: 'account_tree', available: gitControlCenterAvailable(chat.activeContext, executionAgents) },
+  { id: 'git', label: 'Git', caption: 'Arbeitsbereich, Repository-Status und Git-Aktionen öffnen', icon: 'account_tree', available: gitLaunchAvailable(chat.activeContext, executionAgents) },
   { id: 'files', label: 'Session-Dateien', caption: 'Dateien dieser Session öffnen', icon: 'folder_open', available: true },
   { id: 'computer-files', label: 'Computer-Dateien', caption: 'Dateien auf dem verbundenen Computer öffnen', icon: 'folder_shared', available: computerFilesControlCenterAvailable(chat.activeContext, executionAgents) },
-  { id: 'terminal', label: 'Terminal', caption: 'Terminal für diese Session öffnen', icon: 'terminal', available: terminalControlCenterState(chat.current, executionAgents).available },
+  { id: 'terminal', label: 'Terminal', caption: 'Terminal für diese Session öffnen', icon: 'terminal', available: terminalLaunchAvailable(chat.current, executionAgents) },
   { ...controlCenterIntegrationManifest.find((item) => item.id === 'browser'), caption: 'Browser auf dem verbundenen Computer öffnen', available: browserControlCenterAvailable(chat.current, executionAgents, integrations) },
   { id: 'coding', label: 'OpenCode', caption: 'Bestehende OpenCode-App öffnen', icon: 'code', available: codingControlCenterAvailable(activeProject.value) }
 ].filter((action) => action.available))

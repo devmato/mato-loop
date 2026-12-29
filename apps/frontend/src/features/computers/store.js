@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
 import { api } from 'src/boot/axios'
-import { agentAvailable } from './display'
+import { agentAvailable, canWake } from './display'
 
 let fetchPromise = null
 let statusPromise = null
@@ -24,9 +24,11 @@ export function absoluteWebsocketUrl(value, location = globalThis.location) {
 export const useExecutionAgentStore = defineStore('execution-agents', {
   state: () => ({
     items: [],
+    waking: new Map(),
     backendVersion: null,
     installationTarget: null,
     autoUpdateDefault: false,
+    personalComputersAllowed: true,
     defaultExecutionAgentId: null,
     pairingPolicy: null,
     loading: false,
@@ -65,6 +67,7 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
         this.backendVersion = data.backendVersion || null
         this.installationTarget = data.installationTarget || null
         this.autoUpdateDefault = data.autoUpdateDefault ?? false
+        this.personalComputersAllowed = data.personalComputersAllowed ?? true
         this.defaultExecutionAgentId = data.defaultExecutionAgentId || null
         this.loaded = true
       } catch (error) {
@@ -89,16 +92,39 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
     async fetchStatus(config) {
       if (statusPromise) return statusPromise
       if (fetchPromise) await fetchPromise.catch(() => {})
+      const previous = new Set(this.items)
       statusPromise = api.get('/execution-agents/status', config).then(({ data }) => {
-        const byId = new Map(data.items.map(({ id, connected, updateRequired, lastSeenAt, operations, revision }) => (
-          [id, { connected, updateRequired, lastSeenAt, operations, revision }]
-        )))
+        const byId = new Map(data.items.map(item => [item.id, item]))
+        let newlyPaired = false
         this.items = this.items.map((agent) => {
           const status = byId.get(agent.id)
-          return status && agent.pairingState === 'paired' ? { ...agent, ...status } : agent
+          if (!status || !previous.has(agent)) return agent
+          if (agent.pairingState !== 'paired' && status.connected) {
+            // The status payload lacks the home directory and pairing details.
+            newlyPaired = true
+            return agent
+          }
+          return agent.integrated || agent.pairingState === 'paired' ? { ...agent, ...status } : agent
         })
+        if (newlyPaired) return this.fetchAll(config, { reconcile: true })
       }).finally(() => { statusPromise = null })
       return statusPromise
+    },
+    async wake(id, config) {
+      if (this.waking.has(id)) return this.waking.get(id)
+      const agent = this.byId(id)
+      if (!canWake(agent)) return agentAvailable(agent) ? agent : null
+      const request = api.post(`/execution-agents/${id}/wake`, null, config).then(async ({ data }) => {
+        // A list request started during boot can still contain the sleeping state.
+        if (fetchPromise) await fetchPromise.catch(() => {})
+        this.items = this.items.map(item => item.id === id ? data : item)
+        return agentAvailable(data) ? this.byId(id) : null
+      }).catch(() => {
+        void this.fetchStatus({ suppressErrorToast: true }).catch(() => {})
+        return null
+      }).finally(() => this.waking.delete(id))
+      this.waking.set(id, request)
+      return request
     },
     expirePairingTokens(now) {
       this.items = this.items.map((agent) => {

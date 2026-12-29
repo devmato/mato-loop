@@ -26,6 +26,8 @@ vi.mock('src/app/control-center/apps', async () => {
 })
 
 import ControlCenterPanel from '../src/app/control-center/ControlCenterPanel.vue'
+import { useChatStore } from 'src/features/chat/store'
+import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useControlCenterStore } from '../src/stores/control-center'
 import { useApprovalStore } from '../src/stores/approvals'
 import { useQuestionStore } from '../src/stores/questions'
@@ -105,6 +107,18 @@ function notificationButton() {
 }
 
 describe('control center panel', () => {
+  it('restores a sleeping terminal without starting it until requested', async () => {
+    const agents = useExecutionAgentStore()
+    agents.items = [{ id: 'linux', integrated: true, connected: false, powerState: 'sleeping' }]
+    useChatStore().activeContext.preferredExecutionAgentId = 'linux'
+    const wake = vi.spyOn(agents, 'wake').mockResolvedValue(null)
+    await draftApp('terminal')
+    await mountPanel()
+    expect(wake).not.toHaveBeenCalled()
+    ;[...root.querySelectorAll('button')].find(button => button.textContent.includes('Computer starten')).click()
+    expect(wake).toHaveBeenCalledExactlyOnceWith('linux')
+  })
+
   it('requests a desktop size toggle only from the tab bar background', async () => {
     await draftApp('browser')
     const onToggleMaximized = vi.fn()

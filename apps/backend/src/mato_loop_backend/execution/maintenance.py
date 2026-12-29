@@ -15,6 +15,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.build_info import build_revision, component_manifest, is_clean_build
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.execution import ExecutionAgentError, execution_agent_connections
+from mato_loop_backend.execution.provisioning import enabled
 from mato_loop_backend.models import ExecutionAgent
 from mato_loop_backend.personal_variables import (
     PersonalVariableError,
@@ -73,6 +74,10 @@ async def start_maintenance(
     agent_id = agent.id
     if agent.revoked_at is not None:
         raise ApiError(409, "executionAgent.revoked")
+    if not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+        raise ApiError(403, "executionAgent.disabled")
+    if agent.integrated:
+        raise ApiError(403, "executionAgent.managed")
     if not agent.signing_required and action != "update":
         raise ApiError(409, "maintenance.unavailable")
     if (
@@ -118,11 +123,19 @@ async def start_maintenance(
     }
     await db.commit()
     try:
-        if (
-            action == "update" and agent.platform == "linux" and "maintenance.update" not in agent.operations
-            and sudo_password is None and agent.sudo_credential_id
-        ):
-            credential = await get_personal_variable(db, agent.user_id, agent.sudo_credential_id)
+        credential_id = (
+            agent.sudo_credential_id
+            if action == "update" and agent.platform == "linux"
+            and "maintenance.update" not in agent.operations and sudo_password is None
+            else None
+        )
+        # Admission locks were released. Recheck without holding a connection across dispatch.
+        async with db.begin():
+            if credential_id:
+                credential = await get_personal_variable(db, agent.user_id, credential_id)
+            if not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+                raise ApiError(403, "executionAgent.disabled")
+        if credential_id:
             if credential is None or credential.metadata_json.get("secret") is not True:
                 raise ApiError(409, "personalVariable.notFound")
             try:
@@ -163,7 +176,7 @@ async def start_maintenance(
         )
         current = await db.get(ExecutionAgent, agent_id, with_for_update=True, populate_existing=True)
         if current and current.maintenance and current.maintenance["jobId"] == job_id:
-            if code == "maintenance.busy" or (
+            if code in {"maintenance.busy", "executionAgent.disabled"} or (
                 not automatic and code in {"process.sudoAuthRequired", "process.sudoAuthFailed"}
             ):
                 current.maintenance = previous
@@ -192,7 +205,9 @@ async def auto_update_agents(agent_id: UUID | None = None) -> None:
     try:
         target = installation_target()
         async with AsyncSessionFactory() as db:
-            statement = select(ExecutionAgent.id).where(ExecutionAgent.revoked_at.is_(None))
+            statement = select(ExecutionAgent.id).where(
+                ExecutionAgent.revoked_at.is_(None), ExecutionAgent.integrated.is_(False),
+            )
             statement = statement.where(
                 ExecutionAgent.id == agent_id if agent_id else ExecutionAgent.auto_update_enabled.is_(None)
             )
@@ -206,9 +221,13 @@ async def auto_update_agents(agent_id: UUID | None = None) -> None:
                     if agent is None or agent.revoked_at is not None or agent.token_hash is None:
                         continue
                     settings = await SettingsStore.load(db, GeneralSettings)
-                    enabled = agent.auto_update_enabled if agent.auto_update_enabled is not None else settings.agent_auto_update_enabled
+                    auto_update = (
+                        agent.auto_update_enabled if agent.auto_update_enabled is not None
+                        else settings.agent_auto_update_enabled
+                    )
                     if (
-                        not enabled or agent.agent_version == target.version
+                        agent.integrated or not enabled(agent, settings)
+                        or not auto_update or agent.agent_version == target.version
                         or not {"maintenance.start", "maintenance.update"}.intersection(agent.operations)
                         or (agent_id is None and agent.auto_update_enabled is not None)
                     ):

@@ -36,7 +36,13 @@ from mato_loop_backend.sessions.service import (
     resolve_computer_switch,
     validate_execution_preferences,
 )
-from mato_loop_backend.settings import AiSettings, SettingsStore, ToolExecutionPolicy, TrustLevel
+from mato_loop_backend.settings import (
+    AiSettings,
+    GeneralSettings,
+    SettingsStore,
+    ToolExecutionPolicy,
+    TrustLevel,
+)
 from mato_loop_backend.settings.models import (
     LlmProviderConfig,
     ModelConfig,
@@ -46,7 +52,7 @@ from mato_loop_backend.settings.models import (
     plan_profile,
 )
 
-pytestmark = pytest.mark.usefixtures("no_active_voice")
+pytestmark = pytest.mark.usefixtures("no_active_voice", "mock_db_settings")
 
 
 def _agent(user_id=None, **values):
@@ -99,21 +105,32 @@ async def test_coding_preflight_requires_usable_owned_computer(monkeypatch, prof
 
 
 @pytest.mark.parametrize("profile", [general_profile(), plan_profile(), build_profile(), interactive_profile()])
-async def test_preflight_allows_general_without_computer_and_coding_with_computer(monkeypatch, profile):
+@pytest.mark.parametrize("sleeping", [False, True])
+async def test_preflight_allows_general_without_computer_and_coding_with_computer(monkeypatch, profile, sleeping):
     session = ChatSession(id=uuid4(), user_id=uuid4(), agent_profile_id=profile.id)
-    agent = _agent(session.user_id)
+    agent = _agent(session.user_id, integrated=sleeping)
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="test")
     run = AgentRun(session_id=session.id, agent_profile_id=profile.id, model_config_id=model.id,
-                   execution_agent_id=None if profile.id == general_profile().id else agent.id,
+                   execution_agent_id=agent.id if sleeping or profile.id != general_profile().id else None,
                    current_directory_snapshot="/home/user")
     db = AsyncMock(spec=AsyncSession)
     db.get.side_effect = lambda model, _id, **kwargs: session if model is ChatSession else agent
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr("mato_loop_backend.agent.runtime.load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
-    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _id: {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.extended", "filesystem.write"})
+    operations = {"filesystem.resolve", "filesystem.read", "filesystem.glob", "filesystem.grep.extended", "filesystem.write"}
+
+    async def wake(_db, target):
+        target.revision += 1
+        return True
+
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(integratedComputerEnabled=True)))
+    monkeypatch.setattr("mato_loop_backend.agent.runtime.ensure_awake", wake)
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: operations if not sleeping or agent.revision == 8 else None)
     monkeypatch.setattr(ExecutionClient, "request", AsyncMock(return_value=DirectoryResult(path="/home/user")))
     await AgentRuntime._prepare_run(db, run)
+    if sleeping:
+        assert (run.execution_agent_revision, run.execution_operations) == (8, sorted(operations))
 
 
 @pytest.mark.parametrize("tier", [0, 1, 2, 3, "changed", "failed"])
@@ -189,6 +206,30 @@ async def test_preferences_require_an_executor_for_current_directory() -> None:
         await validate_execution_preferences(db, uuid4(), None, "/project")
     assert error.value.field == "currentDirectory"
     db.scalar.assert_not_awaited()
+
+
+async def test_first_message_cannot_defer_a_disabled_computer() -> None:
+    agent = _agent(integrated=True)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+    with pytest.raises(SessionServiceError, match="executionAgent.notFound"):
+        await validate_execution_preferences(db, agent.user_id, agent.id, None, defer_unavailable=True)
+
+
+async def test_first_message_resolves_home_after_initial_pairing(monkeypatch) -> None:
+    agent = ExecutionAgent(id=uuid4(), user_id=uuid4(), integrated=True, home_filesystem_policy="auto")
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+
+    async def wake(_db, target):
+        target.home_directory = "/home/user"
+        return True
+
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(integratedComputerEnabled=True)))
+    monkeypatch.setattr("mato_loop_backend.sessions.service.ensure_awake", wake)
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(return_value=DirectoryResult(path="/home/user")))
+    assert await validate_execution_preferences(db, agent.user_id, agent.id, None, defer_unavailable=True) == ("/home/user", "auto")
 
 
 async def test_preferences_resolve_absolute_directory_and_return_policy(monkeypatch) -> None:
@@ -436,7 +477,6 @@ async def test_session_payload_reports_connected_operations(monkeypatch) -> None
     }
 
 
-@pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("revoked", [False, True])
 @pytest.mark.parametrize("conflicting_command", [False, True])
 async def test_start_persists_rootless_executor_snapshot(monkeypatch, revoked, conflicting_command) -> None:

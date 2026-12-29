@@ -60,7 +60,7 @@ import { computed, defineComponent, h, ref, watch } from 'vue'
 import { QBanner, QBtn, QIcon, QInput, useQuasar } from 'quasar'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import ExecutionAgentDirectoryPickerDialog from 'src/features/computers/ExecutionAgentDirectoryPickerDialog.vue'
-import { agentOption, UPDATE_REQUIRED } from 'src/features/computers/display'
+import { agentIcon, agentOption, canLaunch, canWake, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
@@ -96,7 +96,7 @@ const providers = useProviderStore()
 const templates = useSessionTemplateStore()
 const auth = useAuthStore()
 const { confirm } = useConfirm()
-const { pending: computerPending, picker: computerPicker, select: selectComputer } = useComputerSelection(props)
+const { pending: computerPending, picker: computerPicker, selectComputer, waking } = useComputerSelection(props, emit)
 
 const has = (field) => props.fields.includes(field) && (field !== 'trust' || (auth.modelTrustEnabled && !auth.hideSessionTrust))
 const hasSessionFields = computed(() => SESSION_FIELDS.some(has))
@@ -145,30 +145,18 @@ const selectedExecutionAgent = computed(() => (
   executionAgents.byId(props.session?.preferredExecutionAgentId)
 ))
 const directoryPickerOpen = ref(false)
-const liveWorkspaceContext = computed(() => executionAgents.workspaceContextFor(props.session))
-const directoryPickerAvailable = computed(() => !props.disabled && liveWorkspaceContext.value.operations.includes('filesystem.list'))
 watch([() => props.session?.id, () => props.session?.preferredExecutionAgentId], () => {
   directoryPickerOpen.value = false
 })
 const executionAgentOptions = computed(() => {
   const options = [
-    { label: 'Kein Computer', value: null, connected: null, icon: 'computer', caption: 'Nur Backend-Funktionen verwenden' },
-    ...executionAgents.items.map((agent) => ({
-      ...agentOption(agent),
-      connected: agent.connected,
-      icon: agent.connected === false ? 'cloud_off' : 'computer',
-      caption: agent.pairingState === 'pending'
-        ? 'Kopplung ausstehend'
-        : agent.pairingState === 'unpaired'
-          ? 'Nicht gekoppelt'
-          : agent.connected ? agent.computerName || agent.platform : 'Offline'
-    }))
+    { label: 'Kein Computer', value: null, icon: 'computer', caption: 'Nur Backend-Funktionen verwenden' },
+    ...executionAgents.items.map(agentOption)
   ]
   if (props.session?.preferredExecutionAgentId && !selectedExecutionAgent.value) {
     options.push({
       label: 'Nicht verfügbarer Computer',
       value: props.session.preferredExecutionAgentId,
-      connected: false,
       icon: 'cloud_off',
       caption: 'Nicht mehr eingerichtet'
     })
@@ -180,11 +168,11 @@ const executionAgentMessage = computed(() => {
   if (!props.session?.preferredExecutionAgentId) return 'Ohne Computer stehen keine lokalen Datei- und Shell-Funktionen zur Verfügung.'
   if (!selectedExecutionAgent.value) return 'Der ausgewählte Computer ist nicht mehr eingerichtet.'
   if (selectedExecutionAgent.value.updateRequired) return UPDATE_REQUIRED
-  if (selectedExecutionAgent.value.pairingState === 'pending') return 'Die Kopplung des ausgewählten Computers steht noch aus.'
-  if (selectedExecutionAgent.value.pairingState === 'unpaired') return 'Der ausgewählte Computer ist nicht gekoppelt.'
+  if (canWake(selectedExecutionAgent.value)) return ''
+  if (!selectedExecutionAgent.value.integrated && selectedExecutionAgent.value.pairingState === 'pending') return 'Die Kopplung des ausgewählten Computers steht noch aus.'
+  if (!selectedExecutionAgent.value.integrated && selectedExecutionAgent.value.pairingState === 'unpaired') return 'Der ausgewählte Computer ist nicht gekoppelt.'
   if (!selectedExecutionAgent.value.connected) return 'Der ausgewählte Computer ist offline. Es erfolgt kein automatischer Wechsel.'
   if (!selectedExecutionAgent.value.operations?.includes('filesystem.list')) return 'Der ausgewählte Computer bietet keinen Dateizugriff an.'
-  if (!liveWorkspaceContext.value.connected) return 'Der ausgewählte Computer ist nicht verfügbar.'
   return ''
 })
 const effectiveSelection = computed(() => sessionModel(props.session, providers, displayedAgentProfileId.value))
@@ -300,13 +288,6 @@ function selectReasoning(reasoningEffort) {
   } }) })
 }
 
-function selectExecutionAgent(value) {
-  const agent = executionAgents.byId(value)
-  if (agent?.updateRequired) return
-  if (!props.session?.id) update({ preferred_execution_agent_id: value, current_directory: agent?.homeDirectory || null })
-  else if (!value || agent) void selectComputer(agent)
-}
-
 const selectProps = (extra = {}) => ({
   outlined: !props.compact,
   borderless: props.compact,
@@ -388,7 +369,7 @@ const ReasoningField = defineComponent(() => () => h(AppSelect, selectProps({
 const ComputerField = defineComponent(() => () => [
   h(AppSelect, selectProps({
     disable: props.disabled || computerPending.value,
-    loading: computerPending.value,
+    loading: computerPending.value || Boolean(waking.value),
     modelValue: props.session?.preferredExecutionAgentId,
     options: executionAgentOptions.value,
     label: props.compact ? undefined : 'Computer',
@@ -397,10 +378,10 @@ const ComputerField = defineComponent(() => () => [
     'aria-label': 'Computer auswählen',
     hint: props.compact ? undefined : 'Der Computer wird für den nächsten Lauf verwendet.',
     persistentHint: !props.compact,
-    'onUpdate:modelValue': selectExecutionAgent
+    'onUpdate:modelValue': selectComputer
   }), {
     prepend: () => h(QIcon, {
-      name: props.compact && selectedExecutionAgent.value?.connected === false ? 'cloud_off' : 'computer',
+      name: agentIcon(selectedExecutionAgent.value),
       size: props.compact ? '18px' : undefined,
       color: props.compact && props.session?.preferredExecutionAgentId && executionAgentMessage.value ? 'warning' : undefined
     }),
@@ -421,11 +402,12 @@ const ComputerField = defineComponent(() => () => [
 const DirectoryField = defineComponent(() => () => h(QInput, {
   modelValue: props.session?.currentDirectory || '',
   outlined: true, dense: true, readonly: true, label: 'Arbeitsverzeichnis', class: 'session-directory',
-  disable: props.disabled || !liveWorkspaceContext.value.connected
+  disable: props.disabled || !canLaunch(selectedExecutionAgent.value)
 }, {
   append: () => h(QBtn, {
     flat: true, round: true, dense: true, icon: 'folder_open', 'aria-label': 'Arbeitsverzeichnis auswählen',
-    disable: !directoryPickerAvailable.value || computerPending.value, onClick: () => { directoryPickerOpen.value = true }
+    disable: props.disabled || computerPending.value || Boolean(waking.value) || !canLaunch(selectedExecutionAgent.value, 'filesystem.list'),
+    onClick: () => { directoryPickerOpen.value = true }
   })
 }))
 const MemoryField = defineComponent(() => () => h(AppSelect, selectProps({

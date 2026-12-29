@@ -4,6 +4,10 @@ Ein verbundener MatoLoop Agent ermöglicht Datei- und Shell-Zugriffe auf deinem 
 
 ## Computer einrichten
 
+Ist der integrierte Computer freigeschaltet, wähle **MatoLoop** und deinen Arbeitsordner in der Session. Du brauchst weder eine Installation noch ein Kopplungstoken. Dein Home, etwa `/home/mato10002`, gehört nur deinem Konto. Anzeigename und Zugriffsrichtlinien lassen sich ändern, die Installation verwaltet die Administration.
+
+So verbindest du einen eigenen Computer, wenn die Administration das erlaubt:
+
 1. Öffne **Einstellungen > Computer > Geräte > Computer hinzufügen**.
 2. Wähle Plattform, Installationsweg und Zugriffsrichtlinien.
 3. Prüfe die Backend-Adresse. Installiere und kopple den Agenten wie unten beschrieben über eine vertrauenswürdige Verbindung. Beim Koppeln speichert er den öffentlichen Schlüssel, mit dem er signierte Aufträge prüft. Du benötigst die Computer-ID und das einmalig sichtbare Token mit begrenzter Gültigkeit.
@@ -14,20 +18,24 @@ Computer gehören deinem MatoLoop-Konto. Eine erneute Kopplung erfordert vorheri
 !!! warning "Der Agent hat Betriebssystemrechte"
     MatoLoop ist keine Betriebssystem-Sandbox. Begrenze Benutzerrechte, Mounts und Netzwerk passend zu deinem Einsatz. Direkte Aktionen in Computer-Dateien und im persönlichen Terminal verwenden deine Agent-Betriebssystemrechte, nicht die Tool-Rechte des Modells. Das Löschen eines MatoLoop-Kontos entfernt keine Computerdateien.
 
-### Mitgelieferten Docker-Agenten koppeln
+### Computer für die Instanz freigeben
 
-Die Produktionsvorlage startet den Agenten zunächst ungekoppelt. Führe im Verzeichnis deiner Produktionskonfiguration aus:
+Unter **Administration > Computer** legst du unabhängig voneinander fest:
 
-```bash
-docker compose exec matoloop-agent matoloop-agent pair
-```
+- **Integrierten Computer bereitstellen** (standardmäßig aus): Jedes aktive Konto bekommt einen eigenen Computer im gemeinsamen Container. Ohne erreichbaren Launcher ist der Schalter gesperrt. Der gespeicherte Wert bleibt erhalten.
+- **Leerlauf (Min.)** (standardmäßig 30): Bei Inaktivität endet nur der persönliche Agent-Prozess, nicht der Container. Mit `0` bleiben die Agenten aller aktiven Konten dauerhaft gestartet. Bei einer Änderung gilt der neue Wert auch für bereits laufende Agenten.
+- **Eigene Computer erlauben** (standardmäßig an): Benutzer können eigene Geräte und separat betriebene Docker-Agents verbinden. Beim Ausschalten werden bestehende Verbindungen getrennt und neue Kopplungen verhindert.
 
-Gib die im Einrichtungsdialog angezeigten Daten ein. `MATOLOOP_AGENT_DATA` wird als `/data`, `MATOLOOP_AGENT_HOME` als `/workspace` eingebunden. Konfiguration und Zugang bleiben unter `/data`; Arbeitsdateien unter `/workspace`. MatoLoop synchronisiert diese Dateien nicht mit der Session-Ablage.
+Im **Ruhezustand** bleibt der Computer auswählbar. Wenn du eine Session mit diesem Computer öffnest, startet er automatisch. Das gilt auch für Automationen und den nächsten Zugriff nach einer Pause. Die erste Verbindung kann einige Sekunden dauern. Reine Statusabfragen starten den Computer nicht. Laufende Aufträge, Dateiübertragungen, Hintergrundprozesse, offene Terminals, Browser und laufende MCP-Server verhindern den automatischen Ruhezustand. Schließe ungenutzte Terminals und Browser, wenn der Computer schlafen soll.
 
-Für nichtinteraktive Kopplung müssen Backend-WebSocket-URL, `MATOLOOP_AGENT_ID` und `MATOLOOP_AGENT_PAIRING_TOKEN` gemeinsam gesetzt sein. Compose liefert bereits die interne URL. Entferne das einmalige Token nach erfolgreicher Kopplung.
+Beende laufende Arbeiten vor dem manuellen Ausschalten. Die Computer der deaktivierten Art sind nicht mehr verfügbar. Registrierungen und Dateien bleiben erhalten. Bei integrierten Computern werden auch die Benutzerprozesse beendet.
 
-!!! warning "Rechte des vorbereiteten Containers"
-    Der Agent-Container läuft derzeit als root und mit `seccomp:unconfined`. Docker-Seccomp ist deaktiviert; Chromiums eigene Renderer-Sandbox bleibt davon getrennt. Gewähre nur die benötigten Mounts und Netzwerkzugriffe.
+!!! warning "Gemeinsames Netzwerk"
+    Nur der Launcher benötigt erhöhte Rechte. Die Agenten laufen unter verschiedenen Linux-Benutzern ohne sudo. Das trennt private Dateien, aber nicht Netzwerk, Prozesssicht und Ressourcen. Auch Dienste auf `localhost` können für andere Benutzer erreichbar sein. Nutze den Container nur für vertrauenswürdige Gruppen und sichere lokale Dienste ab.
+
+### Separaten Docker-Agenten koppeln
+
+Führe im Projektverzeichnis des separaten Stacks `docker compose exec matoloop-agent matoloop-agent pair` aus. Gib die im Einrichtungsdialog angezeigten Daten ein. Konfiguration und Zugang bleiben unter `/data`, Arbeitsdateien unter `/workspace`. Dieser eigenständige Container läuft als root mit deaktiviertem Docker-Seccomp. Begrenze Mounts und Netzwerkzugriffe.
 
 ### Desktop und Agent gemeinsam einrichten
 

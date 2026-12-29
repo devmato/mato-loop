@@ -3,7 +3,17 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -13,6 +23,7 @@ from mato_loop_backend.db.base import Base
 class ExecutionAgent(Base):
     __tablename__ = "execution_agents"
     __table_args__ = (
+        Index("uq_execution_agents_integrated_owner", "user_id", unique=True, postgresql_where=text("integrated")),
         CheckConstraint(
             "(registration_token_hash IS NULL) = (registration_expires_at IS NULL)",
             name="registration_complete",
@@ -42,6 +53,7 @@ class ExecutionAgent(Base):
         ForeignKey("user_accounts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     alias: Mapped[str] = mapped_column(String(160), nullable=False)
+    integrated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     computer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     agent_version: Mapped[str | None] = mapped_column(String(120), nullable=True)
     platform: Mapped[str | None] = mapped_column(String(120), nullable=True)

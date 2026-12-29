@@ -71,14 +71,14 @@ The stack includes PostgreSQL with pgvector, Infinity for local retrieval embedd
 
 For a deployment without the bundled Agent, use `docker compose -f docker-compose.no-agent.yaml` for all deployment commands. Add `--remove-orphans` to `up -d` when switching an existing stack.
 
-See [operations and backup/restore](docs/user/betrieb-und-datensicherung.md) and the [upgrade guide](docs/user/aktualisierung.md) for complete procedures and required cleanup of older installations. Computer Agents execute with their operating-system user's rights; the bundled container currently runs as root.
+See [operations and backup/restore](docs/user/betrieb-und-datensicherung.md) and the [upgrade guide](docs/user/aktualisierung.md). The optional bundled container starts an unprivileged Agent per account on demand. Users share the container network and resources; use it only within a trusted group.
 
 ### First use
 
 1. Open your configured HTTPS origin and create the first local account; it becomes the administrator.
 2. Add a provider under **Administration > Provider**, synchronize its models, and enable the models you want to use.
 3. Configure **Administration > Standardmodelle**, then start a chat.
-4. Optionally add and pair a computer under **Einstellungen > Computer**, then choose it and a working directory in the session.
+4. Optionally enable the integrated computer under **Administration > Computer** or pair your own under **Einstellungen > Computer**, then choose a computer and working directory in the session.
 
 Chat and backend-managed files work without a computer. Personal providers and integrations depend on the administrator's instance settings. Start with the [user quickstart](docs/user/schnellstart.md).
 

@@ -4,7 +4,7 @@
       <div>
         <h3 class="text-h6 text-weight-bold q-my-none">Geräte</h3>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Lokale Datei- und Shell-Funktionen mit MatoLoop verbinden.
+          {{ agents.personalComputersAllowed ? 'Lokale Datei- und Shell-Funktionen mit MatoLoop verbinden.' : 'Die Administration hat eigene Computer deaktiviert.' }}
         </p>
       </div>
       <div class="settings-scope-actions row items-center col-auto">
@@ -13,7 +13,7 @@
           :label="`Agents aktualisieren (${updateCandidates.length})`" :loading="maintenanceBusy"
           :disable="agents.loading || actionBusy.size > 0 || maintenanceBusy" @click="maintain(null, 'update')"
         />
-        <q-btn color="primary" unelevated no-caps icon="add" label="Computer hinzufügen" @click="openCreate" />
+        <q-btn color="primary" unelevated no-caps icon="add" label="Computer hinzufügen" :disable="!agents.loaded || !agents.personalComputersAllowed" @click="openCreate" />
       </div>
     </header>
 
@@ -29,6 +29,7 @@
           Die Computer konnten nicht geladen werden.
           <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
         </div>
+        <div v-else-if="agents.loaded && !agents.personalComputersAllowed" class="q-pa-md">Kein Computer verfügbar</div>
         <div v-else-if="agents.loaded" class="q-pa-md">
           <div>Noch kein Computer eingerichtet</div>
           <div class="text-caption app-muted">Füge einen Computer hinzu und verbinde ihn mit dem einmalig angezeigten Token.</div>
@@ -62,7 +63,7 @@
       <template #body-cell-actions="props">
         <q-td :props="props">
           <q-btn flat round icon="settings" color="primary" :aria-label="`${agentDisplayName(props.row)} verwalten`" @click="openManage(props.row)" />
-          <q-btn flat round icon="delete_outline" color="negative" :aria-label="`${agentDisplayName(props.row)} entfernen`" :loading="revoking.has(props.row.id)" :disable="actionBusy.has(props.row.id)" @click="revoke(props.row)" />
+          <q-btn v-if="!props.row.integrated" flat round icon="delete_outline" color="negative" :aria-label="`${agentDisplayName(props.row)} entfernen`" :loading="revoking.has(props.row.id)" :disable="actionBusy.has(props.row.id)" @click="revoke(props.row)" />
         </q-td>
       </template>
     </q-table>
@@ -94,15 +95,16 @@
           <div class="text-caption app-muted">{{ referenceLabel }}</div>
           <div>{{ referenceVersion || 'Unbekannt' }}</div>
         </div>
-        <div class="text-body2 app-muted">
+        <div v-if="managedAgent.integrated" class="text-body2 app-muted">Die Instanz verwaltet die Verbindung und die Updates dieses Computers.</div>
+        <div v-else class="text-body2 app-muted">
           Ein Update übernimmt die Agent-Zielversion dieser Instanz. Sie kann auch älter sein. Das Commit-Datum zeigt das Alter, nicht die neueste verfügbare Veröffentlichung.
         </div>
-        <div v-if="!agents.installationTarget" class="text-body2 app-muted">
+        <div v-if="!managedAgent.integrated && !agents.installationTarget" class="text-body2 app-muted">
           Für diesen MatoLoop-Stand ist kein reproduzierbares Web-Update verfügbar.
         </div>
         <div v-if="managedAgent.maintenance" class="text-body2" role="status">{{ maintenanceLabel(managedAgent.maintenance) }}</div>
       </template>
-      <template v-if="managedAgent" #actions>
+      <template v-if="managedAgent && !managedAgent.integrated" #actions>
         <div v-if="!agents.installationTarget" class="text-body2 app-muted">Für diesen MatoLoop-Stand ist kein reproduzierbares Web-Update verfügbar.</div>
         <q-list>
           <q-item v-if="supportsUpdate(managedAgent)" clickable :disable="maintenanceDisabled || !agents.installationTarget" @click="maintain(managedAgent, 'update')">
@@ -195,7 +197,7 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ExecutionAgentConfigDialog from 'src/features/computers/ExecutionAgentConfigDialog.vue'
-import { agentDisplayName, agentPlatformLabel, UPDATE_REQUIRED } from 'src/features/computers/display'
+import { agentDisplayName, agentPlatformLabel, agentStatusLabel as statusLabel } from 'src/features/computers/display'
 import { agentVersionLabel } from 'src/features/computers/version'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
@@ -252,12 +254,12 @@ const computerDetails = computed(() => managedAgent.value ? [
   { label: 'Status', value: statusLabel(managedAgent.value) },
   { label: 'Home-Verzeichnis', value: managedAgent.value.homeDirectory || 'Noch nicht gemeldet' },
   { label: 'Zuletzt gesehen', value: managedAgent.value.lastSeenAt ? formatAbsoluteDateTime(managedAgent.value.lastSeenAt) : 'Noch keine Verbindung' },
-  ...(managedAgent.value.pairingState === 'pending' && managedAgent.value.pairingTokenExpiresAt
+  ...(!managedAgent.value.integrated && managedAgent.value.pairingState === 'pending' && managedAgent.value.pairingTokenExpiresAt
     ? [{ label: 'Kopplungstoken gültig bis', value: formatExpiry(managedAgent.value.pairingTokenExpiresAt) }] : [])
 ] : [])
 
 function canMaintain(agent) {
-  return agent?.connected && !(['running', 'unknown'].includes(agent.maintenance?.status)
+  return agent?.connected && !agent.integrated && !(['running', 'unknown'].includes(agent.maintenance?.status)
     && Date.now() - Date.parse(agent.maintenance.startedAt) <= MAINTENANCE_LIMIT_MS)
 }
 
@@ -284,6 +286,7 @@ async function openPairingToken(agent) {
   } catch {
     return
   }
+  if (!agents.personalComputersAllowed) return
   pairingAgent.value = agent
   pairingDialogOpen.value = true
 }
@@ -294,17 +297,18 @@ function openManage(agent) {
 }
 
 function showPairingToken(result) {
+  if (!agents.personalComputersAllowed) return
   pairingResult.value = result
   tokenDialogOpen.value = true
 }
 
 async function createPairingToken() {
-  if (!pairingAgent.value || saving.value) return
+  if (!agents.personalComputersAllowed || !pairingAgent.value || saving.value) return
   saving.value = true
   try {
-    pairingResult.value = await agents.createPairingToken(pairingAgent.value.id, pairingDurationSeconds.value)
+    const result = await agents.createPairingToken(pairingAgent.value.id, pairingDurationSeconds.value)
     pairingDialogOpen.value = false
-    tokenDialogOpen.value = true
+    showPairingToken(result)
   } finally {
     saving.value = false
   }
@@ -505,14 +509,11 @@ function formatExpiry(value) {
   return date && !Number.isNaN(date.getTime()) ? expiryFormatter.format(date) : ''
 }
 
-function statusLabel(agent) {
-  if (agent.pairingState === 'unpaired') return 'Nicht gekoppelt'
-  if (agent.pairingState === 'pending') return 'Kopplung ausstehend'
-  if (agent.updateRequired) return UPDATE_REQUIRED
-  return agent.connected ? 'Verbunden' : 'Offline'
-}
-
 function statusColor(agent) {
+  if (agent.integrated && !agent.updateRequired) {
+    if (agent.powerState === 'starting') return 'warning'
+    return agent.connected ? 'green-9' : 'blue-grey-8'
+  }
   if (agent.pairingState === 'pending' || agent.updateRequired) return 'warning'
   if (agent.pairingState === 'unpaired') return 'blue-grey-8'
   if (agent.pairingState === 'paired' && agent.connected) return 'green-9'
@@ -542,9 +543,12 @@ watch(nextPairingExpiry, (expiry) => {
   }
 }, { immediate: true })
 
-onMounted(() => {
-  void load()
-  void agents.fetchPairingPolicy().catch(() => {})
+watch(() => agents.personalComputersAllowed, (allowed) => {
+  if (allowed) return
+  if (!managedAgentId.value) configDialogOpen.value = false
+  pairingDialogOpen.value = false
+  closeTokenDialog()
 })
+onMounted(() => load())
 onBeforeUnmount(() => window.clearTimeout(pairingExpiryTimer))
 </script>

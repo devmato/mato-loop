@@ -210,7 +210,7 @@ def test_catalog_only_offered_for_selected_computer_and_supported_operations():
 
 async def test_stdio_refresh_initializes_only_new_tool_categories(monkeypatch):
     local = instance()
-    monkeypatch.setattr(service, "owned_agent", AsyncMock())
+    monkeypatch.setattr(service, "owned_agent", AsyncMock(return_value=ExecutionAgent(id=local.execution_agent_id)))
     monkeypatch.setattr(service, "connected_client", Mock())
     monkeypatch.setattr(service, "runtime_arguments", AsyncMock())
     catalog = [
@@ -550,6 +550,7 @@ async def test_runtime_cannot_use_linked_variable_without_approval(monkeypatch, 
 ])
 async def test_create_rejects_unsendable_stdio_configuration(monkeypatch, changes, status, code):
     local = instance()
+    monkeypatch.setattr(service, "owned_agent", AsyncMock())
     monkeypatch.setattr(service, "_load_integrations", AsyncMock(return_value=IntegrationSettings()))
     request = service.McpStdioRequest.model_validate({
         **local.config, "tools": [], "name": local.name, "transport": "stdio",

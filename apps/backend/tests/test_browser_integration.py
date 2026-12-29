@@ -54,12 +54,13 @@ from mato_loop_backend.integrations.registry import (
     effective_execution_integration_settings,
     effective_integration_contributions,
 )
-from mato_loop_backend.models import ChatSession
+from mato_loop_backend.models import ChatSession, ExecutionAgent
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.providers.base import ToolCall
 from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import (
     AgentProfile,
+    GeneralSettings,
     IntegrationInstance,
     IntegrationSettings,
     SettingsStore,
@@ -961,6 +962,7 @@ async def test_browser_mutation_disconnect_preserves_unknown_outcome(monkeypatch
 def browser_api(monkeypatch):
     user = SimpleNamespace(id=uuid4())
     agent = uuid4()
+    computer = ExecutionAgent(id=agent, user_id=user.id, alias="Browser")
     other_agent = uuid4()
     documents = {(IntegrationSettings, None): IntegrationSettings()}
     db = AsyncMock()
@@ -981,7 +983,7 @@ def browser_api(monkeypatch):
 
     async def scalar(statement):
         params = statement.compile().params
-        return agent if params.get("id_1") == agent and params.get("user_id_1") == user.id else None
+        return computer if params.get("id_1") == agent and params.get("user_id_1") == computer.user_id else None
 
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load))
     monkeypatch.setattr(
@@ -995,7 +997,8 @@ def browser_api(monkeypatch):
     app.include_router(api_routes_browser_integrations.router, prefix="/api")
     app.dependency_overrides[require_user] = lambda: user
     app.dependency_overrides[get_db_session] = lambda: db
-    return SimpleNamespace(client=TestClient(app), user=user, agent=agent, other_agent=other_agent, db=db, documents=documents)
+    return SimpleNamespace(client=TestClient(app), user=user, agent=agent, computer=computer,
+                           other_agent=other_agent, db=db, documents=documents)
 
 
 def test_browser_crud_owner_scoped_empty_config_one_per_agent_and_no_rebind(browser_api):
@@ -1047,6 +1050,8 @@ def test_global_disable_blocks_use_but_allows_deletion(browser_api):
 
 def test_status_uses_only_fixed_owner_bound_rpc_and_has_no_profile_reset(browser_api, monkeypatch):
     case = browser_api
+    case.computer.integrated = True
+    case.documents[GeneralSettings, None] = GeneralSettings(integratedComputerEnabled=True)
     base = "/api/integrations/browser"
     item = case.client.post(base, json={"executionAgentId": str(case.agent)}).json()["instances"][0]
     url = f"{base}/{item['id']}"
@@ -1055,9 +1060,12 @@ def test_status_uses_only_fixed_owner_bound_rpc_and_has_no_profile_reset(browser
     from mato_loop_backend.api.routes import browser_integrations
 
     monkeypatch.setattr(browser_integrations, "browser_client", factory)
+    wake = AsyncMock(return_value=True)
+    monkeypatch.setattr(browser_integrations, "ensure_awake", wake)
     for method, suffix in (("get", "status"), ("post", "test")):
         response = case.client.request(method, f"{url}/{suffix}")
         assert response.status_code == 200 and response.json()["state"] == "missing"
+        assert wake.await_count == int(method == "post")
         client.request.assert_awaited_with("integration.browser.status", {}, BrowserStatusResult)
     client.request.side_effect = ExecutionClientError("browser.busy", {"secret": "token"})
     response = case.client.post(f"{url}/reset")

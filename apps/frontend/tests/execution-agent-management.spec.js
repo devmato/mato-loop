@@ -14,10 +14,11 @@ vi.mock('quasar', async () => ({
   ...await import('quasar/dist/quasar.client.js'),
   copyToClipboard: vi.fn().mockResolvedValue(undefined)
 }))
-vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }))
+vi.mock('src/boot/axios', () => ({ api: { get: vi.fn(), patch: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 
 import ExecutionAgentSettingsPage from '../src/features/computers/ExecutionAgentSettingsPage.vue'
 import ComputerSettingsPage from '../src/features/computers/ComputerSettingsPage.vue'
+import ComputerAdminPage from '../src/features/computers/ComputerAdminPage.vue'
 import AutomaticAgentUpdateNotice from '../src/features/computers/AutomaticAgentUpdateNotice.vue'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { notifyError } from 'src/utils/notifications'
@@ -81,6 +82,68 @@ it.each([
   await nextTick()
   const messages = ['Computer werden geladen …', 'Die Computer konnten nicht geladen werden.', 'Noch kein Computer eingerichtet']
   expect(messages.filter(message => root.textContent.includes(message))).toEqual([expected])
+})
+
+it('retains the offline setting and applies only confirmed changes to computer access', async () => {
+  const current = { integratedComputerEnabled: true, integratedComputerStatus: 'offline', personalComputersAllowed: true }
+  api.get.mockResolvedValue({ data: current })
+  api.put.mockResolvedValue({ data: { ...current, personalComputersAllowed: false, integratedComputerStatus: 'online' } })
+  mountPage(ComputerAdminPage)
+  const toggle = label => root.querySelector(`[aria-label="${label}"]`)
+  const dialogButton = label => [...document.querySelectorAll('.q-dialog button')].find(button => button.textContent.trim() === label)
+  const integrated = await vi.waitUntil(() => toggle('Integrierten Computer bereitstellen'))
+  expect(integrated.getAttribute('aria-checked')).toBe('true')
+  expect(integrated.classList.contains('disabled')).toBe(true)
+  toggle('Eigene Computer erlauben').click()
+  await vi.waitFor(() => expect(document.querySelector('.q-dialog')?.textContent).toContain('Eigene Computer deaktivieren?'))
+  dialogButton('Deaktivieren').click()
+  await vi.waitUntil(() => !document.querySelector('.q-dialog') && !integrated.classList.contains('disabled'))
+  integrated.click()
+  await vi.waitFor(() => expect(document.querySelector('.q-dialog')?.textContent).toContain('Prozesse'))
+  dialogButton('Abbrechen').click()
+  await vi.waitUntil(() => !document.querySelector('.q-dialog'))
+  expect(api.put).toHaveBeenCalledExactlyOnceWith('/general-settings', { personalComputersAllowed: false })
+})
+
+it('saves zero as always on but rejects invalid idle times', async () => {
+  api.get.mockResolvedValueOnce({ data: { integratedComputerIdleMinutes: 45 } })
+  api.put.mockResolvedValueOnce({ data: { integratedComputerIdleMinutes: 0 } })
+  mountPage(ComputerAdminPage)
+  const input = await vi.waitUntil(() => root.querySelector('input[type="number"]'))
+  expect(input.value).toBe('45')
+  for (const value of ['', '-1', '1.5', '10081', '0']) {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector('[aria-label="Leerlaufzeit speichern"]').click()
+  }
+  expect(api.put).toHaveBeenCalledExactlyOnceWith('/general-settings', { integratedComputerIdleMinutes: 0 })
+})
+
+it('allows integrated computer preferences without onboarding, maintenance or credential access', async () => {
+  const policies = { homeFilesystemPolicy: 'auto', externalFilesystemPolicy: 'deny', homeShellEnabled: true, externalShellEnabled: false }
+  const agent = { id: 'managed', alias: 'Linux', integrated: true, pairingState: 'paired', connected: true, ...policies }
+  api.get.mockResolvedValue({ data: { items: [agent], personalComputersAllowed: false } })
+  api.patch.mockResolvedValue({ data: { ...agent, alias: 'Projekt' } })
+  api.put.mockResolvedValue({ data: { defaultExecutionAgentId: agent.id } })
+  mountPage()
+  await vi.waitFor(() => expect(root.textContent).toContain('Linux (Integriert)'))
+  expect(root.querySelector('header button').disabled).toBe(true)
+  expect(root.querySelector('[aria-label$=" entfernen"]')).toBeNull()
+  root.querySelector('[aria-label$=" verwalten"]').click()
+  const settings = await vi.waitUntil(() => [...document.querySelectorAll('.q-tab')].find(tab => tab.textContent === 'Einstellungen'))
+  expect(document.querySelector('.q-tabs').textContent).not.toContain('Aktionen')
+  settings.click()
+  const alias = await vi.waitUntil(() => document.querySelector('input[aria-label="Alias (optional)"]'))
+  expect(document.querySelector('.q-dialog').textContent).not.toMatch(/sudo-Passwort|Automatische Agent-Updates|Kopplungstoken/)
+  expect(api.get).toHaveBeenCalledExactlyOnceWith('/execution-agents')
+  alias.value = 'Projekt'
+  alias.dispatchEvent(new Event('input', { bubbles: true }))
+  document.querySelector('.q-dialog .q-checkbox').click()
+  document.querySelector('.q-dialog button[type="submit"]').click()
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/execution-agents/default', { defaultExecutionAgentId: agent.id }))
+  expect(api.patch).toHaveBeenCalledWith('/execution-agents/managed', { alias: 'Projekt', ...policies })
+  await vi.waitUntil(() => !document.querySelector('.q-dialog'))
 })
 
 it('shares settings with creation, preserves tab drafts and copies the selected platform command', async () => {
@@ -204,6 +267,7 @@ it('groups bulk update progress and confirmed results without red interruption t
   const items = [
     { ...agent, id: 'desktop', alias: 'Desktop' },
     { ...agent, id: 'laptop', alias: 'Laptop' },
+    { ...agent, id: 'managed', alias: 'Linux', integrated: true },
     { ...agent, id: 'current', alias: 'Aktuell', agentVersion: currentVersion },
     { ...agent, id: 'offline', alias: 'Offline', connected: false },
     { ...agent, id: 'unsupported', alias: 'Ohne Updates', operations: [] },

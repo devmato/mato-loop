@@ -25,6 +25,7 @@ from mato_loop_backend.api.permission_settings import _load_profile_access
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import ExecutionClient, ExecutionClientError
 from mato_loop_backend.execution.manager import execution_agent_connections
+from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
 from mato_loop_backend.integrations.arcane.adapter import ARCANE_CREDENTIAL_KIND
 from mato_loop_backend.integrations.arcane.client import ArcaneClient, ArcaneConfig, ArcaneError
 from mato_loop_backend.integrations.arcane.service import ArcaneIntegrationService
@@ -636,7 +637,12 @@ def _openscad_api_error(exc: ExecutionClientError) -> ApiError:
     )
 
 
-def _connected_client(agent_id: UUID) -> ExecutionClient:
+async def _connected_client(db: AsyncSession, user_id: UUID, agent_id: UUID) -> ExecutionClient:
+    agent = await owned_computer(db, user_id, agent_id)
+    if agent is None:
+        raise IntegrationSettingsError("executionAgent.notFound")
+    if not await ensure_awake(db, agent):
+        raise ApiError(503, "executionAgent.unavailable")
     snapshot = execution_agent_connections.snapshot(agent_id)
     if snapshot is None:
         raise ApiError(503, "executionAgent.unavailable")
@@ -1062,10 +1068,8 @@ async def discover_openscad(
         db, scope, user, mutation=True, adapter_type="openscad"
     )
     try:
-        await OpenScadIntegrationService._owned_agent(
-            db, user.id, payload.execution_agent_id, for_update=False
-        )
-        result = await _connected_client(payload.execution_agent_id).request(
+        client = await _connected_client(db, user.id, payload.execution_agent_id)
+        result = await client.request(
             "integration.openscad.discover", {}, OpenScadDiscoverResult
         )
     except IntegrationSettingsError as exc:
@@ -1092,11 +1096,9 @@ async def test_openscad_integration(
     if instance.execution_agent_id is None:
         raise ApiError(404, "executionAgent.notFound")
     try:
-        await OpenScadIntegrationService._owned_agent(
-            db, user.id, instance.execution_agent_id, for_update=False
-        )
         config = OpenScadConfig.model_validate(instance.config)
-        result = await _connected_client(instance.execution_agent_id).request(
+        client = await _connected_client(db, user.id, instance.execution_agent_id)
+        result = await client.request(
             "integration.openscad.test",
             {"executablePath": config.binary_path},
             OpenScadTestResult,

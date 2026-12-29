@@ -24,6 +24,7 @@ import { useUserPreferencesStore } from '../src/features/settings/user-preferenc
 import { buildAttachmentFormData, MAX_ATTACHMENT_DRAFT_BYTES } from '../src/features/chat/attachments'
 import { loadDrafts, normalizedNewSessionDraft, sanitizedSessionOptions, sessionCreatePayload } from '../src/features/chat/state'
 import { useControlCenterStore } from '../src/stores/control-center'
+import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { controlCenterIntegrationIds } from 'src/app/control-center/manifest'
 import { useQuestionStore } from '../src/stores/questions'
 import { useApprovalStore } from '../src/stores/approvals'
@@ -1348,6 +1349,19 @@ describe('chat drafts', () => {
     expect(chat.current.id).toBe('session-2')
     expect(chat.loading).toBe(false)
     expect(chat.loadError).toBeNull()
+  })
+
+  it('wakes the verified session computer once, not again on refresh after idle', async () => {
+    const chat = useChatStore(), agents = useExecutionAgentStore()
+    const sleeping = { id: 'linux', integrated: true, connected: false, powerState: 'sleeping' }
+    const session = { data: { id: 'chat', preferredExecutionAgentId: sleeping.id, messages: [] } }
+    api.get.mockResolvedValueOnce(session).mockResolvedValueOnce(sessionPage([sleeping])).mockResolvedValue(session)
+    api.post.mockResolvedValueOnce({ data: { ...sleeping, connected: true, powerState: 'connected' } })
+    await chat.loadSession('chat')
+    await vi.waitUntil(() => agents.byId('linux')?.connected)
+    agents.items = [sleeping]
+    await chat.refreshSession('chat')
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual(['/execution-agents/linux/wake'])
   })
 
   it('keeps an update received while the selected session is initially loading', async () => {

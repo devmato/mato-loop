@@ -241,7 +241,7 @@ run_frontend() {
 }
 
 run_matoloop_agent() {
-    compose run --rm --no-deps --env UV_LINK_MODE=copy --volume /opt/matoloop-agent/venv --entrypoint sh matoloop-agent -lc "$1"
+    compose --profile tools run --rm --no-deps matoloop-agent-tools "$1"
 }
 
 run_relay() {
@@ -257,7 +257,7 @@ check_frontend() {
 }
 
 check_matoloop_agent() {
-    run_matoloop_agent "test \"\$(id -u)\" = 0 && command -v apt-get git openscad rg xauth xvfb-run >/dev/null && uv sync --frozen && uv run --no-sync python -m compileall src tests && uv run --no-sync ruff check src tests /source/scripts/matoloop-agent-installer.py && uv run --no-sync ruff format --check src tests /source/scripts/matoloop-agent-installer.py"
+    run_matoloop_agent "test \"\$(id -u)\" = 0 && command -v apt-get git openscad rg xauth xvfb-run >/dev/null && uv sync --frozen && uv run --no-sync python -m compileall src tests && uv run --no-sync ruff check src tests ../../scripts/matoloop-agent-installer.py && uv run --no-sync ruff format --check src tests ../../scripts/matoloop-agent-installer.py"
 }
 
 test_backend() {
@@ -283,7 +283,7 @@ import shutil
 import sys
 from pathlib import Path
 
-source = Path('/source')
+source = Path.cwd().parents[1]
 snapshot = Path(sys.argv[1]) / 'source'
 spec = importlib.util.spec_from_file_location('installer', source / 'scripts/matoloop-agent-installer.py')
 installer = importlib.util.module_from_spec(spec)
@@ -315,7 +315,7 @@ format_backend() {
 }
 
 format_matoloop_agent() {
-    run_matoloop_agent "uv sync --frozen && uv run --no-sync ruff format src tests /source/scripts/matoloop-agent-installer.py"
+    run_matoloop_agent "uv sync --frozen && uv run --no-sync ruff format src tests ../../scripts/matoloop-agent-installer.py"
 }
 
 run_target() {

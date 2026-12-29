@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = integrated ]; then
+    shift
+    unset MATOLOOP_AGENT_CONFIG MATOLOOP_AGENT_INSTALL_ROOT
+    chmod 0700 /provisioning
+    chmod 0755 /home
+    export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+    exec "$@"
+fi
+
 if [ -L /data/config.json ]; then
     echo "Refusing symlinked /data/config.json" >&2
     exit 1

@@ -482,6 +482,7 @@ def _session_read_records(context: ToolContext, messages: list[Message], runs=()
     ))
 
 
+@pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("alias", ["Server", ""])
 @pytest.mark.parametrize("saved_settings", [False, True])
 @pytest.mark.parametrize("browser_mode", ["enabled", "disabled", "profile_excluded"])
@@ -573,22 +574,50 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     assert permission.resource_scope == str(first.id)
 
 
-async def test_execution_agent_switch_denial_keeps_existing_binding(tmp_path) -> None:
+@pytest.mark.usefixtures("mock_db_settings")
+@pytest.mark.parametrize("integrated", [False, True])
+async def test_execution_agent_switch_denial_keeps_existing_binding(tmp_path, integrated) -> None:
     agent_id = uuid4()
     call = ToolCall("select", "select_execution_agent", {"agent_id": str(agent_id)})
     context = _context(tmp_path, call, decision=PermissionDecision.USER_DENIED)
     context.session.session_type = "chat"
-    context.db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=context.session.user_id, alias="Server")
+    context.db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=context.session.user_id, alias="Server", integrated=integrated)
     context.session.preferred_execution_agent_id = uuid4()
     context.session.current_directory = "/old"
 
     result = await tool_registry.execute(call, context)
 
-    assert result.metadata["errorCode"] == "permission.denied"
+    assert result.metadata["errorCode"] == ("executionAgent.notFound" if integrated else "permission.denied")
     assert context.session.current_directory == "/old"
     context.db.get.assert_not_awaited()
 
 
+@pytest.mark.parametrize("decision", [PermissionDecision.ALLOW, PermissionDecision.USER_DENIED])
+async def test_integrated_switch_only_wakes_after_approval_and_binds_new_generation(monkeypatch, tmp_path, decision):
+    from mato_loop_backend.settings import GeneralSettings
+
+    target = ExecutionAgent(id=uuid4(), integrated=True, alias="MatoLoop", revision=1)
+    call = ToolCall("switch", "select_execution_agent", {"agent_id": str(target.id)})
+    context = _context(tmp_path, call, decision=decision)
+    context.session.session_type = "chat"
+    target.user_id = context.session.user_id
+    context.db.scalar.return_value = target
+    run = context.db.get.return_value = AgentRun(id=context.run_id)
+
+    async def wake(_db, agent):
+        agent.revision += 1
+        return True
+
+    connections = mock_tools_computer.execution_agent_connections
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(integratedComputerEnabled=True)))
+    monkeypatch.setattr("mato_loop_backend.sessions.service.ensure_awake", wake)
+    monkeypatch.setattr(connections, "snapshot", lambda _: frozenset() if target.revision > 1 else None)
+    monkeypatch.setattr(connections, "generation", lambda _: 10 if target.revision > 1 else None)
+    await tool_registry.execute(call, context)
+    assert (target.revision, run.execution_agent_revision) == ((2, 2) if decision == PermissionDecision.ALLOW else (1, None))
+
+
+@pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("name", ["change_directory", "select_execution_agent"])
 async def test_workspace_tools_allow_changes_while_another_session_uses_the_destination(monkeypatch, tmp_path, name):
     from mato_loop_backend.agent.runtime import AgentRuntime
@@ -621,6 +650,7 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     assert json.loads(result.content)["currentDirectory"] == "/reserved"
 
 
+@pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("frozen_settings", [False, True])
 async def test_execution_agent_switch_leaves_and_restores_worktree_subdirectory(monkeypatch, tmp_path, frozen_settings):
     from mato_loop_backend.agent.runtime import AgentRuntime
@@ -656,6 +686,7 @@ async def test_execution_agent_switch_leaves_and_restores_worktree_subdirectory(
     assert [call.args[1] for call in resolve.await_args_list] == [{"path": "/home/user"}, {"path": "/worktree/src"}]
 
 
+@pytest.mark.usefixtures("mock_db_settings")
 async def test_execution_agent_switch_rechecks_connection_after_approval(monkeypatch, tmp_path) -> None:
     agent_id = uuid4()
     call = ToolCall("select", "select_execution_agent", {"agent_id": str(agent_id)})
@@ -679,6 +710,7 @@ async def test_execution_agent_switch_rechecks_connection_after_approval(monkeyp
     context.db.get.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("mock_db_settings")
 async def test_execution_agent_switch_rechecks_working_directory_after_unlocked_probe(monkeypatch, tmp_path):
     target, source = uuid4(), uuid4()
     call = ToolCall("switch", "select_execution_agent", {"agent_id": str(target)})

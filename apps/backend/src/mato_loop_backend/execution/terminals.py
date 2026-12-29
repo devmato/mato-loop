@@ -25,6 +25,7 @@ from mato_loop_backend.execution.client import (
     TerminalReadResult,
 )
 from mato_loop_backend.execution.manager import execution_agent_connections
+from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
 from mato_loop_backend.models import ChatSession, ExecutionAgent, LoginSession, Message, UserAccount
 from mato_loop_backend.sessions.state import deleted_session_clause, is_session_deleted
 from mato_loop_backend.tools.process_output import redact_process_output
@@ -48,8 +49,9 @@ def agent_generation(agent_id: UUID) -> int | None:
 
 async def validate_terminal_access(
     user_id: UUID, session_id: UUID, agent_id: UUID, login_id: UUID,
+    *, wake: bool = False,
 ) -> ExecutionAgent:
-    async with asyncio.timeout(3), AsyncSessionFactory() as db:
+    async with asyncio.timeout(23 if wake else 3), AsyncSessionFactory() as db:
         login = await db.get(LoginSession, login_id)
         user = await db.get(UserAccount, user_id)
         if (
@@ -71,11 +73,12 @@ async def validate_terminal_access(
             for tab in (session.control_center or {}).get("tabs", [])
         ):
             raise ExecutionClientError("terminal.disconnected")
-        agent = await db.get(ExecutionAgent, agent_id)
-        if (
-            agent is None or agent.user_id != user_id or agent.revoked_at is not None
-            or agent.home_directory is None
-        ):
+        agent = await owned_computer(db, user_id, agent_id)
+        if agent is None:
+            raise ExecutionClientError("executionAgent.notFound")
+        if wake and not await ensure_awake(db, agent):
+            raise ExecutionClientError("executionAgent.unavailable")
+        if agent.home_directory is None:
             raise ExecutionClientError("executionAgent.notFound")
         operations = execution_agent_connections.snapshot(agent_id)
         if operations is None:

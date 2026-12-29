@@ -43,7 +43,9 @@ from mato_loop_backend.integrations.registry import (
     effective_integration_contributions,
     integration_adapter,
 )
+from mato_loop_backend.models import ExecutionAgent
 from mato_loop_backend.settings import (
+    GeneralSettings,
     IntegrationInstance,
     IntegrationSettings,
     SettingsStore,
@@ -716,10 +718,12 @@ async def test_openscad_crud_payload_and_ownership_shape(monkeypatch) -> None:
     agent_id = uuid4()
     user = SimpleNamespace(id=uuid4())
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.return_value = agent_id
+    db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=user.id)
     db.scalars.return_value = SimpleNamespace(all=lambda: [agent_id])
 
     async def load(_db, settings_type, **_kwargs):
+        if settings_type is GeneralSettings:
+            return GeneralSettings()
         return (
             instance_settings
             if settings_type is IntegrationSettings

@@ -22,19 +22,6 @@
           </q-item-section>
         </q-item>
         <q-item class="q-py-md">
-          <q-item-section avatar top><q-icon name="system_update" color="primary" /></q-item-section>
-          <q-item-section>
-            <q-item-label class="text-subtitle2">Agents automatisch aktualisieren</q-item-label>
-            <q-item-label caption>
-              Instanzstandard für alle Computer. Einzelne Computer können die Einstellung überschreiben.
-              Geprüft wird beim Verbinden und nach Änderungen der Update-Einstellungen. Beschäftigte Agents warten bis zur nächsten Prüfung oder einem manuellen Update.
-            </q-item-label>
-          </q-item-section>
-          <q-item-section side top>
-            <q-toggle v-model="agentAutoUpdateEnabled" color="primary" aria-label="Agents automatisch aktualisieren" :disable="settings.loading || settings.saving || !settings.loaded" />
-          </q-item-section>
-        </q-item>
-        <q-item class="q-py-md">
           <q-item-section avatar top><q-icon name="compress" color="primary" /></q-item-section>
           <q-item-section>
             <q-item-label class="text-subtitle2">Gesprächskontext im Hintergrund verdichten</q-item-label>
@@ -97,7 +84,6 @@ const settings = useGeneralSettingsStore()
 const $q = useQuasar()
 const formRef = ref(null)
 const publicBaseUrl = ref(settings.publicBaseUrl || '')
-const agentAutoUpdateEnabled = ref(settings.agentAutoUpdateEnabled)
 const backgroundCompactionEnabled = ref(settings.backgroundCompactionEnabled)
 const warnChatInteractivePreview = ref(settings.warnChatInteractivePreview)
 const warnFileHtmlPreview = ref(settings.warnFileHtmlPreview)
@@ -117,7 +103,6 @@ async function load() {
 }
 function syncForm() {
   publicBaseUrl.value = settings.publicBaseUrl || ''
-  agentAutoUpdateEnabled.value = settings.agentAutoUpdateEnabled
   backgroundCompactionEnabled.value = settings.backgroundCompactionEnabled
   warnChatInteractivePreview.value = settings.warnChatInteractivePreview
   warnFileHtmlPreview.value = settings.warnFileHtmlPreview
@@ -125,12 +110,15 @@ function syncForm() {
 async function save() {
   if (settings.loading || settings.saving || !settings.loaded) return
   if (!await formRef.value?.validate()) return
+  const values = {
+    publicBaseUrl: publicBaseUrl.value || null,
+    backgroundCompactionEnabled: backgroundCompactionEnabled.value,
+    warnChatInteractivePreview: warnChatInteractivePreview.value, warnFileHtmlPreview: warnFileHtmlPreview.value
+  }
+  const changes = Object.entries(values).filter(([key, value]) => settings[key] !== value)
+  if (!changes.length) return
   try {
-    await settings.saveSettings({
-      publicBaseUrl: publicBaseUrl.value, agentAutoUpdateEnabled: agentAutoUpdateEnabled.value,
-      backgroundCompactionEnabled: backgroundCompactionEnabled.value,
-      warnChatInteractivePreview: warnChatInteractivePreview.value, warnFileHtmlPreview: warnFileHtmlPreview.value
-    })
+    await settings.saveSettings(Object.fromEntries(changes))
     syncForm()
     $q.notify({ type: 'positive', message: 'Grundeinstellungen gespeichert.' })
   } catch { /* Central API toast. */ }

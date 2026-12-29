@@ -21,6 +21,7 @@ apps/ios/**/xcuserdata/
 coverage/
 htmlcov/
 data/
+/agent-data/
 db/
 !apps/backend/src/mato_loop_backend/db/
 dist/

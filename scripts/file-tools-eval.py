@@ -18,17 +18,22 @@ from mato_loop_backend.settings.session_profiles import CODING_TEMPLATE_ID
 
 async def run(args):
     evaluator = SessionCacheEvaluator(args)
-    directory = f"/workspace/file-tools-acceptance-{uuid4().hex}"
-    report = {"directory": directory, "checks": {}, "requests": []}
+    report = {"checks": {}, "requests": []}
     session_id = None
     try:
         await evaluator.prepare()
         report["model"] = evaluator.model_metadata
         agents = await evaluator._json("GET", "/execution-agents")
-        candidates = [agent for agent in agents["items"] if agent["connected"] and agent["homeDirectory"] == "/workspace"]
+        candidates = [agent for agent in agents["items"] if agent["integrated"]]
         if len(candidates) != 1:
-            raise RuntimeError("Expected one connected development Agent with /workspace home.")
+            raise RuntimeError("Expected one integrated development Agent.")
         agent_id = candidates[0]["id"]
+        agent = await evaluator._json("POST", f"/execution-agents/{agent_id}/wake")
+        home = agent["homeDirectory"]
+        if not agent["connected"] or not home:
+            raise RuntimeError("The integrated computer has no accessible home.")
+        directory = f"{home}/file-tools-acceptance-{uuid4().hex}"
+        report["directory"] = directory
         prompts = [
             f"Run this authorized file-tool acceptance test, only inside {directory}. "
             "Use create_directory, write_file, edit_file, apply_patch and read; no shell, delegation or other tools. "
@@ -52,7 +57,7 @@ async def run(args):
                     "session_template_id": str(CODING_TEMPLATE_ID),
                     "agent_profile_id": str(BUILD_PROFILE_ID), "memory_mode": "disabled",
                     "web_search_policy": "disabled", "preferred_execution_agent_id": agent_id,
-                    "current_directory": "/workspace",
+                    "current_directory": home,
                 })
                 session_id = UUID(created["session"]["id"])
                 evaluator.session_ids.append(session_id)
@@ -98,7 +103,7 @@ async def run(args):
                 report["requests"].append({"runId": data["_matoloop"].get("runId"),
                                            "usage": data.get("usage", {}), "performance": performance})
         report["checks"]["toolCallsAndRepair"] = True
-        context = {"scope": "filesystem", "execution_agent_id": agent_id, "current_directory": "/workspace"}
+        context = {"scope": "filesystem", "execution_agent_id": agent_id, "current_directory": home}
         preview = await evaluator._json("GET", "/workspace/files/preview?" + urlencode({
             **context, "path": directory + "/renamed.txt",
         }))

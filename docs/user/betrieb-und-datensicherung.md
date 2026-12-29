@@ -116,9 +116,9 @@ Aktualisiere Server und iOS-App gemeinsam. Die Erweiterung `MatoLoopNotification
 
 ## Optionalen Computer einrichten
 
-Verwende entweder das Profil `agent` mit der internen Serveradresse oder auf einem anderen Computer den Stack aus `deploy/matoloop-agent`. Kopiere dessen `compose.yaml` und `.env.example` als `.env` nach `/srv/stacks/matoloop-agent`. Setze die Version des laufenden Servers und passe `MATOLOOP_AGENT_BACKEND_URL=wss://matoloop.example.com/api/execution-agents/connect` an. Starte diesen Stack im eigenen Verzeichnis.
+Für den integrierten Computer starte das Profil `agent` und aktiviere unter [Administration > Computer](computer-und-terminal.md#computer-fur-die-instanz-freigeben) die Bereitstellung. Die Kopplung erfolgt automatisch. Sichere die persönlichen Homes einschließlich der Linux-Benutzerzuordnung gemeinsam mit der Datenbank. Das private Verzeichnis `/provisioning` enthält temporäre Kopplungsdaten und darf für Benutzer nicht zugänglich sein.
 
-Der Docker-Agent läuft als root mit deaktiviertem Docker-Seccomp. Begrenze Mounts und Netzwerkzugriff. Der Healthcheck prüft nur den Startprozess, nicht die Kopplung. [Kopple den Computer](computer-und-terminal.md#mitgelieferten-docker-agenten-koppeln) interaktiv im jeweiligen Projektverzeichnis. Bestätige die vorgeschlagene URL, gib die Computer-ID und das einmalige Token ein und prüfe die Verbindung in MatoLoop. Speichere das Token nicht in `.env`.
+Für einen eigenen Computer verwende den separaten Stack aus `deploy/matoloop-agent`. Kopiere dessen `compose.yaml` und `.env.example` als `.env` nach `/srv/stacks/matoloop-agent`. Setze die Version des laufenden Servers und passe `MATOLOOP_AGENT_BACKEND_URL=wss://matoloop.example.com/api/execution-agents/connect` an. Starte diesen Stack im eigenen Verzeichnis und [kopple den Computer](computer-und-terminal.md#separaten-docker-agenten-koppeln). Speichere das Token nicht in `.env`.
 
 ## Zu sichernde Daten
 
@@ -136,7 +136,7 @@ Wenn du `develop` nutzt, sichere auch die Images und nativen Installationspakete
 
 | Neuer Stack | Pfade im Projektverzeichnis |
 | --- | --- |
-| `matoloop` | `data/db` (PostgreSQL), `data/server` (Backend mit Schlüsseln), optional `data/agent/state` und `data/agent/workspace` sowie der wiederherstellbare Cache `data/embedding-cache` |
+| `matoloop` | `data/db` (PostgreSQL), `data/server` (Backend mit Schlüsseln), optional `data/agent/homes` einschließlich `.matoloop-uids.json` sowie der wiederherstellbare Cache `data/embedding-cache` |
 | `matoloop-agent` | `data/state` und `data/workspace` |
 | `matoloop-relay` | `data` (nur für den Relay-Benutzer) |
 

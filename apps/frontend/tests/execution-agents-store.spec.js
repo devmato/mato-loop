@@ -116,6 +116,30 @@ describe('execution agent store', () => {
     expect(api.get).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes first-pairing details without waking a default computer on status changes', async () => {
+    const store = useExecutionAgentStore()
+    const connected = { ...agent, integrated: true, powerState: 'connected', homeDirectory: '/home/user' }
+    const sleeping = { id: agent.id, integrated: true, connected: false, pairingState: 'unpaired', powerState: 'sleeping' }
+    api.get.mockResolvedValueOnce({ data: { items: [sleeping], defaultExecutionAgentId: agent.id } })
+      .mockResolvedValueOnce({ data: { items: [{ id: agent.id, connected: false, powerState: 'starting' }] } })
+      .mockResolvedValueOnce({ data: { items: [{ id: agent.id, connected: true, powerState: 'connected' }] } })
+      .mockResolvedValueOnce({ data: { items: [connected] } })
+    await store.fetchAll()
+    await store.fetchStatus()
+    expect(store.byId(agent.id).powerState).toBe('starting')
+    await store.fetchStatus()
+    expect(store.byId(agent.id)).toEqual(connected)
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('shares a cold start and never posts wake for a direct computer', async () => {
+    const store = useExecutionAgentStore()
+    store.items = [agent, { id: 'linux', integrated: true, powerState: 'starting', connected: false }]
+    api.post.mockResolvedValueOnce({ data: { ...agent, id: 'linux', integrated: true, powerState: 'connected' } })
+    await Promise.all([store.wake('linux'), store.wake('linux'), store.wake(agent.id)])
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual(['/execution-agents/linux/wake'])
+  })
+
   it('creates and rotates pairing tokens, updates settings and unpairs without storing secrets', async () => {
     const pendingAgent = { ...agent, connected: false, pairingState: 'pending' }
     const unpairedAgent = { ...pendingAgent, pairingState: 'unpaired' }

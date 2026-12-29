@@ -52,6 +52,7 @@ from mato_loop_backend.execution.client import (
     ExecutionClientError,
 )
 from mato_loop_backend.execution.manager import execution_agent_connections
+from mato_loop_backend.execution.provisioning import ensure_awake
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.integrations.browser.adapter import browser_client, load_browser_integration
 from mato_loop_backend.models import (
@@ -185,9 +186,10 @@ def browser_transport_phase(phase: str):
 async def validate_browser_access(
     owner_id: UUID, integration_id: UUID, *, login_id: UUID | None = None,
     session_id: UUID | None = None, require_enabled: bool = True, run_id: UUID | None = None,
+    wake: bool = False,
 ):
     """Resolve live authorization, never trust a client-supplied agent/profile handle."""
-    async with asyncio.timeout(5), AsyncSessionFactory() as db:
+    async with asyncio.timeout(25 if wake else 5), AsyncSessionFactory() as db:
         user = await db.get(UserAccount, owner_id)
         if user is None or not user.is_active:
             raise ExecutionClientError("auth.sessionExpired")
@@ -196,7 +198,7 @@ async def validate_browser_access(
             if login is None or login.user_id != owner_id or login.expires_at <= datetime.now(UTC):
                 raise ExecutionClientError("auth.sessionExpired")
         try:
-            instance = await load_browser_integration(
+            instance, agent = await load_browser_integration(
                 db, owner_id, integration_id, require_enabled=require_enabled,
             )
         except ExecutionClientError as exc:
@@ -225,6 +227,11 @@ async def validate_browser_access(
                 model_available = integration_profile_available(instance, profile)
             except AgentProfileUnavailable:
                 pass
+        if wake:
+            if run_id is not None and not model_available:
+                raise ExecutionClientError("browser.accessDenied")
+            if not await ensure_awake(db, agent):
+                raise ExecutionClientError("browser.unavailable")
         return instance, model_available
 
 
@@ -472,7 +479,7 @@ class BrowserCoordinator:
                    color_scheme: str = "light") -> BrowserConnection:
         async with self.profile_guard(session_id):
             instance, model_available = await validate_browser_access(
-                owner_id, integration_id, login_id=login_id, session_id=session_id, run_id=run_id,
+                owner_id, integration_id, login_id=login_id, session_id=session_id, run_id=run_id, wake=True,
             )
             agent_id = instance.execution_agent_id
             previous = self.connections.get((session_id, agent_id))
@@ -1120,9 +1127,8 @@ class BrowserCoordinator:
         async with AsyncSessionFactory() as db:
             session = await db.get(ChatSession, origin.session_id)
             run = await db.get(AgentRun, origin.run_id)
-            agent = await db.get(ExecutionAgent, connection.agent_id)
             try:
-                instance = await load_browser_integration(
+                instance, agent = await load_browser_integration(
                     db, origin.owner_id, origin.integration_id,
                 )
             except ExecutionClientError:

@@ -16,6 +16,7 @@ from uuid import uuid4
 from playwright.async_api import Error as PlaywrightError
 from pydantic import ValidationError
 
+from matoloop_agent.activity import AgentActivity
 from matoloop_agent.browser import (
     BrowserManager,
     BrowserRuntime,
@@ -52,7 +53,6 @@ from matoloop_agent.connection import MatoLoopAgent
 from matoloop_agent.errors import AgentError
 from matoloop_agent.filesystem import Filesystem
 from matoloop_agent.process import ProcessRunner
-from matoloop_agent.sleep_inhibitor import SleepInhibitor
 from matoloop_agent.terminal import TerminalManager
 
 
@@ -754,7 +754,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_keeps_sleep_assertion_until_process_exit(self):
         runtime = NativeBrowserRuntime(self.manager.config, None)
         release = Mock()
-        inhibitor = SleepInhibitor(Mock(return_value=release))
+        inhibitor = AgentActivity(Mock(return_value=release))
         self.addCleanup(inhibitor.close)
         runtime.hold_setup_awake = inhibitor.hold
         waiting, finished = asyncio.Event(), asyncio.Event()

@@ -11,7 +11,7 @@
         inline-label
         align="left"
         :breakpoint="0"
-        @update:model-value="activate"
+        @update:model-value="openContent($event, true)"
       >
         <AppClosableTab
           v-for="tab in flexibleTabs"
@@ -87,7 +87,7 @@
               v-close-popup
               :active="activeFlexibleTabId === tab.tabId"
               :disable="controlCenter.saving || !controlCenter.ready"
-              @click="activate(tab.tabId)"
+              @click="openContent(tab.tabId, true)"
             >
               <q-item-section avatar><q-icon :name="content(tab.appId).icon" /></q-item-section>
               <q-item-section>{{ tabLabel(tab) }}</q-item-section>
@@ -151,23 +151,30 @@
     <q-separator />
 
     <div class="control-center__content col relative-position">
+      <AppStateMessage v-if="wakeTarget" class="fit q-pa-md" :icon="agentIcon(wakeTarget)"
+        :title="agentDisplayName(wakeTarget)" :description="agentStatusLabel(wakeTarget)" role="status">
+        <template #actions>
+          <q-btn unelevated no-caps color="primary" label="Computer starten" :loading="executionAgents.waking.has(wakeTarget.id)"
+            @click="executionAgents.wake(wakeTarget.id)" />
+        </template>
+      </AppStateMessage>
       <component
         :is="content(tab.appId).component"
         v-for="tab in mountedAppTabs"
-        v-show="controlCenter.activeContentId === tab.tabId"
+        v-show="!wakeTarget && controlCenter.activeContentId === tab.tabId"
         :key="tab.tabId"
         class="fit"
       />
       <component
         :is="content(controlCenter.activeTab.appId).component"
-        v-if="controlCenter.activeTab?.kind === 'app' && ['files', 'computer-files'].includes(controlCenter.activeTab.appId)"
+        v-if="!wakeTarget && controlCenter.activeTab?.kind === 'app' && ['files', 'computer-files'].includes(controlCenter.activeTab.appId)"
         v-show="!controlCenter.activeGlobalSectionId"
         :key="controlCenter.activeTab.appId"
         class="fit"
       />
       <component
         :is="content(controlCenter.activeTab.appId).component"
-        v-if="controlCenter.activeTab?.kind === 'file'"
+        v-if="!wakeTarget && controlCenter.activeTab?.kind === 'file'"
         v-show="!controlCenter.activeGlobalSectionId"
         :key="`${controlCenter.activeTab.tabId}:${controlCenter.activeTab.fileTarget.path}`"
         :tab="controlCenter.activeTab"
@@ -220,7 +227,7 @@
 
 <script setup>
 import AppMenu from 'src/shared/ui/AppMenu.vue'
-import { agentDisplayName } from 'src/features/computers/display'
+import { agentDisplayName, agentIcon, agentStatusLabel, canWake } from 'src/features/computers/display'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useTabReorder } from 'src/shared/ui/useTabReorder'
 import AppClosableTab from 'src/shared/ui/AppClosableTab.vue'
@@ -245,11 +252,11 @@ import {
   codingControlCenterAvailable,
   browserControlCenterAvailable,
   computerFilesControlCenterAvailable,
-  gitControlCenterAvailable,
+  gitLaunchAvailable,
   mailControlCenterAvailable,
   oneDriveControlCenterAvailable,
   tbsDeskControlCenterAvailable,
-  terminalControlCenterState
+  terminalLaunchAvailable
 } from 'src/app/control-center/manifest'
 
 import { symOutlinedLeftPanelClose, symOutlinedLeftPanelOpen } from '@quasar/extras/material-symbols-outlined'
@@ -299,7 +306,12 @@ const activeFlexibleTabId = computed(() => (
     ? null
     : controlCenter.activeAppId
 ))
+const wakeTarget = computed(() => {
+  const agent = executionAgents.byId(controlCenter.tabComputerId(controlCenter.activeContentId))
+  return canWake(agent) ? agent : null
+})
 const activeFooter = computed(() => {
+  if (wakeTarget.value) return null
   const contentId = controlCenter.activeGlobalSectionId || controlCenter.activeTab?.appId
   if (contentId === 'session' && props.hideSessionFooter) return null
   return contentId === 'browser' && !browser.ready ? null : content(contentId)?.footerComponent
@@ -323,9 +335,9 @@ const launcherIntegrations = computed(() => closedIntegrations.value.filter((ite
   && (item.id !== 'onedrive' || oneDriveControlCenterAvailable(oneDrive))
   && (item.id !== 'tbs-desk' || tbsDeskControlCenterAvailable(integrations))
   && (item.id !== 'coding' || codingControlCenterAvailable(activeProject.value))
-   && (item.id !== 'computer-files' || computerFilesControlCenterAvailable(chat.activeContext, executionAgents))
-   && (item.id !== 'git' || gitControlCenterAvailable(chat.activeContext, executionAgents))
-  && (item.id !== 'terminal' || terminalControlCenterState(chat.activeContext, executionAgents).available)
+  && (item.id !== 'computer-files' || computerFilesControlCenterAvailable(chat.activeContext, executionAgents))
+  && (item.id !== 'git' || gitLaunchAvailable(chat.activeContext, executionAgents))
+  && (item.id !== 'terminal' || terminalLaunchAvailable(chat.activeContext, executionAgents))
   && (item.id !== 'browser' || browserControlCenterAvailable(chat.activeContext, executionAgents, integrations))
 )))
 function content(contentId) {
@@ -399,20 +411,9 @@ async function closeTab(tab) {
   document.getElementById(activeId)?.focus()
 }
 
-async function activate(appId) {
-  try {
-    await controlCenter.activate(appId)
-  } catch {
-    // The central API interceptor displays the error and the store restores server state.
-  }
-}
-
-async function openContent(contentId) {
-  try {
-    await controlCenter.openApp(contentId)
-  } catch {
-    // The central API interceptor displays the error and the store restores server state.
-  }
+function openContent(contentId, existing = false) {
+  const open = existing ? controlCenter.activate : controlCenter.openApp
+  void open(contentId).catch(() => {})
 }
 
 </script>

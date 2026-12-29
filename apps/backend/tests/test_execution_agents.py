@@ -33,10 +33,27 @@ from mato_loop_backend.api.routes.execution_agents import (
     unpair_execution_agent,
     update_execution_agent,
 )
-from mato_loop_backend.execution import ExecutionAgentError, HelloMessage, maintenance
+from mato_loop_backend.execution import ExecutionAgentError, HelloMessage, lifecycle, maintenance
 from mato_loop_backend.models import ExecutionAgent, UserAccount
 from mato_loop_backend.security import hash_token
 from mato_loop_backend.settings import GeneralSettings, SettingsStore, UserPreferences
+
+
+@pytest.fixture
+def preferences():
+    return UserPreferences()
+
+
+@pytest.fixture(autouse=True)
+def general_settings(monkeypatch, preferences):
+    settings = GeneralSettings()
+    documents = {GeneralSettings: settings, UserPreferences: preferences}
+
+    async def load(db, model, **kwargs):
+        return documents[model]
+
+    monkeypatch.setattr(SettingsStore, "load", load)
+    return settings
 
 
 def _user() -> UserAccount:
@@ -49,6 +66,7 @@ def _agent(**values) -> ExecutionAgent:
         "id": uuid4(),
         "user_id": uuid4(),
         "alias": "Desktop",
+        "integrated": False,
         "computer_name": None,
         "agent_version": None,
         "platform": None,
@@ -133,6 +151,7 @@ async def test_create_returns_hash_only_pending_pairing_envelope(values, expecte
     stored = db.add.call_args.args[0]
 
     assert result["agent"]["alias"] == expected_alias
+    assert result["agent"]["integrated"] is False
     assert result["agent"]["displayName"] == (expected_alias or f"Computer {str(stored.id)[:8]}")
     assert result["agent"]["pairingState"] == "pending"
     assert result["pairingToken"]
@@ -148,10 +167,31 @@ async def test_create_returns_hash_only_pending_pairing_envelope(values, expecte
     db.commit.assert_awaited_once()
 
 
-@pytest.mark.parametrize("alias", ["Laptop", "  "])
-async def test_update_changes_alias_policies_and_shell_switches(alias) -> None:
+async def test_personal_computer_policy_blocks_creation_and_pending_pairing(general_settings) -> None:
+    general_settings.personal_computers_allowed = False
+    agent = _agent(
+        registration_token_hash=hash_token("pending"),
+        registration_expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = agent
+    with pytest.raises(ApiError, match="executionAgent.disabled"):
+        await create_execution_agent(ExecutionAgentRequest(), _user(), db, Response())
+    with pytest.raises(ApiError, match="executionAgent.pairingTokenInvalid"):
+        await pair_execution_agent(
+            PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="a" * 64),
+            db, "Bearer pending",
+        )
+    db.add.assert_not_called()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("alias, integrated", [("Laptop", False), ("  ", False), ("Container", True)])
+async def test_update_changes_alias_policies_and_shell_switches(alias, integrated, general_settings) -> None:
     user = _user()
+    general_settings.integrated_computer_enabled = integrated
     agent = _agent(user_id=user.id, token_hash="a" * 64, token_is_legacy=False, computer_name="host")
+    agent.integrated = integrated
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
 
@@ -200,10 +240,14 @@ async def test_pairing_policy_and_duration_validation() -> None:
         ExecutionAgentRequest(alias="Agent", homeShellEnabled="deny")
 
 
-async def test_pair_once_and_idempotent_retry(agent_signing_dir) -> None:
+@pytest.mark.parametrize("integrated", [False, True])
+async def test_pair_once_and_idempotent_retry(agent_signing_dir, general_settings, integrated) -> None:
+    general_settings.integrated_computer_enabled = integrated
+    general_settings.personal_computers_allowed = not integrated
     pairing_token = "pair-once"
     access_key_hash = hash_token("locally generated access key")
     agent = _agent(
+        integrated=integrated,
         registration_token_hash=hash_token(pairing_token),
         registration_expires_at=datetime.now(UTC) + timedelta(minutes=30),
     )
@@ -230,6 +274,11 @@ async def test_pair_once_and_idempotent_retry(agent_signing_dir) -> None:
     assert response.headers["X-MatoLoop-Signing-Key"] == public_key
     assert agent.revision == 2
     assert db.commit.await_count == 2
+
+    general_settings.integrated_computer_enabled = False
+    general_settings.personal_computers_allowed = False
+    with pytest.raises(ApiError, match="executionAgent.pairingTokenInvalid"):
+        await pair_execution_agent(payload, db, "Bearer consumed-token")
 
 
 async def test_concurrent_pairing_allows_only_one_access_key(agent_signing_dir) -> None:
@@ -339,7 +388,7 @@ async def test_pair_migrates_legacy_key_then_revokes_live_capabilities(
     close = AsyncMock(side_effect=lambda _agent_id: calls.append("close"))
     revoke_owner = Mock(side_effect=lambda _agent_id: calls.append("tickets"))
     monkeypatch.setattr(execution_agents_route.execution_agent_connections, "close", close)
-    monkeypatch.setattr(execution_agents_route.transfer_tickets, "revoke_owner", revoke_owner)
+    monkeypatch.setattr(lifecycle.transfer_tickets, "revoke_owner", revoke_owner)
 
     await pair_execution_agent(
         PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="c" * 64),
@@ -389,7 +438,7 @@ async def test_reissue_replaces_pending_token_and_rejects_paired_agent() -> None
     assert exc_info.value.code == "executionAgent.alreadyPaired"
 
 
-async def test_unpair_is_idempotent_and_revokes_live_capabilities(monkeypatch) -> None:
+async def test_unpair_is_idempotent_and_revokes_live_capabilities(monkeypatch, preferences) -> None:
     user = _user()
     agent = _agent(
         user_id=user.id,
@@ -399,8 +448,7 @@ async def test_unpair_is_idempotent_and_revokes_live_capabilities(monkeypatch) -
     )
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
-    preferences = UserPreferences(default_execution_agent_id=agent.id)
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=preferences))
+    preferences.default_execution_agent_id = agent.id
     save_preferences = AsyncMock()
     monkeypatch.setattr(SettingsStore, "save", save_preferences)
     calls = []
@@ -408,7 +456,7 @@ async def test_unpair_is_idempotent_and_revokes_live_capabilities(monkeypatch) -
     close = AsyncMock(side_effect=lambda _agent_id: calls.append("close"))
     revoke_owner = Mock(side_effect=lambda _agent_id: calls.append("tickets"))
     monkeypatch.setattr(execution_agents_route.execution_agent_connections, "close", close)
-    monkeypatch.setattr(execution_agents_route.transfer_tickets, "revoke_owner", revoke_owner)
+    monkeypatch.setattr(lifecycle.transfer_tickets, "revoke_owner", revoke_owner)
 
     result = await unpair_execution_agent(agent.id, user, db)
 
@@ -426,13 +474,13 @@ async def test_unpair_is_idempotent_and_revokes_live_capabilities(monkeypatch) -
     assert agent.revision == 5
 
 
-async def test_default_execution_agent_can_be_set_and_cleared(monkeypatch) -> None:
+@pytest.mark.parametrize("integrated", [False, True])
+async def test_default_execution_agent_can_be_set_and_cleared(monkeypatch, general_settings, integrated) -> None:
     user = _user()
-    agent = _agent(user_id=user.id, token_hash="a" * 64, token_is_legacy=False)
-    preferences = UserPreferences()
+    general_settings.integrated_computer_enabled = True
+    agent = _agent(user_id=user.id, integrated=integrated, token_hash="a" * 64, token_is_legacy=False)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=preferences))
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
 
     result = await set_default_execution_agent(
@@ -451,9 +499,6 @@ async def test_unpair_cleanup_completes_when_request_is_cancelled(monkeypatch) -
     agent = _agent(user_id=user.id, token_hash="e" * 64, token_is_legacy=False)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
-    monkeypatch.setattr(
-        SettingsStore, "load", AsyncMock(return_value=UserPreferences())
-    )
     commit_started = asyncio.Event()
     allow_commit = asyncio.Event()
     calls = []
@@ -471,7 +516,7 @@ async def test_unpair_cleanup_completes_when_request_is_cancelled(monkeypatch) -
         AsyncMock(side_effect=lambda _agent_id: calls.append("close")),
     )
     monkeypatch.setattr(
-        execution_agents_route.transfer_tickets,
+        lifecycle.transfer_tickets,
         "revoke_owner",
         lambda _agent_id: calls.append("tickets"),
     )
@@ -554,6 +599,49 @@ async def test_ws_upgrade_is_persistent_and_rejects_downgrade(monkeypatch) -> No
     assert not _agent_payload(agent)["updateRequired"] and "shell.run" in agent.operations
 
 
+async def test_ws_rechecks_policy_after_authentication(monkeypatch, general_settings) -> None:
+    agent = _agent(token_hash=hash_token("access-key"))
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.side_effect = [agent.id, agent]
+    monkeypatch.setattr(execution_agents_route, "AsyncSessionFactory", lambda: nullcontext(db))
+    authentication = await execution_agents_route._authenticate("access-key")
+    assert str(ExecutionAgent.integrated.is_(False)) in str(db.scalar.await_args.args[0])
+    general_settings.personal_computers_allowed = False
+    hello = HelloMessage(
+        type="hello", protocolVersion=1, agentId=agent.id, agentVersion="old", computerName="host",
+        platform="linux", operations=[], homeDirectory="/home/user",
+    )
+    assert await _register_snapshot(*authentication, hello) is None
+    db.commit.assert_not_awaited()
+
+
+async def test_disable_revokes_live_access_even_during_registration(monkeypatch, general_settings) -> None:
+    agent_id = uuid4()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = [agent_id]
+    close, revoke = AsyncMock(), Mock()
+    monkeypatch.setattr(lifecycle, "AsyncSessionFactory", lambda: nullcontext(db))
+    monkeypatch.setattr(lifecycle.execution_agent_connections, "close", close)
+    monkeypatch.setattr(lifecycle.transfer_tickets, "revoke_owner", revoke)
+    attempted = asyncio.Event()
+    registration_lock = lifecycle.registration_lock
+
+    def observe_lock(identifier):
+        attempted.set()
+        return registration_lock(identifier)
+
+    async with registration_lock(agent_id):
+        monkeypatch.setattr(lifecycle, "registration_lock", observe_lock)
+        task = asyncio.create_task(lifecycle.disconnect_disabled(general_settings))
+        await asyncio.wait_for(attempted.wait(), timeout=1)
+        close.assert_not_awaited()
+    await task
+    assert str(~ExecutionAgent.integrated.is_(False)) in str(db.scalars.await_args.args[0])
+    close.assert_awaited_once_with(agent_id)
+    revoke.assert_called_once_with(agent_id)
+    db.commit.assert_not_awaited()
+
+
 async def test_ws_snapshot_rejects_stale_authenticated_hash(monkeypatch) -> None:
     agent_id = uuid4()
     db = AsyncMock(spec=AsyncSession)
@@ -624,13 +712,59 @@ async def test_computer_list_includes_backend_reference_without_requiring_a_targ
 ) -> None:
     monkeypatch.setattr(execution_agents_route, "__version__", version)
     monkeypatch.setattr(maintenance, "__version__", version)
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda db, model, **kwargs: model()))
     db = AsyncMock(spec=AsyncSession)
     db.scalars.return_value = Mock(all=Mock(return_value=[]))
     result = await execution_agents_route.list_execution_agents(_user(), db)
     assert (result["backendVersion"], result["installationTarget"]) == (
         version, {"revision": backend_build, "version": version} if available else None,
     )
+
+
+async def test_only_enabled_computers_are_visible_or_selectable(general_settings, preferences) -> None:
+    general_settings.personal_computers_allowed = False
+    general_settings.integrated_computer_enabled = True
+    user = _user()
+    hidden = _agent(user_id=user.id)
+    visible = _agent(user_id=user.id, integrated=True)
+    preferences.default_execution_agent_id = hidden.id
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = Mock(all=Mock(return_value=[visible]))
+    db.execute.return_value = []
+    result = await execution_agents_route.list_execution_agents(user, db)
+    await execution_agents_route.list_execution_agent_statuses(user, db)
+    for query in (db.scalars, db.execute):
+        assert str(ExecutionAgent.integrated.is_(True)) in str(query.await_args.args[0].whereclause)
+    assert result["personalComputersAllowed"] is False
+    assert result["items"][0]["integrated"] is True
+    assert result["defaultExecutionAgentId"] is None
+    db.scalar.return_value = hidden
+    with pytest.raises(ApiError, match="executionAgent.disabled"):
+        await execution_agents_route.get_execution_agent(hidden.id, user, db)
+    with pytest.raises(ApiError, match="executionAgent.disabled"):
+        await set_default_execution_agent(DefaultExecutionAgentRequest(defaultExecutionAgentId=hidden.id), user, db)
+
+
+async def test_wake_requires_owned_enabled_integrated_computer(monkeypatch, general_settings):
+    user = _user()
+    db = AsyncMock(spec=AsyncSession)
+    agent = _agent(user_id=user.id, integrated=True)
+    db.scalar.return_value = agent
+    wake = AsyncMock(return_value=True)
+    monkeypatch.setattr(execution_agents_route, "ensure_awake", wake)
+    with pytest.raises(ApiError, match="executionAgent.disabled"):
+        await execution_agents_route.wake_execution_agent(agent.id, user, db)
+    general_settings.integrated_computer_enabled = True
+    db.scalar.return_value = None
+    with pytest.raises(ApiError, match="executionAgent.notFound"):
+        await execution_agents_route.wake_execution_agent(agent.id, user, db)
+    assert user.id in db.scalar.await_args.args[0].compile().params.values()
+    db.scalar.return_value = _agent(user_id=user.id)
+    with pytest.raises(ApiError, match="executionAgent.unavailable"):
+        await execution_agents_route.wake_execution_agent(db.scalar.return_value.id, user, db)
+    wake.assert_not_awaited()
+    db.scalar.return_value = agent
+    await execution_agents_route.wake_execution_agent(agent.id, user, db)
+    wake.assert_awaited_once_with(db, agent)
 
 
 @pytest.mark.parametrize("revision, version", [
@@ -742,6 +876,35 @@ def maintenance_setup(monkeypatch, backend_build):
     request = AsyncMock(return_value=Mock(ok=True))
     monkeypatch.setattr(maintenance.execution_agent_connections, "request", request)
     return agent, db, request
+
+
+@pytest.mark.parametrize("integrated, code", [(True, "executionAgent.managed"), (False, "executionAgent.disabled")])
+async def test_non_manageable_computers_reject_user_actions_and_automatic_updates(
+    maintenance_setup, general_settings, integrated, code,
+):
+    general_settings.integrated_computer_enabled = True
+    general_settings.personal_computers_allowed = False
+    general_settings.agent_auto_update_enabled = True
+    agent, db, request = maintenance_setup
+    user = _user()
+    agent.user_id = user.id
+    agent.integrated = integrated
+    for action, kwargs in [
+        (create_execution_agent_pairing_token, {"response": Response()}),
+        (unpair_execution_agent, {}),
+        (execution_agents_route.revoke_execution_agent, {}),
+        (update_execution_agent, {"payload": ExecutionAgentUpdateRequest(sudoCredentialId=uuid4())}),
+        (update_execution_agent, {"payload": ExecutionAgentUpdateRequest(alias="Changed", autoUpdateEnabled=None)}),
+        (start_execution_agent_maintenance, {"payload": MaintenanceRequest(action="update"), "response": Response()}),
+    ]:
+        with pytest.raises(ApiError, match=code):
+            await action(agent_id=agent.id, user=user, db=db, **kwargs)
+    with pytest.raises(ApiError, match=code):
+        await maintenance.start_maintenance(db, agent, "update")
+    await maintenance.auto_update_agents(agent.id)
+    await maintenance.auto_update_agents()
+    request.assert_not_awaited()
+    db.commit.assert_not_awaited()
 
 
 @pytest.mark.parametrize("default, override, expected", [
@@ -868,8 +1031,7 @@ def test_one_time_sudo_password_rejects_invalid_values(password):
 async def test_removing_pairing_unlinks_but_keeps_the_personal_secret(monkeypatch, maintenance_setup, action):
     agent, db, _ = maintenance_setup
     agent.sudo_credential_id = uuid4()
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=UserPreferences()))
-    monkeypatch.setattr(execution_agents_route, "_commit_and_revoke_live_capabilities", AsyncMock())
+    monkeypatch.setattr(lifecycle, "commit_and_revoke_live_capabilities", AsyncMock())
     await action(agent.id, _user(), db)
     db.delete.assert_not_awaited()
     assert agent.sudo_credential_id is None

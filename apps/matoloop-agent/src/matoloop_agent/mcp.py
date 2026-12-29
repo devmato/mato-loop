@@ -56,7 +56,7 @@ class McpProcesses:
         self.closing = asyncio.Lock()
 
     @property
-    def maintenance_busy(self):
+    def is_busy(self) -> bool:
         return any(not item.task.done() for item in self.sessions.values())
 
     def _prune(self):

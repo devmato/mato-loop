@@ -119,6 +119,10 @@ export const adminRoutes = [
   },
   { path: 'model-defaults', name: 'admin-model-defaults', component: () => import('./ModelDefaultsPage.vue'), props: { admin: true }, meta: { settingsLabel: 'Standardmodelle', settingsIcon: 'stars' } },
   {
+    path: 'computers', name: 'admin-computers', component: () => import('src/features/computers/ComputerAdminPage.vue'),
+    meta: { settingsLabel: 'Computer', settingsIcon: 'computer' }
+  },
+  {
     path: 'tools', name: 'admin-tools', component: () => import('src/features/settings/ToolSettingsPage.vue'),
     props: { admin: true }, meta: { settingsLabel: 'Tools', settingsIcon: 'build' }
   },

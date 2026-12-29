@@ -242,7 +242,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Use the same date/SHA tag for MatoLoop and the MatoLoop Agent. `develop` and `latest` are not reproducible deployment references. Managed Docker Agents can also synchronize to the running backend's Agent target through the WebUI. Such updates survive container restarts, while recreating the container restores the selected image; credentials and workspaces stay in their mounts. See [computer-maintenance.md](computer-maintenance.md).
+Use the same date/SHA tag for MatoLoop and the MatoLoop Agent. `develop` and `latest` are not reproducible deployment references. Integrated computers update only through the image. Standalone Docker Agents can also synchronize to the running backend's Agent target through the WebUI. Such updates survive container restarts, while recreating the container restores the selected image; credentials and workspaces stay in their mounts. See [computer-maintenance.md](computer-maintenance.md).
 
 If you use Teams, pin the separately deployed relay to the same date/SHA tag as MatoLoop. See the [Teams deployment guide](user/kanaele.md) for the Portainer image setting.
 

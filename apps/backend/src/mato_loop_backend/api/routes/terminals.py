@@ -130,7 +130,7 @@ async def browser_terminal(websocket: WebSocket, agent_id: UUID) -> None:
         await _reject(websocket, 4404, "session.notFound")
         return
     try:
-        await validate_terminal_access(login.user.id, session_id, agent_id, login.login_id)
+        await validate_terminal_access(login.user.id, session_id, agent_id, login.login_id, wake=True)
     except ExecutionClientError as exc:
         await _reject(websocket, 4403 if exc.code == "executionAgent.operationUnavailable" else 4404, exc.code)
         return

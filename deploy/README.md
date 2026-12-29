@@ -4,7 +4,7 @@ Each directory is a complete stack for Docker Compose v2 or Arcane on Linux/amd6
 
 | Source | New project directory | Persistent paths relative to that directory |
 | --- | --- | --- |
-| [matoloop](matoloop/compose.yaml) | `/srv/stacks/matoloop` | `data/db`, `data/server`, optionally `data/agent/{state,workspace}` and `data/embedding-cache` |
+| [matoloop](matoloop/compose.yaml) | `/srv/stacks/matoloop` | `data/db`, `data/server`, `data/agent/provisioning`, optionally `data/agent/homes` and `data/embedding-cache` |
 | [matoloop-agent](matoloop-agent/compose.yaml) | `/srv/stacks/matoloop-agent` | `data/state`, `data/workspace` on a separate computer |
 | [matoloop-relay](matoloop-relay/compose.yaml) | `/srv/stacks/matoloop-relay` | `data` for the managed public relay |
 
@@ -31,9 +31,9 @@ Set both values together. The server does not wait for the first model download.
 
 ### Bundled or standalone Agent
 
-The bundled Agent uses the internal server URL. For a separate Agent, set `MATOLOOP_AGENT_BACKEND_URL` to the server's `wss://` endpoint. The Agent runs as root with Docker seccomp disabled; limit mounts and network access. Never share its state with another instance. The health check monitors the launcher, **not** pairing or connectivity.
+For the bundled Agent, enable **Administration > Computer > Integrierten Computer bereitstellen** after starting the `agent` profile. The launcher pairs each account automatically. [Integrated computers](../docs/computer-maintenance.md#integrated-computers) have separate Linux users but share network and resources. Use only in trusted groups. The health check monitors the launcher, **not** individual connections.
 
-After startup, [add a computer](../docs/user/computer-und-terminal.md#computer-einrichten) and run `docker compose exec matoloop-agent matoloop-agent pair` in the relevant project. Confirm the URL and enter the ID and one-time token interactively. Verify the connection in MatoLoop. Do not save the token in `.env`.
+For a separate Agent, set `MATOLOOP_AGENT_BACKEND_URL` to the server's `wss://` endpoint. The standalone Agent runs as root. Both stacks disable Docker seccomp; limit mounts and network access. Never share state with another instance. After startup, [add a computer](../docs/user/computer-und-terminal.md#computer-einrichten) and run `docker compose exec matoloop-agent matoloop-agent pair` in the standalone project. Confirm the URL and enter the ID and one-time token interactively. Verify the connection in MatoLoop. Do not save the token in `.env`.
 
 ### Managed relay
 

@@ -1,6 +1,7 @@
 import { computed, ref, toValue, watch, onScopeDispose } from 'vue'
 import { api } from 'src/boot/axios'
 import { useExecutionAgentStore } from 'stores/execution-agents'
+import { agentAvailable, canWake } from 'src/features/computers/display'
 
 export function useRepositoryProbe(agentId, directory, enabled = true, targetBranch = null) {
   const agents = useExecutionAgentStore()
@@ -13,10 +14,12 @@ export function useRepositoryProbe(agentId, directory, enabled = true, targetBra
   const available = computed(() => {
     if (!toValue(enabled) || !toValue(directory)) return false
     const agent = agents.byId(toValue(agentId))
-    return Boolean(agent?.connected && agent.operations?.includes('git.repository'))
+    return Boolean(agentAvailable(agent) && agent.operations?.includes('git.repository'))
   })
 
-  async function refresh({ worktreeDetails = false } = {}) {
+  async function refresh({ worktreeDetails = false, wake = false } = {}) {
+    // The availability watcher probes after startup. Its own refresh never wakes.
+    if (wake && toValue(enabled) && canWake(agents.byId(toValue(agentId)))) return agents.wake(toValue(agentId))
     clearTimeout(timer)
     const request = ++version
     error.value = null

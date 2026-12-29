@@ -15,6 +15,7 @@ from mato_loop_backend.execution.protocol import (
     MCP_MANAGE_OPERATION,
     RequestMessage,
 )
+from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
 from mato_loop_backend.integrations.mcp.adapter import mcp_resource_key
 from mato_loop_backend.integrations.mcp.client import MAX_MCP_CATALOG_BYTES, McpClientError
 from mato_loop_backend.integrations.mcp.service import (
@@ -59,13 +60,14 @@ class McpStdioRequest(McpStdioBinding):
     _env_validator = field_validator("environment_secrets")(validate_environment)
 
 
-async def owned_agent(db, user_id, agent_id, *, allow_revoked=False):
-    conditions = [ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id]
-    if not allow_revoked:
-        conditions.append(ExecutionAgent.revoked_at.is_(None))
-    agent = await db.scalar(
-        select(ExecutionAgent).where(*conditions).execution_options(populate_existing=True)
-    )
+async def owned_agent(db, user_id, agent_id, *, allow_revoked=False, selecting=False):
+    if selecting:
+        agent = await owned_computer(db, user_id, agent_id)
+    else:
+        query = select(ExecutionAgent).where(ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id)
+        if not allow_revoked:
+            query = query.where(ExecutionAgent.revoked_at.is_(None))
+        agent = await db.scalar(query.execution_options(populate_existing=True))
     if agent is None:
         raise ApiError(404, "executionAgent.notFound")
     return agent
@@ -100,7 +102,7 @@ def stdio_payload(instance):
 
 
 async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
-    await owned_agent(db, user_id, payload.execution_agent_id)
+    await owned_agent(db, user_id, payload.execution_agent_id, selecting=True)
     settings = await _load_integrations(db, owner_id, for_update=True)
     current = next(
         (
@@ -184,9 +186,11 @@ async def save_stdio(db, payload, *, owner_id, user_id, integration_id=None):
 
 
 async def refresh_stdio(db, instance, user_id):
-    await owned_agent(db, user_id, instance.execution_agent_id)
+    agent = await owned_agent(db, user_id, instance.execution_agent_id, selecting=True)
     # Dedicated management session is connection-scoped, never a user's chat process.
     wire = await runtime_arguments(db, instance, instance.id, user_id=user_id)
+    if not await ensure_awake(db, agent):
+        raise McpClientError("mcp.unavailable")
     payload, _session = await runtime_json(
         connected_client(instance.execution_agent_id),
         "integration.mcp.discover",

@@ -23,7 +23,7 @@ from mato_loop_backend.execution import (
 from mato_loop_backend.execution import terminals as execution
 from mato_loop_backend.models import ChatSession, ExecutionAgent, LoginSession, UserAccount
 from mato_loop_backend.providers.base import ToolCall
-from mato_loop_backend.settings import InstanceLimits, TrustLevel
+from mato_loop_backend.settings import GeneralSettings, InstanceLimits, SettingsStore, TrustLevel
 from mato_loop_backend.tools import computer
 
 
@@ -72,10 +72,14 @@ def env(monkeypatch):
                 raise OperationalError("select", {}, Exception("unavailable"))
             return objects.get((model, key))
 
-        async def scalar(self, _statement):
+        async def scalar(self, statement):
             if self.failure:
                 raise OperationalError("select", {}, Exception("unavailable"))
-            return False
+            params = statement.compile().params
+            if (params.get("id_1") == agent.id and params.get("user_id_1") == agent.user_id
+                    and agent.revoked_at is None):
+                return agent
+            return None
 
         async def __aenter__(self):
             return self
@@ -210,6 +214,25 @@ async def test_access_checked_before_open_or_replay(env, monkeypatch, invalid):
         monkeypatch.setattr(execution.execution_agent_connections, "snapshot", lambda _id: frozenset({"terminal.open"}))
     await api_routes_terminals.browser_terminal(socket, env.agent.id)
     assert not socket.accepted and socket.closed and not env.calls
+
+
+async def test_first_terminal_open_waits_for_integrated_home(env, monkeypatch):
+    env.agent.integrated = True
+    env.agent.home_directory = None
+    settings = GeneralSettings(integratedComputerEnabled=True)
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+
+    async def wake(_db, agent):
+        agent.home_directory = "/home/user"
+        return True
+
+    monkeypatch.setattr(execution, "ensure_awake", wake)
+    socket = FakeWebSocket(env.session.id)
+    try:
+        await api_routes_terminals.browser_terminal(socket, env.agent.id)
+        assert any(operation == "terminal.open" for operation, _ in env.calls)
+    finally:
+        await env.coordinator.shutdown()
 
 
 def test_actual_websocket_resume_takeover_and_native_input(env):

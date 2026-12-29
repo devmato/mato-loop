@@ -459,6 +459,9 @@ describe('API error messages', () => {
   it('translates execution, process and transfer errors without unsafe retry advice', () => {
     const codes = [
       'executionAgent.alreadyPaired',
+      'executionAgent.disabled',
+      'executionAgent.integratedOffline',
+      'executionAgent.managed',
       'executionAgent.notFound',
       'executionAgent.operationUnavailable',
       'executionAgent.outcomeUnknown',

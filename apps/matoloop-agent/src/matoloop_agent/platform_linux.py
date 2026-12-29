@@ -143,6 +143,9 @@ class LinuxPlatform(PosixPlatform):
             operations.discard("maintenance.start")
         if not {"maintenance.start", "maintenance.update"}.intersection(operations):
             operations.discard("maintenance.update.interrupt")
+        if os.environ.get("MATOLOOP_AGENT_INTEGRATED") == "1":
+            operations.discard("administrator.run")
+            operations = {op for op in operations if not op.startswith("maintenance.")}
         if not openscad.render_available:
             operations -= {"integration.openscad.render", "integration.openscad.render6"}
         return replace(runtime, openscad=openscad, operations=tuple(sorted(operations)))

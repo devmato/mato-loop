@@ -17,10 +17,11 @@ from mato_loop_backend.api.workspace_service import (
     _FileContext,
     _normalize_agent_path,
 )
+from mato_loop_backend.execution import execution_agent_connections
 from mato_loop_backend.execution.protocol import ResponseMessage
 from mato_loop_backend.files.service import FileRoot, RootFileService
 from mato_loop_backend.models import ChatSession, ExecutionAgent, UserAccount
-from mato_loop_backend.settings import InstanceLimits
+from mato_loop_backend.settings import GeneralSettings, InstanceLimits, SettingsStore
 
 
 def _user():
@@ -29,15 +30,18 @@ def _user():
 
 async def test_owner_context_accepts_arbitrary_absolute_agent_paths(monkeypatch) -> None:
     user = _user()
-    agent = ExecutionAgent(id=uuid4(), user_id=user.id, alias="Desktop")
+    agent = ExecutionAgent(id=uuid4(), user_id=user.id, alias="Desktop", integrated=True)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings(integratedComputerEnabled=True)))
+    wake = AsyncMock(return_value=True)
+    monkeypatch.setattr("mato_loop_backend.api.workspace_service.ensure_awake", wake)
     monkeypatch.setattr(
         "mato_loop_backend.api.workspace_service.execution_agent_connections.snapshot",
-        lambda _agent_id: frozenset({"filesystem.read"}),
+        lambda _agent_id: frozenset({"filesystem.read"}) if wake.await_count else None,
     )
 
-    context = await _agent_context(db, user, agent.id, current_directory="/home/user")
+    context = await _agent_context(db, user, agent.id, instance_limits=InstanceLimits(), current_directory="/home/user")
 
     assert context.agent_id == agent.id
     assert context.current_directory == "/home/user"
@@ -78,10 +82,9 @@ async def test_session_filesystem_context_uses_selected_agent(monkeypatch) -> No
         current_directory="/home/user/project",
     )
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.return_value = session
-    selected = _FileContext(agent_id=agent_id)
-    resolve = AsyncMock(return_value=selected)
-    monkeypatch.setattr("mato_loop_backend.api.workspace_service._agent_context", resolve)
+    db.scalar.side_effect = [session, ExecutionAgent(id=agent_id, user_id=user.id)]
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings()))
+    monkeypatch.setattr(execution_agent_connections, "snapshot", lambda key: frozenset() if key == agent_id else None)
 
     context = await _file_context(
         FileScope.FILESYSTEM,
@@ -91,13 +94,7 @@ async def test_session_filesystem_context_uses_selected_agent(monkeypatch) -> No
         instance_limits=InstanceLimits(),
     )
 
-    assert context.agent_id == agent_id
-    resolve.assert_awaited_once_with(
-        db,
-        user,
-        agent_id,
-        current_directory="/home/user/project",
-    )
+    assert (context.agent_id, context.current_directory) == (agent_id, "/home/user/project")
 
 
 async def test_filesystem_context_rejects_historical_root_identity() -> None:
@@ -139,7 +136,7 @@ async def test_copy_normalizes_managed_source_and_agent_destination_independentl
     monkeypatch.setattr(workspace_route, "_clear_context_grants", AsyncMock())
     opened = Mock(return_value=BytesIO(b"content"))
     monkeypatch.setattr(source.root_files, "open_file", opened)
-    monkeypatch.setattr(workspace_route.execution_agent_connections, "transfer_url", lambda *_: "https://test/transfer")
+    monkeypatch.setattr(execution_agent_connections, "transfer_url", lambda *_: "https://test/transfer")
     imported = {"path": "/tmp/file.txt", "size": 7, "sha256": hashlib.sha256(b"content").hexdigest()}
     request = AsyncMock(side_effect=[imported, {
         "path": "/tmp/file.txt", "kind": "file", "size": 7, "modifiedAt": 0.0,

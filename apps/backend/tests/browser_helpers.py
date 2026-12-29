@@ -83,7 +83,7 @@ def env(monkeypatch, tmp_path):
                 return stored_session
             if (params.get("id_1") == agent.id and params.get("user_id_1") == agent.user_id
                     and agent.revoked_at is None):
-                return agent.id
+                return agent
             return None
 
         async def commit(self):

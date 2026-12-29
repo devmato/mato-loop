@@ -30,6 +30,7 @@ from mato_loop_backend.execution.protocol import (
     MAX_REQUEST_BYTES,
     RequestMessage,
 )
+from mato_loop_backend.execution.provisioning import allowed_agents, owned_computer, power_state
 from mato_loop_backend.execution.shell_jobs import (
     BackgroundSource,
     LiveShellJob,
@@ -47,6 +48,7 @@ from mato_loop_backend.permissions.policy import (
     shell_command_permissions,
     system_info_permission,
 )
+from mato_loop_backend.settings import GeneralSettings, SettingsStore
 from mato_loop_backend.tools.actions import (
     _EXECUTION_AGENT_SELECT,
     _EXECUTION_AGENTS_LIST,
@@ -99,11 +101,13 @@ async def _list_execution_agents(
     agents = (await context.db.scalars(select(ExecutionAgent).where(
         ExecutionAgent.user_id == context.session.user_id,
         ExecutionAgent.revoked_at.is_(None),
+        allowed_agents(await SettingsStore.load(context.db, GeneralSettings)),
     ).order_by(ExecutionAgent.created_at, ExecutionAgent.id))).all()
     integrations = await context.configured_integrations()
     return ToolResult.json({"items": [
         {"id": str(agent.id), "alias": agent.display_name, "platform": agent.platform,
          "connected": execution_agent_connections.snapshot(agent.id) is not None,
+         **({"powerState": power_state(agent.id)} if agent.integrated else {}),
          "selected": agent.id == context.session.preferred_execution_agent_id,
          "integrations": [
              {"type": item.integration_type, "name": item.name}
@@ -135,12 +139,8 @@ async def _select_execution_agent(
 ) -> ToolResult:
     if context.session.session_type != "chat" or context.session.parent_session_id is not None:
         return ToolResult.unavailable("main_chat_required")
-    target_query = select(ExecutionAgent).where(
-        ExecutionAgent.id == arguments.agent_id,
-        ExecutionAgent.user_id == context.session.user_id,
-        ExecutionAgent.revoked_at.is_(None),
-    )
-    agent = await context.db.scalar(target_query)
+    owner_id = context.session.user_id
+    agent = await owned_computer(context.db, owner_id, arguments.agent_id)
     if agent is None:
         return ToolResult.error("executionAgent.notFound")
     if agent.id == context.session.preferred_execution_agent_id:
@@ -151,18 +151,14 @@ async def _select_execution_agent(
     from mato_loop_backend.agent.session_settings import apply_run_session_settings
     from mato_loop_backend.sessions.service import (
         SessionServiceError,
+        computer_switch_binding,
         remember_computer_directory,
         resolve_computer_switch,
     )
 
     # Revalidate after approval; the target or its connection may have changed while waiting.
-    target_query = target_query.execution_options(populate_existing=True)
-    agent = await context.db.scalar(target_query)
-    if agent is None or execution_agent_connections.snapshot(agent.id) is None:
-        return ToolResult.error("executionAgent.unavailable")
-    revision = agent.revision
-    generation = execution_agent_connections.generation(agent.id)
     try:
+        revision, generation = await computer_switch_binding(context.db, owner_id, arguments.agent_id)
         # A slow filesystem probe must not block message submission or session edits.
         run = await _workspace_run(context, for_update=False)
         source = (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
@@ -178,7 +174,7 @@ async def _select_execution_agent(
     if (source != (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
             or remembered_directory != (context.session.computer_directories or {}).get(target_key)):
         return ToolResult.error("approval.targetChanged")
-    agent = await context.db.scalar(target_query.with_for_update(read=True))
+    agent = await owned_computer(context.db, owner_id, arguments.agent_id, lock="share")
     snapshot = execution_agent_connections.snapshot(arguments.agent_id)
     if agent is None or snapshot is None:
         return ToolResult.error("executionAgent.unavailable")
@@ -633,7 +629,8 @@ LIST_EXECUTION_AGENTS = ToolDefinition(
 
 SELECT_EXECUTION_AGENT = ToolDefinition(
             "select_execution_agent",
-            "Select one listed connected MatoLoop Agent for this session before using paths on another computer. "
+            "Select one listed connected or sleeping MatoLoop Agent before using paths on another computer. "
+            "Sleeping computers wake automatically. "
             "Call alone. Configured policies and grants determine approval. After success, use the tools and "
             "directory of the selected agent. Switching does not move an assigned Git worktree. If no directory "
             "is selected and the task needs one, ask the user or use change_directory with a known path. "

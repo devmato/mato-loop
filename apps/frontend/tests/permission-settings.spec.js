@@ -73,7 +73,7 @@ it('saves general settings and links to provider and tool settings', async () =>
   root.querySelector('[aria-label="Vor HTML-Vorschau in Dateien warnen"]').click()
   root.querySelector('[aria-label="Gesprächskontext im Hintergrund verdichten"]').click()
   root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/general-settings', { publicBaseUrl: null, agentAutoUpdateEnabled: false, backgroundCompactionEnabled: false, warnChatInteractivePreview: true, warnFileHtmlPreview: false }))
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/general-settings', { backgroundCompactionEnabled: false, warnChatInteractivePreview: true, warnFileHtmlPreview: false }))
   expect(useAuthStore(pinia)).toMatchObject({ warnChatInteractivePreview: true, warnFileHtmlPreview: false })
 })
 

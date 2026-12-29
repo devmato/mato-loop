@@ -26,6 +26,7 @@ from .config import AgentConfig
 from .errors import AgentError
 from .filesystem import Filesystem, _parts, _path
 from .posix_process import descriptor_argv, descriptor_cwd
+from .temporary import integrated_environment
 
 StreamCallback = Callable[[str, str], Awaitable[None]]
 
@@ -2038,6 +2039,7 @@ class ProcessRunner:
             "PWD": directory,
             "LANG": os.environ.get("LANG", "C.UTF-8"),
             "PATH": EXECUTION_PATH,
+            **integrated_environment(),
             **(environment or {}),
         }
 
