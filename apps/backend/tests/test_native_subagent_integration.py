@@ -29,6 +29,7 @@ from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import approvals, sessions
 from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.db import session as db_session
 from mato_loop_backend.db.base import Base
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.events import run_events
@@ -86,12 +87,15 @@ async def native_database(request, tmp_path, monkeypatch):
     config = get_runtime_config()
     schema = f"native_subagent_{uuid4().hex}"
     admin = create_async_engine(config.database_url, poolclass=NullPool)
-    engine = create_async_engine(
-        config.database_url,
-        poolclass=getattr(request, 'param', NullPool),
-        connect_args={"server_settings": {"search_path": f"{schema},public"}},
-    )
+    connect_args = {"server_settings": {"search_path": f"{schema},public"}}
+    pooled = getattr(request, 'param', None) == 'pooled'
+    engine = (db_session.create_pool(connect_args=connect_args) if pooled else
+              create_async_engine(config.database_url, poolclass=NullPool, connect_args=connect_args))
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    if pooled:
+        views = db_session.create_pool(interactive=True, connect_args=connect_args)
+        monkeypatch.setattr(db_session, 'view_engine', views)
+        monkeypatch.setattr(db_session, 'AsyncSessionFactory', factory)
     owned_runs = set()
     cleanup_before = set(run_events._cleanup_tasks)
     deliveries_before = set(message_queue._deliveries.values())
@@ -136,15 +140,22 @@ async def native_database(request, tmp_path, monkeypatch):
         app.include_router(sessions.router, prefix="/api")
         app.include_router(approvals.router, prefix="/api")
         register_error_handlers(app)
-        app.dependency_overrides[require_user] = lambda: user
 
         async def database():
             async with factory() as db:
                 yield db
 
-        app.dependency_overrides[get_db_session] = database
+        if not pooled:
+            app.dependency_overrides[require_user] = lambda: user
+            app.dependency_overrides[get_db_session] = database
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            yield SimpleNamespace(factory=factory, user=user, model=model, agent=agent, client=client, owned_runs=owned_runs)
+            if pooled:
+                from mato_loop_backend.security import create_login_session
+
+                async with factory.begin() as db:
+                    token, _ = await create_login_session(db, user)
+                client.cookies.set(config.session_cookie_name, token)
+            yield SimpleNamespace(factory=factory, user=user, model=model, agent=agent, client=client, app=app, owned_runs=owned_runs)
     finally:
         try:
             # Stop and join only this fixture's runs before dropping its committed data.
@@ -162,6 +173,8 @@ async def native_database(request, tmp_path, monkeypatch):
                 run_events._subscribers.pop(run_id, None)
                 run_events.unregister_subagent(run_id)
         finally:
+            if pooled:
+                await views.dispose()
             await engine.dispose()
             async with admin.begin() as db:
                 await db.execute(DropSchema(schema, cascade=True))

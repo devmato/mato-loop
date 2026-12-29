@@ -134,7 +134,17 @@ Run the backend load check on an otherwise idle development host, without xdist:
 ./scripts/dev.sh test backend tests/session_responsiveness.py --subagent-db -s -q
 ```
 
-The test uses a disposable PostgreSQL schema, four concurrent agent runs with synthetic tool histories, and scripted Responses replies. It measures the first-view route in process (no browser, network latency or external model calls), 10 ms event-loop wakeups and full cyclic collection pauses. Compare runs on the same host. The test requires first-view p95 below 300 ms and wakeup delay p99 below 100 ms under load. The backend excludes objects already loaded at worker startup from cyclic scans before opening user data. New requests and sessions still use automatic collection.
+The test uses a disposable PostgreSQL schema, four concurrent agent runs with synthetic tool histories, and scripted Responses replies. It measures an authenticated first-view route in process (no browser, network latency or external model calls), 10 ms event-loop wakeups and full cyclic collection pauses. Compare runs on the same host. The test requires first-view p95 below 300 ms and wakeup delay p99 below 100 ms under load.
+
+The backend excludes objects loaded at worker startup from cyclic scans before opening user data. With the default Python GC thresholds (700, 10, 10), the worker raises the first threshold to 5600 to reduce promotion of short-lived objects. Collection remains automatic. Check peak RSS as well as pauses: unreachable cycles may stay resident longer.
+
+For multi-user checks, pass the scenario inside the test container. Start small and check available host and container memory before increasing load. `SESSION_LOAD` accepts `1/4`, `3/6`, `5/20` or `10/40` (owners/runs), or `neighbor` (one owner reads while another runs four chats). A single reader rotates through its own sessions. Except in `neighbor`, set `SESSION_READERS=all` to add one authenticated reader per owner with an independent p95 check. `SESSION_IMAGES` adds 0–64 tiny synthetic PNGs per active history; this exercises source verification and request preparation, not realistic screenshot sizes. `SESSION_ROUNDS` accepts 2–16. Peak RSS covers the test process only. See [browser acceptance](../apps/frontend/tests/chat-responsiveness.md) for click-to-visible checks.
+
+```bash
+./scripts/dev.sh compose run --rm --no-deps -v /opt/mato-loop/backend/venv \
+  -e SESSION_LOAD=3/6 -e SESSION_IMAGES=36 -e SESSION_ROUNDS=5 \
+  backend sh -lc 'uv sync --frozen && uv run pytest tests/session_responsiveness.py --subagent-db -s -q'
+```
 
 In `Event loop lag` warnings, `peak_full_gc_ms` is the total duration of full cyclic collections observed during the slowest wakeup interval. It can overlap `peak_thread_cpu_ms`; do not add them. A low value during a long stall points to other work.
 
@@ -143,6 +153,8 @@ In `Event loop lag` warnings, `peak_full_gc_ms` is the total duration of full cy
 The first-view transcript targets two latest sections, up to 36 non-tool rows and an estimated 48 kB of anchor payload. It preserves tool carriers and their matching results, and uses the existing compact message serializer and retry checks. The budget is not a hard response-size cap: the newest anchor is always included, tool groups are atomic, and context summaries and auxiliary message fields are not counted. Use `GET /api/sessions/{id}/messages?cursor={nextMessageCursor}` to fetch earlier history.
 
 First view omits `lastMessageAt`, `hasUnreadMessages`, `lastUserMessageAt`, `todos`, `userRequestCount`, `latestModelContext`, `effectiveMemoryMode`, `memoryToolsAvailable`, and `memoryUnavailableReason`. Omitted fields are unknown, not empty or disabled. The UI requests `GET /api/sessions/{id}?viewMetadata=true` separately to obtain these fields without fetching another transcript. The normal detail endpoint still returns the combined payload.
+
+On a verified first page, keep `historyCursor` with that exact page, not live edits or older pages. Send it back as `historyCursor` on a warm first-view request. Only when `historyBase` echoes it, append the returned messages to the saved page and reuse its summaries. Always take the new session state and `nextMessageCursor`. Otherwise replace the page. The server rechecks ownership, renders the current bounded window and compares the projected prefix including summaries, tool results and retry state. This saves transfer, not the database read. It does not authorize actions or replace SSE recovery.
 
 Inspect the session API's `Server-Timing` response header to compare equivalent requests. `app` covers routing dependencies through response construction, `db_checkout` covers pool acquisition (including connection setup and pre-ping, not just queue wait), `db_sql` covers driver statement execution and reports the statement count, and `serialize` covers explicitly instrumented payload building and JSON rendering. All durations are in milliseconds. These metrics do not measure transport, streaming bodies, deferred cursor fetches, or all ORM work. Shared background processors log the same timings at `INFO` for iterations taking at least 250 ms and at `DEBUG` otherwise. Timing includes no query text, bindings, request URLs, or user data.
 

@@ -162,7 +162,7 @@ async def build_turn_context(
         started = time.monotonic()
         previous = prepared_request
         prepared_request = await ProviderService.prepare_request(
-            messages=messages, chat=True, run_id=run_id,
+            messages=messages, chat=True, run_id=run_id, cpu_owner=user_id,
             prepared_request=prepared_request, preparation_cache=counts.preparation_cache,
             image_encodings=image_encodings, **request_options,
         )

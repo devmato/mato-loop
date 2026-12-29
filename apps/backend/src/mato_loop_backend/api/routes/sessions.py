@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -42,7 +43,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.auth.sessions import require_login_session
 from mato_loop_backend.chat_history import ChatHistoryError, ChatHistoryService
 from mato_loop_backend.config import get_runtime_config
-from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
+from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session, interactive_read
 from mato_loop_backend.diagnostics.timing import (
     TimedJSONResponse,
     TimedRoute,
@@ -832,7 +833,34 @@ async def queued_attachment(
     return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def _first_view_delta(payload: dict, user_id: UUID, previous: str | None) -> None:
+    """Only reuse an exact prefix of the current, authorized display projection."""
+    messages = payload["messages"]
+    summaries = payload["contextSummaries"]
+    if payload.get("archived") or payload.get("readOnly") or not messages:
+        return
+
+    def cursor(count: int) -> str:
+        # A message ID alone misses edits, late tool results, retry state and attribution.
+        data = [str(user_id), payload["id"], summaries, messages[:count]]
+        digest = hashlib.sha256(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        return f"{count}:{digest}"
+
+    payload["historyCursor"] = cursor(len(messages))
+    if not previous:
+        return
+    prefix = previous.partition(":")[0]
+    if not prefix.isascii() or not prefix.isdecimal():
+        return
+    count = int(prefix)
+    if 0 < count <= len(messages) and previous == (payload["historyCursor"] if count == len(messages) else cursor(count)):
+        payload["historyBase"] = previous
+        payload["messages"] = messages[count:]
+        payload["contextSummaries"] = []
+
+
 @router.get("/{session_id}")
+@interactive_read
 async def get_session(
     session_id: UUID,
     user: Annotated[UserAccount, Depends(require_user)],
@@ -840,6 +868,7 @@ async def get_session(
     history_preview: Annotated[bool, Query(alias="historyPreview")] = False,
     first_view: Annotated[bool, Query(alias="firstView")] = False,
     view_metadata: Annotated[bool, Query(alias="viewMetadata")] = False,
+    history_cursor: Annotated[str | None, Query(alias="historyCursor", max_length=96)] = None,
 ) -> dict:
     item = await _owned_session(db, session_id, user.id)
     if item is None:
@@ -853,7 +882,7 @@ async def get_session(
                 db, item, partial(_session_payload, metadata_only=True),
             )
     with request_phase("sessionDetail"):
-        return await session_service.session_detail_payload(
+        payload = await session_service.session_detail_payload(
             db,
             item,
             session_serializer=_first_view_session_payload if first_view else _session_payload,
@@ -862,6 +891,10 @@ async def get_session(
             history_preview=history_preview,
             first_view=first_view,
         )
+        if first_view:
+            with serialization_timing():
+                _first_view_delta(payload, user.id, history_cursor)
+        return payload
 
 
 @router.get("/{session_id}/model-context")
@@ -900,6 +933,7 @@ async def get_session_statistics(
 
 
 @router.get("/{session_id}/messages")
+@interactive_read
 async def get_session_messages(
     session_id: UUID,
     user: Annotated[UserAccount, Depends(require_user)],
@@ -945,6 +979,7 @@ async def get_session_messages(
 
 
 @router.get("/{session_id}/messages/{message_id}/window")
+@interactive_read
 async def get_session_message_window(
     session_id: UUID,
     message_id: UUID,

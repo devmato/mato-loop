@@ -24,6 +24,7 @@ from mato_loop_backend.agent.background_compaction import (
     background_compactions,
     preparation_skip,
 )
+from mato_loop_backend.agent.cpu import snapshot_diff
 from mato_loop_backend.agent.history_loading import (
     checkpoint_structure,
     latest_checkpoint,
@@ -1115,11 +1116,23 @@ class ContextManager:
         return [*agent_projection.model_browser_observations(prefix), agent_projection.compaction_messages("")[-1]]
 
     @staticmethod
+    async def prepare_provider_inputs(messages, *, cpu_owner: UUID | None, **options):
+        pending: list[agent_projection.PendingDelta] = []
+        inputs = await asyncio.to_thread(
+            ContextManager.provider_inputs, messages, pending=pending if cpu_owner else None, **options,
+        )
+        # Media selection is text-independent. Finish deltas before protection and pricing.
+        for before, after, apply in pending:
+            apply(await snapshot_diff(cpu_owner, before, after))
+        return inputs
+
+    @staticmethod
     def provider_inputs(
         messages: list[dict[str, Any]], *, modalities: frozenset[str], evicted: set[str],
         active_run_id: str | None = None, max_items: int = MAX_PROVIDER_IMAGES,
+        pending: list[agent_projection.PendingDelta] | None = None,
     ) -> tuple[list[dict[str, Any]], list[ProviderMediaSelection]]:
-        messages = agent_projection.model_browser_observations(messages)
+        messages = agent_projection.model_browser_observations(messages, pending=pending)
         selected = select_provider_media(
             messages, modalities=modalities, evicted=evicted, active_run_id=active_run_id,
             max_items=max_items, max_visual_bytes=MAX_CHAT_VISUAL_BYTES,

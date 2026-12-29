@@ -32,6 +32,51 @@ afterEach(() => {
   RunStream.instances = []
 })
 
+it('reconciles from the confirmed page, never from a locally mutated or invalidated transcript', async () => {
+  vi.useFakeTimers()
+  setActivePinia(createPinia())
+  const chat = useChatStore()
+  chat.draftOwnerUserId = 'owner'
+  const page = { id: 'tab', firstView: true, contextSummaries: [] }
+  const message = { id: 'one', role: 'user', content: 'saved' }
+  api.get.mockResolvedValueOnce({ data: { ...page, messages: [message], historyCursor: 'a' } })
+    .mockResolvedValueOnce({ data: { ...page, messages: [{ id: 'two', role: 'assistant', content: 'reply' }], historyBase: 'a', historyCursor: 'b' } })
+    .mockResolvedValueOnce({ data: { ...page, messages: [], historyBase: 'b', historyCursor: 'b' } })
+    .mockResolvedValueOnce({ data: { ...page, messages: [], historyBase: 'b', historyCursor: 'b' } })
+    .mockResolvedValueOnce({ data: { ...page, messages: [] } })
+  await chat.loadSession('tab')
+  chat.current.messages[0].content = 'local'
+  for (let i = 0; i < 2; i++) {
+    await chat.loadSession(null)
+    await chat.loadSession('tab')
+  }
+  const verified = chat.current.messages.map(row => row.content)
+  await chat.loadSession(null)
+  const pending = chat.loadSession('tab')
+  chat.invalidateSessionHistory('tab')
+  await pending
+  expect([api.get.mock.calls.map(([, options]) => options.params.historyCursor), verified, chat.current.messages])
+    .toEqual([[undefined, 'a', 'b', 'b', undefined], ['saved', 'reply'], []])
+})
+
+it('restores older cached pages if verification fails after showing the compact tail', async () => {
+  vi.useFakeTimers()
+  setActivePinia(createPinia())
+  const chat = useChatStore()
+  chat.draftOwnerUserId = 'owner'
+  const saved = { id: 'tab', messages: [{ id: 'last', role: 'user' }], contextSummaries: [], historyCursor: 'a' }
+  api.get.mockResolvedValueOnce({ data: saved }).mockRejectedValueOnce(new Error('offline'))
+  await chat.loadSession('tab')
+  chat.current.messages.unshift({ id: 'older', role: 'user' })
+  chat.cacheSessionWindow(chat.current)
+  await chat.loadSession(null)
+  const opening = chat.loadSession('tab')
+  const preview = chat.current.messages.map(row => row.id)
+  await opening
+  expect([preview, chat.cachedTranscript, chat.current.messages.map(row => row.id)])
+    .toEqual([['last'], true, ['older', 'last']])
+})
+
 it('keeps the correct long transcript and local draft across a cold switch and active stream recovery with ten tabs', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('EventSource', RunStream)

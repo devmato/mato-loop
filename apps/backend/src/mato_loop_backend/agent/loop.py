@@ -742,6 +742,9 @@ async def execute_loop_body(
             native_pdfs = await ContextManager.upload_documents(
                 db, media_user, model, runtime_settings, native_modalities(provider, model),
             )
+            # Preview persistence uses a separate transaction. Concurrent PDF
+            # turns must not each hold one connection while awaiting another.
+            await db.commit()
             pdf_context, reload_pdf_attachments = await prepare_pdf_attachments(
                 media_user, AttachmentService(settings=instance_limits),
                 supports_images=media.pdf_images_enabled,

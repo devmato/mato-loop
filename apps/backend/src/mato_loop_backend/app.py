@@ -15,6 +15,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from mato_loop_backend import __version__
+from mato_loop_backend.agent.cpu import cpu_pool
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.request_body_limit import MediaRequestBodyLimitMiddleware
@@ -24,7 +25,7 @@ from mato_loop_backend.automations import AutomationService
 from mato_loop_backend.background import BackgroundProcessing
 from mato_loop_backend.changelog import record_installed_build
 from mato_loop_backend.config import get_runtime_config
-from mato_loop_backend.db.session import AsyncSessionFactory, engine
+from mato_loop_backend.db.session import AsyncSessionFactory, engine, view_engine
 from mato_loop_backend.diagnostics.logs import install_backend_log_handler
 from mato_loop_backend.diagnostics.mcp import create_debug_mcp, debug_mcp_mount
 from mato_loop_backend.diagnostics.service import diagnostic_retention_loop, stop_diagnostic_writer
@@ -101,9 +102,15 @@ def startup_heap():
     # import graph once per worker, before loading users, sessions or requests.
     gc.collect()
     gc.freeze()
+    thresholds = gc.get_threshold()
     try:
+        # Allow short-lived ORM and projection graphs to expire before they
+        # are promoted. Keep custom GC settings and automatic collection.
+        if thresholds == (700, 10, 10):
+            gc.set_threshold(5600, 10, 10)
         yield
     finally:
+        gc.set_threshold(*thresholds)
         gc.unfreeze()
 
 
@@ -112,7 +119,7 @@ async def lifespan(_app: FastAPI):
     log_handler = install_backend_log_handler()
     try:
         with startup_heap():
-            async with _application_lifespan(_app):
+            async with cpu_pool(), _application_lifespan(_app):
                 yield
     finally:
         logging.getLogger("mato_loop_backend").removeHandler(log_handler)
@@ -273,6 +280,7 @@ async def _application_lifespan(_app: FastAPI):
         await stop_diagnostic_writer()
         session_secrets.clear_all()
         await embedding_client.close()
+        await view_engine.dispose()
         await engine.dispose()
 
 

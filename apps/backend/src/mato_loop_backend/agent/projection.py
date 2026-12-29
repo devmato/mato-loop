@@ -5,7 +5,7 @@ import json
 import math
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from difflib import unified_diff
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -18,6 +18,7 @@ from mato_loop_backend.agent.skill_context import (
     UNAVAILABLE_SKILL_REFERENCE,
     guarded_skill_result,
 )
+from mato_loop_backend.agent.snapshot_worker import diff
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.execution.browser_contracts import BrowserActionResult, BrowserInspectionData
 from mato_loop_backend.files.roots import model_file_roots
@@ -669,7 +670,21 @@ def _browser_action(call: dict[str, Any]) -> str | None:
     return action
 
 
-def model_browser_observations(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+PendingDelta = tuple[list[str], list[str], Callable[[str], None]]
+
+
+def _apply_delta(projected, index, payload, digest, delta):
+    message = projected[index]
+    content = json.dumps({
+        **payload, "text": delta, "snapshotFormat": "diff", "baseSnapshotSha256": digest,
+    }, ensure_ascii=False, separators=(",", ":"))
+    if len(content) < len(message["content"]):
+        projected[index] = {**message, "content": content}
+
+
+def model_browser_observations(
+    messages: list[dict[str, Any]], *, pending: list[PendingDelta] | None = None,
+) -> list[dict[str, Any]]:
     """Encode deltas only against complete observations in this exact request projection."""
     projected = list(messages)
     baselines: dict[tuple[str, str], tuple[str, str]] = {}
@@ -735,17 +750,15 @@ def model_browser_observations(messages: list[dict[str, Any]]) -> list[dict[str,
             part is not None and part.error_code is not None
             for part in (result.batch, result.script, result.playwright_code)
         ):
-            delta = "".join(unified_diff(
-                [line + "\n" for line in previous[0].splitlines()],
-                [line + "\n" for line in result.text.splitlines()],
-                fromfile="previous", tofile="current", n=2,
-            ))
-            content = json.dumps({
-                **payload, "text": delta, "snapshotFormat": "diff",
-                "baseSnapshotSha256": previous[1],
-            }, ensure_ascii=False, separators=(",", ":"))
-            if len(content) < len(message["content"]):
-                projected[index] = {**message, "content": content}
+            before = [line + "\n" for line in previous[0].splitlines()]
+            after = [line + "\n" for line in result.text.splitlines()]
+            apply = partial(_apply_delta, projected, index, payload, previous[1])
+            if before == after:
+                apply("")
+            elif pending is not None and len(before) + len(after) >= 4096:
+                pending.append((before, after, apply))
+            else:
+                apply("".join(diff(before, after)))
         baselines[key] = (result.text, inspection.snapshot_sha256)
     return projected
 

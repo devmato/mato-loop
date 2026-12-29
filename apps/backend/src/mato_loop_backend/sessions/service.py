@@ -949,11 +949,20 @@ async def _load_message_window(
     db: AsyncSession, session_id: UUID, anchor_ids: list[UUID],
     lower_bound: tuple[datetime, UUID], upper_bound: tuple[datetime, UUID] | None,
 ) -> tuple[list[Message], list[ContextSummary]]:
-    messages_statement = select(Message).where(
-        Message.session_id == session_id,
-        Message.role != "tool",
-        Message.id.in_(anchor_ids),
-    )
+    anchors = and_(Message.role != "tool", Message.id.in_(anchor_ids))
+    messages_statement = select(Message).where(Message.session_id == session_id)
+    if upper_bound is None:
+        # At the live tail the range is already bounded by the oldest anchor.
+        # Fetch results with their carriers and batch all attachments in one pass.
+        messages_statement = messages_statement.where(
+            tuple_(Message.created_at, Message.id) >= lower_bound,
+            or_(anchors, and_(Message.role == "tool", Message.tool_call_id.is_not(None),
+                              _tool_result_carrier(lower_bound).in_(anchor_ids))),
+        )
+    else:
+        # Historical results may arrive outside the window. Narrow by call IDs
+        # first rather than scanning the entire remaining history.
+        messages_statement = messages_statement.where(anchors)
     with request_phase("historyMessages"):
         messages = list(
             (
@@ -964,9 +973,10 @@ async def _load_message_window(
                 )
             ).all()
         )
-    request_counter("historyMessageCount", len(messages))
+    carriers = sum(message.role != "tool" for message in messages)
+    request_counter("historyMessageCount", carriers)
     call_ids = {
-        call["id"] for message in messages if message.role == "assistant"
+        call["id"] for message in messages if upper_bound is not None and message.role == "assistant"
         for call in (message.tool_calls or [])
         if isinstance(call, dict) and isinstance(call.get("id"), str)
     }
@@ -982,7 +992,7 @@ async def _load_message_window(
             ).options(selectinload(Message.attachments)))).all()
         messages.extend(results)
         messages.sort(key=lambda message: (message.created_at, message.id))
-    request_counter("historyToolResultCount", len(results) if call_ids else 0)
+    request_counter("historyToolResultCount", len(messages) - carriers)
     summaries_statement = select(ContextSummary).where(
         ContextSummary.session_id == session_id,
         tuple_(ContextSummary.created_at, ContextSummary.id) >= lower_bound,

@@ -19,6 +19,9 @@ import { useSessionTemplateStore } from 'src/features/settings/session-templates
 import { MAX_SESSION_TABS_LIMIT, useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 
 const summarySyncs = new WeakMap()
+// Live messages can be mutated in place. A delta must start from the exact
+// first page, not from optimistic messages or subsequently loaded pages.
+const firstPages = new WeakMap()
 const SESSION_CACHE_LIMIT = 180
 const SESSION_CACHE_BYTES = 8 * 1024 * 1024
 const REOPEN_HISTORY_PAGE_LIMIT = 2
@@ -480,7 +483,7 @@ export const sessionsActions = {
       this.sessionLoadPromise = null
       this.sessionLoadVersion += 1
       this.currentHistoryRevision = -1
-      const historyRevision = this.sessionHistoryRevision
+      let historyRevision = this.sessionHistoryRevision
       this.scheduleQueueDrain(0)
       const loadVersion = this.sessionLoadVersion
       const controller = id ? markRaw(new AbortController()) : null
@@ -491,9 +494,17 @@ export const sessionsActions = {
         ? this.sessionDetails.find(session => session.id === id && Array.isArray(session.messages)
           && !session.archived && !session.archivedAt && !session.readOnly)
         : null
-      this.current = cached && !cached.historyStale
-        ? { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] } : null
-      const warm = Boolean(this.current)
+      let warm = Boolean(cached && !cached.historyStale)
+      const base = warm && !this.sessionHistorySyncInterrupted && firstPages.get(toRaw(cached))
+      let preview = cached
+      if (base && !tabs.readingPositions[id] && cached.messages.length > base.count
+          && cached.messages.at(-1)?.id === base.lastId) {
+        // Reuse a complete cursor window, never slice across a tool group.
+        const [messages, contextSummaries] = JSON.parse(base.snapshot)
+        preview = { ...cached, messages, contextSummaries, nextMessageCursor: base.next }
+      }
+      this.current = warm
+        ? { ...preview, messages: [...preview.messages], contextSummaries: [...(preview.contextSummaries || [])] } : null
       if (warm) noteSessionTranscriptAvailable(id)
       this.loading = Boolean(id) && !warm
       this.sessionVerifying = Boolean(id)
@@ -519,20 +530,45 @@ export const sessionsActions = {
         && this.sessionLoadVersion === loadVersion
       const request = (async () => {
         try {
-          const { data: session } = await api.get(`/sessions/${id}`, {
-            signal: controller.signal, params: { historyPreview: true, firstView: true }
+          const firstView = cursor => api.get(`/sessions/${id}`, {
+            signal: controller.signal, params: { historyPreview: true, firstView: true, ...(cursor && { historyCursor: cursor }) }
           })
+          let { data: session } = await firstView(base?.cursor)
           if (!stillSelected()) return
+          if (session?.historyBase && (historyRevision !== this.sessionHistoryRevision || this.sessionHistorySyncInterrupted)) {
+            // An edit or replay gap overtook this request. Do not revive the old page.
+            warm = false
+            this.current = null
+            this.loading = true
+            historyRevision = this.sessionHistoryRevision
+            ;({ data: session } = await firstView())
+            if (!stillSelected()) return
+          }
           if (session?.id !== id) throw new Error('Session verification returned a different session')
           if (session.readOnly && session.parentSessionId) {
             this.current = null
             this.sessionDetails = this.sessionDetails.filter(item => item.id !== id)
             return session
           }
+          if (session.historyBase) {
+            if (!warm || !base || session.historyBase !== base.cursor) throw new Error('Unexpected history base')
+            const [messages, summaries] = JSON.parse(base.snapshot)
+            session.messages = messages.concat(session.messages)
+            session.contextSummaries = summaries
+            delete session.historyBase
+          }
+          if (session.historyCursor) {
+            const snapshot = JSON.stringify([session.messages, session.contextSummaries])
+            if (snapshot.length * 2 <= SESSION_CACHE_BYTES) {
+              firstPages.set(session, { cursor: session.historyCursor, snapshot, count: session.messages.length,
+                lastId: session.messages.at(-1)?.id, next: session.nextMessageCursor })
+            }
+            delete session.historyCursor
+          }
           // A cold open never waits for paging. A warm view can bridge the
           // gap behind the scenes while its already positioned window is visible.
           const boundary = warm && !session.archived && !session.archivedAt && !session.readOnly
-            && cached.messages.find(message => message.role !== 'tool')
+            && preview.messages.find(message => message.role !== 'tool')
           const seenCursors = new Set()
           let previousMessages, previousSummaries
           let historyFailed = false
@@ -604,8 +640,10 @@ export const sessionsActions = {
             session.contextSummaries = mergeMessages(session.contextSummaries, updates(this.current.contextSummaries, previousSummaries))
           } else controlCenter.syncSession(session)
           this.currentHistoryRevision = historyRevision
-          this.applySessionResult(bridged ? { ...this.current, messages: session.messages,
-            contextSummaries: session.contextSummaries, nextMessageCursor: session.nextMessageCursor } : session)
+          const result = bridged ? { ...this.current, messages: session.messages,
+            contextSummaries: session.contextSummaries, nextMessageCursor: session.nextMessageCursor } : session
+          if (bridged && firstPages.has(session)) firstPages.set(result, firstPages.get(session))
+          this.applySessionResult(result)
           this.olderMessagesLoadFailed = historyFailed
           if (!bridged) ready()
           this.sessionHistoryBridging = false
@@ -613,7 +651,10 @@ export const sessionsActions = {
           return this.current
         } catch (error) {
           if (!stillSelected()) return
-          if (warm && !sessionAccessFailed(error) && this.current?.id === id) {
+          if (warm && !sessionAccessFailed(error) && this.current?.id === id && historyRevision === this.sessionHistoryRevision) {
+            if (preview !== cached) {
+              this.current = { ...cached, messages: [...cached.messages], contextSummaries: [...(cached.contextSummaries || [])] }
+            }
             this.cachedTranscript = true
             return this.current
           }
@@ -1202,9 +1243,18 @@ export const sessionsActions = {
         || (nextMessageCursor && !messages.some(message => message.id === nextMessageCursor))) return
       const open = new Set(useSessionTabsStore().items.map(tab => tab.sessionId))
       const ordered = [...others.filter(item => open.has(item.id)), ...others.filter(item => !open.has(item.id)).slice(0, 4)]
-      let remaining = SESSION_CACHE_BYTES - size
-      this.sessionDetails = [{ ...session, messages: [...messages], contextSummaries: [...(contextSummaries || [])], cacheBytes: size },
-        ...ordered.filter(item => (remaining -= item.cacheBytes || 0) >= 0)].slice(0, MAX_SESSION_TABS_LIMIT + 1)
+      const entry = { ...session, messages: [...messages], contextSummaries: [...(contextSummaries || [])], cacheBytes: size }
+      const page = firstPages.get(toRaw(session))
+      if (page && size + page.snapshot.length * 2 <= SESSION_CACHE_BYTES) {
+        entry.cacheBytes += page.snapshot.length * 2
+        firstPages.set(entry, page)
+      }
+      let remaining = SESSION_CACHE_BYTES - entry.cacheBytes
+      this.sessionDetails = [entry, ...ordered.filter(item => {
+        if (item.cacheBytes > remaining) return false
+        remaining -= item.cacheBytes || 0
+        return true
+      })].slice(0, MAX_SESSION_TABS_LIMIT + 1)
     },
     async markSessionRead(session) {
       if (!session?.id) return

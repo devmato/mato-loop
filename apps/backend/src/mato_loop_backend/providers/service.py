@@ -1008,6 +1008,7 @@ class ProviderService:
         selected_media: list[ProviderMediaSelection] | None = None,
         chat: bool = False,
         run_id: UUID | None = None,
+        cpu_owner: UUID | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         if model.provider_id != provider.id:
@@ -1089,10 +1090,9 @@ class ProviderService:
 
             if selected_media is not None or media_inputs is not None:
                 raise RuntimeError("Chat media must come from the projected messages")
-            messages, selected_media = await asyncio.to_thread(
-                ContextManager.provider_inputs,
+            messages, selected_media = await ContextManager.prepare_provider_inputs(
                 messages, modalities=modalities, evicted=evicted, active_run_id=str(run_id) if run_id else None,
-                max_items=max_items,
+                max_items=max_items, cpu_owner=cpu_owner,
             )
         provider_messages, media = await _provider_projection(
             messages,

@@ -1706,6 +1706,28 @@ def test_session_payload_ignores_invalid_persisted_file_view() -> None:
     }
 
 
+def test_first_view_delta_requires_the_same_authorized_prefix() -> None:
+    from mato_loop_backend.api.routes.sessions import _first_view_delta
+
+    owner = uuid4()
+    first = {"id": str(uuid4()), "messages": [{"id": "m", "role": "assistant"}], "contextSummaries": []}
+    _first_view_delta(first, owner, None)
+    cursor = first.pop("historyCursor")
+    added = {"id": "result", "role": "tool"}
+    appended = {**first, "messages": [*first["messages"], added]}
+    _first_view_delta(appended, owner, cursor)
+    assert appended["historyBase"] == cursor and appended["messages"] == [added]
+    unchanged = first.copy()
+    _first_view_delta(unchanged, owner, cursor)
+    assert unchanged["historyBase"] == cursor and unchanged["messages"] == []
+    for user, changes in [(uuid4(), {}), (owner, {"id": str(uuid4())}), (owner, {"archived": True}),
+                          (owner, {"contextSummaries": [{"id": "new"}]}),
+                          (owner, {"messages": [{**first["messages"][0], "retryAvailable": True}]})]:
+        reset = {**first, **changes}
+        _first_view_delta(reset, user, cursor)
+        assert "historyBase" not in reset and reset["messages"]
+
+
 def test_first_view_keeps_session_state_without_loading_detail_metadata() -> None:
     from mato_loop_backend.api.routes import sessions as sessions_route
 
@@ -1894,6 +1916,9 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     )
     db.execute.side_effect = ([cursor_result] if continuation else []) + [anchors]
     db.scalars.side_effect = [messages, results, summaries]
+    if not continuation:
+        messages.all.return_value = [assistant, tool_result]
+        db.scalars.side_effect = [messages, summaries]
 
     items, context_summaries, next_cursor = await session_message_page(
         db,
@@ -1917,12 +1942,16 @@ async def test_session_message_page_keeps_non_tool_anchor_with_results_and_curso
     message_query, result_query = [call.args[0] for call in db.scalars.await_args_list[:2]]
     assert [assistant.id] in message_query.compile().params.values()
     assert "messages.role !=" in str(message_query)
+    if not continuation:
+        assert db.scalars.await_count == 2  # Tail with results, then summaries.
+        result_query = message_query
     result_sql = str(result_query)
     assert "messages_1.tool_calls @> jsonb_build_array" in result_sql
     assert "messages_1.created_at DESC, messages_1.id DESC" in result_sql
     assert "messages_1.session_id = messages.session_id" in result_sql
     assert "runId" in result_query.compile().params.values()
-    assert ["call-1"] in result_query.compile().params.values()
+    if continuation:
+        assert ["call-1"] in result_query.compile().params.values()
     assert continuation_id not in result_query.compile().params.values()
     assert "(messages.created_at, messages.id) >" in result_sql
     if newer:

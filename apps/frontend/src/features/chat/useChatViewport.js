@@ -229,7 +229,14 @@ export function useChatViewport({
           }
         }
       }
-      if (!await rendered(request)) return
+      // Only a cached tail can be positioned immediately. Wait for deferred
+      // layout on cold openings, deep links and reading anchors.
+      if (messageId || !followingBottom.value || !chat.sessionVerifying) {
+        if (!await rendered(request)) return
+      } else {
+        await nextTick()
+        if (!isCurrent(request)) return
+      }
 
       const element = findAnchor(searchedMessage
         ? { id: searchedMessage.renderId || searchedMessage.id, messageId: searchedMessage.id }
@@ -508,7 +515,9 @@ export function useChatViewport({
     const reconciled = !historyWindow.value && session && session !== oldSession && session.id === oldSession?.id && !chat.loading
     if (reconciled && transcriptPreparing.value) cancelLayout()
     // Sample the old DOM before a warm preview is replaced, not on prepends.
-    if (reconciled && active.value && !transcriptPreparing.value && !revealMessageId.value) {
+    if (active.value && transcriptPreparing.value && followingBottom.value && !revealMessageId.value && !chat.loading) {
+      nextTick(layoutTranscript)
+    } else if (reconciled && active.value && !transcriptPreparing.value && !revealMessageId.value) {
       if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
       nextTick(layoutTranscript)
     } else {

@@ -45,6 +45,7 @@ export const useSubagentStore = defineStore('subagents', () => {
   const running = computed(() => ACTIVE.has(run.value?.status))
   let listVersion = 0
   let listRequest = null
+  let listController = null
   let listDirty = false
   let selectedId = null
   let selectionVersion = 0
@@ -60,6 +61,7 @@ export const useSubagentStore = defineStore('subagents', () => {
   async function loadChildren(id = parentId.value) {
     if (id !== parentId.value) {
       listVersion += 1
+      listController?.abort()
       parentId.value = id
       children.value = []
       childrenError.value = null
@@ -75,12 +77,13 @@ export const useSubagentStore = defineStore('subagents', () => {
       return listRequest
     }
     const version = listVersion
+    listController = new AbortController()
     childrenLoading.value = true
     const request = (async () => {
       do {
         listDirty = false
         try {
-          const { data } = await api.get(`/sessions/${id}/children`, { suppressErrorToast: true })
+          const { data } = await api.get(`/sessions/${id}/children`, { suppressErrorToast: true, signal: listController.signal })
           if (version !== listVersion) return
           if (listDirty) continue
           children.value = Array.isArray(data) ? data : []
@@ -102,6 +105,7 @@ export const useSubagentStore = defineStore('subagents', () => {
     try { await request } finally {
       if (listRequest === request) {
         listRequest = null
+        listController = null
         childrenLoading.value = false
       }
     }

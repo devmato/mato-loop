@@ -6,6 +6,10 @@ This reference owns run lifecycle, execution and context contracts. Start with [
 
 The backend runs **one worker** with one process-local run/approval coordinator. Persistent run records are not resumable Python checkpoints or a distributed work queue. A run and its live approval waiters continue only in the process that started them.
 
+Of the backend's 15 PostgreSQL connections, three are reserved for session detail and transcript reads, including their authentication checks. The remaining twelve serve other requests and background work. Both pools open connections on demand.
+
+Large changed browser observations (at least 4096 lines across a pair) can use up to four local helper processes for sequence matching. The coordinator sends only request-local line ordinals, not text, credentials, or tools. Queued work rotates between owners. Available memory and CPU quotas constrain worker creation; idle workers exit after 30 seconds. When capacity is unavailable the same comparison runs locally. These helpers never own runs or approvals.
+
 - On backend restart, active/waiting runs end as interrupted or failed and pending agent-action approvals expire. An approval without a live waiter returns `approval.runInactive` and creates no grant.
 - Fully persisted session grants survive restart. Independent `memory_change` approvals survive and resolve transactionally without a live run.
 - Approvals and questions have no inactivity timeout. Browser/SSE disconnect does not decide them or cancel the run. Reconnect snapshots restore current request state without replaying historical request transitions. Approval resolution and expiration remove the matching frontend request immediately; pending-list reconciliation remains authoritative.

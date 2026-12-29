@@ -59,7 +59,8 @@ export const useShellJobsStore = defineStore('shell-jobs', () => {
 
   function setSession(id, ownerId) {
     if (context?.id === id && context.ownerId === ownerId) return
-    context = id ? { id, ownerId } : null
+    context?.controller.abort()
+    context = id ? { id, ownerId, controller: new AbortController() } : null
     jobs.value = new Map()
     pending.value = new Set()
     sessionId.value = id
@@ -76,7 +77,11 @@ export const useShellJobsStore = defineStore('shell-jobs', () => {
     if (!id || id !== sessionId.value) return
     const requestContext = context
     const version = ++requestVersion
-    const { data } = await api.get(shellJobsPath(id), config)
+    const { data } = await api.get(shellJobsPath(id), { signal: requestContext.controller.signal, ...config })
+      .catch(error => {
+        if (requestContext === context) throw error
+        return {}
+      })
     if (requestContext !== context || version !== requestVersion) return
     const next = new Map(data.map((job) => [job.id, mergeSummary(jobs.value.get(job.id), job)]))
     jobs.value = next

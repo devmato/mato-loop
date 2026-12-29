@@ -243,6 +243,7 @@ async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(on
 
     # Keep real authentication, route handling, the single-connection pool, and wire correlation.
     monkeypatch.setattr(db_session, "AsyncSessionFactory", sessions)
+    monkeypatch.setattr(db_session, "view_engine", sessions.kw["bind"])
     manager = ExecutionAgentConnectionManager()
     monkeypatch.setattr(workspace_service, "execution_agent_connections", manager)
     sent = asyncio.Queue()
@@ -278,6 +279,33 @@ async def test_unrelated_session_detail_does_not_wait_for_workspace_git_reply(on
         assert (await pending_git).raise_for_status().json()["repository"] == "/repo"
 
 
+async def test_first_view_auth_and_delta_survive_agent_pool_exhaustion(one_connection, monkeypatch):
+    sessions, owner_id, sid, _ = one_connection
+    async with sessions.begin() as db:
+        db.add(Message(session_id=sid, role="user", content="Ready"))
+        login, _ = await create_login_session(db, await db.get(UserAccount, owner_id))
+    monkeypatch.setattr(db_session, "AsyncSessionFactory", sessions)
+    views = db_session.create_pool(interactive=True)
+    monkeypatch.setattr(db_session, "view_engine", views)
+    app = FastAPI()
+    app.include_router(session_routes.router, prefix="/api")
+    try:
+        async with sessions.begin() as busy, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test",
+            cookies={get_runtime_config().session_cookie_name: login},
+        ) as client, asyncio.timeout(3):
+            await busy.connection()
+            params = {"historyPreview": True, "firstView": True}
+            first = (await client.get(f"/api/sessions/{sid}", params=params)).raise_for_status().json()
+            params["historyCursor"] = first["historyCursor"]
+            delta = (await client.get(f"/api/sessions/{sid}", params=params)).raise_for_status().json()
+            assert (first["messages"][0]["content"], delta["historyBase"], delta["messages"]) == (
+                "Ready", first["historyCursor"], [],
+            )
+    finally:
+        await views.dispose()
+
+
 async def test_session_first_view_does_not_wait_for_parallel_run_preflight(one_connection, monkeypatch):
     sessions, owner_id, run_session_id, agent_id = one_connection
     chat_id, second_session_id = uuid4(), uuid4()
@@ -291,6 +319,7 @@ async def test_session_first_view_does_not_wait_for_parallel_run_preflight(one_c
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="test")
     monkeypatch.setattr(db_session, "AsyncSessionFactory", sessions)
+    monkeypatch.setattr(db_session, "view_engine", sessions.kw["bind"])
     monkeypatch.setattr(runtime, "load_agent_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr(runtime, "load_effective_ai", AsyncMock(return_value=AiSettings(providers=[provider], models=[model])))
     monkeypatch.setattr(runtime.execution_agent_connections, "snapshot", lambda _: frozenset({
