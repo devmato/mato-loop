@@ -30,7 +30,7 @@ Elevated shell retry detection includes the selected agent and effective sudo re
 
 In an ordinary main chat, the discovery tool `schedule_wakeup` sets or replaces one run-local deadline (60–3600 seconds and a short reason). Calling it alone waits after the tool result, without an extra model call. `stop: true` clears the deadline and continues. Use background completion events instead of polling managed jobs or children.
 
-The parent waits on the same signal as child updates and direct messages, with a monotonic timeout. An early child result does not consume the deadline. A due wakeup, including **Jetzt fortsetzen**, reaches the next model step through round guidance, never as user input or approval. It cannot interrupt work or expire questions. **Wecker abbrechen** cancels only the matching timer. The `run.wakeup` event is replayed in the live snapshot; no timer survives a run ending, a profile switch or a backend restart.
+The parent waits on the same signal as child updates and direct messages, with a monotonic timeout. An early child result does not consume the deadline. The **Wartet** chip in the session activity strip shows the countdown and expands to reveal the deadline, reason and controls. A due wakeup, including **Jetzt fortsetzen**, reaches the next model step through round guidance, never as user input or approval. It cannot interrupt work or expire questions. **Fortsetzung abbrechen** cancels only the matching timer. The `run.wakeup` event is replayed in the live snapshot; no timer survives a run ending, a profile switch or a backend restart.
 
 Each call counts against the current tool budget. Even unlimited profiles allow at most 12 fired wakeups per run. Use [automations](architecture.md#automations) for independent schedules.
 

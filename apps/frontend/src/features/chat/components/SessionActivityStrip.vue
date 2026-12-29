@@ -1,5 +1,5 @@
 <template>
-  <div v-if="todos.length || subagents.length || shellJobs.length || compacting || $slots.end" class="session-activity">
+  <div v-if="todos.length || subagents.length || wakeup || shellJobs.length || compacting || $slots.end" class="session-activity">
     <div class="row no-wrap items-center session-activity__controls">
       <div class="col row no-wrap items-center" @wheel="onChipsWheel">
         <q-resize-observer :debounce="0" @resize="updateArrows" />
@@ -33,6 +33,17 @@
               <span class="session-activity__label">Subagenten ·</span>
               <span class="session-activity__count">{{ subagents.length }}</span>
               <span class="session-activity__label">aktiv</span>
+            </SessionActivityChip>
+            <SessionActivityChip
+              v-if="wakeup"
+              icon="hourglass_empty"
+              :aria-label="`Wartet · ${remaining}`"
+              :expanded="selected === 'wakeup'"
+              :aria-controls="selected === 'wakeup' ? detailsId : undefined"
+              @click="toggle('wakeup')"
+            >
+              <span class="session-activity__label">Wartet ·</span>
+              <span class="session-activity__count" role="timer">{{ remaining }}</span>
             </SessionActivityChip>
             <SessionActivityChip
               v-for="job in shellJobs" :key="job.id"
@@ -108,6 +119,10 @@
           </div>
         </div>
       </template>
+      <RunWakeup
+        v-else-if="selected === 'wakeup' && wakeup" :key="wakeup.id" :wakeup="wakeup"
+        class="session-activity__list scroll q-pa-sm" role="region" aria-label="Automatische Fortsetzung"
+      />
       <div v-else-if="selected === 'compaction'" class="session-activity__list scroll work-history__reasoning-detail" role="region" aria-label="Kontextzusammenfassung" tabindex="0">
         <p class="work-history__reasoning-block">{{ contextSummaryText(backgroundCompaction) }}</p>
       </div>
@@ -121,6 +136,7 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
 import { contextSummaryText } from 'src/features/chat/agent-activity'
+import RunWakeup from 'src/features/chat/components/RunWakeup.vue'
 import SessionActivityChip from 'src/features/chat/components/SessionActivityChip.vue'
 import ShellToolOutput from 'src/features/chat/components/ShellToolOutput.vue'
 import SubagentRows from 'src/features/subagents/SubagentRows.vue'
@@ -131,6 +147,7 @@ const props = defineProps({
   sessionId: { type: String, default: null },
   todos: { type: Array, default: () => [] },
   subagents: { type: Array, default: () => [] },
+  wakeup: { type: Object, default: null },
   shellJobs: { type: Array, default: () => [] },
   backgroundCompaction: { type: Object, default: null },
   pendingJobs: { type: Set, default: () => new Set() },
@@ -166,6 +183,19 @@ function onChipsWheel(event) {
   if (el.scrollLeft !== before) event.preventDefault()
 }
 
+const remaining = ref('')
+watch(() => props.wakeup?.dueAt, (dueAt, _, onCleanup) => {
+  if (!dueAt) return
+  const deadline = Date.parse(dueAt)
+  function tick() {
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+    remaining.value = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+  }
+  tick()
+  const timer = setInterval(tick, 1000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true })
+
 const selected = ref(null)
 const compacting = computed(() => props.backgroundCompaction?.ready === false)
 const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
@@ -175,6 +205,7 @@ function toggle(section) {
 watch(() => {
   if (selected.value === 'todos') return props.todos.length > 0
   if (selected.value === 'subagents') return props.subagents.length > 0
+  if (selected.value === 'wakeup') return !!props.wakeup
   if (selected.value === 'compaction') return compacting.value
   return !!selectedJob.value
 }, available => {

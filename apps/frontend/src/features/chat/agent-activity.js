@@ -151,9 +151,9 @@ export function agentRunPresentation({
     || transcript?.unmatchedQuestions?.find(belongsToRun)
   if (!stopping && !approval && !question && activity?.wakeup && activity.phase === 'processing_tool'
     && (activity.tool === 'schedule_wakeup' || (activity.tool === 'task' && !activity.toolCallId))) {
-    // The countdown carries the wait label instead of a second, synthetic tool row.
+    // The activity strip shows the countdown instead of a synthetic tool row.
     const label = activity.activityLabel || 'Agent wartet'
-    return { ...hidden, showActivity: true, label, announcement: label, wakeupLabel: label }
+    return { ...hidden, showActivity: true, label, announcement: label }
   }
   if (
     !stopping

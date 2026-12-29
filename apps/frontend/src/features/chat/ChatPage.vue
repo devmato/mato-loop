@@ -116,6 +116,7 @@
           :key="composerScopeKey"
           :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
           :subagents="showActivityChips ? activeSubagents : emptyItems"
+          :wakeup="showActivityChips ? activeWakeup : null"
           :session-id="shellJobSessionId"
           :shell-jobs="showShellJobs ? shellJobs.activeJobs : emptyItems"
           :background-compaction="backgroundCompaction"
@@ -669,8 +670,10 @@ const trustedImageOrigins = computed(() => (
 ))
 const showTranscript = computed(() => !chat.loadError && Boolean(routeSessionId.value
   ? chat.current?.id === routeSessionId.value : chat.current || chat.activeQueuedMessages.length))
+const activeWakeup = computed(() => chat.running && !routeSubagentId.value && chat.runSessionId === routeSessionId.value
+  ? chat.activity.wakeup : null)
 const showActivityChips = computed(() => Boolean(!composerReadOnly.value && showTranscript.value && routeSession.value
-  && (chat.current.todos?.length || activeSubagents.value.length)))
+  && (chat.current.todos?.length || activeSubagents.value.length || activeWakeup.value)))
 const showShellJobs = computed(() => Boolean(shellJobSessionId.value && !routeSubagentId.value && shellJobs.activeJobs.length))
 const showScrollToBottom = computed(() => showTranscript.value && transcriptView.value?.showScrollToBottom)
 const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)

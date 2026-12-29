@@ -176,14 +176,14 @@ Gleichartige Tool-Aufrufe erscheinen als aufklappbare Gruppe mit ihrer Anzahl. E
 
 Während einer internen Reparaturrunde bleibt die Aktivitätsanzeige neutral. Gelingt die Korrektur, erscheint der Fehlversuch nicht im Arbeitsverlauf; ungelöste Fehler werden am Laufende sichtbar. Freigaben, Rückfragen und Hinweise auf mögliche Teiländerungen bleiben sofort sichtbar.
 
-### Einen Wecker im laufenden Auftrag steuern
+### Automatische Fortsetzung steuern
 
-Der Hauptagent kann sich für die nächste Prüfung selbst einen Wecker stellen, zum Beispiel für den Status eines externen Deployments. Im Chat siehst du den Grund und die verbleibende Zeit. Währenddessen können Subagenten weiterarbeiten. Ihre Ergebnisse kommen sofort an und löschen den Wecker nicht.
+Der Hauptagent kann eine spätere Prüfung einplanen, etwa für den Status eines externen Deployments. **Wartet · 02:53** in der Aktivitätsleiste zeigt die verbleibenden Minuten und Sekunden. Tippe auf die Anzeige, um Uhrzeit und Grund zu sehen. Währenddessen können Subagenten weiterarbeiten. Ihre Ergebnisse kommen sofort an und ändern den geplanten Zeitpunkt nicht.
 
 - **Jetzt fortsetzen** zieht die Prüfung vor, ohne laufende Arbeit zu unterbrechen.
-- **Wecker abbrechen** entfernt nur den Wecker. Der Stoppknopf beendet dagegen den ganzen Lauf.
+- **Fortsetzung abbrechen** streicht die geplante Prüfung. Wartet der Agent nur noch darauf, endet der Lauf. Der Stoppknopf beendet dagegen den ganzen Lauf einschließlich laufender Arbeit.
 
-Pro Lauf kann der Agent höchstens zwölfmal aufwachen. Er kann jeweils einen Wecker für eine Minute bis eine Stunde stellen. Du kannst den Tab schließen. Ein Profilwechsel im Lauf oder ein Backend-Neustart beendet den Wecker. Für regelmäßige Aufgaben nutze [Automationen](automationen.md).
+Pro Lauf sind höchstens zwölf automatische Fortsetzungen möglich, jeweils nach einer Minute bis zu einer Stunde. Du kannst den Tab schließen. Ein Profilwechsel im Lauf oder ein Backend-Neustart hebt die geplante Fortsetzung auf. Für regelmäßige Aufgaben nutze [Automationen](automationen.md).
 
 Im Agentenprofil **Allgemein** ist das Tool **Automatisch fortsetzen** standardmäßig deaktiviert.
 
