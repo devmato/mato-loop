@@ -14,7 +14,7 @@
         size="4px" rounded :aria-label="progressLabel" />
     </div>
     <q-scroll-area class="col" :content-style="scrollContentStyle" :content-active-style="scrollContentStyle">
-      <div class="q-pa-md q-gutter-y-sm">
+      <div ref="fileList" class="q-pa-md q-gutter-y-sm">
         <q-linear-progress v-if="loading" indeterminate size="4px" aria-label="Review wird geladen" />
         <div v-if="error" class="text-negative" role="alert">{{ apiErrorMessage(error) }}</div>
         <template v-else-if="overview">
@@ -24,7 +24,7 @@
             <q-btn v-if="overview.repository && comparison === 'head' && context.targetBranch" flat dense no-caps
               label="Gesamten Branch prüfen" @click="selectComparison('target')" />
           </div>
-          <q-card v-for="file in overview.files" :key="file.path" flat bordered class="app-surface review-file">
+          <q-card v-for="(file, index) in overview.files" :key="file.path" flat bordered class="app-surface review-file">
             <header class="review-header row items-center no-wrap q-gutter-x-sm q-px-sm q-py-xs">
               <q-btn flat dense round :icon="isOpen(file.path) ? 'expand_more' : 'chevron_right'"
                 :aria-label="`${file.path}: Diff ${isOpen(file.path) ? 'einklappen' : 'aufklappen'}`"
@@ -32,7 +32,7 @@
               <span class="col text-weight-medium review-path">{{ file.path }}</span>
               <q-checkbox dense label="Gesichtet" :aria-label="`${file.path}: Gesichtet`"
                 :model-value="viewed.has(file.path)" :disable="!canMark(file)"
-                @update:model-value="mark(file, $event)" />
+                @update:model-value="mark(file, index, $event)" />
             </header>
             <template v-if="isOpen(file.path)">
               <q-separator />
@@ -47,7 +47,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useDiffPreviews } from './diff-previews'
 import { api } from 'src/boot/axios'
 import { apiErrorMessage } from 'src/utils/api-errors'
@@ -64,6 +64,7 @@ const options = computed(() => [
 const preferenceKey = `matoloop.git-review.comparison.${props.context.sessionId}`
 const comparison = ref(defaultComparison())
 const scrollContentStyle = { width: '100%' }
+const fileList = ref(null)
 const overview = shallowRef(null), error = shallowRef(null), loading = ref(false)
 const viewed = ref(new Set()), open = reactive(new Map()), pending = reactive(new Set())
 const { previews, loadDiff } = useDiffPreviews(requestDiff)
@@ -137,7 +138,7 @@ async function requestDiff(file, signal) {
   return { data }
 }
 
-async function mark(file, checked) {
+async function mark(file, index, checked) {
   if (!canMark(file)) return
   const snapshot = overview.value
   const selected = comparison.value
@@ -156,6 +157,10 @@ async function mark(file, checked) {
     if (checked) viewed.value.add(file.path)
     else viewed.value.delete(file.path)
     open.set(file.path, !checked)
+    if (checked && props.active) {
+      await nextTick()
+      fileList.value?.getElementsByClassName('review-file')[index + 1]?.scrollIntoView({ block: 'start' })
+    }
   } catch { /* Central API toast. */ }
   finally { pending.delete(key) }
 }

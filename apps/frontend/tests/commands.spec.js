@@ -36,7 +36,7 @@ import { useConfirm } from 'src/composables/confirm'
 let app, root
 afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-it('restores a viewed file and updates the review progress after sighting the next file', async () => {
+it('restores review progress and scrolls to the next file after marking a file as viewed', async () => {
   vi.stubGlobal('IntersectionObserver', class {
     constructor(callback) { this.callback = callback }
     observe() { queueMicrotask(() => this.callback([{ isIntersecting: true }])) }
@@ -49,7 +49,7 @@ it('restores a viewed file and updates the review progress after sighting the ne
   api.get.mockResolvedValueOnce({ data: { ...scope, scope: 'head', files: [], viewed: [] } })
   api.get.mockImplementation(async (_url, { params }) => ({ data: params.file
     ? { ...scope, file, before: '', after: scope.baseCommit }
-    : { ...scope, scope: 'review', files: [{ path: 'seen.txt', revision: 's' }, file], viewed: ['seen.txt'] } }))
+    : { ...scope, scope: 'review', files: [file, { path: 'seen.txt', revision: 's' }], viewed: ['seen.txt'] } }))
   api.patch.mockResolvedValue({})
   root = document.createElement('div')
   const context = { sessionId: 'review-session', headReview: true, targetBranch: 'develop', remote: null }
@@ -64,9 +64,12 @@ it('restores a viewed file and updates the review progress after sighting the ne
   scope.baseCommit = '7654321'
   version.value++
   await vi.waitFor(() => expect(root.querySelector('.cm-content')?.textContent).toContain(scope.baseCommit))
+  const nextCard = root.querySelectorAll('.review-file')[1]
+  nextCard.scrollIntoView = vi.fn()
   checkbox().click()
   await vi.waitFor(() => expect(root.querySelector('[role="progressbar"]').getAttribute('aria-label')).toBe('2 von 2 gesichtet · 0 offen'))
   expect(root.querySelector('[aria-label="open.txt: Diff aufklappen"]')).not.toBeNull()
+  expect(nextCard.scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
 })
 
 it('keeps unsaved draft navigation local and validates IDs before opening a chat', async () => {
