@@ -13,6 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from io import BytesIO
+from itertools import batched, groupby
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -316,8 +317,7 @@ def normalize_provider_image(data: bytes, validated: ValidatedImage) -> tuple[by
         raise AttachmentError("attachment.invalidImage") from exc
 
 
-def _read_media_source(attachment: dict[str, Any]) -> bytes:
-    # read_source verifies the session root, revision, size and digest before returning bytes.
+def _media_source(attachment: dict[str, Any]) -> SimpleNamespace:
     revision = attachment.get("file_revision")
     run_id = attachment.get("run_id")
     if (
@@ -328,13 +328,22 @@ def _read_media_source(attachment: dict[str, Any]) -> bytes:
     ):
         raise AttachmentError("attachment.notFound")
     session_id = UUID(attachment["session_id"])
-    source = SimpleNamespace(
+    return SimpleNamespace(
         session_id=session_id, file_root_id=UUID(attachment["file_root_id"]),
         file_id=UUID(attachment["file_id"]), file_revision=revision,
         run_id=UUID(run_id) if run_id else None,
         size_bytes=attachment["size_bytes"], sha256=attachment["sha256"],
     )
-    return AttachmentService().read_source(source, session_id, current_only=True)
+
+
+def _read_media_sources(attachments: list[dict]) -> list[bytes | None]:
+    sources = []
+    for attachment in attachments:
+        try:
+            sources.append(_media_source(attachment))
+        except (AttachmentError, ValueError):
+            sources.append(None)
+    return AttachmentService().read_current_sources(sources)
 
 
 def _encode_media(item: ProviderMedia, data: bytes) -> int:
@@ -355,12 +364,31 @@ def _encode_media(item: ProviderMedia, data: bytes) -> int:
     return len(data)
 
 
-def _materialize_media(item: ProviderMedia, attachment: dict[str, Any]) -> None:
-    if item.modality == "image" and item.mime_type not in _IMAGE_MIME_TYPES:
+ImageEncodings = dict[tuple[str, str], tuple[str, str]]
+
+
+def _materialize_media(batch: tuple[tuple[ProviderMedia, dict], ...], images: ImageEncodings) -> None:
+    eligible = [(part, ref) for part, ref in batch
+                if (part.modality != "image" or part.mime_type in _IMAGE_MIME_TYPES)
+                and (part.modality != "audio" or claimed_audio_format(part.mime_type, ""))]
+    if not eligible:
         return
-    if item.modality == "audio" and not claimed_audio_format(item.mime_type, ""):
-        return
-    data = _read_media_source(attachment)
+    sources = _read_media_sources([ref for _, ref in eligible])
+    for (part, ref), data in zip(eligible, sources, strict=True):
+        if data is None:
+            continue
+        try:
+            # Only reuse a transformation after verifying the source again.
+            if part.modality == "image" and (encoded := images.get((ref.get("sha256"), part.mime_type))):
+                part.mime_type, part.data_url = encoded
+                part.status = "ready"
+            else:
+                _encode_attachment(part, ref, data)
+        except (AttachmentError, OSError, ValueError):
+            pass  # Keep the unavailable part at its original position.
+
+
+def _encode_attachment(item: ProviderMedia, attachment: dict[str, Any], data: bytes) -> None:
     if item.modality == "audio":
         processed = process_attachment(
             data, kind="audio", mime_type=item.mime_type, filename=attachment.get("filename") or "",
@@ -389,6 +417,7 @@ async def _provider_projection(
     document_tokens: dict[str, int] | None = None,
     characters_per_token: float = 4.0,
     preparation_cache: PreparationCache | None = None,
+    image_encodings: ImageEncodings | None = None,
     protected: bool = True,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
     selected = selected_media
@@ -443,13 +472,18 @@ async def _provider_projection(
             visual_bytes=sum(ref["size_bytes"] for part, ref in pending if part.modality in {"image", "pdf", "office"}),
         )
 
-    media: list[ProviderMedia] = []
+    media = [part for part, _ in pending]
+    for images, group in groupby(pending, key=lambda pair: pair[0].modality == "image"):
+        for batch in batched(group, 8 if images else 1):
+            await asyncio.to_thread(_materialize_media, batch, image_encodings or {})
+    if image_encodings is not None:
+        # Retain only the last candidate, keyed by source MIME (normalization may change it).
+        image_encodings.clear()
+        image_encodings.update({
+            (ref["sha256"], ref["mime_type"]): (part.mime_type, part.data_url)
+            for part, ref in pending if part.modality == "image" and part.data_url and ref.get("sha256")
+        })
     for part, attachment in pending:
-        media.append(part)
-        try:
-            await asyncio.to_thread(_materialize_media, part, attachment)
-        except (AttachmentError, OSError, ValueError):
-            pass  # Keep the unavailable part at its original position.
         if part.status == "ready" and part.modality in {"pdf", "office"} and document_tokens is not None:
             document_tokens[attachment["id"]] = document_input_tokens(
                 attachment.get("page_count", 1) if part.modality == "pdf" else 0,
@@ -970,6 +1004,7 @@ class ProviderService:
         reasoning_effort: ReasoningEffort | str | None = None,
         prepared_request: PreparedRequest | None = None,
         preparation_cache: PreparationCache | None = None,
+        image_encodings: ImageEncodings | None = None,
         selected_media: list[ProviderMediaSelection] | None = None,
         chat: bool = False,
         run_id: UUID | None = None,
@@ -1066,6 +1101,7 @@ class ProviderService:
             media_inputs=media_inputs,
             selected_media=selected_media,
             document_tokens=document_tokens, characters_per_token=model.characters_per_token,
+            image_encodings=image_encodings if chat else None,
             preparation_cache=preparation_cache if chat else None, protected=use_pseudonymization,
         )
         pseudonymizer = (
@@ -1305,9 +1341,8 @@ class ProviderService:
                         for message in body["messages"] for block in message["content"]
                     )
 
-            request.observe_body = observe_body
         else:
-            request.observe_body = None
+            observe_body = None
         adapter = prepared.adapter
         api_type = prepared.api_type
         pseudonymizer = prepared.pseudonymizer
@@ -1571,6 +1606,7 @@ class ProviderService:
             attempt_id = await _start_usage(usage_context, provider, model)
             diagnostic = {"attempt": attempt} if details else None
             request.transport_diagnostic = diagnostic
+            request.observe_body = observe_body
             request.on_tool_signal = signal_tool
             started_at = time.monotonic()
             try:
@@ -1604,6 +1640,7 @@ class ProviderService:
                 raise
             finally:
                 request.transport_diagnostic = None
+                request.observe_body = None
                 request.on_tool_signal = None
             completed_transport = diagnostic
             if snapshot is not None and diagnostic and (difference := diagnostic.get("outputDifference")):

@@ -385,6 +385,7 @@ class RootFileService:
             raise TypeError("run_id must be supplied by the host as a UUID")
         self.run_id = run_id
         self._operation_state = threading.local()
+        self._read_indexes: list[tuple[Path, dict]] | None = None
         self.session_storage = session_storage or SessionStorage()
         if user_id is not None and not isinstance(user_id, UUID):
             raise TypeError("user_id must be supplied by the host as a UUID")
@@ -1297,7 +1298,22 @@ class RootFileService:
                     raise
         raise RootFileError("file.changed", "File changed while it was edited")
 
+    @contextmanager
+    def revision_reader(self) -> Iterator[RootFileService]:
+        """Open related revisions against one validated index under the root lock."""
+        with self._session_operation_lock(FileRoot.SESSION):
+            if self._read_indexes is not None:
+                yield self
+                return
+            self._read_indexes = self._revision_indexes()
+            try:
+                yield self
+            finally:
+                self._read_indexes = None
+
     def _revision_indexes(self) -> list[tuple[Path, dict]]:
+        if self._read_indexes is not None:
+            return self._read_indexes
         revisions = self._revisions_path()
         result = []
         for directory in revisions.iterdir():

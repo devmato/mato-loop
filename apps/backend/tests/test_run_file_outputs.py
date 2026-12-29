@@ -396,8 +396,9 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     projected = message_dict(first_message)
     assert first.file_path in projected["content"]
     assert projected["attachments"][0]["run_id"] == str(run_id)
-    monkeypatch.setattr(provider_service, "AttachmentService", lambda: service)
-    assert provider_service._read_media_source(projected["attachments"][0]) == png("red")
+    monkeypatch.setattr(provider_service, "AttachmentService", lambda: AttachmentService(storage))
+    ref = projected["attachments"][0]
+    assert provider_service._read_media_sources([ref, {**ref, "run_id": str(uuid4())}]) == [png("red"), None]
     transported, media = await provider_service._provider_projection(
         [{"role": "user", "content": "Inspect the image."}, projected],
         modalities=frozenset({"image"}),
@@ -433,8 +434,7 @@ async def test_pending_images_edit_in_place_project_and_finalize_once(tmp_path, 
     assert await service.read_image(second, session.id, current_only=True) == png("blue")
     with pytest.raises(AttachmentError, match="attachment.notFound"):
         await service.read_image(first, session.id, current_only=True)
-    with pytest.raises(AttachmentError):
-        provider_service._read_media_source(projected["attachments"][0])
+    assert provider_service._read_media_sources(projected["attachments"]) == [None]
     with pytest.raises(AttachmentError):
         await service.read_image(second, uuid4(), current_only=True)
     wrong_run = SimpleNamespace(**{**vars(second), "run_id": uuid4()})

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable, Iterator
@@ -418,7 +419,7 @@ def _compact_tool_result(content: str, name: str, directory: str, *, v2: bool) -
     return rendered if len(rendered) < len(content) else content
 
 
-_ToolRenderKey = (tuple[UUID, str, str | None, str | None, bool, bool, str | None, bool]
+_ToolRenderKey = (tuple[UUID, str | bytes, str | None, str | bytes | None, bool, bool, str | None, bool]
                   | tuple[str, str, int, bool] | tuple[str, str, str, int | None, bool])
 ToolPreviewCache = dict[_ToolRenderKey, str]
 
@@ -426,6 +427,12 @@ ToolPreviewCache = dict[_ToolRenderKey, str]
 def _cached_preview(cache: ToolPreviewCache | None, key: _ToolRenderKey, render: Callable[[], str]) -> str:
     if cache is None or sum(len(part) for part in key if isinstance(part, str)) > 128_000:
         return render()
+    if isinstance(key[0], UUID) and key[2] == "shell_run":
+        # Neither the projected text nor the readback source may retain raw headers in the key.
+        def digest(text: str | None) -> bytes | None:
+            return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest() if text is not None else None
+
+        key = (key[0], digest(key[1]), key[2], digest(key[3]), *key[4:])
     if (saved := cache.get(key)) is not None:
         return saved
     value = render()
@@ -439,6 +446,8 @@ def _render_tool_result(
     message_id: UUID, content: str, tool_name: str | None, original: str | None,
     browser_inspect: bool, preview: bool, compact_directory: str | None = None, v2: bool = False,
 ) -> str:
+    if tool_name == "shell_run":
+        content = _captured_tool_result(tool_name, content)
     content = model_tool_references(tool_name, _sanitize_tool_result_reference_fields(content, translate_roots=True), message_id)
     if compact_directory is not None and tool_name and (v2 or tool_name not in {"read", "web_search"}):
         content = _compact_tool_result(content, tool_name, compact_directory, v2=v2)
@@ -1223,7 +1232,10 @@ def render_tool_output(
     omitted = host.get("contextOutputOmitted") is True
     origin = history.reader_sources.get(item.id)
     reference = history.references.get(item.id)
-    if origin and replacement is not None:
+    if tool_name == "shell_run":
+        # Shell header masking depends only on the captured bytes, unlike live references.
+        projected["content"] = replacement if replacement is not None else str(projected.get("content") or "")
+    elif origin and replacement is not None:
         projected["content"] = replacement
     else:
         content = item.content if tool_name in {"session_read", "session_tool_result_read"} else str(projected.get("content") or "")

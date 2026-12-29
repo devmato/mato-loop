@@ -245,7 +245,7 @@ async def _chat_dispatch(db, prepared, usage):
     ("noop", "did not commit context"), ("reuse", "Invalid chat dispatch"),
 ])
 async def test_chat_dispatch_rejects_changed_prepared_input(monkeypatch, change, error):
-    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", config={"base_url": "https://local.invalid"})
     model = ModelConfig(provider_id=provider.id, model_id="test")
     options = dict(provider=provider, model=model, tools=[])
     prepared = await ProviderService.prepare_request(
@@ -253,9 +253,9 @@ async def test_chat_dispatch_rejects_changed_prepared_input(monkeypatch, change,
     )
     db = AsyncMock(spec=AsyncSession)
     transport = AsyncMock(return_value=ProviderResult(content="OK"))
-    monkeypatch.setattr(type(prepared.adapter), "operation", AsyncMock(return_value=transport))
+    monkeypatch.setattr(service_module, "chat_completions", transport)
     monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
-    dispatch = await _chat_dispatch(db, prepared, UsageContext(uuid4(), "chat"))
+    dispatch = await _chat_dispatch(db, prepared, UsageContext(uuid4(), "chat", session_id=uuid4()))
     if change == "message":
         dispatch["messages"] = [{"role": "user", "content": "Changed"}]
     elif change == "unsealed":
@@ -269,6 +269,7 @@ async def test_chat_dispatch_rejects_changed_prepared_input(monkeypatch, change,
     elif change == "reuse":
         await ProviderService.complete_chat(db, **dispatch)
         db.commit.assert_awaited_once()
+        assert transport.await_args.kwargs["request"].observe_body is None
         transport.reset_mock()
     with pytest.raises(TypeError if change in {"message", "missing"} else RuntimeError, match=error):
         await ProviderService.complete_chat(db, **dispatch)
@@ -1241,7 +1242,6 @@ async def test_projection_rejects_stale_image_without_substituting_current_bytes
     newer_buffer = BytesIO()
     Image.new("RGB", (2, 2), (90, 80, 70)).save(newer_buffer, format="PNG")
     newer_data = newer_buffer.getvalue()
-    root_files.append_output_revision(revision.file_id, newer_data)
     reference = _attachment_reference(
         session_id,
         None,
@@ -1256,13 +1256,22 @@ async def test_projection_rejects_stale_image_without_substituting_current_bytes
         service_module, "AttachmentService", lambda: AttachmentService(sessions)
     )
 
-    _projected, media = await service_module._provider_projection(
-        [{"role": "tool", "content": "Screenshot", "attachments": [reference]}],
-        modalities=frozenset({"image"}),
-    )
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    model = ModelConfig(provider_id=provider.id, model_id="vision", supports_image_input=True)
+    options = dict(provider=provider, model=model, tools=[], chat=True, run_id=uuid4(), image_encodings={})
+    messages = [{"role": "tool", "tool_call_id": "call-1", "content": "Screenshot", "attachments": [reference]}]
+    validate = Mock(wraps=service_module.validate_image)
+    monkeypatch.setattr(service_module, "validate_image", validate)
+    first = await ProviderService.prepare_request(messages=messages, **options)
+    messages.insert(0, {"role": "system", "content": "Guidance"})
+    second = await ProviderService.prepare_request(messages=messages, prepared_request=first, **options)
+    assert second.request.media[0].data_url == first.request.media[0].data_url is not None
+    assert validate.call_count == 1
 
-    assert media[0].status == "unavailable"
-    assert media[0].data_url is None
+    root_files.append_output_revision(revision.file_id, newer_data)
+    stale = await ProviderService.prepare_request(messages=messages[1:], prepared_request=second, **options)
+    assert stale.request.media[0].status == "unavailable"
+    assert stale.request.media[0].data_url is None
 
 
 async def test_complete_uses_unavailable_marker_for_missing_attachment_file(
@@ -1409,7 +1418,7 @@ async def test_projection_combines_persisted_and_direct_images_with_shared_limit
     data = _png_bytes()
     reference = _attachment_reference(uuid4(), "reference.png", data)
     data_url = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _attachment: data)
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [data] * len(refs))
     messages = [
         {"role": "user", "content": "Compare this reference.", "attachments": [reference]},
         {"role": "assistant", "content": "Ephemeral tool-result image; not saved."},
@@ -1493,7 +1502,7 @@ async def test_evicted_image_is_not_reactivated_by_text_or_legacy_tool_output(mo
     reference = _attachment_reference(uuid4(), "attachments/scan.png", _png_bytes(), filename="scan.png")
     reference["media_evicted"] = True
     read = Mock(side_effect=AssertionError("Unexpected image access"))
-    monkeypatch.setattr(service_module, "_read_media_source", read)
+    monkeypatch.setattr(service_module, "_read_media_sources", read)
     _, media = await service_module._provider_projection(
         [
             {"role": "user", "content": "Upload", "attachments": [reference]},
@@ -1538,8 +1547,8 @@ async def test_public_target_materializes_authorized_private_image(monkeypatch) 
         trust_level=TrustLevel.PRIVATE,
     )
 
-    read = Mock(return_value=_png_bytes())
-    monkeypatch.setattr(service_module, "_read_media_source", read)
+    read = Mock(return_value=[_png_bytes()])
+    monkeypatch.setattr(service_module, "_read_media_sources", read)
 
     _projected, media = await service_module._provider_projection(
         [
@@ -1552,7 +1561,7 @@ async def test_public_target_materializes_authorized_private_image(monkeypatch) 
     assert len(media) == 1
     assert media[0].status == "ready"
     assert media[0].data_url == "data:image/png;base64," + base64.b64encode(_png_bytes()).decode()
-    read.assert_called_once_with(private_reference)
+    read.assert_called_once_with([private_reference])
 
 
 async def test_public_target_materializes_authorized_image_without_trust_label(monkeypatch) -> None:
@@ -1561,7 +1570,7 @@ async def test_public_target_materializes_authorized_image_without_trust_label(m
     )
     reference.pop("trust_level")
 
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [_png_bytes()] * len(refs))
 
     _projected, media = await service_module._provider_projection(
         [
@@ -1616,7 +1625,7 @@ async def test_private_target_can_read_private_image(monkeypatch, tmp_path: Path
 async def test_internal_file_path_never_reaches_openai_payload(monkeypatch) -> None:
     file_path = f"attachments/{uuid4()}/secret.png"
     reference = _attachment_reference(uuid4(), file_path, _png_bytes())
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [_png_bytes()] * len(refs))
 
     projected, media = await service_module._provider_projection(
         [{"role": "user", "content": "Bild", "attachments": [reference]}],
@@ -1670,7 +1679,7 @@ async def test_media_selection_precedes_pseudonymization(monkeypatch) -> None:
         return ProviderResult(content="OK")
 
     monkeypatch.setattr(service_module, "RequestPseudonymizer", ReplacingPseudonymizer)
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: _png_bytes())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [_png_bytes()] * len(refs))
     monkeypatch.setattr(service_module, "chat_completions", fake_chat_completions)
 
     await ProviderService.complete(

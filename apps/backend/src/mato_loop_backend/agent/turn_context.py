@@ -35,7 +35,7 @@ from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession
 from mato_loop_backend.providers.output_budget import output_token_limit
-from mato_loop_backend.providers.service import PreparationCache, ProviderService
+from mato_loop_backend.providers.service import ImageEncodings, PreparationCache, ProviderService
 from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
@@ -151,6 +151,7 @@ async def build_turn_context(
     initial_history = history
     counting_available: bool | None = None
     prepared_request = None
+    image_encodings: ImageEncodings = {}
     native_documents: dict[str, int] = {}
     media_evictions: set[str] = set()
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
@@ -162,7 +163,8 @@ async def build_turn_context(
         previous = prepared_request
         prepared_request = await ProviderService.prepare_request(
             messages=messages, chat=True, run_id=run_id,
-            prepared_request=prepared_request, preparation_cache=counts.preparation_cache, **request_options,
+            prepared_request=prepared_request, preparation_cache=counts.preparation_cache,
+            image_encodings=image_encodings, **request_options,
         )
         native_documents.clear()
         native_documents.update(prepared_request.document_tokens)

@@ -11,6 +11,7 @@ from uuid import UUID
 
 from sqlalchemy import JSON, String, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, load_only
 
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory
@@ -182,16 +183,24 @@ class EpisodeIndexService:
             delete(MessageSearchChunk).where(~eligible.exists())
         )
         changed = int(removed.rowcount or 0)
-        messages = list((await db.scalars(select(Message).where(*_eligible_filters()))).all())
+        message_fields = load_only(
+            Message.id, Message.session_id, Message.content, Message.role,
+            Message.generation_status, Message.error_code, Message.tool_calls,
+        )
+        messages = (await db.scalars(select(Message).options(message_fields).where(*_eligible_filters()))).all()
+        chunks = select(MessageSearchChunk).where(~MessageSearchChunk.is_summary).order_by(
+            MessageSearchChunk.message_id, MessageSearchChunk.chunk_index,
+        )
+        # Retries need the original values so SQLAlchemy writes only changed fields.
+        if retry_failed:
+            chunks = chunks.options(defer(MessageSearchChunk.search_vector))
+        else:
+            chunks = chunks.options(load_only(
+                MessageSearchChunk.message_id, MessageSearchChunk.chunk_index, MessageSearchChunk.is_summary,
+                MessageSearchChunk.content, MessageSearchChunk.content_hash, MessageSearchChunk.profile_fingerprint,
+            ))
         existing_by_message: dict[UUID, list[MessageSearchChunk]] = {}
-        for chunk in (
-            await db.scalars(
-                select(MessageSearchChunk).where(~MessageSearchChunk.is_summary).order_by(
-                    MessageSearchChunk.message_id,
-                    MessageSearchChunk.chunk_index,
-                )
-            )
-        ).all():
+        for chunk in (await db.scalars(chunks)).all():
             existing_by_message.setdefault(chunk.message_id, []).append(chunk)
         for message in messages:
             expected = chunk_message_content(message.content)
@@ -221,6 +230,9 @@ class EpisodeIndexService:
         # Rebuild derived rows for existing summaries or after an embedding profile change.
         summary_rows = (await db.execute(
             select(ChatSession.id, ChatSession.session_summary, Message, MessageSearchChunk)
+            .options(message_fields, load_only(
+                MessageSearchChunk.content_hash, MessageSearchChunk.profile_fingerprint, MessageSearchChunk.status,
+            ))
             .join(Message, Message.session_id == ChatSession.id)
             .outerjoin(MessageSearchChunk, (MessageSearchChunk.message_id == Message.id) & MessageSearchChunk.is_summary)
             .where(

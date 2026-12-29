@@ -180,6 +180,9 @@ async def complete_model_turn(
     prepared = projection.prepared_request
     if prepared is None:
         raise RuntimeError("Chat context must be prepared before dispatch")
+    # Only this turn owns the sealed request. Tool execution needs the projection,
+    # not its transport snapshot, media or commit closure.
+    projection.prepared_request = None
     correlation_id = f"model:{model_request}"
 
     def on_transport_event(event_type: str, payload: dict) -> None:

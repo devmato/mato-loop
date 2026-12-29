@@ -1444,7 +1444,7 @@ async def test_chat_attachments_with_runtime_context(monkeypatch, serialize, his
         file_root_id=session.id, file_id=uuid4(), file_revision=1,
     ))
     data_url = "data:image/png;base64," + base64.b64encode(png()).decode()
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     attachments = Mock(spec=AttachmentService, run_id=None)
     attachments.read_derived_text.return_value = "ATTACHMENT EVIDENCE"
     model = _model(context_window_tokens=32_000, supports_image_input=True)
@@ -1777,7 +1777,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result(monkeypatch,
     if change != "text":
         image = _attach_image(records[0])
         image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
-        monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+        monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
 
     async def build(previous_chat_usage=None):
         projection, _, _ = await build_turn_context(
@@ -1813,7 +1813,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result(monkeypatch,
     elif change == "digest":
         image.sha256 = "b" * 64
     elif change == "missing":
-        monkeypatch.setattr(service_module, "_read_media_source", Mock(side_effect=OSError()))
+        monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [None] * len(refs))
     elif change == "model":
         model = model.model_copy(update={"model_id": "other-model"})
     follow = await build(sample)
@@ -1946,7 +1946,7 @@ async def test_pseudonymized_prefix_is_identical_across_runs(tmp_path, serialize
 
 async def test_read_media_provenance_survives_preview_and_model_switch(monkeypatch):
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     session = _session()
     provider = _prefix_provider("chat_completions")
     records = [_message(session.id, "user", "Read both files.")]
@@ -2038,7 +2038,7 @@ async def test_only_transmitted_documents_suppress_upload_text(monkeypatch, coun
         file_root_id=session.id, file_id=uuid4(), file_revision=1, size_bytes=len(data), sha256="a" * 64,
         metadata_json={"mediaInput": "pdf", "pageCount": pages, "textCharacters": characters},
     ) for i in range(count)]
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: data)
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [data] * len(refs))
     service = Mock(spec=AttachmentService, run_id=None)
     service.read_derived_text.side_effect = lambda item, *args, **kwargs: f"excerpt of {item.filename}"
     request = await _prepare_prefix_request(session, [upload], provider, model=model, attachment_service=lambda **_: service)
@@ -2053,7 +2053,7 @@ async def test_only_transmitted_documents_suppress_upload_text(monkeypatch, coun
 async def test_stored_pdf_preview_replays_on_followup(monkeypatch, serialize, history_key, api_type):
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
     images = {}
-    monkeypatch.setattr(service_module, "_read_media_source", lambda image: images[image["id"]])
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [images[ref["id"]] for ref in refs])
     session = _session()
     provider = _prefix_provider(api_type)
     upload = _message(session.id, "user", "Read this PDF.")
@@ -3236,6 +3236,17 @@ def test_historical_shell_output_masks_cookie_values() -> None:
     visible = _captured_tool_result("shell_run", content)
     assert "stored-credential" not in visible and "HTTP 403" in visible
 
+    session = _session()
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [{"id": "shell", "name": "shell_run", "arguments": {}}]
+    item = _message(session.id, "tool", content)
+    item.tool_call_id = "shell"
+    item.provider_data = {"_matoloop": {"compactResultV2": "/work"}}
+    cache = {}
+    for _ in range(2):
+        rows = ContextManager.project_fixture("System", [call, item], preview_cache=cache)
+        assert cache and "stored-credential" not in repr((cache, rows)) and "HTTP 403" in rows[-1]["content"]
+
 
 def test_skill_result_instructions_preserve_host_precedence() -> None:
     prompt = general_system_prompt(_session(), skill_context_enabled=True)
@@ -3703,7 +3714,7 @@ async def test_chat_media_prefix_grows_until_effective_window(monkeypatch, capac
     provider = _prefix_provider("responses")
     model = _model(context_window_tokens=capacity, supports_image_input=True)
     model.provider_id, model.discovered_max_prompt_tokens = provider.id, prompt_cap
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     turns = [{"role": "user", "content": str(i), "attachments": [{
         "id": str(i), "kind": "image", "mime_type": "image/png", "size_bytes": 100, "file_revision": 1,
     }]} for i in range(limit + 1)]
@@ -5160,7 +5171,7 @@ async def test_active_image_reserves_conservative_context_budget(monkeypatch, re
         attachment.file_root_id = session.id
         attachment.file_id = uuid4()
         attachment.file_revision = 1
-        monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+        monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     settings = _settings(compaction_trigger_ratio=0.95)
 
     plain_db = AsyncMock(spec=AsyncSession)
@@ -5392,7 +5403,7 @@ async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monk
                _message(session.id, "user", "More"), _message(session.id, "assistant", "Done")]
     _record_prompt(records[-1], model)
     summarize = AsyncMock(return_value=SummaryResult("Summary" if case != "oversized" else "z" * 30_000, None))
-    monkeypatch.setattr(service_module, "_read_media_source", lambda _: png())
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     try:
         await _build_context(db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
                              model=model, settings=_settings(), summarize=summarize, background_enabled=True)
@@ -7050,7 +7061,7 @@ async def test_run_attachment_filter_precedes_dedup_and_provider_estimate(monkey
         assert attachment["id"] == str(valid.attachments[0].id)
         return png()
 
-    monkeypatch.setattr(service_module, "_read_media_source", read)
+    monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [read(ref) for ref in refs])
     model = _model(context_window_tokens=10_000, supports_image_input=True)
     estimate = _request_estimator(model)
     estimated = await estimate(projected)

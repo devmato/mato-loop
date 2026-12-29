@@ -9,6 +9,7 @@ import re
 import unicodedata
 import warnings
 from codecs import getincrementaldecoder
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
@@ -571,10 +572,9 @@ class AttachmentService:
 
     def _root_files(self, session_id: UUID, file_root_id: UUID, *, run_id: UUID | None = None) -> RootFileService:
         try:
-            session_project_id = self.sessions.session_project_id(session_id)
             project_id = self.sessions.session_project_id(file_root_id)
             if file_root_id != session_id and (
-                project_id is None or project_id != session_project_id
+                project_id is None or project_id != self.sessions.session_project_id(session_id)
             ):
                 raise SessionStorageError("sessionStorage.sessionNotFound", "Session storage not found")
             service = RootFileService(
@@ -1204,36 +1204,73 @@ class AttachmentService:
             .limit(1)
         )
 
-    def read_source(
-        self, attachment, session_id: UUID, *, current_only: bool = False, prefix_bytes: int | None = None,
-        require_current_revision: bool = False,
-    ) -> bytes:
+    def _source_run(self, attachment, session_id: UUID) -> UUID | None:
         if not 0 <= attachment.size_bytes <= ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES:
             raise AttachmentError("attachment.notFound")
         run_id = getattr(attachment, "run_id", None)
         if self.run_id is not None and run_id is not None and run_id != self.run_id:
             raise AttachmentError("attachment.notFound")
+        if run_id is not None and attachment.file_revision is None:
+            if attachment.session_id != session_id:
+                raise AttachmentError("attachment.notFound")
+            return run_id
+        return None
+
+    def _open_source(
+        self, files: RootFileService, attachment, *, current_only: bool, require_current_revision: bool = False,
+    ) -> BinaryIO:
+        if files.run_id is not None:
+            return files.open_working_file(attachment.file_id, expected_sha256=attachment.sha256)
+        path = self._checked_revision_path(
+            files, attachment.file_id, attachment.file_revision, expected_size=attachment.size_bytes,
+            expected_sha256=attachment.sha256, current_only=current_only, require_current_revision=require_current_revision,
+        )
+        return path.open("rb")
+
+    def read_current_sources(self, attachments: list[SimpleNamespace | None]) -> list[bytes | None]:
+        """Group only identical access scopes. Missing files keep their position."""
+        results: list[bytes | None] = [None] * len(attachments)
+        groups: dict[tuple[UUID, UUID, UUID | None], list[int]] = {}
+        for i, attachment in enumerate(attachments):
+            if attachment is None:
+                continue
+            with suppress(AttachmentError):
+                run_id = self._source_run(attachment, attachment.session_id)
+                groups.setdefault((attachment.session_id, attachment.file_root_id, run_id), []).append(i)
+
+        for (session_id, root_id, run_id), positions in groups.items():
+            with ExitStack() as handles:
+                opened = {}
+                with suppress(AttachmentError, RootFileError, OSError):
+                    files = self._root_files(session_id, root_id, run_id=run_id)
+                    with files.revision_reader() as reader:
+                        for i in positions:
+                            with suppress(AttachmentError, RootFileError, OSError):
+                                source = self._open_source(reader, attachments[i], current_only=True)
+                                opened[i] = handles.enter_context(source)
+                # The open descriptors pin the files. Check the actual bytes outside the lock.
+                for i, source in opened.items():
+                    with suppress(AttachmentError, OSError):
+                        results[i] = self._read_verified(source, attachments[i])
+        return results
+
+    @staticmethod
+    def _read_verified(source: BinaryIO, attachment) -> bytes:
+        data = source.read(attachment.size_bytes + 1)
+        if len(data) != attachment.size_bytes or hashlib.sha256(data).hexdigest() != attachment.sha256:
+            raise AttachmentError("attachment.notFound")
+        return data
+
+    def read_source(
+        self, attachment, session_id: UUID, *, current_only: bool = False, prefix_bytes: int | None = None,
+        require_current_revision: bool = False,
+    ) -> bytes:
         try:
-            if run_id is not None and attachment.file_revision is None:
-                if attachment.session_id != session_id:
-                    raise AttachmentError("attachment.notFound")
-                root_files = self._root_files(session_id, attachment.file_root_id, run_id=run_id)
-                source = root_files.open_working_file(
-                    attachment.file_id, expected_sha256=attachment.sha256
-                )
-            else:
-                path = self.revision_path(
-                    session_id,
-                    attachment.file_root_id,
-                    attachment.file_id,
-                    attachment.file_revision,
-                    expected_size=attachment.size_bytes,
-                    expected_sha256=attachment.sha256,
-                    current_only=current_only,
-                    require_current_revision=require_current_revision,
-                )
-                source = path.open("rb")
-            with source:
+            run_id = self._source_run(attachment, session_id)
+            files = self._root_files(session_id, attachment.file_root_id, run_id=run_id)
+            with self._open_source(
+                files, attachment, current_only=current_only, require_current_revision=require_current_revision,
+            ) as source:
                 if prefix_bytes is not None:
                     # Check all bytes, but keep only the prefix needed by the caller.
                     prefix = source.read(min(prefix_bytes, attachment.size_bytes))
@@ -1247,13 +1284,7 @@ class AttachmentService:
                     if size != attachment.size_bytes or digest.hexdigest() != attachment.sha256:
                         raise AttachmentError("attachment.notFound")
                     return prefix
-                data = source.read(ABSOLUTE_MAX_FILE_ATTACHMENT_BYTES + 1)
-            if (
-                len(data) != attachment.size_bytes
-                or hashlib.sha256(data).hexdigest() != attachment.sha256
-            ):
-                raise AttachmentError("attachment.notFound")
-            return data
+                return self._read_verified(source, attachment)
         except (RootFileError, OSError, ValueError, TypeError) as exc:
             raise AttachmentError("attachment.notFound") from exc
 
@@ -1510,8 +1541,19 @@ class AttachmentService:
         current_only: bool = False,
         require_current_revision: bool = False,
     ) -> Path:
+        return self._checked_revision_path(
+            self._root_files(session_id, file_root_id), file_id, file_revision, expected_path=expected_path,
+            expected_size=expected_size, expected_sha256=expected_sha256, current_only=current_only,
+            require_current_revision=require_current_revision,
+        )
+
+    @staticmethod
+    def _checked_revision_path(
+        root_files: RootFileService, file_id: UUID, file_revision: int, *, expected_path: str | None = None,
+        expected_size: int | None = None, expected_sha256: str | None = None,
+        current_only: bool = False, require_current_revision: bool = False,
+    ) -> Path:
         try:
-            root_files = self._root_files(session_id, file_root_id)
             revision = root_files.file_revision(file_id, file_revision)
             if current_only or require_current_revision:
                 current = root_files.working_revision(revision.path)
