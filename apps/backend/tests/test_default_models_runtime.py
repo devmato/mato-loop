@@ -238,19 +238,20 @@ async def test_compaction_sends_adaptive_output_budget_and_rejects_truncation(mo
         name="Local", adapter_type="openai-compatible", config={"base_url": "https://local.test/v1"},
     )
     model = ModelConfig(provider_id=provider.id, model_id="compact", context_window_tokens=100_000)
+    active = ModelConfig(provider_id=provider.id, model_id="agent")
     transport = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY, finish_reason="length"))
     monkeypatch.setattr(service_module, "chat_completions", transport)
 
     with pytest.raises(ContextError) as error:
         await AgentRuntime._summarize(
             "USER: Test", 40_000,
-            ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+            ai_settings=AiSettings(providers=[provider], models=[active, model], compaction_model_id=model.id),
+            active_model=active,
             runtime_settings=AgentRuntimeSettings(),
         )
 
     assert error.value.code == "agent.compactionFailed"
-    assert transport.await_count == 2
-    assert "one short bullet" in transport.await_args.kwargs["request"].messages[-1]["content"]
+    transport.assert_awaited_once()
     assert transport.await_args.kwargs["request"].max_output_tokens == 32_000
 
 

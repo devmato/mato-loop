@@ -28,6 +28,7 @@ from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings
 from mato_loop_backend.settings.models import ModelConfig, ReasoningEffort
 
 _SHRINK_STEPS = (0.85, 0.7, 0.5, 0.35)
+_SUMMARY_RESERVE = 16_000
 _REMINDER = (
     "Return the complete summary as text with every requested heading and its contents. Do not call tools. "
     "Use one short bullet per section. Combine repeated work into a single outcome and omit routine details."
@@ -78,7 +79,9 @@ async def summarize(
             # Only the original destination can reuse the chat's tools, replay state and protected prefix.
             use_prefix = bool(prefix and request_options and model.id == active_model.id)
             limit = min(output_tokens, output_token_limit(model) or 32_000)
-            capacity = raw_input_budget(model_input_capacity(model, min(2_048, limit), safety))
+            # Leave room for the handoff without crowding out the history on small models.
+            reserve = min(limit, _SUMMARY_RESERVE, max(2_048, (model.context_window_tokens - safety) // 2))
+            capacity = raw_input_budget(model_input_capacity(model, reserve, safety))
             target = max(0, int((capacity - 1_024) * model.characters_per_token))
             steps = iter(_SHRINK_STEPS)
             original_size = None
@@ -109,7 +112,9 @@ async def summarize(
                                    "estimated_input_tokens": math.ceil(prepared.estimated_input_tokens * token_ratio)}
                     result = await ProviderService.complete(
                         db, **options, max_output_tokens=limit,
-                        reserved_output_tokens=min(256, limit), safety_reserve_tokens=safety,
+                        # Refit a tight prefix before dispatch. The fitted transcript may still
+                        # need the space for the protected checkpoint and latest exchange.
+                        reserved_output_tokens=reserve if use_prefix else min(256, limit), safety_reserve_tokens=safety,
                         usage_context=UsageContext(user_id, "compaction", session_id, run_id) if user_id else None,
                         on_delta=on_delta, on_retry=reset,
                     )
@@ -136,17 +141,19 @@ async def summarize(
                 else:
                     usage = result.usage
                     content = result.content.strip()
-                    truncated = result.finish_reason in _OUTPUT_LIMIT_REASONS
-                    if not truncated and not result.tool_calls and valid_compaction_summary(content):
+                    if result.finish_reason in _OUTPUT_LIMIT_REASONS:
+                        # A format reminder or another model would resend the entire history.
+                        outcome = "output-limit"
+                        raise CompactionError(outcome)
+                    if not result.tool_calls and valid_compaction_summary(content):
                         outcome = "completed"
                         if on_update:
                             await on_update(content, False)
                         return SummaryResult(content, model.id, used_prefix=use_prefix,
                                              cached_input_tokens=result.usage.get("cached_input_tokens"))
-                    failure = outcome = ("output-limit" if truncated else "tool-call" if result.tool_calls
-                                         else "invalid-format" if content else "empty")
+                    failure = outcome = "tool-call" if result.tool_calls else "invalid-format" if content else "empty"
                     if reminder:
-                        break
+                        raise CompactionError(failure)
                     reminder = True
                 finally:
                     duration = round((time.monotonic() - started) * 1000)
