@@ -61,7 +61,7 @@ def wake_registered(agent_id: UUID) -> None:
 async def ensure_awake(db: AsyncSession, agent: ExecutionAgent) -> bool:
     """Wake an authorized integrated computer. Callers still need a live snapshot."""
     agent_id, owner = agent.id, agent.user_id
-    if agent.revoked_at is not None or agent.pending_reset_revision is not None:
+    if agent.revoked_at is not None or (agent.integrated and agent.pending_reset_revision is not None):
         return False
     if not agent.integrated or execution_agent_connections.snapshot(agent_id) is not None:
         return True
