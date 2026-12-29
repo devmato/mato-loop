@@ -2,7 +2,7 @@
 
 ## Anmeldung
 
-MatoLoop verwendet eine lokale Cookie-Anmeldung. Geschützte Seiten leiten zur Anmeldung weiter; **Abmelden** beendet sie. Externe SSO-Anmeldung ist nicht implementiert. Das erste Konto ist Administrator. Unter **Konto** änderst du dein Passwort; dadurch werden bestehende Anmeldungen dieses Kontos beendet.
+MatoLoop verwendet eine lokale Cookie-Anmeldung. Geschützte Seiten leiten zur Anmeldung weiter; **Abmelden** beendet sie. Administratoren können zusätzlich die [Anmeldung mit Microsoft 365](betrieb-und-datensicherung.md#anmeldung-mit-microsoft-365-einrichten) einrichten. Das erste Konto ist Administrator. Unter **Konto** änderst du dein Passwort; dadurch werden bestehende Anmeldungen dieses Kontos beendet.
 
 Unter **Administration > Benutzer** können Administratoren Konten anlegen, Passwörter zurücksetzen, Konten aktivieren/deaktivieren und Rollen vergeben. Ein Konto muss vor dem Löschen deaktiviert sein. Das eigene Konto und der letzte aktive Administrator sind geschützt.
 
@@ -121,7 +121,9 @@ Session-Freigaben verwaltest du unter **Session > Session-Freigaben**. Computer 
 
 ## Desktop-App verbinden
 
-Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die installierte App enthält die Oberfläche und verbindet sich für deine Daten mit dem Server. Beim Wechsel vom früheren Testpaket musst du dich erneut anmelden. Nutze ein lokales MatoLoop-Konto. Für externe Anmeldeanbieter verwende den Browser.
+Öffne MatoLoop Desktop und gib die HTTPS-Adresse deiner Instanz ohne Unterpfad ein. Die installierte App enthält die Oberfläche und verbindet sich für deine Daten mit dem Server. Beim Wechsel vom früheren Testpaket musst du dich erneut anmelden.
+
+Ist die Anmeldung mit Microsoft eingerichtet, öffnet **Mit Microsoft 365 anmelden** ein eigenes Anmeldefenster. Nach der Anmeldung schließt es sich und MatoLoop ist angemeldet. Schließt du das Fenster vorher, bricht die Anmeldung ab. Das gilt auch für **Microsoft 365 verknüpfen** und **Anmeldung testen**. Das Fenster merkt sich keine Microsoft-Anmeldung, Microsoft fragt also jedes Mal nach deinen Zugangsdaten. Verlangt deine Organisation für die Anmeldung ein verwaltetes oder konformes Gerät, melde dich im Browser an.
 
 Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
 
