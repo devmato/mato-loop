@@ -1,11 +1,11 @@
 export const UPDATE_REQUIRED = 'Update erforderlich'
 
 export function agentAvailable(agent) {
-  return Boolean(agent?.connected && !agent.updateRequired)
+  return Boolean(agent?.connected && !agent.resetPending && !agent.updateRequired)
 }
 
 export function canWake(agent) {
-  return Boolean(agent?.integrated && !agent.updateRequired && ['sleeping', 'starting'].includes(agent.powerState))
+  return Boolean(agent?.integrated && !agent.resetPending && !agent.updateRequired && ['sleeping', 'starting'].includes(agent.powerState))
 }
 
 // For launch controls only. A live operation still requires the connected agent's capabilities.
@@ -14,6 +14,7 @@ export function canLaunch(agent, operation) {
 }
 
 export function agentStatusLabel(agent) {
+  if (agent.resetPending) return 'Zurücksetzen ausstehend'
   if (agent.updateRequired) return UPDATE_REQUIRED
   if (canWake(agent)) return agent.powerState === 'starting' ? 'Wird gestartet' : 'Ruhezustand'
   if (!agent.integrated) {
@@ -28,6 +29,12 @@ export function agentIcon(agent) {
   return agent?.connected === false ? 'cloud_off' : 'computer'
 }
 
+export function agentIconColor(agent) {
+  if (!agent) return undefined
+  if (canWake(agent)) return 'orange-8'
+  return agent.connected ? 'positive' : 'grey-6'
+}
+
 export function agentDisplayName(agent) {
   if (!agent) return ''
   const name = agent.displayName || agent.alias?.trim() || agent.computerName?.trim()
@@ -37,13 +44,15 @@ export function agentDisplayName(agent) {
 
 export function agentChoiceLabel(agent) {
   const name = agentDisplayName(agent)
-  if (agent?.integrated) return `${name} · ${agentStatusLabel(agent)}`
+  if (agent?.resetPending) return `${name} · ${agentStatusLabel(agent)}`
   return agent?.updateRequired ? `${name} (${UPDATE_REQUIRED})` : name
 }
 
 export function agentOption(agent) {
   return {
-    label: agentChoiceLabel(agent), value: agent.id, disable: Boolean(agent.updateRequired), icon: agentIcon(agent),
+    label: agentChoiceLabel(agent), value: agent.id, disable: Boolean(agent.updateRequired || agent.resetPending), icon: agentIcon(agent),
+    iconColor: agentIconColor(agent),
+    ariaLabel: `${agentDisplayName(agent)}: ${agentStatusLabel(agent)}`,
     caption: agent.integrated || agent.connected ? agent.computerName || agent.platform : agentStatusLabel(agent)
   }
 }

@@ -60,7 +60,7 @@ import { computed, defineComponent, h, ref, watch } from 'vue'
 import { QBanner, QBtn, QIcon, QInput, useQuasar } from 'quasar'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import ExecutionAgentDirectoryPickerDialog from 'src/features/computers/ExecutionAgentDirectoryPickerDialog.vue'
-import { agentIcon, agentOption, canLaunch, canWake, UPDATE_REQUIRED } from 'src/features/computers/display'
+import { agentIcon, agentIconColor, agentOption, canLaunch, canWake, UPDATE_REQUIRED } from 'src/features/computers/display'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { useIntegrationStore } from 'stores/integrations'
@@ -383,7 +383,8 @@ const ComputerField = defineComponent(() => () => [
     prepend: () => h(QIcon, {
       name: agentIcon(selectedExecutionAgent.value),
       size: props.compact ? '18px' : undefined,
-      color: props.compact && props.session?.preferredExecutionAgentId && executionAgentMessage.value ? 'warning' : undefined
+      color: props.compact && props.session?.preferredExecutionAgentId && executionAgentMessage.value && selectedExecutionAgent.value?.connected !== false
+        ? 'warning' : agentIconColor(selectedExecutionAgent.value)
     }),
     selected: props.compact ? () => h('span', { class: 'ellipsis' }, executionAgentOptions.value.find(
       (option) => option.value === (props.session?.preferredExecutionAgentId || null)

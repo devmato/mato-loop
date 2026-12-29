@@ -2,6 +2,7 @@
 
 import logging
 import os
+import pwd
 import stat
 import tempfile
 from pathlib import Path
@@ -52,7 +53,7 @@ def main() -> None:
             agentId=os.environ["MATOLOOP_AGENT_ID"],
             allowInsecure=True,
         )
-        home = Path(f"/home/mato{uid}")
+        home = Path(pwd.getpwuid(uid).pw_dir)
         config = _configuration(home, connection)
         tempfile.tempdir = str(home / "tmp")
         os.chdir(home / "workspace")

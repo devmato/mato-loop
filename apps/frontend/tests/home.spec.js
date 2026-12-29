@@ -247,7 +247,10 @@ it('selects, switches and clears a computer while keeping offline computers last
   await nextTick()
   let finish
   mocks.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-  root.querySelector('[aria-label*="Ruhezustand"]').click()
+  const sleeping = root.querySelector('[aria-label*="Ruhezustand"]')
+  expect(sleeping.textContent).not.toContain('Ruhezustand')
+  expect(sleeping.querySelector('.text-orange-8')?.textContent).toBe('bedtime')
+  sleeping.click()
   expect(chat.sessionSettingsPending).toBe(1)
   chat.drafts.newSession.options = { ...chat.activeContext }
   chat.outboxSaving = true

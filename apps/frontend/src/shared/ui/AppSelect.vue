@@ -15,9 +15,9 @@
     <template #option="scope">
       <slot name="option" v-bind="scope">
         <q-separator v-if="scope.opt?.separatorBefore" spaced="xs" />
-        <q-item v-bind="scope.itemProps" class="rounded-borders q-py-sm" :class="{ 'q-virtual-scroll--with-prev': scope.opt?.separatorBefore }">
+        <q-item v-bind="scope.itemProps" :aria-label="scope.opt?.ariaLabel || scope.itemProps['aria-label']" class="rounded-borders q-py-sm" :class="{ 'q-virtual-scroll--with-prev': scope.opt?.separatorBefore }">
           <q-item-section v-if="scope.opt?.icon || scope.opt?.trustIcon" side>
-            <q-icon :name="scope.opt.icon || scope.opt.trustIcon" size="20px" />
+            <q-icon :name="scope.opt.icon || scope.opt.trustIcon" :color="scope.opt.iconColor" size="20px" />
           </q-item-section>
           <q-item-section>
             <q-item-label>{{ scope.opt?.primaryLabel || scope.label }}</q-item-label>

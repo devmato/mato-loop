@@ -470,6 +470,8 @@ describe('API error messages', () => {
       'executionAgent.protocolError',
       'executionAgent.replaced',
       'executionAgent.requestTooLarge',
+      'executionAgent.resetBusy',
+      'executionAgent.resetConflict',
       'executionAgent.responseTooLarge',
       'executionAgent.revoked',
       'executionAgent.timeout',

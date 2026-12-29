@@ -13,7 +13,7 @@
         @click="selectComputer(session.preferredExecutionAgentId === computer.id ? null : computer.id)"
       >
         <q-icon v-if="computer.updateRequired" name="system_update" color="warning" size="16px" class="q-mr-xs" />
-        <q-icon v-else :name="computer.integrated ? agentIcon(computer) : computer.connected ? 'computer' : 'desktop_access_disabled'" :color="computer.connected ? 'positive' : undefined" size="16px" class="q-mr-xs" />
+        <q-icon v-else :name="computer.integrated ? agentIcon(computer) : computer.connected ? 'computer' : 'desktop_access_disabled'" :color="agentIconColor(computer)" size="16px" class="q-mr-xs" />
         <span class="text-caption">{{ agentChoiceLabel(computer) }}</span>
       </q-btn>
     </div>
@@ -22,7 +22,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { agentChoiceLabel, agentDisplayName, agentIcon, agentStatusLabel, canWake } from 'src/features/computers/display'
+import { agentChoiceLabel, agentDisplayName, agentIcon, agentIconColor, agentStatusLabel, canWake } from 'src/features/computers/display'
 import { useComputerSelection } from '../computer-selection'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 

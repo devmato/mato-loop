@@ -56,7 +56,9 @@ from mato_loop_backend.execution.provisioning import (
     enabled,
     ensure_awake,
     issue_pairing_token,
+    launcher_status,
     power_state,
+    request_reset,
     wake_registered,
 )
 from mato_loop_backend.execution.signing import signing_key
@@ -258,6 +260,11 @@ class MaintenanceCompletion(ApiModel):
     status: Literal["succeeded", "failed"]
 
 
+class ResetComputerRequest(ApiModel):
+    confirmation: Literal["ZURÜCKSETZEN"]
+    revision: int = Field(strict=True, ge=1)
+
+
 def _valid_registration(agent: ExecutionAgent, now: datetime) -> bool:
     return (
         agent.revoked_at is None
@@ -302,6 +309,7 @@ def _agent_payload(agent: ExecutionAgent) -> dict:
     }
     if agent.integrated:
         payload["powerState"] = power_state(agent.id)
+        payload["resetPending"] = agent.pending_reset_revision is not None
     if pending:
         payload["pairingTokenExpiresAt"] = agent.registration_expires_at
     return payload
@@ -429,6 +437,7 @@ async def pair_execution_agent(
     agent.token_is_legacy = False
     agent.registration_token_hash = None
     agent.registration_expires_at = None
+    agent.pending_reset_revision = None
     agent.revoked_at = None
     agent.revision += 1
     agent.updated_at = datetime.now(UTC)
@@ -541,6 +550,26 @@ async def wake_execution_agent(
     await db.commit()
     if not await ensure_awake(db, agent):
         raise ApiError(503, "executionAgent.unavailable")
+    return _agent_payload(agent)
+
+
+@router.post("/{agent_id}/reset", status_code=status.HTTP_202_ACCEPTED)
+async def reset_integrated_computer(
+    agent_id: UUID,
+    payload: ResetComputerRequest,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict:
+    agent = await _owned_agent(db, user.id, agent_id, access="configure")
+    if not agent.integrated or agent.revoked_at is not None:
+        raise ApiError(409, "executionAgent.unavailable")
+    if agent.pending_reset_revision is not None or payload.revision != agent.revision:
+        raise ApiError(409, "executionAgent.resetConflict")
+    if launcher_status() != "online":
+        raise ApiError(503, "executionAgent.unavailable")
+    if not await request_reset(db, agent):
+        raise ApiError(409, "executionAgent.resetBusy")
+    await lifecycle.commit_and_revoke_live_capabilities(db, agent.id)
     return _agent_payload(agent)
 
 

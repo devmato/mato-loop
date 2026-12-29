@@ -132,7 +132,6 @@ it('allows integrated computer preferences without onboarding, maintenance or cr
   expect(root.querySelector('[aria-label$=" entfernen"]')).toBeNull()
   root.querySelector('[aria-label$=" verwalten"]').click()
   const settings = await vi.waitUntil(() => [...document.querySelectorAll('.q-tab')].find(tab => tab.textContent === 'Einstellungen'))
-  expect(document.querySelector('.q-tabs').textContent).not.toContain('Aktionen')
   settings.click()
   const alias = await vi.waitUntil(() => document.querySelector('input[aria-label="Alias (optional)"]'))
   expect(document.querySelector('.q-dialog').textContent).not.toMatch(/sudo-Passwort|Automatische Agent-Updates|Kopplungstoken/)
@@ -144,6 +143,38 @@ it('allows integrated computer preferences without onboarding, maintenance or cr
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/execution-agents/default', { defaultExecutionAgentId: agent.id }))
   expect(api.patch).toHaveBeenCalledWith('/execution-agents/managed', { alias: 'Projekt', ...policies })
   await vi.waitUntil(() => !document.querySelector('.q-dialog'))
+})
+
+it('requires the exact typed phrase and keeps an accepted integrated reset pending until refreshed', async () => {
+  const agent = { id: 'managed', integrated: true, connected: true, revision: 5, resetPending: false }
+  api.get.mockResolvedValue({ data: { items: [agent], personalComputersAllowed: false } })
+  api.post.mockResolvedValueOnce({ status: 202, data: { ...agent, revision: 6, resetPending: true } })
+  const store = useExecutionAgentStore(mountPage())
+  const button = label => [...document.querySelectorAll('.q-dialog button')].find(el => el.textContent.endsWith(label))
+  const manage = await vi.waitUntil(() => root.querySelector('[aria-label$=" verwalten"]'))
+  manage.click()
+  const actions = await vi.waitUntil(() => [...document.querySelectorAll('.q-tab')].find(tab => tab.textContent === 'Aktionen'))
+  expect(button('Computer zurücksetzen')).toBeUndefined()
+  actions.click()
+  const reset = await vi.waitUntil(() => button('Computer zurücksetzen'))
+  expect(document.querySelector('.q-dialog').textContent).not.toMatch(/Kopplungstoken|entkoppeln|entfernen|aktualisieren|deinstallieren/)
+  reset.click()
+  const input = await vi.waitUntil(() => document.querySelector('input[aria-label="Bestätigung"]'))
+  expect(input.value).toBe('')
+  const submit = button('Zurücksetzen')
+  for (const value of ['zurücksetzen', 'ZURÜCKSETZEN ', 'ZURÜCKSETZEN']) {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(submit.disabled).toBe(value !== 'ZURÜCKSETZEN')
+    submit.click()
+  }
+  await vi.waitFor(() => expect(root.querySelector('.q-badge').textContent).toBe('Zurücksetzen ausstehend'))
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/execution-agents/managed/reset', { confirmation: 'ZURÜCKSETZEN', revision: 5 })
+  expect(button('Computer zurücksetzen')).toBeUndefined()
+  api.get.mockResolvedValueOnce({ data: { items: [{ ...agent, revision: 7 }] } })
+  await store.fetchAll()
+  expect(button('Computer zurücksetzen')).toBeDefined()
 })
 
 it('shares settings with creation, preserves tab drafts and copies the selected platform command', async () => {
@@ -187,6 +218,7 @@ it('shares settings with creation, preserves tab drafts and copies the selected 
   alias.dispatchEvent(new Event('input', { bubbles: true }))
   click('Aktionen')
   await vi.waitFor(() => expect(document.querySelector('.q-dialog').textContent).toContain('Agent aktualisieren'))
+  expect(document.querySelector('.q-dialog').textContent).not.toContain('Computer zurücksetzen')
   expect(document.querySelector('.q-dialog').textContent).not.toContain('Agent deinstallieren')
   click('Agent aktualisieren')
   await vi.waitFor(() => expect(document.body.textContent).toContain('auch aus anderen Chats'))

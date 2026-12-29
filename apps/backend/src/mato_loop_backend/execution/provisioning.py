@@ -10,20 +10,28 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import false, select, true
+from sqlalchemy import delete, false, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.auth.sessions import hash_token
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.execution.manager import execution_agent_connections
-from mato_loop_backend.models import AgentRun, ExecutionAgent, UserAccount
+from mato_loop_backend.models import (
+    AgentRun,
+    ChatSession,
+    ExecutionAgent,
+    PermissionGrant,
+    Project,
+    UserAccount,
+)
 from mato_loop_backend.settings import GeneralSettings, SettingsStore
 
 CONTROL = Path("/provisioning")
 _lock = asyncio.Lock()
 _waking: dict[UUID, asyncio.Event] = {}
 _pinned: set[UUID] = set()
+_ACTIVE_RUNS = ("queued", "running", "waiting_approval", "waiting_input")
 PowerState = Literal["sleeping", "starting", "connected", "offline"]
 
 
@@ -53,7 +61,7 @@ def wake_registered(agent_id: UUID) -> None:
 async def ensure_awake(db: AsyncSession, agent: ExecutionAgent) -> bool:
     """Wake an authorized integrated computer. Callers still need a live snapshot."""
     agent_id, owner = agent.id, agent.user_id
-    if agent.revoked_at is not None:
+    if agent.revoked_at is not None or agent.pending_reset_revision is not None:
         return False
     if not agent.integrated or execution_agent_connections.snapshot(agent_id) is not None:
         return True
@@ -117,22 +125,70 @@ def issue_pairing_token(agent: ExecutionAgent, duration_seconds: int) -> str:
     return token
 
 
+async def request_reset(db: AsyncSession, agent: ExecutionAgent) -> bool:
+    """Queue a reset under the owner's locked agent row. Only pairing acknowledges it."""
+    if await db.scalar(select(AgentRun.id).where(
+        AgentRun.execution_agent_id == agent.id, AgentRun.status.in_(_ACTIVE_RUNS),
+    ).limit(1)):
+        return False
+
+    owner, key = agent.user_id, str(agent.id)
+    # A checkout can belong to a different computer than the one currently selected.
+    selected = ChatSession.preferred_execution_agent_id == agent.id
+    binding = ChatSession.coding_workspace
+    sessions = update(ChatSession).where(ChatSession.user_id == owner)
+    await db.execute(sessions.where(selected, ChatSession.current_directory.is_not(None)).values(current_directory=None))
+    await db.execute(sessions.where(
+        (binding["executionAgentId"].astext == key)
+        | (binding["worktreeRecovery"]["agentId"].astext == key)
+        | (selected & binding["pendingWorktree"].is_not(None))
+    ).values(coding_workspace=None, workspace_mode="local"))
+    await db.execute(sessions.where(
+        ChatSession.trash_worktree_removal["agentId"].astext == key,
+    ).values(trash_worktree_removal=None))
+    directories = ChatSession.computer_directories
+    await db.execute(sessions.where(directories[key].is_not(None)).values(computer_directories=directories - key))
+    await db.execute(update(Project).where(
+        Project.user_id == owner, Project.default_execution_agent_id == agent.id,
+    ).values(default_current_directory=None, git_workspace_mode="local"))
+    await db.execute(delete(PermissionGrant).where(
+        PermissionGrant.session_id.in_(select(ChatSession.id).where(ChatSession.user_id == owner)),
+        PermissionGrant.resource_type.in_((
+            "execution_agent", "execution_directory", "execution_path", "execution_administrator",
+            "administrator_path", "shell_action", "shell_command", "shell_computer",
+        )),
+        (PermissionGrant.resource_scope == key) | PermissionGrant.resource_scope.contains(f'"agentId":"{key}"'),
+    ))
+
+    agent.revision += 1
+    agent.pending_reset_revision = agent.revision
+    agent.token_hash = agent.token_is_legacy = None
+    agent.registration_token_hash = agent.registration_expires_at = None
+    agent.operations = []
+    agent.home_directory = agent.last_connected_at = None
+    agent.updated_at = datetime.now(UTC)
+    return True
+
+
 async def _manifest(db: AsyncSession, previous: list[dict]) -> list[dict]:
     settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
     if not settings.integrated_computer_enabled:
         return []
-    owners = await db.scalars(select(UserAccount.id).where(UserAccount.is_active).order_by(UserAccount.created_at, UserAccount.id))
+    owners = await db.execute(
+        select(UserAccount.id, UserAccount.username).where(UserAccount.is_active)
+        .order_by(UserAccount.created_at, UserAccount.id)
+    )
     # Pairing and assignment changes serialize on the same settings lock. Do not
     # take a write lock on every user's computer while another request wakes it.
     agents = await db.scalars(select(ExecutionAgent).where(ExecutionAgent.integrated))
     by_owner = {agent.user_id: agent for agent in agents}
     active = set(await db.scalars(select(AgentRun.execution_agent_id).where(
         AgentRun.execution_agent_id.is_not(None),
-        AgentRun.status.in_(("queued", "running", "waiting_approval", "waiting_input")),
+        AgentRun.status.in_(_ACTIVE_RUNS),
     ).distinct()))
     tokens = {entry["agentId"]: entry.get("pairingToken") for entry in previous}
     desired = []
-    for owner in owners:
+    for owner, username in owners:
         agent = by_owner.get(owner)
         if agent is None:
             agent = ExecutionAgent(id=uuid4(), user_id=owner, alias="MatoLoop", integrated=True)
@@ -140,7 +196,13 @@ async def _manifest(db: AsyncSession, previous: list[dict]) -> list[dict]:
         if agent.revoked_at is not None:
             continue
         idle = 0 if agent.id in active else settings.integrated_computer_idle_minutes * 60
-        entry = {"userId": str(owner), "agentId": str(agent.id), "idleSeconds": idle, "wake": agent.id in _waking}
+        entry = {
+            "userId": str(owner), "username": username, "agentId": str(agent.id),
+            "idleSeconds": idle, "wake": agent.id in _waking,
+        }
+        if agent.pending_reset_revision is not None:
+            entry["resetRevision"] = agent.pending_reset_revision
+            entry["wake"] = True
         if agent.token_hash is None and (not idle or entry["wake"]):
             token = tokens.get(str(agent.id))
             if not (

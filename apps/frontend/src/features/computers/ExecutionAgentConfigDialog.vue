@@ -32,7 +32,7 @@
         <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary">
           <q-tab name="overview" label="Übersicht" :disable="blocked" />
           <q-tab name="settings" label="Einstellungen" :disable="blocked" />
-          <q-tab v-if="!agent.integrated" name="actions" label="Aktionen" :disable="blocked" />
+          <q-tab name="actions" label="Aktionen" :disable="blocked" />
         </q-tabs>
         <q-separator />
       </template>
@@ -146,7 +146,7 @@
               </template>
             </q-card-section>
           </q-tab-panel>
-          <q-tab-panel v-if="isEditing && !agent.integrated" name="actions" class="q-pa-none">
+          <q-tab-panel v-if="isEditing" name="actions" class="q-pa-none">
             <q-card-section class="q-gutter-y-md">
               <slot name="actions" />
             </q-card-section>

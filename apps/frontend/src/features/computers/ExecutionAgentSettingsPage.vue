@@ -104,7 +104,19 @@
         </div>
         <div v-if="managedAgent.maintenance" class="text-body2" role="status">{{ maintenanceLabel(managedAgent.maintenance) }}</div>
       </template>
-      <template v-if="managedAgent && !managedAgent.integrated" #actions>
+      <template v-if="managedAgent?.integrated" #actions>
+        <div v-if="managedAgent.resetPending" role="status">Das Zurücksetzen wurde angefordert und ist noch nicht abgeschlossen.</div>
+        <div v-else>
+          <div class="text-body2">Beim Zurücksetzen werden dein Linux-Konto und alle Dateien im Home-Verzeichnis unwiderruflich gelöscht.</div>
+          <div v-if="managedAgent.powerState === 'offline'" class="text-body2 app-muted">{{ apiErrorMessage({ code: 'executionAgent.unavailable' }) }}</div>
+          <q-btn
+            class="q-mt-sm" outline no-caps color="negative" icon="warning_amber" label="Computer zurücksetzen"
+            :loading="agents.resetting" :disable="confirmingReset || managedAgent.powerState === 'offline'"
+            @click="resetComputer(managedAgent)"
+          />
+        </div>
+      </template>
+      <template v-else-if="managedAgent" #actions>
         <div v-if="!agents.installationTarget" class="text-body2 app-muted">Für diesen MatoLoop-Stand ist kein reproduzierbares Web-Update verfügbar.</div>
         <q-list>
           <q-item v-if="supportsUpdate(managedAgent)" clickable :disable="maintenanceDisabled || !agents.installationTarget" @click="maintain(managedAgent, 'update')">
@@ -197,7 +209,7 @@ import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ExecutionAgentConfigDialog from 'src/features/computers/ExecutionAgentConfigDialog.vue'
-import { agentDisplayName, agentPlatformLabel, agentStatusLabel as statusLabel } from 'src/features/computers/display'
+import { agentDisplayName, agentPlatformLabel, agentStatusLabel as statusLabel, canWake } from 'src/features/computers/display'
 import { agentVersionLabel } from 'src/features/computers/version'
 import { useConfirm } from 'src/composables/confirm'
 import { formatAbsoluteDateTime } from 'src/utils/date-time'
@@ -231,6 +243,8 @@ const pairingResult = ref(null)
 const pairingDurationSeconds = ref(null)
 const saving = ref(false)
 const maintenanceBusy = ref(false)
+const confirmingReset = ref(false)
+const resetPhrase = 'ZURÜCKSETZEN'
 const revoking = ref(new Set())
 const unpairing = ref(new Set())
 const actionBusy = computed(() => new Set([...revoking.value, ...unpairing.value]))
@@ -311,6 +325,29 @@ async function createPairingToken() {
     showPairingToken(result)
   } finally {
     saving.value = false
+  }
+}
+
+async function resetComputer(agent) {
+  if (!agent.integrated || agent.resetPending || confirmingReset.value || agents.resetting) return
+  confirmingReset.value = true
+  try {
+    const confirmation = await confirm(
+      `„${agentDisplayName(agent)}“ wird neu eingerichtet. Deine Terminals und Prozesse enden. ` +
+      'Dein Linux-Konto, seine Gruppe und das gesamte Home-Verzeichnis einschließlich Arbeitskopien und Schlüssel werden unwiderruflich gelöscht. ' +
+      'Für diesen Computer entfallen Session-Freigaben und gespeicherte Arbeitsordner in Sessions und Projekten. ' +
+      `Computer-ID, Chats und Session-Ablage bleiben erhalten. Gib zur Bestätigung genau ${resetPhrase} ein.`,
+      'Integrierten Computer zurücksetzen?', {
+        okLabel: 'Zurücksetzen', maximized: $q.screen.lt.sm,
+        prompt: { model: '', label: 'Bestätigung', outlined: true, autocomplete: 'off', isValid: value => value === resetPhrase }
+      }
+    )
+    if (confirmation !== resetPhrase || !configDialogOpen.value || managedAgentId.value !== agent.id) return
+    await agents.resetIntegrated(agent, confirmation)
+  } catch {
+    // The central API interceptor displays the error.
+  } finally {
+    confirmingReset.value = false
   }
 }
 
@@ -510,8 +547,9 @@ function formatExpiry(value) {
 }
 
 function statusColor(agent) {
+  if (agent.resetPending) return 'warning'
   if (agent.integrated && !agent.updateRequired) {
-    if (agent.powerState === 'starting') return 'warning'
+    if (canWake(agent)) return 'orange-8'
     return agent.connected ? 'green-9' : 'blue-grey-8'
   }
   if (agent.pairingState === 'pending' || agent.updateRequired) return 'warning'
@@ -521,7 +559,7 @@ function statusColor(agent) {
 }
 
 function statusTextColor(agent) {
-  return statusColor(agent) === 'warning' ? 'black' : 'white'
+  return ['warning', 'orange-8'].includes(statusColor(agent)) ? 'black' : 'white'
 }
 
 async function load(config = null) {
@@ -541,6 +579,13 @@ watch(nextPairingExpiry, (expiry) => {
   if (Number.isFinite(expiry)) {
     pairingExpiryTimer = window.setTimeout(() => agents.expirePairingTokens(Date.now()), Math.max(0, expiry - Date.now()))
   }
+}, { immediate: true })
+
+watch(() => agents.items.some(agent => agent.resetPending), (pending, _, onCleanup) => {
+  if (!pending) return
+  // Reconcile if the shell missed the completion event.
+  const timer = setInterval(() => load({ suppressErrorToast: true }), 30_000)
+  onCleanup(() => clearInterval(timer))
 }, { immediate: true })
 
 watch(() => agents.personalComputersAllowed, (allowed) => {

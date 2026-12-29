@@ -4,7 +4,9 @@ Ein verbundener MatoLoop Agent ermöglicht Datei- und Shell-Zugriffe auf deinem 
 
 ## Computer einrichten
 
-Ist der integrierte Computer freigeschaltet, wähle **MatoLoop** und deinen Arbeitsordner in der Session. Du brauchst weder eine Installation noch ein Kopplungstoken. Dein Home, etwa `/home/mato10002`, gehört nur deinem Konto. Anzeigename und Zugriffsrichtlinien lassen sich ändern, die Installation verwaltet die Administration.
+Ist der integrierte Computer freigeschaltet, wähle **MatoLoop** und deinen Arbeitsordner in der Session. Du brauchst weder eine Installation noch ein Kopplungstoken. Anzeigename und Zugriffsrichtlinien lassen sich ändern, die Installation verwaltet die Administration.
+
+Beim ersten Start leitet MatoLoop den Linux-Namen aus deinem Benutzernamen ab. So bekommt `Viktor` das private Home `/home/viktor`. Ist der Name ungeeignet, reserviert oder schon vergeben, erhältst du einen Ersatznamen wie `mato10002`. Bestehende Linux-Namen und Home-Pfade bleiben unverändert. Im Terminal zeigt `echo "$HOME"` deinen Pfad an.
 
 So verbindest du einen eigenen Computer, wenn die Administration das erlaubt:
 
@@ -18,6 +20,20 @@ Computer gehören deinem MatoLoop-Konto. Eine erneute Kopplung erfordert vorheri
 !!! warning "Der Agent hat Betriebssystemrechte"
     MatoLoop ist keine Betriebssystem-Sandbox. Begrenze Benutzerrechte, Mounts und Netzwerk passend zu deinem Einsatz. Direkte Aktionen in Computer-Dateien und im persönlichen Terminal verwenden deine Agent-Betriebssystemrechte, nicht die Tool-Rechte des Modells. Das Löschen eines MatoLoop-Kontos entfernt keine Computerdateien.
 
+### Integrierten Computer zurücksetzen
+
+Mit dem Zurücksetzen bekommst du ein frisches Linux-Konto auf deinem integrierten Computer. So kannst du auch von einem bisherigen Namen wie `mato10002` zu einem Namen wechseln, den MatoLoop aus deinem aktuellen Benutzernamen ableitet.
+
+!!! warning "Sichere vorher deine Dateien"
+    Der Reset beendet deine Prozesse und Terminals und löscht dein Linux-Konto, seine Gruppe und das gesamte Home-Verzeichnis unwiderruflich. Dazu gehören Arbeitskopien mit unveröffentlichten Änderungen, Schlüssel und Konfigurationen. Kopiere alles, was du behalten willst, vorher an einen anderen Ort. Dateien außerhalb des Homes werden nicht gelöscht und können mit der neuen Benutzer-ID unzugänglich sein.
+
+1. Beende laufende und wartende KI-Aufträge auf diesem Computer.
+2. Öffne unter **Einstellungen > Computer > Geräte** deinen integrierten Computer und wähle **Aktionen > Computer zurücksetzen**.
+3. Gib `ZURÜCKSETZEN` ein und bestätige mit **Zurücksetzen**. MatoLoop richtet das neue Konto ein und koppelt es automatisch. Solange **Zurücksetzen ausstehend** angezeigt wird, ist der Vorgang noch nicht abgeschlossen.
+4. Wähle die Arbeitsordner in deinen Sessions und Projekten neu. Alte Ordnerzuordnungen und computerbezogene Session-Freigaben werden entfernt.
+
+Dein MatoLoop-Konto, deine Chats, die Session-Ablage und die Zuordnung zum Computer bleiben erhalten. Andere Benutzer und separate Computer sind nicht betroffen.
+
 ### Computer für die Instanz freigeben
 
 Unter **Administration > Computer** legst du unabhängig voneinander fest:
@@ -26,12 +42,14 @@ Unter **Administration > Computer** legst du unabhängig voneinander fest:
 - **Leerlauf (Min.)** (standardmäßig 30): Bei Inaktivität endet nur der persönliche Agent-Prozess, nicht der Container. Mit `0` bleiben die Agenten aller aktiven Konten dauerhaft gestartet. Bei einer Änderung gilt der neue Wert auch für bereits laufende Agenten.
 - **Eigene Computer erlauben** (standardmäßig an): Benutzer können eigene Geräte und separat betriebene Docker-Agents verbinden. Beim Ausschalten werden bestehende Verbindungen getrennt und neue Kopplungen verhindert.
 
+In der Computerauswahl bedeutet ein grünes Symbol „verbunden“ und ein graues „offline“. Ein orangefarbener Mond zeigt den Ruhezustand an, eine orangefarbene Sanduhr den Start.
+
 Im **Ruhezustand** bleibt der Computer auswählbar. Wenn du eine Session mit diesem Computer öffnest, startet er automatisch. Das gilt auch für Automationen und den nächsten Zugriff nach einer Pause. Die erste Verbindung kann einige Sekunden dauern. Reine Statusabfragen starten den Computer nicht. Laufende Aufträge, Dateiübertragungen, Hintergrundprozesse, offene Terminals, Browser und laufende MCP-Server verhindern den automatischen Ruhezustand. Schließe ungenutzte Terminals und Browser, wenn der Computer schlafen soll.
 
 Beende laufende Arbeiten vor dem manuellen Ausschalten. Die Computer der deaktivierten Art sind nicht mehr verfügbar. Registrierungen und Dateien bleiben erhalten. Bei integrierten Computern werden auch die Benutzerprozesse beendet.
 
 !!! warning "Gemeinsames Netzwerk"
-    Nur der Launcher benötigt erhöhte Rechte. Die Agenten laufen unter verschiedenen Linux-Benutzern ohne sudo. Das trennt private Dateien, aber nicht Netzwerk, Prozesssicht und Ressourcen. Auch Dienste auf `localhost` können für andere Benutzer erreichbar sein. Nutze den Container nur für vertrauenswürdige Gruppen und sichere lokale Dienste ab.
+    Nur der Launcher benötigt erhöhte Rechte. Die Agenten laufen unter verschiedenen Linux-Benutzern ohne sudo. Das trennt private Dateien, aber nicht Netzwerk, Prozesssicht und Ressourcen. Andere Benutzer können Linux-Namen sehen und unter Umständen Dienste auf `localhost` erreichen. Nutze den Container nur für vertrauenswürdige Gruppen und sichere lokale Dienste ab.
 
 ### Separaten Docker-Agenten koppeln
 

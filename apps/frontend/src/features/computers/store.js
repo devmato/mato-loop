@@ -25,6 +25,7 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
   state: () => ({
     items: [],
     waking: new Map(),
+    resetting: false,
     backendVersion: null,
     installationTarget: null,
     autoUpdateDefault: false,
@@ -125,6 +126,22 @@ export const useExecutionAgentStore = defineStore('execution-agents', {
       }).finally(() => this.waking.delete(id))
       this.waking.set(id, request)
       return request
+    },
+    async resetIntegrated({ id, revision }, confirmation) {
+      const current = this.byId(id)
+      if (!current?.integrated || current.resetPending || this.resetting) return
+      this.resetting = true
+      try {
+        const { data } = await api.post(`/execution-agents/${id}/reset`, { confirmation, revision })
+        // An older inventory request must not overwrite the accepted reset.
+        if (fetchPromise) await fetchPromise.catch(() => {})
+        this.items = this.items.map(agent => agent.id === id && agent.revision <= data.revision ? data : agent)
+      } catch (error) {
+        void this.fetchAll({ suppressErrorToast: true }, { reconcile: true }).catch(() => {})
+        throw error
+      } finally {
+        this.resetting = false
+      }
     },
     expirePairingTokens(now) {
       this.items = this.items.map((agent) => {

@@ -248,6 +248,7 @@ async def test_pair_once_and_idempotent_retry(agent_signing_dir, general_setting
     access_key_hash = hash_token("locally generated access key")
     agent = _agent(
         integrated=integrated,
+        pending_reset_revision=1 if integrated else None,
         registration_token_hash=hash_token(pairing_token),
         registration_expires_at=datetime.now(UTC) + timedelta(minutes=30),
     )
@@ -266,6 +267,7 @@ async def test_pair_once_and_idempotent_retry(agent_signing_dir, general_setting
     assert agent.token_is_legacy is False
     assert agent.registration_token_hash is None
     assert agent.registration_expires_at is None
+    assert agent.pending_reset_revision is None
     assert agent.revision == 2
 
     response = await pair_execution_agent(payload, db, "Bearer consumed-token")
@@ -876,6 +878,29 @@ def maintenance_setup(monkeypatch, backend_build):
     request = AsyncMock(return_value=Mock(ok=True))
     monkeypatch.setattr(maintenance.execution_agent_connections, "request", request)
     return agent, db, request
+
+
+async def test_reset_requires_exact_confirmation_current_revision_and_idle_owned_computer(monkeypatch, general_settings):
+    general_settings.integrated_computer_enabled = True
+    user = _user()
+    db = AsyncMock(spec=AsyncSession)
+    reset = execution_agents_route.reset_integrated_computer
+    with pytest.raises(ValidationError):
+        execution_agents_route.ResetComputerRequest(confirmation="yes", revision=1)
+    payload = execution_agents_route.ResetComputerRequest(confirmation="ZURÜCKSETZEN", revision=1)
+    monkeypatch.setattr(execution_agents_route, "launcher_status", lambda: "online")
+    for agent, code in (
+        (None, "notFound"),
+        (_agent(), "unavailable"),
+        (_agent(integrated=True, revision=2), "resetConflict"),
+        (_agent(integrated=True, pending_reset_revision=1), "resetConflict"),
+        (_agent(integrated=True), "resetBusy"),
+    ):
+        db.scalar.side_effect = [agent, uuid4()]
+        with pytest.raises(ApiError, match=f"executionAgent.{code}"):
+            await reset(uuid4(), payload, user, db)
+    db.execute.assert_not_awaited()
+    db.commit.assert_not_awaited()
 
 
 @pytest.mark.parametrize("integrated, code", [(True, "executionAgent.managed"), (False, "executionAgent.disabled")])

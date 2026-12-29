@@ -54,6 +54,7 @@ class ExecutionAgent(Base):
     )
     alias: Mapped[str] = mapped_column(String(160), nullable=False)
     integrated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    pending_reset_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     computer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     agent_version: Mapped[str | None] = mapped_column(String(120), nullable=True)
     platform: Mapped[str | None] = mapped_column(String(120), nullable=True)

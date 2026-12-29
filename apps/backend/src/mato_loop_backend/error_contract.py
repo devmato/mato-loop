@@ -210,6 +210,8 @@ _MESSAGES = {
     "executionAgent.pairingTokenInvalid": "The MatoLoop Agent pairing token is invalid.",
     "executionAgent.replaced": "The MatoLoop Agent connection was replaced.",
     "executionAgent.requestTooLarge": "The MatoLoop Agent request is too large.",
+    "executionAgent.resetBusy": "Finish or stop active runs on this computer before resetting it.",
+    "executionAgent.resetConflict": "The computer changed or a reset is pending. Refresh its settings.",
     "executionAgent.responseTooLarge": "The MatoLoop Agent response is too large.",
     "executionAgent.revoked": "The MatoLoop Agent has been revoked.",
     "executionAgent.timeout": "The MatoLoop Agent did not answer in time.",
