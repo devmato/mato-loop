@@ -11,12 +11,13 @@ import stat
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from uuid import uuid4
 
 from .config import AgentConfig
+from .copy_progress import CopyProgress, check_source
 from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
 from .skill_cache import check_skill_mutation
@@ -25,6 +26,7 @@ _RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
 _RENAME_EXCL = 4  # Darwin <sys/stdio.h>: RENAME_EXCL; RENAME_SWAP is 2.
 _MAX_EXECUTABLE_LINKS = 40
+type _CopySnapshot = dict[tuple[int, int, str], os.stat_result]
 _renameat2 = (
     getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
     if sys.platform.startswith("linux")
@@ -160,6 +162,7 @@ class Filesystem:
         self.max_entries = config.max_operation_entries
         self.max_response_bytes = max(512, config.max_message_bytes // 2)
         self._lock = threading.RLock()
+        self._active_copies: set[tuple[int, int, str]] = set()
         with self._root_fd() as root_fd:
             self._root_identity = self._identity(root_fd)
 
@@ -512,7 +515,12 @@ class Filesystem:
         with self._lock, self._root_fd() as root_fd:
             directory_fd = self._open_dir(root_fd, parts)
             try:
-                names = os.listdir(directory_fd)
+                identity = self._identity(directory_fd)
+                names = [
+                    name
+                    for name in os.listdir(directory_fd)
+                    if (*identity, name) not in self._active_copies
+                ]
                 if len(names) > self.max_entries:
                     raise AgentError("operation.tooLarge", "Directory contains too many entries")
                 entries = []
@@ -1119,8 +1127,21 @@ class Filesystem:
         *,
         check_bytes: bool = True,
         owner: os.stat_result | None = None,
+        progress: CopyProgress | None = None,
+        snapshot: _CopySnapshot | None = None,
+        verify: bool = False,
     ) -> tuple[int, int, bool]:
+        if progress is not None:
+            progress.check()
         metadata = self._metadata(parent_fd, name)
+        if snapshot is not None:
+            key = (*self._identity(parent_fd), name)
+            if verify:
+                if key not in snapshot:
+                    raise AgentError("file.changed", "Unexpected entry during copy")
+                check_source(snapshot[key], metadata)
+            else:
+                snapshot[key] = metadata
         if forbidden and (metadata.st_dev, metadata.st_ino) in forbidden:
             raise AgentError("path.invalidDestination", "Destination is inside the source")
         same_owner = owner is None or (metadata.st_uid, metadata.st_gid) == (
@@ -1142,7 +1163,14 @@ class Filesystem:
             for child in os.listdir(child_fd):
                 _relative_parts(child)
                 child_entries, child_size, child_matches = self._usage_at(
-                    child_fd, child, forbidden, check_bytes=check_bytes, owner=owner
+                    child_fd,
+                    child,
+                    forbidden,
+                    check_bytes=check_bytes,
+                    owner=owner,
+                    progress=progress,
+                    snapshot=snapshot,
+                    verify=verify,
                 )
                 same_owner &= child_matches
                 entries += child_entries
@@ -1153,8 +1181,14 @@ class Filesystem:
             os.close(child_fd)
         return entries, size, same_owner
 
-    def _delete_at(self, parent_fd: int, name: str, recursive: bool) -> None:
+    def _delete_at(
+        self, parent_fd: int, name: str, recursive: bool, staged: _CopySnapshot | None = None
+    ) -> None:
         metadata = self._metadata(parent_fd, name)
+        if staged is not None:
+            original = staged.get((*self._identity(parent_fd), name))
+            if original is None or not os.path.samestat(original, metadata):
+                raise AgentError("file.changed", "Copy staging entry was replaced")
         if stat.S_ISDIR(metadata.st_mode):
             child_fd = self._open_dir(parent_fd, (name,))
             try:
@@ -1162,7 +1196,7 @@ class Filesystem:
                 if names and not recursive:
                     raise AgentError("path.notEmpty", "Directory is not empty")
                 for child in names:
-                    self._delete_at(child_fd, child, True)
+                    self._delete_at(child_fd, child, True, staged)
             finally:
                 os.close(child_fd)
             os.rmdir(name, dir_fd=parent_fd)
@@ -1189,30 +1223,34 @@ class Filesystem:
         source: str,
         destination_parent: int,
         destination: str,
-        usage: list[int],
+        progress: CopyProgress,
         forbidden: set[tuple[int, int]],
+        staged: _CopySnapshot,
     ) -> tuple[int, int]:
+        progress.check()
         metadata = self._metadata(source_parent, source)
+        key = (*self._identity(destination_parent), destination)
         if (metadata.st_dev, metadata.st_ino) in forbidden:
             raise AgentError("path.invalidDestination", "Destination is inside the source")
-        usage[0] += 1
-        if usage[0] > self.max_entries:
+        progress.entries += 1
+        if progress.entries > self.max_entries:
             raise AgentError("operation.tooLarge", "Source exceeds operation limits")
         if stat.S_ISLNK(metadata.st_mode):
             target = os.readlink(source, dir_fd=source_parent)
-            usage[1] += len(os.fsencode(target))
-            if usage[1] > self.max_transfer_bytes:
-                raise AgentError("operation.tooLarge", "Source exceeds operation limits")
-            os.symlink(target, destination, dir_fd=destination_parent)
-            if os.geteuid() == 0:
-                owner = os.fstat(destination_parent)
-                os.chown(
-                    destination,
-                    owner.st_uid,
-                    owner.st_gid,
-                    dir_fd=destination_parent,
-                    follow_symlinks=False,
-                )
+            progress.advance(len(os.fsencode(target)))
+            with self._lock:
+                os.symlink(target, destination, dir_fd=destination_parent)
+                staged[key] = self._metadata(destination_parent, destination)
+                if os.geteuid() == 0:
+                    owner = os.fstat(destination_parent)
+                    os.chown(
+                        destination,
+                        owner.st_uid,
+                        owner.st_gid,
+                        dir_fd=destination_parent,
+                        follow_symlinks=False,
+                    )
+                    staged[key] = self._metadata(destination_parent, destination)
             return metadata.st_dev, metadata.st_ino
         if stat.S_ISREG(metadata.st_mode):
             source_fd, opened = self._open_regular(source_parent, source)
@@ -1226,56 +1264,46 @@ class Filesystem:
             except BaseException:
                 os.close(source_fd)
                 raise
-            try:
-                with (
-                    os.fdopen(source_fd, "rb") as source_handle,
-                    os.fdopen(destination_fd, "wb") as destination_handle,
-                ):
-                    while chunk := source_handle.read(1024 * 1024):
-                        usage[1] += len(chunk)
-                        if usage[1] > self.max_transfer_bytes:
-                            raise AgentError(
-                                "operation.tooLarge", "Source exceeds operation limits"
-                            )
-                        destination_handle.write(chunk)
-                    destination_handle.flush()
-                    self._set_ownership(destination_handle.fileno(), os.fstat(destination_parent))
-                    # Keep copies private; never inherit set-ID bits or grant access to others.
-                    if opened.st_mode & stat.S_IXUSR:
-                        os.fchmod(destination_handle.fileno(), 0o700)
-                    os.fsync(destination_handle.fileno())
-            except BaseException:
-                try:
-                    os.unlink(destination, dir_fd=destination_parent)
-                except FileNotFoundError:
-                    pass
-                raise
+            with (
+                os.fdopen(source_fd, "rb") as source_handle,
+                os.fdopen(destination_fd, "wb") as destination_handle,
+            ):
+                staged[key] = os.fstat(destination_fd)
+                progress.copy_file(source_handle, destination_handle)
+                destination_handle.flush()
+                self._set_ownership(destination_fd, os.fstat(destination_parent))
+                # Keep copies private; never inherit set-ID bits or grant access to others.
+                if opened.st_mode & stat.S_IXUSR:
+                    os.fchmod(destination_fd, 0o700)
+                staged[key] = os.fstat(destination_fd)
+                if staged[key].st_size != opened.st_size or staged[key].st_nlink != 1:
+                    raise AgentError("file.changed", "Copy staging file changed")
+                os.fsync(destination_fd)
+                check_source(opened, self._metadata(source_parent, source))
             return opened.st_dev, opened.st_ino
         if not stat.S_ISDIR(metadata.st_mode):
             raise AgentError(
                 "path.unsupportedType", "Only regular files and directories are supported"
             )
-        os.mkdir(destination, 0o700, dir_fd=destination_parent)
+        with self._lock:
+            os.mkdir(destination, 0o700, dir_fd=destination_parent)
+            staged[key] = self._metadata(destination_parent, destination)
         source_fd = self._open_dir(source_parent, (source,))
         opened = os.fstat(source_fd)
         try:
             destination_fd = self._open_dir(destination_parent, (destination,))
         except BaseException:
             os.close(source_fd)
-            try:
-                os.rmdir(destination, dir_fd=destination_parent)
-            except OSError:
-                pass
             raise
         try:
+            check_source(staged[key], os.fstat(destination_fd))
             self._set_ownership(destination_fd, os.fstat(destination_parent))
             for child in os.listdir(source_fd):
                 _relative_parts(child)
-                self._copy_at(source_fd, child, destination_fd, child, usage, forbidden)
+                self._copy_at(source_fd, child, destination_fd, child, progress, forbidden, staged)
+            staged[key] = os.fstat(destination_fd)
             _fsync(destination_fd)
-        except BaseException:
-            self._delete_at(destination_parent, destination, True)
-            raise
+            check_source(opened, self._metadata(source_parent, source))
         finally:
             os.close(source_fd)
             os.close(destination_fd)
@@ -1287,6 +1315,7 @@ class Filesystem:
         destination_path: str,
         *,
         move: bool,
+        progress: CopyProgress | None = None,
     ) -> dict:
         source_parts = _parts(source_path)
         destination_parts = _parts(destination_path)
@@ -1297,13 +1326,21 @@ class Filesystem:
         check_skill_mutation(self.data_directory, destination_path)
         if destination_parts[: len(source_parts)] == source_parts:
             raise AgentError("path.invalidDestination", "Destination is inside the source")
+        # Only Explorer copies stage outside the mutation lock. Legacy moves must
+        # keep their original lock through quarantine, publication and removal.
+        local = progress is not None and not move
+        original: _CopySnapshot | None = {} if local else None
         with (
-            self._lock,
+            nullcontext() if local else self._lock,
             self._root_fd() as source_root,
             self._root_fd() as destination_root,
         ):
             source_parent = self._open_dir(source_root, source_parts[:-1])
-            destination_parent = self._open_dir(destination_root, destination_parts[:-1])
+            try:
+                destination_parent = self._open_dir(destination_root, destination_parts[:-1])
+            except BaseException:
+                os.close(source_parent)
+                raise
             try:
                 source_metadata = self._metadata(source_parent, source_parts[-1])
                 try:
@@ -1323,12 +1360,20 @@ class Filesystem:
                     (parent.st_dev, parent.st_ino),
                 }
                 # Root-created trees must inherit destination ownership, including descendants.
-                _, _, same_owner = self._usage_at(
+                if destination_metadata is not None and progress is not None:
+                    raise AgentError("path.exists", "Destination already exists")
+                entries, size, same_owner = self._usage_at(
                     source_parent,
                     source_parts[-1],
                     forbidden,
+                    check_bytes=progress is None,
                     owner=parent if move and os.geteuid() == 0 else None,
+                    progress=progress,
+                    snapshot=original,
                 )
+                if progress is None:
+                    progress = CopyProgress(self.max_transfer_bytes)
+                progress.start(size)
                 if move and same_owner:
                     try:
                         _rename_no_replace(
@@ -1348,15 +1393,24 @@ class Filesystem:
                 source_temporary = f".move-{uuid4().hex}.tmp"
                 source_quarantined = False
                 destination_published = False
+                staged: _CopySnapshot = {}
+                staging_key = (parent.st_dev, parent.st_ino, temporary)
+                with self._lock:
+                    self._active_copies.add(staging_key)
                 try:
                     copied_identity = self._copy_at(
                         source_parent,
                         source_parts[-1],
                         destination_parent,
                         temporary,
-                        [0, 0],
+                        progress,
                         forbidden,
+                        staged,
                     )
+                    check_source(source_metadata, self._metadata(source_parent, source_parts[-1]))
+                    if progress.entries != entries:
+                        raise AgentError("file.changed", "Source entries changed during copy")
+                    progress.verify()
                     if move:
                         _rename_no_replace(
                             source_parent,
@@ -1375,10 +1429,39 @@ class Filesystem:
                             )
                             source_quarantined = False
                             raise AgentError("file.changed", "Source changed while it was moved")
-                    _rename_no_replace(
-                        destination_parent, temporary, destination_parent, destination_parts[-1]
-                    )
-                    destination_published = True
+                    with self._lock:
+                        if local:
+                            current_owner = os.fstat(destination_parent)
+                            if (parent.st_uid, parent.st_gid) != (
+                                current_owner.st_uid,
+                                current_owner.st_gid,
+                            ):
+                                raise AgentError("file.changed", "Destination ownership changed")
+                            # Reopen both paths without following links. The pinned
+                            # descriptors may now belong to displaced directories.
+                            for path, pinned, name, snapshot in (
+                                (source_path, source_parent, source_parts[-1], original),
+                                (destination_path, destination_parent, temporary, staged),
+                            ):
+                                with self._parent(path) as (current, _, _):
+                                    if self._identity(current) != self._identity(pinned):
+                                        raise AgentError("file.changed", "Copy parent changed")
+                                    count, _, _ = self._usage_at(
+                                        current,
+                                        name,
+                                        check_bytes=False,
+                                        progress=progress,
+                                        snapshot=snapshot,
+                                        verify=True,
+                                    )
+                                    if count != entries:
+                                        raise AgentError("file.changed", "Copy entries changed")
+                            progress.check()
+                        _rename_no_replace(
+                            destination_parent, temporary, destination_parent, destination_parts[-1]
+                        )
+                        destination_published = True
+                        self._active_copies.discard(staging_key)
                     _fsync(destination_parent)
                     if move:
                         self._delete_at(source_parent, source_temporary, True)
@@ -1397,10 +1480,12 @@ class Filesystem:
                         except BaseException:
                             pass
                     if not destination_published:
-                        try:
-                            self._delete_at(destination_parent, temporary, True)
-                        except (AgentError, FileNotFoundError):
-                            pass
+                        with self._lock:
+                            self._active_copies.discard(staging_key)
+                            try:
+                                self._delete_at(destination_parent, temporary, True, staged)
+                            except (AgentError, FileNotFoundError):
+                                pass
                     raise
             finally:
                 os.close(source_parent)
@@ -1430,78 +1515,87 @@ class Filesystem:
             raise AgentError("file.tooLarge", "Transfer exceeds the configured limit")
         digest = hashlib.sha256()
         size = 0
-        with os.fdopen(source_fd, "rb") as source_handle:
-            with (
-                self._lock,
-                self._parent(path) as (parent, name, parts),
+        with (
+            os.fdopen(source_fd, "rb") as source_handle,
+            self._lock,
+            self.staged_import(path, overwrite=overwrite) as target,
+        ):
+            while chunk := source_handle.read(1024 * 1024):
+                size += len(chunk)
+                if size > self.max_transfer_bytes:
+                    raise AgentError("file.tooLarge", "Transfer exceeds the configured limit")
+                digest.update(chunk)
+                target.write(chunk)
+            if (expected_size is not None and size != expected_size) or (
+                expected_sha256 is not None and digest.hexdigest() != expected_sha256
             ):
-                try:
-                    existing = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                except FileNotFoundError:
-                    existing = None
-                if existing is not None:
-                    if not overwrite:
-                        raise AgentError("path.exists", "Destination already exists")
-                    if not stat.S_ISREG(existing.st_mode):
-                        raise AgentError("path.notFile", "Destination is not a regular file")
-                temporary = f".import-{uuid4().hex}.tmp"
-                destination_fd = os.open(
-                    temporary,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                    0o600,
-                    dir_fd=parent,
-                )
-                try:
-                    with os.fdopen(destination_fd, "wb") as target:
-                        while chunk := source_handle.read(1024 * 1024):
-                            size += len(chunk)
-                            if size > self.max_transfer_bytes:
-                                raise AgentError(
-                                    "file.tooLarge", "Transfer exceeds the configured limit"
-                                )
-                            digest.update(chunk)
-                            target.write(chunk)
-                        target.flush()
-                        self._set_ownership(target.fileno(), existing or os.fstat(parent))
-                        os.fchmod(target.fileno(), existing.st_mode & 0o777 if existing else 0o600)
-                        os.fsync(target.fileno())
-                    if (expected_size is not None and size != expected_size) or (
-                        expected_sha256 is not None and digest.hexdigest() != expected_sha256
-                    ):
-                        raise AgentError(
-                            "transfer.invalidContent", "Import content failed validation"
-                        )
-                    if overwrite:
-                        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-                    else:
-                        _rename_no_replace(parent, temporary, parent, name)
-                    _fsync(parent)
-                except BaseException:
-                    try:
-                        os.unlink(temporary, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
-                    raise
-        return {
-            "path": _path(parts),
-            "size": size,
-            "sha256": digest.hexdigest(),
-        }
+                raise AgentError("transfer.invalidContent", "Import content failed validation")
+        return {"path": path, "size": size, "sha256": digest.hexdigest()}
 
     @contextmanager
-    def open_export(self, path: str) -> Iterator[tuple[BinaryIO, int, str]]:
+    def staged_import(
+        self, path: str, progress: CopyProgress | None = None, *, overwrite: bool = False
+    ) -> Iterator[BinaryIO]:
+        check_skill_mutation(self.data_directory, path)
+        with self._parent(path) as (parent, name, _):
+            try:
+                existing = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                existing = None
+            if existing is not None:
+                if not overwrite:
+                    raise AgentError("path.exists", "Destination already exists")
+                if not stat.S_ISREG(existing.st_mode):
+                    raise AgentError("path.notFile", "Destination is not a regular file")
+            temporary = f".import-{uuid4().hex}.tmp"
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent,
+            )
+            try:
+                with os.fdopen(fd, "wb") as target:
+                    yield target
+                    target.flush()
+                    self._set_ownership(fd, existing or os.fstat(parent))
+                    os.fchmod(fd, existing.st_mode & 0o777 if existing else 0o600)
+                    os.fsync(fd)
+                    staged = os.fstat(fd)
+                check_source(staged, self._metadata(parent, temporary))
+                if progress is not None:
+                    progress.verify()
+                if overwrite:
+                    os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+                else:
+                    _rename_no_replace(parent, temporary, parent, name)
+                _fsync(parent)
+            except BaseException:
+                try:
+                    os.unlink(temporary, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                raise
+
+    @contextmanager
+    def open_export(
+        self, path: str, progress: CopyProgress | None = None
+    ) -> Iterator[tuple[BinaryIO, int, str]]:
         with (
             self._lock,
             self._parent(path) as (parent, name, _),
         ):
             fd, metadata = self._open_regular(parent, name)
-        if metadata.st_size > self.max_transfer_bytes:
-            os.close(fd)
-            raise AgentError("file.tooLarge", "Transfer exceeds the configured limit")
-        handle = os.fdopen(fd, "rb")
-        try:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            handle.seek(0)
+        with os.fdopen(fd, "rb") as handle:
+            if progress is not None:
+                digest = progress.prehash(handle, metadata)
+            else:
+                if metadata.st_size > self.max_transfer_bytes:
+                    raise AgentError("file.tooLarge", "Transfer exceeds the configured limit")
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                handle.seek(0)
             yield handle, metadata.st_size, digest
-        finally:
-            handle.close()
+            if progress is not None:
+                check_source(metadata, os.fstat(fd))
+                with self._parent(path) as (parent, name, _):
+                    check_source(metadata, self._metadata(parent, name))

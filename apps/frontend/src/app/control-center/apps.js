@@ -8,9 +8,8 @@ const components = {
   session: defineAsyncComponent(() => import('src/features/chat/components/SessionApp.vue')),
   'agent-coding': defineAsyncComponent(() => import('src/features/coding/AgentCodingApp.vue')),
   git: defineAsyncComponent(() => import('src/features/coding/GitApp.vue')),
-  files: defineAsyncComponent(() => import('src/features/files/components/FileExplorerPanel.vue')),
+  files: defineAsyncComponent(() => import('src/features/files/components/FileExplorerApp.vue')),
   automation: defineAsyncComponent(() => import('src/features/automations/AutomationApp.vue')),
-  'computer-files': defineAsyncComponent(() => import('src/features/files/components/ComputerFileExplorerPanel.vue')),
   'file-viewer': defineAsyncComponent(() => import('src/features/files/components/FileViewerApp.vue')),
   mail: defineAsyncComponent(() => import('src/features/mail/MailApp.vue')),
   onedrive: defineAsyncComponent(() => import('src/features/onedrive/OneDriveApp.vue')),
@@ -23,7 +22,6 @@ const components = {
 
 const footerComponents = {
   session: defineAsyncComponent(() => import('src/features/chat/components/SessionFooter.vue')),
-  files: defineAsyncComponent(() => import('src/features/files/components/FileExplorerFooter.vue')),
   'file-viewer': defineAsyncComponent(() => import('src/features/files/components/FileViewerFooter.vue')),
   terminal: defineAsyncComponent(() => import('src/features/terminal/TerminalFooter.vue'))
 }

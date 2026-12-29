@@ -261,7 +261,7 @@ describe('control center panel', () => {
 
   })
 
-  it.each(['files', 'computer-files', 'file-viewer'])('keeps %s mounted but hidden while global notifications are shown', async (appId) => {
+  it.each(['files', 'file-viewer'])('keeps %s mounted but hidden while global notifications are shown', async (appId) => {
     if (appId === 'file-viewer') {
       await controlCenter.openFile({ scope: 'session', rootIdentity: 'draft', path: 'notes.md' })
     } else {
@@ -376,7 +376,7 @@ describe('control center panel', () => {
     // jsdom can trigger this menu; its CSS visibility is checked in a real browser.
     root.querySelector('[aria-label="Geöffnete Tabs anzeigen"]').click()
     await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
-    const item = [...document.querySelectorAll('.q-menu .q-item')].find((item) => item.textContent.includes('Ablage'))
+    const item = [...document.querySelectorAll('.q-menu .q-item')].find((item) => item.textContent.includes('Dateien'))
     expect(item).toBeDefined()
     vi.spyOn(controlCenter, 'activate').mockImplementation(async (tabId) => {
       controlCenter.activeGlobalSectionId = null

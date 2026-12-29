@@ -3,20 +3,14 @@
   background: var(--app-shell-bg);
 }
 
-.file-explorer__toolbar,
 .file-viewer__toolbar {
   flex: 0 0 auto;
   min-width: 0;
   padding-top: var(--app-panel-top-inset, env(safe-area-inset-top));
 }
 
-.file-explorer__toolbar .q-toolbar__title,
 .file-viewer__toolbar .q-toolbar__title {
   min-width: 0;
-}
-
-.file-explorer__controls {
-  flex: 0 0 auto;
 }
 
 .file-explorer__footer,
@@ -29,23 +23,6 @@
   flex: 0 1 96px;
 }
 
-.file-toolbar-menu {
-  min-width: 244px;
-}
-
-.file-breadcrumbs {
-  min-width: 0;
-  overflow-x: auto;
-  flex-wrap: nowrap;
-  scrollbar-width: none;
-}
-
-.file-breadcrumbs .q-breadcrumbs__el,
-.file-breadcrumbs .q-breadcrumbs__separator {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
 .file-load-state,
 .file-save-error {
   border: 1px solid var(--app-surface-border);
@@ -55,40 +32,98 @@
 
 .file-tree-row {
   min-height: 38px;
-  padding: 4px 8px;
-  border-radius: 10px;
-  color: var(--app-muted);
+  border-radius: 8px;
+  color: var(--app-text);
   cursor: pointer;
 }
 
+.file-tree-row--session .file-tree-row__name {
+  color: var(--q-primary);
+}
+
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .file-tree-row:hover {
+    background: var(--app-hover);
+  }
+
+  .file-tree-row:not(:hover, :focus-within) .file-tree-row__menu {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.file-tree-row.file-tree-row--selected,
+.file-tree-row.file-tree-row--drop-target {
+  background: var(--app-active);
+}
+
 .file-tree-row:focus-visible,
-.file-tree-row__main:focus-visible {
+.file-tree-row--drop-target {
   outline: 2px solid var(--q-primary);
   outline-offset: -2px;
 }
 
-.file-tree-row__main {
-  min-width: 0;
-  min-height: 30px;
-  border-radius: 8px;
+.file-tree-row.file-tree-row--drop-target {
+  outline-style: dashed;
 }
 
-.file-tree-row__menu {
-  flex: 0 0 auto;
+.file-tree-row__main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+
+.file-tree-row__rename {
+  min-width: 0;
+}
+
+.file-explorer__entries {
+  contain: inline-size;
+}
+
+.file-explorer--grid .file-explorer__entries {
+  --file-icon-size: 2.5rem;
+
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.5rem), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 4px;
+
+  .file-tree-row {
+    padding-block: 5px;
+  }
+
+  .file-tree-row__main {
+    gap: 4px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(3em, auto);
+  }
+
+  .file-tree-row__icon {
+    justify-self: center;
+  }
+
+  .file-tree-row__name {
+    align-self: start;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .file-tree-row__size {
+    display: none;
+  }
+
+  .file-tree-row__menu {
+    position: absolute;
+    top: 0;
+    inset-inline-end: 0;
+  }
 }
 
 .file-actions-menu {
   min-width: 168px;
-}
-
-.file-tree-row:hover {
-  background: var(--app-hover);
-  color: var(--app-text);
-}
-
-.file-tree-row--selected {
-  background: var(--app-active);
-  color: var(--app-text);
 }
 
 .file-viewer {
@@ -167,7 +202,6 @@
   margin: 0 auto;
 }
 
-.file-rename-dialog,
 .file-create-dialog {
   width: min(420px, calc(100vw - 32px));
 }
@@ -178,24 +212,23 @@ body.body--dark .file-viewer .app-muted {
 }
 
 @container (max-width: 390px) {
-  .file-viewer__view-toggle .q-btn__content .block,
-  .file-upload-action .q-btn__content .block {
+  .file-viewer__view-toggle .q-btn__content .block {
     display: none;
-  }
-
-  .file-upload-action {
-    min-width: 40px;
-    padding-inline: 8px;
   }
 }
 
-@container (max-width: 600px) {
-  .file-explorer__primary-action {
+@container (max-width: 240px) {
+  .file-tree-row__size {
     display: none;
   }
 }
 
 @media (pointer: coarse) {
+  // Keep the 48px menu target clear of the centered icon.
+  .file-explorer--grid .file-explorer__entries {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+  }
+
   .chat-markdown__block-action {
     width: 44px;
     height: 44px;
@@ -210,9 +243,7 @@ body.body--dark .file-viewer .app-muted {
   .file-explorer .q-btn,
   .file-viewer .q-btn,
   .file-create-dialog .q-btn,
-  .file-rename-dialog .q-btn,
-  .file-tree-row,
-  .file-tree-row__main {
+  .file-tree-row {
     min-height: 48px;
     min-width: 48px;
   }

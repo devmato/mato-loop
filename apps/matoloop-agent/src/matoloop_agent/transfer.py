@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import os
 import stat
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
 
+from .copy_progress import CHUNK_SIZE, CopyProgress
 from .errors import AgentError
 from .protocol import TransferSpec
 
@@ -87,9 +88,8 @@ class TransferClient:
         expected_size: int,
         expected_sha256: str,
     ) -> Path:
-        url = self._validated_url(transfer.url)
-        if expected_size > self.max_bytes:
-            raise AgentError("transfer.tooLarge", "Transfer exceeds the configured limit")
+        progress = CopyProgress(self.max_bytes)
+        progress.start(expected_size)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         metadata = directory.lstat()
         if (
@@ -99,8 +99,33 @@ class TransferClient:
         ):
             raise AgentError("transfer.invalidPath", "Transfer directory is unavailable")
         temporary = directory / f".download-{uuid4().hex}.tmp"
+        try:
+            with temporary.open("xb") as handle:
+                if os.name == "posix":
+                    os.fchmod(handle.fileno(), 0o600)
+                await self.download_into(
+                    transfer,
+                    handle,
+                    expected_sha256=expected_sha256,
+                    progress=progress,
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
+            return temporary
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    async def download_into(
+        self,
+        transfer: TransferSpec,
+        handle: BinaryIO,
+        *,
+        expected_sha256: str,
+        progress: CopyProgress,
+    ) -> None:
+        url = self._validated_url(transfer.url)
         digest = hashlib.sha256()
-        size = 0
         try:
             async with self.client.stream(
                 "GET",
@@ -109,26 +134,19 @@ class TransferClient:
             ) as response:
                 if response.status_code != 200:
                     raise AgentError("transfer.failed", "Backend download failed")
-                with temporary.open("xb", buffering=0) as handle:
-                    if os.name == "posix":
-                        os.fchmod(handle.fileno(), 0o600)
-                    async for chunk in response.aiter_bytes(1024 * 1024):
-                        size += len(chunk)
-                        if size > expected_size or size > self.max_bytes:
-                            raise AgentError(
-                                "transfer.invalidContent", "Downloaded content is too large"
-                            )
-                        digest.update(chunk)
-                        handle.write(chunk)
-                    os.fsync(handle.fileno())
-            if size != expected_size or digest.hexdigest() != expected_sha256:
+                async for chunk in response.aiter_bytes(CHUNK_SIZE):
+                    if progress.copied + len(chunk) > progress.total:
+                        raise AgentError(
+                            "transfer.invalidContent", "Downloaded content is too large"
+                        )
+                    digest.update(chunk)
+                    if await progress.work(handle.write, chunk) != len(chunk):
+                        raise AgentError("transfer.failed", "Incomplete file write")
+                    progress.advance(len(chunk))
+            if progress.copied != progress.total or digest.hexdigest() != expected_sha256:
                 raise AgentError("transfer.invalidContent", "Downloaded content failed validation")
-            return temporary
         except httpx.HTTPError as exc:
             raise AgentError("transfer.failed", "Backend download failed") from exc
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
 
     async def upload(
         self,
@@ -137,23 +155,25 @@ class TransferClient:
         *,
         size: int,
         sha256: str,
+        progress: CopyProgress | None = None,
     ) -> None:
         url = self._validated_url(transfer.url)
-        if size > self.max_bytes:
-            raise AgentError("transfer.tooLarge", "Transfer exceeds the configured limit")
+        if progress is None:
+            progress = CopyProgress(self.max_bytes)
+        progress.start(size)
 
-        sent = 0
         digest = hashlib.sha256()
 
         async def chunks():
-            nonlocal sent
-            while chunk := await asyncio.to_thread(source.read, 1024 * 1024):
-                sent += len(chunk)
-                if sent > size or sent > self.max_bytes:
+            while chunk := await progress.work(source.read, CHUNK_SIZE):
+                progress.check()
+                if progress.copied + len(chunk) > size:
                     raise AgentError("transfer.invalidContent", "Upload content is too large")
                 digest.update(chunk)
                 yield chunk
-            if sent != size or digest.hexdigest() != sha256:
+                progress.advance(len(chunk))
+            progress.check()
+            if progress.copied != size or digest.hexdigest() != sha256:
                 raise AgentError("transfer.invalidContent", "Upload content failed validation")
 
         try:

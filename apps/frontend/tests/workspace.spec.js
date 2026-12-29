@@ -20,6 +20,8 @@ import {
   useWorkspaceStore
 } from '../src/stores/workspace'
 import { parentPath, persistedFileView } from '../src/features/files/state'
+import { canTransfer, transferEntry } from '../src/features/files/transfers'
+import { useSecondExplorer } from '../src/features/files/store'
 import { useControlCenterStore } from '../src/stores/control-center'
 
 function liveContext(operations) {
@@ -72,18 +74,57 @@ describe('workspace store', () => {
   })
 
   it('copies into a mounted session using the personal binding rather than the open session root', async () => {
-    const workspace = useWorkspaceStore()
-    workspace.configure({ sessionId: 'session-a' })
     const binding = 'a'.repeat(64)
     const destination = '/Sessions/session-a/notes.txt'
-    api.get.mockResolvedValueOnce({ data: { entries: [] } })
-    await workspace.transferEntry('/notes.txt', destination, binding, false)
+    api.post.mockResolvedValueOnce({ data: { entry: { name: 'notes - Kopie.txt', path: '/Sessions/session-a/notes - Kopie.txt' } } })
+    await expect(transferEntry({ source: { scope: 'vfs', rootIdentity: binding } },
+      { kind: 'file', name: 'notes.txt', path: '/notes.txt' },
+      { scope: 'session', rootIdentity: 'session-a', mount: '/Sessions/session-a', folder: '.' })).resolves.toBe('notes - Kopie.txt')
     expect(api.post).toHaveBeenCalledWith('/workspace/entries/copy', {
       path: '/notes.txt', destination, destination_scope: 'vfs'
-    }, { params: { scope: 'vfs', root_identity: binding } })
+    }, { params: { scope: 'vfs', root_identity: binding, rename_on_conflict: true }, suppressErrorToast: true })
   })
 
-  it('isolates the single files tree when the session changes', async () => {
+  it('pins the personal destination and refuses cross-root moves and recursive drops', async () => {
+    const source = { scope: 'filesystem', executionAgentId: 'agent-a', currentDirectory: '/work' }
+    const target = { scope: 'vfs', rootIdentity: 'b'.repeat(64) }
+    const entries = [{ kind: 'file', name: 'plan.md', path: '/work/plan.md' }]
+    expect(canTransfer({ source, entries, move: true }, target, '/')).toBe(false)
+    expect(canTransfer({ source, entries: [{ kind: 'directory', path: '/work' }] }, source, '/work/sub')).toBe(false)
+    api.post.mockResolvedValueOnce({ data: { entry: { name: 'plan.md' } } })
+    await transferEntry({ source }, entries[0], { ...target, folder: '/' })
+    expect(api.post).toHaveBeenCalledWith('/workspace/entries/copy', {
+      path: '/work/plan.md', destination: '/plan.md', destination_scope: 'vfs', destination_root_identity: target.rootIdentity
+    }, { params: { scope: 'filesystem', execution_agent_id: 'agent-a', current_directory: '/work', rename_on_conflict: true }, suppressErrorToast: true })
+  })
+
+  it('requests a same-folder copy once and uses the name assigned by storage', async () => {
+    const source = { scope: 'session', rootIdentity: 'session-a' }
+    const entry = { kind: 'file', name: 'Angebot.pdf', path: 'Angebot.pdf' }
+    const batch = { source, entries: [entry] }
+    const target = { ...source, folder: '.' }
+    expect(canTransfer(batch, target, '.')).toBe(true)
+    expect(canTransfer({ ...batch, move: true }, target, '.')).toBe(false)
+    api.post.mockResolvedValueOnce({ data: { entry: { name: 'Angebot - Kopie (3).pdf' } } })
+    expect(await transferEntry(batch, entry, target)).toBe('Angebot - Kopie (3).pdf')
+    expect(api.post.mock.calls.map(([, body]) => body.destination)).toEqual(['Angebot.pdf'])
+  })
+
+  it('keeps the editor draft in the main store while the second pane creates a file', async () => {
+    const main = useWorkspaceStore()
+    const second = useSecondExplorer()
+    main.configure({ sessionId: 'session-a' })
+    main.startEdit('draft')
+    second.configure({ sessionId: 'session-a' })
+    const entry = { kind: 'file', name: 'new.txt', path: 'new.txt' }
+    api.post.mockResolvedValueOnce({ data: { entry } })
+    api.get.mockResolvedValueOnce({ data: { entries: [entry] } })
+    await expect(second.createFile('.', entry.name)).resolves.toEqual(entry)
+    expect(second.$state).not.toHaveProperty('editorDraft')
+    expect(main.editorDraft).toBe('draft')
+  })
+
+  it('isolates the files tree when the session changes', async () => {
     api.get
       .mockResolvedValueOnce({ data: { entries: [{ path: 'old.txt' }] } })
       .mockResolvedValueOnce({ data: { entries: [] } })
@@ -471,15 +512,21 @@ describe('workspace store', () => {
     expect(workspace.viewedEntry?.path).toBe(executionAgentId === 'agent-1' ? '/project/reports/result.txt' : undefined)
   })
 
-  it('persists the live filesystem context', () => {
+  it('keeps the open folder per computer when selecting a subfolder menu and switching roots', () => {
     const workspace = useWorkspaceStore()
     workspace.configure({
       currentDirectory: '/project',
       workspaceContext: liveContext(['filesystem.list'])
     })
-
-    expect(persistedFileView(workspace)).toMatchObject({
+    workspace.directoryPath = '/project/reports'
+    workspace.selectPath('/project/reports/subfolder')
+    workspace.configure({ scope: 'filesystem', currentDirectory: '/other', workspaceContext: {
+      ...liveContext(['filesystem.list']), executionAgentId: 'agent-2'
+    } })
+    workspace.selectPath('/other')
+    expect(workspace.computerViews['agent-1']).toMatchObject({
       scope: 'filesystem',
+      selectedPath: '/project/reports',
       executionAgentId: 'agent-1',
       currentDirectory: '/project'
     })

@@ -1,6 +1,12 @@
 <template>
   <div class="file-explorer__footer row items-center no-wrap q-px-md q-py-xs text-caption app-muted">
-    <span v-if="workspace.scope === 'vfs'" class="ellipsis">{{ workspace.storageSettings?.provider === 'onedrive' ? 'OneDrive' : 'Persönlicher Speicher' }}</span>
+    <span v-if="count != null" role="status" class="text-no-wrap q-mr-sm">
+      <template v-if="selection.length">{{ selection.length }} ausgewählt<template v-if="bytes != null"> · {{ formatByteSize(bytes) }}</template></template>
+      <template v-else>{{ count }}{{ workspace.hasMore[workspace.directoryPath] ? '+' : '' }} {{ count === 1 ? 'Element' : 'Elemente' }}</template>
+    </span>
+    <q-space />
+    <span v-if="workspace.scope === 'filesystem'" class="ellipsis">{{ workspace.directoryPath }}</span>
+    <span v-else-if="workspace.scope === 'vfs'" class="ellipsis">{{ workspace.storageSettings?.provider === 'onedrive' ? 'OneDrive' : 'Persönlicher Speicher' }}</span>
     <div v-else-if="chat.current" class="file-explorer__storage col row items-center no-wrap" tabindex="0" :aria-label="storageDescription">
       <q-spinner v-if="workspace.storageUsageLoading && !storage" size="18px" class="q-mr-xs" />
       <q-icon v-else :name="workspace.storageUsageFailed ? 'warning_amber' : 'folder'" size="18px" class="q-mr-xs" />
@@ -43,7 +49,10 @@ import { useWorkspaceStore } from 'stores/workspace'
 defineOptions({ name: 'FileExplorerFooter' })
 
 const chat = useChatStore()
-const workspace = useWorkspaceStore()
+const props = defineProps({ pane: Object, count: Number, selection: { type: Array, default: () => [] } })
+const workspace = props.pane || useWorkspaceStore()
+const bytes = computed(() => props.selection.every(entry => entry.kind === 'file' && Number.isFinite(entry.size))
+  ? props.selection.reduce((sum, entry) => sum + entry.size, 0) : null)
 const storage = computed(() => (
   workspace.storageUsageSessionId === workspace.rootIdentity ? workspace.storageUsage : null
 ))

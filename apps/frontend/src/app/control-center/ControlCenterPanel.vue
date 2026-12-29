@@ -167,7 +167,7 @@
       />
       <component
         :is="content(controlCenter.activeTab.appId).component"
-        v-if="!wakeTarget && controlCenter.activeTab?.kind === 'app' && ['files', 'computer-files'].includes(controlCenter.activeTab.appId)"
+        v-if="!wakeTarget && controlCenter.activeTab?.appId === 'files'"
         v-show="!controlCenter.activeGlobalSectionId"
         :key="controlCenter.activeTab.appId"
         class="fit"
@@ -251,7 +251,6 @@ import {
 import {
   codingControlCenterAvailable,
   browserControlCenterAvailable,
-  computerFilesControlCenterAvailable,
   gitLaunchAvailable,
   mailControlCenterAvailable,
   oneDriveControlCenterAvailable,
@@ -298,7 +297,7 @@ watch(() => controlCenter.activeContentId, id => {
   if (id) mountedContentIds.value.add(id)
 }, { immediate: true })
 const mountedAppTabs = computed(() => controlCenter.tabs.filter(tab => (
-  tab.kind === 'app' && !['files', 'computer-files'].includes(tab.appId) && mountedContentIds.value.has(tab.tabId)
+  tab.kind === 'app' && tab.appId !== 'files' && mountedContentIds.value.has(tab.tabId)
 )))
 const mountedGlobalSections = computed(() => controlCenterGlobalSections.filter(item => mountedContentIds.value.has(item.id)))
 const activeFlexibleTabId = computed(() => (
@@ -335,7 +334,6 @@ const launcherIntegrations = computed(() => closedIntegrations.value.filter((ite
   && (item.id !== 'onedrive' || oneDriveControlCenterAvailable(oneDrive))
   && (item.id !== 'tbs-desk' || tbsDeskControlCenterAvailable(integrations))
   && (item.id !== 'coding' || codingControlCenterAvailable(activeProject.value))
-  && (item.id !== 'computer-files' || computerFilesControlCenterAvailable(chat.activeContext, executionAgents))
   && (item.id !== 'git' || gitLaunchAvailable(chat.activeContext, executionAgents))
   && (item.id !== 'terminal' || terminalLaunchAvailable(chat.activeContext, executionAgents))
   && (item.id !== 'browser' || browserControlCenterAvailable(chat.activeContext, executionAgents, integrations))
@@ -347,7 +345,7 @@ function content(contentId) {
 function tabLabel(tab) {
   if (tab.kind === 'file') return tab.fileTarget.name
     + (tab.fileTarget.revision != null ? ` · Version ${tab.fileTarget.revision}` : '')
-  if (['terminal', 'computer-files', 'browser'].includes(tab.appId)) {
+  if (['terminal', 'browser'].includes(tab.appId)) {
     const agent = executionAgents.byId(chat.activeContext?.preferredExecutionAgentId)
     return agent ? `${content(tab.appId).label} · ${agentDisplayName(agent)}` : content(tab.appId).label
   }

@@ -82,7 +82,7 @@ Bitte den Agenten im Chat, einen vorhandenen Entwurf zu ändern, statt einen neu
 
 Im Chat kannst du einen empfangenen Anhang in der **Ablage** speichern und ihn von dort zum Beispiel in Paperless importieren lassen. Nenne für einen Download auf den ausgewählten Computer den Zielpfad oder den Arbeitsordner. Vorhandene Dateien werden nicht überschrieben.
 
-Für ausgehende Anhänge nenne die Dateien aus der **Ablage** oder von **Computer-Dateien**. Der Agent kann sie an einen neuen oder bestehenden Entwurf hängen und den Entwurf anschließend mit der üblichen Versandfreigabe senden. Beim bloßen Anhängen bleiben Empfänger, Nachricht und vorhandene Anhänge erhalten. Dateien und Mailkonto benötigen jeweils eigene Freigaben; die Größen- und Anzahlgrenzen der Instanz gelten weiter.
+Für ausgehende Anhänge nenne die Dateien aus der **Ablage** oder vom **Computer**. Der Agent kann sie an einen neuen oder bestehenden Entwurf hängen und den Entwurf anschließend mit der üblichen Versandfreigabe senden. Beim bloßen Anhängen bleiben Empfänger, Nachricht und vorhandene Anhänge erhalten. Dateien und Mailkonto benötigen jeweils eigene Freigaben; die Größen- und Anzahlgrenzen der Instanz gelten weiter.
 
 Hinterlege bei Bedarf in den Kontoeinstellungen eine **Signatur (optional)**. Sie wird beim Erstellen einer neuen E-Mail einmal in den Mailtext eingefügt. Du kannst sie dort ändern oder entfernen; gespeicherte Entwürfe bekommen keine zusätzliche Signatur.
 
@@ -330,7 +330,7 @@ Der Docker-Computer enthält OpenSCAD bereits; native Linux-Computer benötigen 
 
 Beschreibe im Chat das Modell mit Abmessungen und Randbedingungen. Neue Dateien liegen standardmäßig in der Session-Ablage; vorhandene Computerprojekte können ausdrücklich gewählt werden. Der Agent rendert und prüft Diagnosen, Abmessungen, Topologie und Ansichten. Ohne bildfähiges Modell oder **Standardmodelle > Bildanalyse** bleibt das Ergebnis visuell ungeprüft.
 
-Unter **Ablage** oder **Computer-Dateien** wechselst du bei `.scad` zwischen Quelle und 3D-Ansicht und exportierst ausdrücklich STL. Vorschaugeometrie und Prüfbilder sind temporär; STL-Exporte werden dauerhaft gespeichert. Rendering zählt als Schreiben und benötigt standardmäßig Zustimmung.
+Unter **Dateien** wechselst du bei unterstützten `.scad`-Dateien zwischen Quelle und 3D-Ansicht und exportierst ausdrücklich STL. Vorschaugeometrie und Prüfbilder sind temporär; STL-Exporte werden dauerhaft gespeichert. Rendering zählt als Schreiben und benötigt standardmäßig Zustimmung.
 
 !!! warning "Keine Garantie für Druckbarkeit oder Festigkeit"
     Ein erfolgreicher Render und eine Sichtprüfung beweisen weder verdeckte Geometrie noch Passung, Wandstärke, Festigkeit oder Druckbarkeit. OpenSCAD arbeitet mit den Betriebssystemrechten des Agents, nicht in einer OS-Sandbox. Große Modelle können nur zum Download verfügbar sein.

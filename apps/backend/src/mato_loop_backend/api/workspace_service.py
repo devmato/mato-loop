@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -20,8 +20,9 @@ from mato_loop_backend.execution import (
     ExecutionClientError,
     execution_agent_connections,
 )
-from mato_loop_backend.execution.paths import absolute_path, parts
+from mato_loop_backend.execution.paths import absolute_path, parts, windows_path
 from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
+from mato_loop_backend.files.adapters import StorageAdapter
 from mato_loop_backend.files.service import FileRoot, RootFileError, RootFileService
 from mato_loop_backend.files.vfs import VFS
 from mato_loop_backend.models import (
@@ -268,6 +269,55 @@ def _context_error(exc: RootFileError | ExecutionClientError) -> ApiError:
 
 def _join_path(parent: str, name: str) -> str:
     return name if parent == "." else f"{parent.rstrip('/')}/{name}"
+
+
+def _copy_paths(path: str, directory: bool) -> Iterator[str]:
+    yield path
+    parent, separator, name = path.rpartition("/")
+    dot = name.rfind(".") if not directory else -1
+    split = dot if dot > 0 else len(name)
+    stem = re.sub(r" - Kopie(?: \([0-9]+\))?$", "", name[:split])
+    for number in range(1, 1001):
+        suffix = "" if number == 1 else f" ({number})"
+        candidate = f"{parent}{separator}{stem} - Kopie{suffix}{name[split:]}"
+        if candidate != path:
+            yield candidate
+
+
+async def _write_destination[T](
+    storage: StorageAdapter, path: str, write: Callable[[str], Awaitable[T]], *,
+    rename: bool, directory: bool = False, occupied: set[str] | None = None,
+) -> tuple[str, T]:
+    """Use hints to avoid unnecessary transfers; the exclusive write decides any race."""
+    if not rename:
+        return path, await write(path)
+    if path == "." or path.endswith("/"):
+        raise ApiError(400, "file.rootMutationForbidden")
+    for candidate in _copy_paths(path, directory):
+        if len(candidate) > 4096:
+            raise ApiError(400, "file.invalidPath")
+        if occupied is None:
+            try:
+                await storage.stat(candidate)
+            except (RootFileError, ExecutionClientError, ApiError) as exc:
+                if exc.code != "file.pathNotFound":
+                    raise
+            else:
+                continue
+        else:
+            key = candidate.casefold() if windows_path(candidate) else candidate
+            if key in occupied:
+                continue
+        try:
+            result = await write(candidate)
+        except (RootFileError, ExecutionClientError, ApiError) as exc:
+            if exc.code != "file.pathAlreadyExists":
+                raise
+            continue
+        if occupied is not None:
+            occupied.add(key)
+        return candidate, result
+    raise ApiError(409, "file.pathAlreadyExists")
 
 
 def _is_same_or_descendant(path: str, parent: str) -> bool:

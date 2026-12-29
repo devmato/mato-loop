@@ -19,6 +19,7 @@
         </template>
       </AppNotice>
       <AutomaticAgentUpdateNotice v-if="auth.authenticated" />
+      <CopyJobNotices v-if="auth.authenticated && auth.userId" :owner="auth.userId" />
     </div>
   </Teleport>
   <div v-if="!auth.statusLoaded" class="startup-view column items-center justify-center">
@@ -48,6 +49,7 @@ import { Notify } from 'quasar'
 import AppNotice from 'src/shared/ui/AppNotice.vue'
 import { useChangelogStore } from 'src/features/changelog/store'
 import AutomaticAgentUpdateNotice from 'src/features/computers/AutomaticAgentUpdateNotice.vue'
+import CopyJobNotices from 'src/features/files/components/CopyJobNotices.vue'
 import AppLogo from 'src/shared/ui/AppLogo.vue'
 import { useAppearanceStore } from 'src/features/settings/appearance-store'
 import { useAuthStore } from 'stores/auth'

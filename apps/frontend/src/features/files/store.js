@@ -27,12 +27,33 @@ export async function fetchFileRevisionPreview(revision, params, options = {}) {
   return (await api.get(`/workspace/files/revisions/${revision}/preview`, { params, ...options })).data
 }
 
-export const useWorkspaceStore = defineStore('workspace', {
+function viewerState() {
+  return {
+    viewedEntry: null,
+    filePreviews: {},
+    previewVersions: {},
+    editorActive: false,
+    editorDirty: false,
+    editorDraft: null,
+    editorSession: null,
+    editorExternalChange: false,
+    fileChangeVersions: {},
+    fileRevisions: {}
+  }
+}
+
+const navigation = {
   state: () => ({
     scope: 'session',
     sessionId: null,
     currentDirectory: null,
     workspaceContext: null,
+    // Explorer navigation is independent of the file currently open in a viewer tab.
+    explorerAgentId: undefined,
+    computerViews: {},
+    explorerLayout: null,
+    explorerHistory: {},
+    sessionView: null,
     rootIdentity: null,
     sessionFolder: null,
     storageSettings: null,
@@ -55,20 +76,6 @@ export const useWorkspaceStore = defineStore('workspace', {
     selectedPath: '.',
     directoryPath: '.',
     selectedKind: 'directory',
-    viewedEntry: null,
-    filePreviews: {},
-    previewVersions: {},
-    editorActive: false,
-    editorDirty: false,
-    editorDraft: null,
-    editorSession: null,
-    editorExternalChange: false,
-    editorMutationVersion: 0,
-    fileCommentJump: null,
-    activeFileTabId: null,
-    fileTabStates: {},
-    fileChangeVersions: {},
-    fileRevisions: {},
     viewVersion: 0,
     filter: '',
     contextVersion: 0
@@ -82,26 +89,6 @@ export const useWorkspaceStore = defineStore('workspace', {
     entryRemovalPending() {
       return (path) => [...(this.pendingRemovals.get(this.removalRoot) || [])]
         .some((pending) => path === pending || path.startsWith(`${pending}/`))
-    },
-    hasDirtyEditors: (state) => state.editorDirty
-      || Object.values(state.fileTabStates).some((value) => value.editorDirty),
-    fileTabDirty: (state) => (tabId) => state.activeFileTabId === tabId
-      ? state.editorDirty
-      : state.fileTabStates[tabId]?.editorDirty === true,
-    fileRemovalDraft: (state) => (tabId) => {
-      const editor = tabId === state.activeFileTabId ? state : state.fileTabStates[tabId]
-      return editor?.editorDirty ? editor.editorDraft : undefined
-    },
-    hasDirtyFiles() {
-      return (agentId, directory) => {
-        if (!agentId || !directory) return false
-        const prefix = directory.replace(/\/+$/u, '') + '/'
-        const affected = target => target?.scope === 'filesystem' && target.executionAgentId === agentId
-          && (target.path === directory || target.path.startsWith(prefix))
-        return useControlCenterStore().fileTabs.some(tab => this.fileTabDirty(tab.tabId) && affected(tab.fileTarget))
-          || (this.editorDirty && affected({ scope: this.scope,
-            executionAgentId: this.workspaceContext?.executionAgentId, path: this.viewedEntry?.path || '' }))
-      }
     },
     operationAvailable: (state) => (operation) => (
       state.scope === 'vfs' ? Boolean(state.rootIdentity && !state.staleBinding) : state.scope === 'session'
@@ -125,20 +112,6 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.storageSettings = data
       return this.storageSettings
     },
-    async saveStorageSettings(settings) {
-      if (this.hasDirtyEditors) throw new Error('Unsaved file changes')
-      const sessionId = this.sessionId
-      const { data } = await api.put('/vfs/settings', settings)
-      if (sessionId !== this.sessionId) return
-      this.storageSettings = data
-      this.virtualDirectory = this.scope === 'vfs' ? '/' : null
-      if (this.scope === 'vfs') {
-        this.reset(false)
-        this.rootIdentity = data.binding
-        await this.openDirectory('/')
-      }
-      void this.fetchWorkingFolder()
-    },
     async fetchWorkingFolder() {
       const sessionId = this.sessionId
       if (!sessionId) return
@@ -153,18 +126,19 @@ export const useWorkspaceStore = defineStore('workspace', {
       const { data } = await api.put('/vfs/directory', { sessionId, path, binding })
       if (sessionId === this.sessionId) this.workingFolder = data
     },
-    async transferEntry(source, destination, binding, move) {
+    async findSessionFolder(path) {
       const version = this.contextVersion
-      await api.post(move ? '/workspace/entries/move' : '/workspace/entries/copy', {
-        path: source, destination, destination_scope: 'vfs'
-      }, { params: { scope: 'vfs', root_identity: binding } })
-      if (version === this.contextVersion) {
-        if (move) void this.fetchWorkingFolder()
-        await this.load(this.directoryPath, false, true)
-        void this.refreshStorageUsage()
+      const settings = await this.loadStorageSettings()
+      if (!settings || version !== this.contextVersion) return null
+      const params = { scope: 'vfs', root_identity: settings.binding, path: parentPath(path), offset: 0 }
+      while (version === this.contextVersion) {
+        const { data } = await api.get('/workspace/entries', { params: { ...params } })
+        const folder = data.entries.find(entry => entry.sessionId && entry.path === path)
+        if (folder || !data.hasMore || !(data.nextOffset > params.offset)) return folder
+        params.offset = data.nextOffset
       }
     },
-    async openVirtualDirectory(path, sessionFolder = null) {
+    async openVirtualDirectory(path, sessionFolder = null, relative = '.') {
       const version = this.contextVersion
       if (!sessionFolder && (!await this.loadStorageSettings() || version !== this.contextVersion)) return
       const scope = sessionFolder ? 'session' : 'vfs'
@@ -175,16 +149,13 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.rootIdentity = sessionFolder?.sessionId || this.storageSettings.binding
       }
       this.virtualDirectory = sessionFolder ? null : path
-      return this.openDirectory(sessionFolder ? '.' : path)
+      return this.openDirectory(sessionFolder ? relative : path)
     },
     persistView() {
-      const controlCenter = useControlCenterStore()
-      if (
-        this.scope === 'vfs' || !this.sessionId
-        || !controlCenter.ready
-        || controlCenter.sessionId !== this.sessionId
-      ) return
-      void controlCenter.setFileView(persistedFileView(this)).catch(() => {})
+      const view = persistedFileView(this)
+      if (view.executionAgentId) this.computerViews[view.executionAgentId] = view
+      if (this.scope === 'session') this.sessionView = view
+      this.persistSessionView?.(view)
     },
     restoreView(view) {
       const liveRootIdentity = this.rootIdentity
@@ -197,17 +168,14 @@ export const useWorkspaceStore = defineStore('workspace', {
         return
       }
       this.scope = view.scope
+      if (view.scope === 'filesystem') this.computerViews[view.executionAgentId] = view
       this.rootIdentity = view.scope === 'session' ? liveRootIdentity : view.rootIdentity || null
       this.selectedPath = view.selectedPath
       this.directoryPath = view.selectedKind === 'directory' ? view.selectedPath : parentPath(view.selectedPath)
       this.selectedKind = view.selectedKind
-      this.viewedEntry = view.viewedFilePath
-        ? {
-            kind: 'file',
-            name: view.viewedFilePath.split('/').at(-1),
-            path: view.viewedFilePath
-          }
-        : null
+      if (this.fileTabStates && view.viewedFilePath) {
+        this.viewedEntry = { kind: 'file', name: view.viewedFilePath.split('/').at(-1), path: view.viewedFilePath }
+      }
     },
     configure({ sessionId = null, rootIdentity = null, currentDirectory = null, workspaceContext = null, scope = null } = {}) {
       const nextScope = scope || (sessionId ? 'session' : 'filesystem')
@@ -216,20 +184,21 @@ export const useWorkspaceStore = defineStore('workspace', {
       const managedRootChanged = Boolean(sessionId && this.rootIdentity !== nextRootIdentity)
       if (sessionChanged || managedRootChanged) this.clearStorageUsage()
       if (sessionChanged) {
-        this.activeFileTabId = null
-        this.fileTabStates = {}
+        this.explorerAgentId = undefined
+        this.computerViews = {}
+        this.explorerHistory = {}
+        this.sessionView = null
+        if (this.fileTabStates) {
+          this.split = false
+          this.activePane = 'before'
+          this.activeFileTabId = null
+          this.fileTabStates = {}
+        }
         this.storageSettings = null
         this.workingFolder = null
         this.sessionFolder = null
         this.virtualDirectory = null
       }
-      if (sessionChanged) this.scope = sessionId ? 'session' : 'filesystem'
-      else if (
-        !sessionId
-        && !this.workspaceContext
-        && workspaceContext?.executionAgentId
-        && workspaceContext.connected === true
-      ) this.scope = 'filesystem'
       const changed = sessionChanged
         || managedRootChanged
         || this.scope !== nextScope
@@ -261,19 +230,57 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.selectedPath = this.scope === 'filesystem' ? this.currentDirectory || '/' : '.'
       this.directoryPath = this.selectedPath
       this.selectedKind = 'directory'
-      this.viewedEntry = null
-      this.filePreviews = {}
-      this.previewVersions = {}
-      this.editorActive = false
-      this.editorDirty = false
-      this.editorDraft = null
-      this.editorSession = null
-      this.editorExternalChange = false
-      this.fileChangeVersions = {}
-      this.fileRevisions = {}
+      if (this.fileTabStates) Object.assign(this, viewerState())
       this.filter = ''
       this.rootIdentity = null
     },
+    fileTarget(entry, edit = false) {
+      if (entry?.kind !== 'file') return null
+      const { path, name } = entry
+      const target = { scope: this.scope, path, name, readOnly: false, edit }
+      if (this.scope !== 'filesystem') return this.rootIdentity ? { ...target, rootIdentity: this.rootIdentity } : null
+      const executionAgentId = this.workspaceContext?.executionAgentId
+      return executionAgentId && this.currentDirectory ? { ...target, executionAgentId, currentDirectory: this.currentDirectory } : null
+    },
+    selectPath(path, kind = 'directory') {
+      if (path !== this.selectedPath || kind !== this.selectedKind) this.viewVersion += 1
+      this.selectedPath = path
+      this.selectedKind = kind
+      this.persistView()
+    },
+    openDirectory(path) {
+      if (typeof path !== 'string' || (this.scope === 'filesystem' && !absoluteComputerPath(path))) return false
+      this.directoryPath = path
+      this.selectPath(path)
+      return this.load(path)
+    }
+  }
+}
+
+const fileTabs = {
+  getters: {
+    hasDirtyEditors: (state) => state.editorDirty
+      || Object.values(state.fileTabStates).some((value) => value.editorDirty),
+    fileTabDirty: (state) => (tabId) => state.activeFileTabId === tabId
+      ? state.editorDirty
+      : state.fileTabStates[tabId]?.editorDirty === true,
+    fileRemovalDraft: (state) => (tabId) => {
+      const editor = tabId === state.activeFileTabId ? state : state.fileTabStates[tabId]
+      return editor?.editorDirty ? editor.editorDraft : undefined
+    },
+    hasDirtyFiles() {
+      return (agentId, directory) => {
+        if (!agentId || !directory) return false
+        const prefix = directory.replace(/\/+$/u, '') + '/'
+        const affected = target => target?.scope === 'filesystem' && target.executionAgentId === agentId
+          && (target.path === directory || target.path.startsWith(prefix))
+        return useControlCenterStore().fileTabs.some(tab => this.fileTabDirty(tab.tabId) && affected(tab.fileTarget))
+          || (this.editorDirty && affected({ scope: this.scope,
+            executionAgentId: this.workspaceContext?.executionAgentId, path: this.viewedEntry?.path || '' }))
+      }
+    }
+  },
+  actions: {
     async resolveFileTarget(action) {
       if (action?.operation === 'provide' && action.targetUrl) {
         const downloadUrl = safeFileDownloadUrl(action.downloadUrl)
@@ -422,44 +429,6 @@ export const useWorkspaceStore = defineStore('workspace', {
         { ...value, editorActive: false, editorDirty: false, editorDraft: null, editorSession: null, editorExternalChange: false }
       ]))
     },
-    fileTarget(entry, edit = false) {
-      if (entry?.kind !== 'file') return null
-      if (this.scope !== 'filesystem') {
-        if (!this.rootIdentity) return null
-        return {
-          scope: this.scope,
-          path: entry.path,
-          name: entry.name,
-          rootIdentity: this.rootIdentity,
-          readOnly: false,
-          edit
-        }
-      }
-      const executionAgentId = this.workspaceContext?.executionAgentId
-      const currentDirectory = this.currentDirectory
-      if (!executionAgentId || !currentDirectory) return null
-      return {
-        scope: 'filesystem',
-        path: entry.path,
-        name: entry.name,
-        executionAgentId,
-        currentDirectory,
-        readOnly: false,
-        edit
-      }
-    },
-    selectPath(path, kind = 'directory') {
-      if (path !== this.selectedPath || kind !== this.selectedKind) this.viewVersion += 1
-      this.selectedPath = path
-      this.selectedKind = kind
-      this.persistView()
-    },
-    openDirectory(path) {
-      if (typeof path !== 'string' || (this.scope === 'filesystem' && !absoluteComputerPath(path))) return false
-      this.directoryPath = path
-      this.selectPath(path)
-      return this.load(path)
-    },
     startEdit(content) {
       requireWritableContext(this)
       this.editorActive = true
@@ -502,7 +471,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const activeFileVisible = (
         controlCenter.activeTab?.kind === 'file'
         && controlCenter.activeTab.tabId === this.activeFileTabId
-      ) || controlCenter.activeContentId === 'files'
+      ) || (controlCenter.activeContentId === 'files' && this.activePane === 'before')
       if (
         !controlCenter.open
         || !activeFileVisible
@@ -530,7 +499,14 @@ export const useWorkspaceStore = defineStore('workspace', {
         sha256,
         dirty: this.editorDirty
       }
-    },
+    }
+  }
+}
+
+const explorer = {
+  ...navigation,
+  actions: {
+    ...navigation.actions,
     requestParams(extra = {}) {
       const liveFilesystemContext = this.scope === 'filesystem'
         && this.workspaceContext?.executionAgentId
@@ -547,18 +523,15 @@ export const useWorkspaceStore = defineStore('workspace', {
         ...extra
       }
     },
-    readRequestParams(extra = {}) {
-      return this.requestParams(extra)
-    },
     fileUrl(action, path) {
       if (!this.operationAvailable(action === 'download' ? 'filesystem.export' : 'filesystem.read')) return ''
-      const params = new URLSearchParams(this.readRequestParams({ path }))
+      const params = new URLSearchParams(this.requestParams({ path }))
       return `/api/workspace/files/${action}?${params}`
     },
     archiveUrl(path) {
       if (this.scope === 'vfs') return ''
       if (!['filesystem.stat', 'filesystem.list', 'filesystem.export'].every(this.operationAvailable)) return ''
-      const params = new URLSearchParams(this.readRequestParams({ path, archive: 'zip' }))
+      const params = new URLSearchParams(this.requestParams({ path, archive: 'zip' }))
       return `/api/workspace/files/download?${params}`
     },
     async load(path = this.directoryPath, append = false, force = false) {
@@ -570,7 +543,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.loading[path] = true
       try {
         const { data } = await api.get('/workspace/entries', {
-          params: this.readRequestParams({ path, ...(append ? { offset: this.nextOffset[path] } : {}) }),
+          params: this.requestParams({ path, ...(append ? { offset: this.nextOffset[path] } : {}) }),
           suppressErrorToast: true
         })
         if (version === this.contextVersion && loadVersion === this.loadVersions[path]) {
@@ -763,10 +736,59 @@ export const useWorkspaceStore = defineStore('workspace', {
       const reloadVersion = ++this.contextVersion
       this.loading = {}
       delete this.entries[parent]
-      this.openEntry(data.entry, true)
+      this.openEntry?.(data.entry, true)
       await this.load(parent).catch(() => {})
       if (storageSessionId) void this.refreshStorageUsage(storageSessionId)
       return reloadVersion === this.contextVersion ? data.entry : null
+    },
+    download(path) {
+      if (!this.operationAvailable('filesystem.export')) return
+      const anchor = document.createElement('a')
+      anchor.href = this.fileUrl('download', path)
+      anchor.download = ''
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+    }
+  }
+}
+
+export const useSecondExplorer = defineStore('second-explorer', explorer)
+export const useWorkspaceStore = defineStore('workspace', {
+  state: () => ({
+    ...explorer.state(),
+    ...viewerState(),
+    split: false,
+    activePane: 'before',
+    splitRatio: 50,
+    editorMutationVersion: 0,
+    fileCommentJump: null,
+    activeFileTabId: null,
+    fileTabStates: {}
+  }),
+  getters: { ...explorer.getters, ...fileTabs.getters },
+  actions: {
+    ...explorer.actions,
+    ...fileTabs.actions,
+    persistSessionView(view) {
+      const controlCenter = useControlCenterStore()
+      if (!this.sessionId || !controlCenter.ready || controlCenter.sessionId !== this.sessionId) return
+      if (this.scope === 'vfs' && controlCenter.fileView?.scope !== 'filesystem') return
+      void controlCenter.setFileView(this.scope === 'vfs' ? null : view).catch(() => {})
+    },
+    async saveStorageSettings(settings) {
+      if (this.hasDirtyEditors) throw new Error('Unsaved file changes')
+      const sessionId = this.sessionId
+      const { data } = await api.put('/vfs/settings', settings)
+      if (sessionId !== this.sessionId) return
+      this.storageSettings = data
+      this.virtualDirectory = this.scope === 'vfs' ? '/' : null
+      if (this.scope === 'vfs') {
+        this.reset(false)
+        this.rootIdentity = data.binding
+        await this.openDirectory('/')
+      }
+      void this.fetchWorkingFolder()
     },
     async preview(path, { cache = true } = {}) {
       if (!this.operationAvailable('filesystem.read')) return null
@@ -774,7 +796,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const previewVersion = (this.previewVersions[path] || 0) + 1
       this.previewVersions[path] = previewVersion
       const { data } = await api.get('/workspace/files/preview', {
-        params: this.readRequestParams({ path }),
+        params: this.requestParams({ path }),
         suppressErrorToast: true
       })
       if (
@@ -789,7 +811,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (this.scope !== 'session' || !this.sessionId) return null
       const contextVersion = this.contextVersion
       const { data } = await api.get('/workspace/files/revisions', {
-        params: this.readRequestParams({ path })
+        params: this.requestParams({ path })
       })
       if (contextVersion !== this.contextVersion || this.viewedEntry?.path !== path) return null
       this.fileRevisions[path] = data
@@ -797,11 +819,11 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
     async revisionPreview(path, revision, fileId = null) {
       if (this.scope !== 'session' || !this.sessionId) return null
-      return fetchFileRevisionPreview(revision, this.readRequestParams({ path, ...(fileId ? { file_id: fileId } : {}) }))
+      return fetchFileRevisionPreview(revision, this.requestParams({ path, ...(fileId ? { file_id: fileId } : {}) }))
     },
     revisionDownloadUrl(path, revision, fileId = null, action = 'download') {
       if (this.scope !== 'session' || !this.sessionId) return ''
-      const params = new URLSearchParams(this.readRequestParams({ path, ...(fileId ? { file_id: fileId } : {}) }))
+      const params = new URLSearchParams(this.requestParams({ path, ...(fileId ? { file_id: fileId } : {}) }))
       return `/api/workspace/files/revisions/${revision}/${action}?${params}`
     },
     async activateRevision(path, revision, state = this.fileRevisions[path] || {}) {
@@ -816,7 +838,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         expected_current_revision: state.items?.find((item) => item.current)?.revision,
         expected_current_sha256: state.items?.find((item) => item.current)?.sha256
       }, {
-        params: this.readRequestParams()
+        params: this.requestParams()
       })
       if (
         contextVersion !== this.contextVersion
@@ -885,7 +907,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         expectedRevision,
         output
       }, {
-        params: this.readRequestParams(),
+        params: this.requestParams(),
         responseType: 'blob',
         signal,
         suppressErrorToast: output === 'preview'
@@ -894,14 +916,16 @@ export const useWorkspaceStore = defineStore('workspace', {
         ? data
         : new Blob([data], { type: headers?.['content-type'] || (output === 'stl' ? 'model/stl' : 'model/vnd.off') })
     },
-    download(path) {
-      if (!this.operationAvailable('filesystem.export')) return
-      const anchor = document.createElement('a')
-      anchor.href = this.fileUrl('download', path)
-      anchor.download = ''
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
+    async attachmentFile(entry) {
+      if (!entry?.path || entry.revision != null || this.editorDirty || !this.operationAvailable('filesystem.export')) return null
+      const version = this.contextVersion
+      const tabId = this.activeFileTabId
+      const { data } = await api.get('/workspace/files/download', {
+        params: this.requestParams({ path: entry.path }), responseType: 'blob'
+      })
+      if (version !== this.contextVersion || tabId !== this.activeFileTabId || this.editorDirty
+        || this.viewedEntry?.path !== entry.path || !this.operationAvailable('filesystem.export')) return null
+      return new File([data], entry.name, { type: this.filePreviews[entry.path]?.mimeType || data.type })
     }
   }
 })

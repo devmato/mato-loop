@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import stat
 import threading
 from collections.abc import Iterator
@@ -14,6 +13,7 @@ from typing import BinaryIO
 
 from . import windows_handles as handles
 from .config import AgentConfig
+from .copy_progress import CopyProgress, check_source
 from .errors import AgentError, incomplete_patch_error
 from .file_text import apply_hunks, decode_text, edited_text, parse_patch, read_result
 from .skill_cache import check_skill_mutation
@@ -303,12 +303,47 @@ class WindowsFilesystem:
                 pass
         return {"path": path}
 
-    def copy_or_move(self, path: str, destination: str, *, move: bool) -> dict:
+    def _copy_tree(self, source: int, target: int | None, progress: CopyProgress) -> int:
+        """Count the tree before creating a target, then repeat with a staging handle."""
+        total = 0
+        for name, attributes, size, _ in handles.names(source):
+            progress.check()
+            progress.entries += 1
+            if progress.entries > self.max_entries:
+                raise AgentError("operation.tooLarge", "Copy contains too many entries")
+            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise AgentError("path.unsupportedType", "Cannot copy a reparse point")
+            directory = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+            if target is None:
+                if directory:
+                    with handles.child(source, name, directory=True) as src:
+                        total += self._copy_tree(src, None, progress)
+                else:
+                    total += size
+                continue
+            with (
+                handles.child(source, name, directory=directory) as src,
+                handles.child(target, name, directory=directory, create=True, write=True) as dst,
+            ):
+                if directory:
+                    self._copy_tree(src, dst, progress)
+                else:
+                    with handles.stream(src) as reader, handles.stream(dst, "wb") as writer:
+                        progress.copy_file(reader, writer)
+                        writer.flush()
+                        os.fsync(writer.fileno())
+        return total
+
+    def copy_or_move(
+        self, path: str, destination: str, *, move: bool, progress: CopyProgress | None = None
+    ) -> dict:
         if move:
             check_skill_mutation(self.data_directory, path, subtree=True)
         check_skill_mutation(self.data_directory, destination)
         if len(path) == 3 or len(destination) == 3:
             raise AgentError("path.rootMutation", "Drive root cannot be modified")
+        if progress is None:
+            progress = CopyProgress(self.max_transfer_bytes)
         with self._lock:
             kind = self.stat(path)["kind"]
             if move:
@@ -323,77 +358,43 @@ class WindowsFilesystem:
             elif kind == "file":
                 with (
                     handles.parent(path) as (source_parent, source_name),
-                    handles.parent(destination, write=True) as (target_parent, target_name),
                     handles.child(source_parent, source_name) as source,
-                    handles.child(
-                        target_parent, target_name, create=True, write=True, delete=True
-                    ) as target,
+                    handles.stream(source) as reader,
                 ):
-                    try:
-                        with (
-                            handles.stream(source) as reader,
-                            handles.stream(target, "wb") as writer,
-                        ):
-                            if os.fstat(reader.fileno()).st_size > self.max_transfer_bytes:
-                                raise AgentError(
-                                    "operation.tooLarge", "Copy exceeds the transfer limit"
-                                )
-                            shutil.copyfileobj(reader, writer)
-                    except BaseException:
-                        handles.remove(target)
-                        raise
+                    progress.start(os.fstat(reader.fileno()).st_size)
+                    with self.staged_import(destination, progress) as writer:
+                        progress.copy_file(reader, writer)
             elif kind == "directory":
                 if destination.casefold().startswith(path.rstrip("/").casefold() + "/"):
                     raise AgentError(
                         "path.invalidDestination", "Cannot copy a directory into itself"
                     )
-                count = 0
-                total_bytes = 0
-
-                def copy_tree(source_handle: int, target_handle: int) -> None:
-                    nonlocal count, total_bytes
-                    for name, attributes, _, _ in handles.names(source_handle):
-                        count += 1
-                        if count > self.max_entries:
-                            raise AgentError("operation.tooLarge", "Copy contains too many entries")
-                        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                            raise AgentError("path.unsupportedType", "Cannot copy a reparse point")
-                        if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
-                            with handles.child(source_handle, name, directory=True) as src:
-                                with handles.child(
-                                    target_handle,
-                                    name,
-                                    directory=True,
-                                    create=True,
-                                    write=True,
-                                ) as dst:
-                                    copy_tree(src, dst)
-                        else:
-                            with handles.child(source_handle, name) as src:
-                                with handles.child(
-                                    target_handle, name, create=True, write=True
-                                ) as dst:
-                                    with (
-                                        handles.stream(src) as reader,
-                                        handles.stream(dst, "wb") as writer,
-                                    ):
-                                        total_bytes += os.fstat(reader.fileno()).st_size
-                                        if total_bytes > self.max_transfer_bytes:
-                                            raise AgentError(
-                                                "operation.tooLarge",
-                                                "Copy exceeds the transfer limit",
-                                            )
-                                        shutil.copyfileobj(reader, writer)
-
                 with (
                     handles.parent(path) as (source_parent, source_name),
                     handles.parent(destination, write=True) as (target_parent, target_name),
                     handles.child(source_parent, source_name, directory=True) as source,
-                    handles.child(
-                        target_parent, target_name, directory=True, create=True, write=True
-                    ) as target,
                 ):
-                    copy_tree(source, target)
+                    progress.start(self._copy_tree(source, None, progress))
+                    entries = progress.entries
+                    progress.entries = 0
+                    with handles.child(
+                        target_parent,
+                        handles.temporary_name(),
+                        directory=True,
+                        create=True,
+                        write=True,
+                        delete=True,
+                    ) as target:
+                        try:
+                            self._copy_tree(source, target, progress)
+                            if progress.entries != entries:
+                                raise AgentError("file.changed", "Source changed during copy")
+                            progress.verify()
+                            handles.rename(target, target_parent, target_name)
+                        except BaseException:
+                            self._remove_tree(target)
+                            handles.remove(target)
+                            raise
             else:
                 raise AgentError("path.unsupportedType", "Cannot copy this path")
         return {"path": destination}
@@ -401,30 +402,25 @@ class WindowsFilesystem:
     def rename(self, path: str, destination: str) -> dict:
         return self.copy_or_move(path, destination, move=True)
 
+    def _remove_tree(self, directory_handle: int) -> None:
+        for name, attributes, _, _ in handles.names(directory_handle):
+            if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise AgentError("path.unsupportedType", "Cannot remove a reparse point")
+            directory = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+            with handles.child(directory_handle, name, directory=directory, delete=True) as child:
+                if directory:
+                    self._remove_tree(child)
+                handles.remove(child)
+
     def delete(self, path: str, recursive: bool) -> dict:
         check_skill_mutation(self.data_directory, path, subtree=True)
         if len(path) == 3:
             raise AgentError("path.rootMutation", "Drive root cannot be removed")
-
-        def remove_tree(directory_handle: int) -> None:
-            for name, attributes, _, _ in handles.names(directory_handle):
-                if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                    raise AgentError("path.unsupportedType", "Cannot remove a reparse point")
-                if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
-                    with handles.child(
-                        directory_handle, name, directory=True, delete=True
-                    ) as child:
-                        remove_tree(child)
-                        handles.remove(child)
-                else:
-                    with handles.child(directory_handle, name, delete=True) as child:
-                        handles.remove(child)
-
         with self._lock, handles.parent(path) as (parent, name):
             is_directory = self.stat(path)["kind"] == "directory"
             with handles.child(parent, name, directory=is_directory, delete=True) as target:
                 if is_directory and recursive:
-                    remove_tree(target)
+                    self._remove_tree(target)
                 handles.remove(target)
         return {"path": path}
 
@@ -455,10 +451,30 @@ class WindowsFilesystem:
         return {"path": path, "sha256": expected_sha256, "size": size}
 
     @contextmanager
-    def open_export(self, path: str) -> Iterator[tuple[BinaryIO, int, str]]:
+    def staged_import(self, path: str, progress: CopyProgress) -> Iterator[BinaryIO]:
+        check_skill_mutation(self.data_directory, path)
+        with (
+            handles.parent(path, write=True) as (parent, name),
+            handles.staged_file(parent, name, replace=False) as created,
+        ):
+            with handles.stream(created, "wb") as writer:
+                yield writer
+                writer.flush()
+                os.fsync(writer.fileno())
+            progress.verify()
+
+    @contextmanager
+    def open_export(
+        self, path: str, progress: CopyProgress | None = None
+    ) -> Iterator[tuple[BinaryIO, int, str]]:
         with handles.parent(path) as (parent, name), handles.child(parent, name) as file:
             with handles.stream(file) as reader:
                 metadata = os.fstat(reader.fileno())
+                if progress is not None:
+                    digest = progress.prehash(reader, metadata)
+                    yield reader, metadata.st_size, digest
+                    check_source(metadata, os.fstat(reader.fileno()))
+                    return
                 if metadata.st_size > self.max_transfer_bytes:
                     raise AgentError("file.tooLarge", "File exceeds the transfer limit")
                 digest = hashlib.file_digest(reader, "sha256").hexdigest()

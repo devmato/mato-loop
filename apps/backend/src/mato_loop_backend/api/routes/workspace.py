@@ -18,7 +18,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.api import file_content
+from mato_loop_backend.api import copy_jobs, file_content
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.workspace_service import (
     _SHA256_RE,
@@ -36,6 +36,7 @@ from mato_loop_backend.api.workspace_service import (
     _session_context,
     _session_root,
     _stream_file,
+    _write_destination,
     _write_session,
 )
 from mato_loop_backend.db.session import get_db_session
@@ -50,6 +51,7 @@ from mato_loop_backend.execution import (
 from mato_loop_backend.execution.client import ExecutionResult
 from mato_loop_backend.execution.paths import parent as computer_parent
 from mato_loop_backend.execution.provisioning import allowed_agents
+from mato_loop_backend.execution.relay import relays
 from mato_loop_backend.files.adapters import SessionStorageAdapter, StorageAdapter, copy_file
 from mato_loop_backend.files.archives import (
     ArchiveEntry,
@@ -460,9 +462,35 @@ class CopyMoveEntryRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4_096)
     destination: str = Field(min_length=1, max_length=4_096)
     destination_scope: FileScope
+    destination_root_identity: str | None = Field(default=None, max_length=1_200)
     destination_session_id: UUID | None = None
     destination_execution_agent_id: UUID | None = None
     destination_current_directory: str | None = Field(default=None, max_length=4_096)
+
+
+@router.post("/copy-jobs", status_code=status.HTTP_202_ACCEPTED)
+async def start_copy_job(
+    payload: copy_jobs.CopyRequest,
+    user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> copy_jobs.CopyStatus:
+    return await copy_jobs.start(payload, user, db)
+
+
+@router.get("/copy-jobs")
+async def list_copy_jobs(
+    user: Annotated[UserAccount, Depends(require_user)],
+    response: Response,
+) -> dict[str, list[copy_jobs.CopyStatus]]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"jobs": copy_jobs.statuses(user.id)}
+
+
+@router.delete("/copy-jobs/{job_id}")
+async def cancel_copy_job(
+    job_id: UUID, user: Annotated[UserAccount, Depends(require_user)],
+) -> copy_jobs.CopyStatus:
+    return copy_jobs.cancel(user.id, job_id)
 
 
 def _bearer_token(authorization: str | None) -> str:
@@ -513,6 +541,14 @@ async def get_workspace_transfer(
 ) -> StreamingResponse:
     agent_id = await _transfer_agent(db, authorization)
     try:
+        if relays.contains(ticket_id):
+            relay = relays.claim(ticket_id, x_mato_transfer_token or "", "download", owner_id=agent_id)
+            await db.rollback()  # Release the authentication query's connection before streaming.
+            return StreamingResponse(
+                relay.stream(), media_type="application/octet-stream",
+                headers={**_FILE_RESPONSE_HEADERS, "Content-Length": str(relay.size),
+                         "Digest": relay.digest_header, "X-Accel-Buffering": "no"},
+            )
         ticket = transfer_tickets.claim(
             ticket_id,
             x_mato_transfer_token or "",
@@ -550,6 +586,11 @@ async def put_workspace_transfer(
 ) -> Response:
     agent_id = await _transfer_agent(db, authorization)
     try:
+        if relays.contains(ticket_id):
+            relay = relays.claim(ticket_id, x_mato_transfer_token or "", "upload", owner_id=agent_id)
+            await db.rollback()
+            await relay.receive(request.stream(), content_length=content_length, digest_header=digest)
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
         ticket = transfer_tickets.claim(
             ticket_id,
             x_mato_transfer_token or "",
@@ -1506,6 +1547,7 @@ async def delete_entry(
 
 async def _transfer_vfs(
     context: _FileContext, user: UserAccount, payload: CopyMoveEntryRequest, move: bool,
+    rename_on_conflict: bool,
 ) -> dict:
     tree = context.tree
     assert tree is not None
@@ -1518,20 +1560,27 @@ async def _transfer_vfs(
 
     # Only explicit transfers may address a session mount. Revoke grants in
     # the destination's native namespace (also the source's for a move).
-    destination = context
-    paths = (src.path, dst.path) if move else (dst.path,)
-    if dst.kind == "session":
-        destination = _FileContext(root=FileRoot.SESSION, root_files=tree._session_files(dst))
-        paths = (src.relative, dst.relative) if move else (dst.relative,)
-    await _clear_context_grants(tree.db, user, destination, paths)
-    await tree.db.commit()
-    await tree.recheck(src)
-    await tree.recheck(dst)
-    await tree.transfer(src, dst, move)
+    storage = tree.storage_for(dst)
+
+    async def write(relative: str) -> str:
+        candidate = dst if relative == dst.relative else await tree.resolve(dst.path.removesuffix(dst.relative) + relative)
+        destination = context
+        paths = (src.path, candidate.path) if move else (candidate.path,)
+        if candidate.kind == "session":
+            destination = _FileContext(root=FileRoot.SESSION, root_files=tree._session_files(candidate))
+            paths = (src.relative, relative) if move else (relative,)
+        await _clear_context_grants(tree.db, user, destination, paths)
+        await tree.db.commit()
+        await tree.recheck(src)
+        await tree.recheck(candidate)
+        await tree.transfer(src, candidate, move)
+        return candidate.path
+
+    relative, actual = await _write_destination(storage, dst.relative, write, rename=rename_on_conflict)
     if move:
         await tree.db.commit()
-    entry = await tree.storage_for(dst).stat(dst.relative)
-    return {"entry": {**entry, "path": dst.path, "system": False}}
+    entry = await storage.stat(relative)
+    return {"entry": {**entry, "path": actual, "system": False}}
 
 
 async def _copy_or_move_entry(
@@ -1546,9 +1595,18 @@ async def _copy_or_move_entry(
     current_directory: str | None,
     execution_agent_id: UUID | None,
     root_identity: str | None = None,
+    rename_on_conflict: bool = False,
 ) -> dict:
-    if (scope is FileScope.VFS) != (payload.destination_scope is FileScope.VFS):
+    scopes = {scope, payload.destination_scope}
+    if scopes == {FileScope.SESSION, FileScope.VFS}:
         raise ApiError(400, "file.invalidRoot")
+    if payload.destination_root_identity is not None and payload.destination_scope is not FileScope.VFS:
+        raise ApiError(400, "file.invalidRoot")
+    if scopes == {FileScope.FILESYSTEM, FileScope.VFS}:
+        if move:
+            raise ApiError(400, "file.crossBoundaryMoveUnavailable")
+        if session_id is not None or payload.destination_session_id is not None:
+            raise ApiError(400, "file.invalidRoot")
     source = await _file_context(
         scope,
         session_id,
@@ -1559,14 +1617,16 @@ async def _copy_or_move_entry(
         root_identity=root_identity,
         for_update=move and session_id is not None,
     )
-    if source.tree is not None:
+    if source.tree is not None and payload.destination_scope is FileScope.VFS:
         if any(value is not None for value in (
             payload.destination_session_id, payload.destination_execution_agent_id,
             payload.destination_current_directory,
         )):
             raise ApiError(400, "file.invalidRoot")
+        if payload.destination_root_identity not in (None, source.tree.binding):
+            raise ApiError(409, "file.changed")
         try:
-            return await _transfer_vfs(source, user, payload, move)
+            return await _transfer_vfs(source, user, payload, move, rename_on_conflict)
         except RootFileError as exc:
             raise _context_error(exc) from exc
     destination_session_id = (
@@ -1580,14 +1640,22 @@ async def _copy_or_move_entry(
         user,
         db,
         current_directory=payload.destination_current_directory,
+        root_identity=payload.destination_root_identity,
         execution_agent_id=payload.destination_execution_agent_id,
         for_update=destination_session_id is not None,
         # A move can only target the already resolved source computer.
         wake=not move,
     )
+    tree = source.tree or destination.tree
     try:
         source_path = source.normalize_path(payload.path)
         destination_path = destination.normalize_path(payload.destination)
+        if tree is not None:
+            # Session mounts use the native session scope and its grant namespace.
+            target = await tree.resolve(source_path if source.tree is not None else destination_path)
+            tree._personal(target)
+            if destination.agent_id is not None and destination_path.endswith("/"):
+                raise ApiError(400, "file.rootMutationForbidden")
     except RootFileError as exc:
         raise _context_error(exc) from exc
     same_agent = source.agent_id is not None and source.agent_id == destination.agent_id
@@ -1614,27 +1682,42 @@ async def _copy_or_move_entry(
         _require_agent_operations(source, "filesystem.stat", "filesystem.export")
         _require_agent_operations(destination, "filesystem.import", "filesystem.stat")
 
-    if move:
-        await _clear_context_grants(db, user, source, (source_path,))
-    await _clear_context_grants(db, user, destination, (destination_path,))
-    await db.commit()
+    storage = _storage(destination)
+
+    async def write(path: str) -> dict | None:
+        if move:
+            await _clear_context_grants(db, user, source, (source_path,))
+        await _clear_context_grants(db, user, destination, (path,))
+        await db.commit()
+        if tree is not None:
+            personal = await tree.resolve(path) if destination.tree else target
+            tree._personal(personal)
+            await tree.recheck(personal)
+            await copy_file(
+                _storage(source), source_path, storage, path,
+                min(MAX_TRANSFER_BYTES, MAX_VFS_BYTES, tree.limits.max_upload_bytes),
+                before_write=lambda: tree.recheck(personal),
+            )
+        elif move:
+            await storage.move(source_path, path)
+        elif same_agent or same_managed_root:
+            await storage.copy(source_path, path)
+        else:
+            return await copy_file(_native_storage(source), source_path, storage, path, MAX_TRANSFER_BYTES)
+        return None
 
     try:
-        storage = _native_storage(destination)
-        if same_agent or same_managed_root:
-            if move:
-                await storage.move(source_path, destination_path)
-            else:
-                await storage.copy(source_path, destination_path)
-            entry = await storage.stat(destination_path)
-            if move and same_managed_root and entry["kind"] == "directory":
-                await rebase_directories(db, user.id, source_path, destination_path, session_id=source.root_files.session_id)
-                await db.commit()
-            return {"entry": entry}
-
-        entry = await copy_file(_native_storage(source), source_path, storage, destination_path, MAX_TRANSFER_BYTES)
-        if destination.agent_id is not None:
-            entry = await storage.stat(destination_path)
+        directory = (rename_on_conflict and (same_agent or same_managed_root)
+                     and (await storage.stat(source_path))["kind"] == "directory")
+        actual, entry = await _write_destination(
+            storage, destination_path, write, rename=rename_on_conflict, directory=directory,
+        )
+        # A failed refresh after publication must never trigger another copy.
+        if entry is None or destination.agent_id is not None:
+            entry = await storage.stat(actual)
+        if move and same_managed_root and entry["kind"] == "directory":
+            await rebase_directories(db, user.id, source_path, actual, session_id=source.root_files.session_id)
+            await db.commit()
         return {"entry": entry}
     except (RootFileError, ExecutionClientError) as exc:
         raise _context_error(exc) from exc
@@ -1651,6 +1734,7 @@ async def copy_entry(
     current_directory: str | None = None,
     execution_agent_id: UUID | None = None,
     root_identity: Annotated[str | None, Query(max_length=1_200)] = None,
+    rename_on_conflict: bool = False,
 ) -> dict:
     return await _copy_or_move_entry(
         payload,
@@ -1658,6 +1742,7 @@ async def copy_entry(
         db,
         request,
         move=False,
+        rename_on_conflict=rename_on_conflict,
         scope=scope,
         root_identity=root_identity,
         session_id=session_id,

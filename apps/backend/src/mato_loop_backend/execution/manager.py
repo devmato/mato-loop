@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.execution.protocol import (
+    EXPLORER_COPY_OPERATIONS,
     INTERACTIVE_SHELL_RUN_OPERATION,
     MAX_EVENT_BYTES,
     MAX_MESSAGE_BYTES,
@@ -35,8 +36,10 @@ from mato_loop_backend.execution.signing import AgentSigner
 EventHandler = Callable[[EventMessage], Awaitable[None] | None]
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
 CANCEL_SEND_TIMEOUT_SECONDS = 1.0
+COPY_CANCEL_TIMEOUT_SECONDS = 30.0
 MAX_IGNORED_REQUESTS = 1_024
 _MUTATING_FILESYSTEM_OPERATIONS = {
+    *EXPLORER_COPY_OPERATIONS,
     "filesystem.copy",
     "filesystem.delete",
     "filesystem.edit",
@@ -92,6 +95,7 @@ class _PendingRequest:
     dispatched: bool = False
     output_bytes: int = 0
     mcp_close: bool = False
+    idle_deadline: asyncio.Timeout | None = None
 
 
 @dataclass(slots=True)
@@ -284,6 +288,10 @@ class ExecutionAgentConnectionManager:
                 if operation == INTERACTIVE_SHELL_RUN_OPERATION and timeout is None:
                     # Bound dispatch, but let the Agent enforce any configured process cap.
                     deadline.reschedule(None)
+                elif operation in EXPLORER_COPY_OPERATIONS:
+                    # Long transfers are limited by inactivity, not by their total duration.
+                    pending.idle_deadline = deadline
+                    deadline.reschedule(asyncio.get_running_loop().time() + 180)
                 return await asyncio.shield(pending.future)
         except TimeoutError as exc:
             await self._abandon(agent_id, connection, generation, request.id)
@@ -292,6 +300,21 @@ class ExecutionAgentConnectionManager:
                 code if code.endswith("outcomeUnknown") else "executionAgent.timeout"
             ) from exc
         except asyncio.CancelledError:
+            if operation in EXPLORER_COPY_OPERATIONS and pending.dispatched:
+                # The Agent may already have published the file. Keep the response correlated
+                # until it confirms cleanup, reports a failure or returns the committed result.
+                pending.idle_deadline = None
+                try:
+                    async with asyncio.timeout(COPY_CANCEL_TIMEOUT_SECONDS):
+                        if not pending.future.done():
+                            await self._send_cancel(agent_id, connection, generation, request.id)
+                        result = await asyncio.shield(pending.future)
+                except (TimeoutError, asyncio.CancelledError) as exc:
+                    self._remember_ignored(connection, request.id)
+                    raise ExecutionAgentError("executionAgent.outcomeUnknown") from exc
+                if result.error and result.error.code == "operation.cancelled":
+                    raise
+                return result
             await self._abandon(agent_id, connection, generation, request.id)
             raise
         except ExecutionAgentError:
@@ -402,12 +425,16 @@ class ExecutionAgentConnectionManager:
                 return
 
             event_bytes = len(message.data.encode("utf-8"))
-            # Empty events still consume budget so they cannot bypass the output limit.
-            pending.output_bytes += max(1, event_bytes)
-            if (
-                event_bytes > MAX_EVENT_BYTES
-                or pending.output_bytes > MAX_OUTPUT_BYTES
-            ):
+            if message.event == "progress":
+                # Only Explorer copies emit transient counters; these are never accumulated as output.
+                if pending.operation not in EXPLORER_COPY_OPERATIONS or event_bytes > 128:
+                    raise ExecutionAgentError("executionAgent.protocolError")
+                if pending.idle_deadline is not None and not pending.idle_deadline.expired():
+                    pending.idle_deadline.reschedule(asyncio.get_running_loop().time() + 180)
+            else:
+                # Empty events still consume budget so they cannot bypass the output limit.
+                pending.output_bytes += max(1, event_bytes)
+            if event_bytes > MAX_EVENT_BYTES or pending.output_bytes > MAX_OUTPUT_BYTES:
                 raise ExecutionAgentError("process.outputTooLarge")
             event_handler = pending.event_handler
         if event_handler is not None:

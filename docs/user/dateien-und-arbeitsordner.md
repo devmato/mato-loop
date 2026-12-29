@@ -1,24 +1,55 @@
 # Dateien und Arbeitsordner verwenden
 
-In der **Ablage** kannst du Dateien über mehrere Chats hinweg verwenden, auch ohne verbundenen Computer.
+Öffne **Control Center → Dateien**. Wähle am Anfang der Pfadleiste **Ablage** oder den Namen eines Computers. Beim Zurückwechseln siehst du wieder den zuletzt geöffneten Ordner. Der Computer und die Arbeitsordner des Chats ändern sich dabei nicht.
+
+Im schmalen Control Center siehst du eine Liste. Wenn du es verbreiterst oder maximierst, wechselt die App bei genügend Platz zu großen Symbolen. Über **Listenansicht** und **Symbolansicht** wählst du selbst. Mit **Weitere Dateiaktionen → Ansicht automatisch wählen** stellst du die Automatik wieder her.
 
 | Bereich | Zweck |
 | --- | --- |
 | Ablage → Sessions | Dateien und Versionen deiner eigenständigen Chats |
 | Ablage → Projekte | Nach Projekt gruppierte Session-Ordner, keine zusätzlichen Projektdateien |
 | Übrige Ablage | Dein persönlicher Speicher, integriert oder auf OneDrive |
-| Computer-Dateien | Gewöhnliche Pfade auf dem ausgewählten Computer |
+| Computer | Gewöhnliche Pfade auf dem in **Dateien** ausgewählten Computer |
+
+## Navigieren und auswählen
+
+Ein Klick markiert einen Eintrag, ein Doppelklick oder `Enter` öffnet ihn. Mit `Strg` (auf dem Mac `Cmd`) markierst du weitere Einträge, mit `Umschalt` einen Bereich. `Strg+A` markiert alle geladenen, sichtbaren Einträge. `Esc` oder ein Klick auf eine freie Stelle hebt die Auswahl auf. Auf dem Touchscreen öffnest du mit einem Tipp und rufst mit langem Drücken die Aktionen auf.
+
+Über den letzten Ordnernamen oder `Strg+L` gibst du einen absoluten Pfad ein. `Alt+←` und `Alt+→` blättern im Verlauf, `Alt+↑` öffnet den übergeordneten Ordner. Bei wenig Platz findest du den Verlauf und ausgelassene Ordner unter **…**. Mit `F2` benennst du einen Eintrag um. `Entf` fragt vor dem Löschen nach.
+
+## Zwischen zwei Ordnern kopieren
+
+1. Wähle **Geteilte Ansicht**. Bei wenig Platz findest du sie unter **Weitere Dateiaktionen**. Ziehe die Trennlinie, um die Bereiche zu vergrößern oder zu verkleinern.
+2. Wähle auf jeder Seite Speicherort und Ordner. `Tab` wechselt in der Dateiliste die Seite.
+3. Markiere die Dateien und drücke `F5`, um sie in den anderen Ordner zu kopieren. Alternativ nutze **Kopieren** und **Einfügen** über das Kontextmenü oder `Strg+C` und `Strg+V`.
+4. Wähle **Geteilte Ansicht schließen** auf der Seite, die du behalten möchtest.
+
+Ziehe die Auswahl auf einen Ordner, auch in der anderen Ansicht. Lass sie auf dem markierten Ordner los oder halte sie kurz darüber, bis er sich öffnet. So erreichst du auch tiefer liegende Ordner. Auf der freien Fläche legst du die Auswahl im aktuell geöffneten Ordner ab.
+
+**Innerhalb desselben Computers, persönlichen Speichers oder Session-Ordners verschiebst du die Auswahl.** Halte beim Ziehen zum Kopieren `Strg` oder `Cmd` gedrückt. Zwischen verschiedenen Computern kopierst du immer. Zum Verschieben kannst du auch `F6` oder **Ausschneiden** und **Einfügen** wählen. Ziehst du Dateien vom Desktop in die App, lädst du sie hoch.
+
+Fügst du eine Datei im selben Ordner ein oder ist der Name im Zielordner bereits belegt, erhält die Kopie einen freien Namen wie `Angebot - Kopie.pdf` oder `Angebot - Kopie (2).pdf`. Die vorhandene Datei bleibt unverändert. Beim Verschieben wird der Name nicht automatisch geändert.
+
+Über Speichergrenzen hinweg kannst du nur einzelne Dateien kopieren, auch mehrere auf einmal. Ordner kannst du nur dort kopieren, wo der Speicher dies unterstützt. Bei einem Fehler stoppt die Übertragung. Bereits übertragene Dateien bleiben am Ziel. Kopien enthalten den gespeicherten Stand ohne Versionsverlauf und werden nicht synchronisiert.
+
+### Große Dateien auf Computern kopieren
+
+Wähle in beiden Bereichen denselben Computer oder zwei verschiedene Computer aus. Zum Kopieren brauchst du auf den beteiligten Computern aktuelle MatoLoop Agents. Du kannst auch Dateien über 1 GiB kopieren. Auf demselben Computer bleiben die Daten vor Ort. Zwischen zwei Computern leitet der Server die Daten in kleinen Blöcken weiter. Ein ausdrücklich gesetztes Größenlimit des Agents gilt weiterhin.
+
+Der Kopierauftrag läuft weiter, wenn du den Chat wechselst oder den Browser schließt. Lass die beteiligten Computer und den Server eingeschaltet und verbunden. Öffnest du MatoLoop erneut, siehst du laufende Kopien wieder. Die Meldung zeigt bei längeren Kopien den Fortschritt und, soweit verfügbar, Geschwindigkeit und Restzeit.
+
+Wähle **Abbrechen**, um den Auftrag zu stoppen. Warte auf die Rückmeldung des Computers. Ist die aktuelle Datei schon fertig, zählt sie als kopiert. Fertige Kopien bleiben erhalten. Das Schließen der Meldung blendet sie nur aus.
+
+Bleibt das Ergebnis unklar, etwa nach einem Serverneustart oder Verbindungsabbruch, prüfe zuerst den Zielordner. Kopiere nur die fehlenden Dateien erneut.
 
 ## In mehreren Chats an einer Datei arbeiten
 
-1. Öffne **Ablage**. Wähle in der Pfadleiste das Ordnersymbol **Ablage**, um ganz nach oben zu gelangen. Alternativ gehe über **Zum übergeordneten Ordner** schrittweise nach oben.
+1. Öffne **Dateien** und wähle **Ablage**. Öffne die Speicherortauswahl erneut und wähle **Zum Stammordner (/)**.
 2. Lege neben **Sessions** und **Projekte** einen eigenen Ordner an, etwa `Rechnungen`. Die beiden Systemordner verwaltet MatoLoop.
 3. Öffne `Rechnungen` und wähle **Weitere Dateiaktionen → Als Arbeitsordner festlegen**. Der Agent verwendet diesen Ordner in diesem Chat für relative Ablagepfade. Bloßes Navigieren ändert ihn nicht.
 4. Wähle in einem anderen Chat denselben Arbeitsordner oder nenne den vollständigen Pfad, etwa `/Rechnungen/Januar.pdf`.
 
 Ohne Auswahl gilt der eigene Session-Ordner. Über **Zu dieser Session** gelangst du dorthin zurück und kannst ihn wieder als Arbeitsordner festlegen. Chat-Anhänge bleiben immer bei der Session. Die Wahl des Ordners ändert weder den Computer-Arbeitsordner noch die Zugriffsrechte des Agents. Du kannst andere eigene Chats in der Ablage öffnen, ohne den aktiven Chat zu wechseln. Der Agent kann Dateien anderer Chats nur im selben Projekt und mit entsprechenden Leserechten öffnen.
-
-Um eine Session-Datei zu übernehmen, wähle bei der Datei **Kopieren** und im Zielordner **Weitere Dateiaktionen → „…“ einfügen**. Dabei entsteht eine unabhängige Kopie des aktuellen Inhalts. **Verschieben** ist nur innerhalb desselben persönlichen Speichers oder desselben Session-Ordners möglich. Lösche das Original nur, wenn du es und seinen Verlauf nicht mehr brauchst. Zwischen Ablage und Computer gibt es keine automatische Synchronisierung.
 
 Wenn du einen Chat kopierst, übernimmt die Kopie einen Arbeitsordner innerhalb der Session nur, wenn der Ordner mitkopiert wurde. Ein persönlicher Arbeitsordner wird nicht übernommen. Wähle ihn in der Kopie erneut aus, wenn beide Chats an denselben Dateien arbeiten sollen.
 
@@ -32,7 +63,7 @@ Die Auswahl gilt für alle deine Chats. Es werden keine Dateien übertragen. Wec
 
 1. Wähle unter **Control Center > Session** den verbundenen Computer.
 2. Öffne über das Ordnersymbol die Ordnerauswahl.
-3. Wähle **Diesen Ordner auswählen**. Alternativ übernimm einen Ordner aus **Computer-Dateien**.
+3. Wähle **Diesen Ordner auswählen**. Alternativ öffne in **Dateien** einen Ordner auf dem Computer der Session und wähle **Weitere Dateiaktionen → Als aktuellen Ordner verwenden**.
 
 Das Suchsymbol rechts in der Ordnerauswahl öffnet ein Suchfeld in der Pfadleiste. Es filtert nur bereits geladene Ordner nach Namen, unabhängig von Groß- und Kleinschreibung; Unterordner werden nicht durchsucht. Über **Weitere Ordner laden** ergänzt du die Liste. Mit dem X oder `Esc` entfernst du den Filter und kehrst zur Pfadnavigation zurück.
 
@@ -53,11 +84,11 @@ Native Linux-Dateioperationen folgen keinen symbolischen Links – auch nicht mi
 
 ## Dateien hochladen und verwalten
 
-Öffne **Ablage** oder **Computer-Dateien**. Dort kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. In **Computer-Dateien** kannst du auch direkt einen absoluten Pfad öffnen. **Ordner als ZIP herunterladen** ist für Session- und Computerordner verfügbar; große oder unsichere Dateibäume können abgelehnt werden.
+In **Dateien** kannst du Ordner öffnen, filtern und durchsuchen, Dateien hoch- und herunterladen, anlegen, umbenennen oder löschen. Unter **Computer** kannst du auch direkt einen absoluten Pfad öffnen. **Ordner als ZIP herunterladen** ist für Session- und Computerordner verfügbar; große oder unsichere Dateibäume können abgelehnt werden.
 
-Bis zu vier Dateien lassen sich gemeinsam auswählen und nacheinander hochladen. Für persönliche Dateien und Kopien zwischen Speichern gilt eine Grenze von 64 MiB pro Datei, für normale Chat-Anhänge bis zu 1 GiB. Niedrigere Instanz-, Anbieter- und Speicherkontingente gelten weiterhin. Vorschau-, Format- und Mediengrenzen bleiben getrennt.
+Bis zu vier Dateien lassen sich gemeinsam auswählen und nacheinander hochladen. Für persönliche Dateien und Kopien in den oder aus dem persönlichen Speicher gilt eine Grenze von 64 MiB pro Datei, für normale Chat-Anhänge und Übertragungen zwischen Session-Ordner und Computer bis zu 1 GiB. Niedrigere Instanz-, Anbieter- und Speicherkontingente gelten weiterhin. Vorschau-, Format- und Mediengrenzen bleiben getrennt.
 
-Wenn du den aktiven Dateitab schließt, kehrst du zur **Ablage** oder zu **Computer-Dateien** zurück, je nachdem, wo du die Datei geöffnet hast. Der Ausgangstab muss dafür noch offen sein.
+Mit **Zum Chat hinzufügen** übernimmst du eine gespeicherte Datei aus der Vorschau als Anhang in den aktuellen Entwurf. Die Nachricht wird nicht gesendet. Speichere Änderungen im Editor zuerst. Wenn du den Dateitab schließt, kehrst du zum Tab **Dateien** zurück, sofern du die Datei dort geöffnet hast und der Tab noch offen ist.
 
 Beim Verschieben einer Session bleibt ihr vollständiger Dateiverlauf erhalten. Verweisen andere Sessions darauf, kann die besitzende Session nicht verschoben oder gelöscht werden.
 
@@ -84,7 +115,7 @@ Nur die Voreinstellung **Alles bestätigen** fragt vor dem Erstellen einer inter
 
 Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automatisch. Unter **Administration → Grundeinstellungen** kann ein Admin **Vor interaktiven Inhalten im Chat warnen** einschalten. Dann wählst du **Starten** und bestätigst die Ausführung. Ob der Agent neue Ansichten erstellen kann, lässt sich separat unter **Administration → Tools → Verfügbarkeit** beim Tool **Interaktive Ansicht** einstellen.
 
-Öffne normale HTML-Anhänge im Control Center und wechsle wie bei Markdown über **Vorschau anzeigen** und **Quelltext anzeigen** zwischen Vorschau und Quelltext. Das gilt auch für HTML unter **Computer-Dateien**. Im Editor zeigt die Vorschau deinen aktuellen Entwurf, ohne ihn zu speichern. **Vor HTML-Vorschau in Dateien warnen** ist standardmäßig an und lässt sich unabhängig von der Chat-Warnung unter **Grundeinstellungen** ändern.
+Öffne normale HTML-Anhänge im Control Center und wechsle wie bei Markdown über **Vorschau anzeigen** und **Quelltext anzeigen** zwischen Vorschau und Quelltext. Das gilt auch für HTML unter **Dateien → Computer**. Im Editor zeigt die Vorschau deinen aktuellen Entwurf, ohne ihn zu speichern. **Vor HTML-Vorschau in Dateien warnen** ist standardmäßig an und lässt sich unabhängig von der Chat-Warnung unter **Grundeinstellungen** ändern.
 
 !!! warning "JavaScript wird beim Öffnen ausgeführt"
     Öffne nur HTML aus einer Quelle, der du vertraust. Die Vorschau läuft getrennt von MatoLoop und blockiert externe Ressourcen, ist aber keine vollständige Netzwerksperre. Bette keine vertraulichen Daten ein. Beim Öffnen einer heruntergeladenen HTML-Datei außerhalb von MatoLoop gilt dieser Schutz nicht.

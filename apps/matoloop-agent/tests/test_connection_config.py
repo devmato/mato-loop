@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -19,9 +20,11 @@ from signed_backend import PUBLIC_KEY, Backend, store_legacy
 
 from matoloop_agent.config import AgentConfig
 from matoloop_agent.connection import MatoLoopAgent, serialize_message
+from matoloop_agent.copy_progress import CopyProgress
 from matoloop_agent.filesystem import AgentError
 from matoloop_agent.integrated_idle import run_until_idle
 from matoloop_agent.protocol import Error, Hello, Request, Response, SystemInfo
+from matoloop_agent.transfer import TransferClient
 
 AGENT_ID = "2ea504cc-e3c6-4e0d-aa05-080328100fe8"
 REQUEST_ID = "bbc46aa8-698d-4554-92c2-1cd5c6cc33a6"
@@ -39,6 +42,181 @@ def configuration(home: Path, **values) -> AgentConfig:
     )
     config._data_directory = home
     return config
+
+
+class ExplorerCopyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "files"
+        self.root.mkdir()
+        self.source = self.root / "source"
+        self.content = b"a" * (1024 * 1024 + 1)
+        self.source.write_bytes(self.content)
+        self.target = self.root / "target"
+        self.digest = hashlib.sha256(self.content).hexdigest()
+        self.transfer = {
+            "url": f"http://localhost/api/workspace/transfers/{REQUEST_ID}",
+            "token": "ticket",
+        }
+        self.events = []
+
+        def backend(request: httpx.Request) -> httpx.Response:
+            if request.method == "PUT":
+                self.assertEqual(request.headers["Content-Length"], str(len(self.content)))
+                digest = base64.b64encode(bytes.fromhex(self.digest)).decode()
+                self.assertEqual(request.headers["Digest"], f"sha-256={digest}")
+                self.assertEqual(request.content, self.content)
+                return httpx.Response(204)
+            return httpx.Response(200, content=self.content)
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(backend))
+        self.addAsyncCleanup(http.aclose)
+        config = configuration(self.root.parent)
+        # Exercise the legacy ceiling without allocating a GiB.
+        client = TransferClient(
+            max_bytes=4, backend_url=config.backend_url, access_key="test", client=http
+        )
+        self.agent = MatoLoopAgent(config, "test", transfer_client=client)
+        self.agent.filesystem.max_transfer_bytes = 4
+
+    async def dispatch(self, operation, path, **arguments):
+        async def stream(channel, data):
+            self.assertEqual(channel, "progress")
+            self.events.append(json.loads(data))
+
+        return await self.agent.dispatch(
+            Request(
+                type="request",
+                id=REQUEST_ID,
+                operation="filesystem." + operation,
+                arguments={"path": path.as_posix(), **arguments},
+            ),
+            stream,
+        )
+
+    async def test_stream_round_trip_and_limit_isolation(self) -> None:
+        expected = {"size": len(self.content), "sha256": self.digest}
+        with self.assertRaises(AgentError):
+            await self.dispatch("export", self.source, transfer=self.transfer)
+        with self.assertRaises(AgentError):
+            await self.dispatch("import", self.target, transfer=self.transfer, **expected)
+        exported = await self.dispatch("export.stream", self.source, transfer=self.transfer)
+        self.assertEqual(exported, expected)
+        self.assertEqual(self.events[-1], {"bytes": len(self.content), "total": len(self.content)})
+        self.events.clear()
+        result = await self.dispatch(
+            "import.stream", self.target, transfer=self.transfer, **exported
+        )
+        self.assertEqual(result, {"path": self.target.as_posix(), **expected})
+        self.assertEqual(self.events[-1], {"bytes": len(self.content), "total": len(self.content)})
+        self.assertEqual(self.target.read_bytes(), self.content)
+        self.assertFalse((self.root.parent / "transfers").exists())
+
+    async def test_stream_export_rejects_same_size_change_after_prehash(self) -> None:
+        prehash = CopyProgress.prehash
+
+        def mutate(progress, reader, metadata):
+            digest = prehash(progress, reader, metadata)
+            self.source.write_bytes(b"b" * len(self.content))
+            return digest
+
+        with patch.object(CopyProgress, "prehash", mutate), self.assertRaises(AgentError) as caught:
+            await self.dispatch("export.stream", self.source, transfer=self.transfer)
+        self.assertEqual(caught.exception.code, "transfer.invalidContent")
+
+    async def test_stream_import_validates_before_publication(self) -> None:
+        args = {"transfer": self.transfer, "size": len(self.content), "sha256": "0" * 64}
+        with self.assertRaises(AgentError) as caught:
+            await self.dispatch("import.stream", self.target, **args)
+        self.assertEqual(caught.exception.code, "transfer.invalidContent")
+        self.assertEqual(list(self.root.iterdir()), [self.source])
+        self.target.write_bytes(b"keep")
+        args["sha256"] = self.digest
+        for overwrite in (True, False):
+            with self.assertRaises(AgentError):
+                await self.dispatch("import.stream", self.target, overwrite=overwrite, **args)
+            self.assertEqual(self.target.read_bytes(), b"keep")
+
+    async def test_explicit_limit_applies_to_all_explorer_operations(self) -> None:
+        self.agent = MatoLoopAgent(configuration(self.root.parent, maxTransferBytes=4), "test")
+        download = {"transfer": self.transfer, "size": 5, "sha256": self.digest}
+        for operation, path, args in (
+            ("copy.local", self.source, {"destination": self.target.as_posix()}),
+            ("export.stream", self.source, {"transfer": self.transfer}),
+            ("import.stream", self.target, download),
+        ):
+            with self.subTest(operation), self.assertRaises(AgentError) as caught:
+                await self.dispatch(operation, path, **args)
+            self.assertEqual(caught.exception.code, "transfer.tooLarge")
+
+    async def test_local_directory_keeps_list_and_stat_responsive_until_cancel(self) -> None:
+        tree = self.root / "tree"
+        tree.mkdir()
+        self.source.rename(tree / "source")
+        destination = self.target.as_posix()
+        with self.assertRaises(AgentError):
+            await self.dispatch("copy", tree, destination=destination)
+
+        advance = CopyProgress.advance
+
+        def pause(progress, count):
+            advance(progress, count)
+            progress.cancelled.wait(5)
+
+        with patch.object(CopyProgress, "advance", pause):
+            task = asyncio.create_task(self.dispatch("copy.local", tree, destination=destination))
+            try:
+                async with asyncio.timeout(3):
+                    while not self.events or not self.events[-1]["bytes"]:
+                        await asyncio.sleep(0.01)
+                    listing = await self.dispatch("list", self.root)
+                    info = await self.dispatch("stat", tree / "source")
+                self.assertIn("tree", [entry["name"] for entry in listing["entries"]])
+                self.assertEqual(info["size"], len(self.content))
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertEqual(list(self.root.iterdir()), [tree])
+        result = await self.dispatch("copy.local", tree, destination=destination)
+        self.assertEqual(result, {"path": destination})
+        self.assertEqual((self.target / "source").read_bytes(), self.content)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX name-based staging")
+    async def test_local_copy_does_not_publish_or_delete_replaced_staging_file(self) -> None:
+        advance = CopyProgress.advance
+        replacement = self.root / "replacement"
+        replacement.write_bytes(b"keep")
+
+        def swap(progress, count):
+            advance(progress, count)
+            if replacement.exists():
+                replacement.replace(next(self.root.glob(".copy-*.tmp")))
+
+        with patch.object(CopyProgress, "advance", swap), self.assertRaises(AgentError):
+            await self.dispatch("copy.local", self.source, destination=self.target.as_posix())
+        self.assertFalse(self.target.exists())
+        self.assertEqual(next(self.root.glob(".copy-*.tmp")).read_bytes(), b"keep")
+
+    async def test_cancellation_during_final_progress_preserves_copy_result(self) -> None:
+        final = asyncio.Event()
+
+        async def stream(channel, data):
+            if self.target.exists():
+                final.set()
+                await asyncio.Future()
+
+        request = Request(
+            type="request",
+            id=REQUEST_ID,
+            operation="filesystem.copy.local",
+            arguments={"path": self.source.as_posix(), "destination": self.target.as_posix()},
+        )
+        task = asyncio.create_task(self.agent.dispatch(request, stream))
+        await asyncio.wait_for(final.wait(), 3)
+        task.cancel()
+        self.assertEqual(await task, {"path": self.target.as_posix()})
 
 
 class ConnectionConfigTests(unittest.IsolatedAsyncioTestCase):

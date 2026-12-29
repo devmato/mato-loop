@@ -4,9 +4,8 @@ export const controlCenterIntegrationManifest = Object.freeze([
   { id: 'session', label: 'Session', icon: 'tune', fixed: true },
   { id: 'agent-coding', label: 'Agent-Coding', icon: 'smart_toy' },
   { id: 'git', label: 'Git', icon: 'account_tree' },
-  { id: 'files', label: 'Ablage', icon: 'folder_open' },
+  { id: 'files', label: 'Dateien', icon: 'folder_open' },
   { id: 'automation', label: 'Automationen', icon: 'schedule' },
-  { id: 'computer-files', label: 'Computer-Dateien', icon: 'folder_shared' },
   { id: 'mail', label: 'E-Mail', icon: 'mail' },
   { id: 'onedrive', label: 'OneDrive', icon: 'cloud' },
   { id: 'tbs-desk', label: 'tbs.Desk', icon: 'confirmation_number' },
@@ -41,10 +40,6 @@ export function tbsDeskControlCenterAvailable(integrations) {
 
 export function codingControlCenterAvailable(project) {
   return Boolean(project)
-}
-
-export function computerFilesControlCenterAvailable(context, executionAgents) {
-  return canLaunch(executionAgents.byId(context?.preferredExecutionAgentId), 'filesystem.list')
 }
 
 export function gitControlCenterAvailable(context, executionAgents) {

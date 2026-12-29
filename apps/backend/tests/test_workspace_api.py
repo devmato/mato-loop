@@ -44,6 +44,23 @@ def _session_context(tmp_path: Path) -> tuple[workspace_route._FileContext, Path
     )
 
 
+async def test_explorer_copy_numbers_session_files_and_dotted_directories(tmp_path, monkeypatch):
+    context, root = _session_context(tmp_path)
+    files = root / 'files'
+    (files / 'Angebot.pdf').write_bytes(b'original')
+    (files / 'Angebot - Kopie.pdf').write_bytes(b'keep')
+    (files / 'docs.v2').mkdir()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalars.return_value = MagicMock(all=lambda: [])
+    monkeypatch.setattr(workspace_route, '_file_context', AsyncMock(return_value=context))
+    for name, expected in [('Angebot.pdf', 'Angebot - Kopie (2).pdf'), ('docs.v2', 'docs.v2 - Kopie')]:
+        payload = workspace_route.CopyMoveEntryRequest(path=name, destination=name, destination_scope='session')
+        result = await workspace_route.copy_entry(payload, _user(), db, None, scope=FileScope.SESSION, rename_on_conflict=True)
+        assert result['entry']['name'] == expected
+    assert (files / 'Angebot - Kopie.pdf').read_bytes() == b'keep'
+    assert (files / 'Angebot - Kopie (2).pdf').read_bytes() == b'original'
+
+
 def test_openscad_render_request_accepts_frontend_revision_alias() -> None:
     request = OpenScadFileRenderRequest.model_validate(
         {"path": "model.scad", "expectedRevision": "a" * 64}

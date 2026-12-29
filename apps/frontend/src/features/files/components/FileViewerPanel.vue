@@ -99,6 +99,12 @@
         >
           <q-tooltip>Versionsverlauf</q-tooltip>
         </q-btn>
+        <q-btn
+          v-if="canAttachFile" class="file-icon-action" flat round dense icon="attach_file"
+          aria-label="Zum Chat hinzufügen" :loading="attachingFile" @click="attachFile"
+        >
+          <q-tooltip>Zum Chat hinzufügen</q-tooltip>
+        </q-btn>
         <q-btn v-if="canDownload" class="file-icon-action" flat round dense icon="download" aria-label="Datei herunterladen" @click="download">
           <q-tooltip>Gespeicherte Datei herunterladen</q-tooltip>
         </q-btn>
@@ -202,6 +208,10 @@
         >
           <q-item-section avatar><q-icon name="history" /></q-item-section>
           <q-item-section>Versionsverlauf</q-item-section>
+        </q-item>
+        <q-item v-if="canAttachFile" clickable v-close-popup :disable="attachingFile" @click="attachFile">
+          <q-item-section avatar><q-icon name="attach_file" /></q-item-section>
+          <q-item-section>Zum Chat hinzufügen</q-item-section>
         </q-item>
         <q-item v-if="canDownload" clickable v-close-popup aria-label="Datei herunterladen" @click="download">
           <q-item-section avatar><q-icon name="download" /></q-item-section>
@@ -540,6 +550,35 @@ const canActivateRevision = computed(() => Boolean(
   && workspace.operationAvailable('filesystem.write')
 ))
 const canDownload = computed(() => props.html ? Boolean(props.html.downloadUrl) : Boolean(directModel.value || directPdf.value) || workspace.operationAvailable('filesystem.export'))
+const attachingFile = ref(false)
+const canAttachFile = computed(() => {
+  const entry = props.entry
+  return entry?.kind === 'file' && entry.path && entry === workspace.viewedEntry
+    && !props.image && !props.model && !props.pdf && !props.html && !isHtmlFile(entry.name)
+    && !historical.value && !props.diffActive && !comparison.value?.deleted && !removalPending.value
+    && !loading.value && !loadError.value && preview.value.kind !== 'none' && canDownload.value
+    && !saving.value && !workspace.editorDirty && !workspace.editorExternalChange && !workspace.staleBinding
+    && canAttachComment.value && Boolean(commentComposer.value.attachmentScope?.value)
+})
+async function attachFile() {
+  if (!canAttachFile.value || attachingFile.value) return
+  const entry = props.entry
+  const version = previewVersion
+  const bridge = commentComposer.value
+  const scope = bridge.attachmentScope.value
+  const owner = chat.draftOwnerUserId
+  const sessionId = workspace.sessionId
+  attachingFile.value = true
+  try {
+    const file = await workspace.attachmentFile(entry)
+    if (!file || version !== previewVersion || entry !== props.entry || bridge !== commentComposer.value || !canAttachFile.value) return
+    await bridge.attachFile(file, sessionId, owner, scope)
+  } catch (error) {
+    if (!error?.isAxiosError) notifyError(error, 'Die Datei konnte nicht zum Chat hinzugefügt werden.')
+  } finally {
+    attachingFile.value = false
+  }
+}
 const stlUrl = computed(() => directModel.value?.url
   || contentUrl.value)
 const openScadViewOptions = computed(() => [
@@ -564,7 +603,7 @@ const printUrl = computed(() => {
   if (!props.entry?.path || preview.value.kind !== 'markdown') return undefined
   return router.resolve({
     name: 'markdown-print',
-    query: workspace.readRequestParams({
+    query: workspace.requestParams({
       path: props.entry.path,
       revision: preview.value.revision
     })

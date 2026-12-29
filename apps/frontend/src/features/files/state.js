@@ -73,11 +73,13 @@ export function requireWritableContext(store) {
 
 export function persistedFileView(store) {
   const filesystem = store.scope === 'filesystem'
+  // Selecting a folder's action menu does not navigate into it.
+  const file = store.selectedKind === 'file'
   return {
     scope: store.scope,
-    selectedPath: store.selectedPath,
-    selectedKind: store.selectedKind,
-    viewedFilePath: store.viewedEntry?.path || null,
+    selectedPath: file ? store.selectedPath : store.directoryPath,
+    selectedKind: file ? 'file' : 'directory',
+    viewedFilePath: file && store.viewedEntry?.path === store.selectedPath ? store.selectedPath : null,
     ...(store.scope === 'session' ? { rootIdentity: store.rootIdentity } : {}),
     executionAgentId: filesystem
       ? store.workspaceContext?.executionAgentId || null

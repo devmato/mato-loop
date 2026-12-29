@@ -41,7 +41,6 @@ import {
   browserControlCenterAvailable,
   controlCenterIntegrationManifest,
   codingControlCenterAvailable,
-  computerFilesControlCenterAvailable,
   gitLaunchAvailable,
   terminalLaunchAvailable
 } from 'src/app/control-center/manifest'
@@ -63,8 +62,7 @@ const activeProject = computed(() => projects.items.find(
 ))
 const actions = computed(() => [
   { id: 'git', label: 'Git', caption: 'Arbeitsbereich, Repository-Status und Git-Aktionen öffnen', icon: 'account_tree', available: gitLaunchAvailable(chat.activeContext, executionAgents) },
-  { id: 'files', label: 'Session-Dateien', caption: 'Dateien dieser Session öffnen', icon: 'folder_open', available: true },
-  { id: 'computer-files', label: 'Computer-Dateien', caption: 'Dateien auf dem verbundenen Computer öffnen', icon: 'folder_shared', available: computerFilesControlCenterAvailable(chat.activeContext, executionAgents) },
+  { ...controlCenterIntegrationManifest.find(item => item.id === 'files'), caption: 'Ablage und Dateien auf deinen Computern öffnen', available: true },
   { id: 'terminal', label: 'Terminal', caption: 'Terminal für diese Session öffnen', icon: 'terminal', available: terminalLaunchAvailable(chat.current, executionAgents) },
   { ...controlCenterIntegrationManifest.find((item) => item.id === 'browser'), caption: 'Browser auf dem verbundenen Computer öffnen', available: browserControlCenterAvailable(chat.current, executionAgents, integrations) },
   { id: 'coding', label: 'OpenCode', caption: 'Bestehende OpenCode-App öffnen', icon: 'code', available: codingControlCenterAvailable(activeProject.value) }

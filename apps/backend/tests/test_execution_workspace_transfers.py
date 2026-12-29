@@ -19,7 +19,9 @@ from mato_loop_backend.api.workspace_service import (
 )
 from mato_loop_backend.execution import execution_agent_connections
 from mato_loop_backend.execution.protocol import ResponseMessage
+from mato_loop_backend.files import vfs
 from mato_loop_backend.files.service import FileRoot, RootFileService
+from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import ChatSession, ExecutionAgent, UserAccount
 from mato_loop_backend.settings import GeneralSettings, InstanceLimits, SettingsStore
 
@@ -165,3 +167,72 @@ async def test_copy_normalizes_managed_source_and_agent_destination_independentl
     _, operation, payload = request.await_args_list[0].args
     assert operation == "filesystem.import"
     assert payload.items() >= {**imported, "overwrite": False}.items()
+
+
+async def test_personal_computer_copy_round_trip(tmp_path, monkeypatch) -> None:
+    user, agent_id = _user(), uuid4()
+    binding = vfs.StorageSettings().binding(user.id)
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None  # Default storage and limits.
+    db.scalars.return_value = Mock()
+    db.scalars.return_value.all.return_value = []
+    monkeypatch.setattr(vfs, "SessionStorage", lambda: SessionStorage(tmp_path / "sessions"))
+    computer = _FileContext(agent_id=agent_id, agent_operations=frozenset({
+        "filesystem.stat", "filesystem.import", "filesystem.export",
+    }))
+    monkeypatch.setattr("mato_loop_backend.api.workspace_service._agent_context", AsyncMock(return_value=computer))
+    read = AsyncMock(return_value=b"\x00data")
+    monkeypatch.setattr(workspace_route._WorkspaceClient, "read_bytes", read)
+    incoming = workspace_route.CopyMoveEntryRequest(
+        path="/tmp/source", destination="/saved", destination_scope="vfs", destination_root_identity=binding,
+    )
+    args = (incoming, user, db, None)
+    query = dict(scope=FileScope.FILESYSTEM, execution_agent_id=agent_id, current_directory="/tmp")
+    result = await workspace_route.copy_entry(*args, **query, rename_on_conflict=True)
+    assert result["entry"]["path"] == "/saved"
+    read.assert_awaited_once_with("/tmp/source", limit=vfs.MAX_VFS_BYTES)
+    with pytest.raises(ApiError) as conflict:
+        await workspace_route.copy_entry(*args, **query)
+    assert conflict.value.code == "file.pathAlreadyExists"
+    duplicate = await workspace_route.copy_entry(*args, **query, rename_on_conflict=True)
+    assert duplicate["entry"]["path"] == "/saved - Kopie"
+    personal = workspace_route.CopyMoveEntryRequest(path="/saved", destination="/saved", destination_scope="vfs")
+    numbered = await workspace_route.copy_entry(
+        personal, user, db, None, scope=FileScope.VFS, root_identity=binding, rename_on_conflict=True,
+    )
+    assert numbered["entry"]["path"] == "/saved - Kopie (2)"
+
+    monkeypatch.setattr(execution_agent_connections, "transfer_url", lambda *_: "https://test/transfer")
+    imported = {"path": "/tmp/out", "size": 5, "sha256": hashlib.sha256(b"\x00data").hexdigest()}
+    request = AsyncMock(side_effect=[imported, {"path": "/tmp/out", "kind": "file", "size": 5, "modifiedAt": 0.0}])
+    monkeypatch.setattr(workspace_route, "_agent_request", request)
+    outgoing = workspace_route.CopyMoveEntryRequest(
+        path="/saved", destination="/tmp/out", destination_scope="filesystem",
+        destination_execution_agent_id=agent_id, destination_current_directory="/tmp",
+    )
+    await workspace_route.copy_entry(outgoing, user, db, None, scope=FileScope.VFS, root_identity=binding)
+    assert request.await_args_list[0].args[2].items() >= {**imported, "overwrite": False}.items()
+
+
+@pytest.mark.parametrize(("case", "code"), [
+    ("move", "file.crossBoundaryMoveUnavailable"),
+    ("stale", "file.changed"),
+    ("mount", "file.rootMutationForbidden"),
+    ("export_disabled", "executionAgent.operationUnavailable"),
+])
+async def test_computer_to_personal_rejects_before_export(monkeypatch, case, code) -> None:
+    user, agent_id = _user(), uuid4()
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    operations = {"filesystem.stat"} if case == "export_disabled" else {"filesystem.stat", "filesystem.export"}
+    computer = _FileContext(agent_id=agent_id, agent_operations=frozenset(operations))
+    monkeypatch.setattr("mato_loop_backend.api.workspace_service._agent_context", AsyncMock(return_value=computer))
+    payload = workspace_route.CopyMoveEntryRequest(
+        path="/tmp/source", destination="/Sessions" if case == "mount" else "/saved", destination_scope="vfs",
+        destination_root_identity=vfs.StorageSettings().binding(uuid4() if case == "stale" else user.id),
+    )
+    transfer = workspace_route.move_entry if case == "move" else workspace_route.copy_entry
+    with pytest.raises(ApiError) as error:
+        await transfer(payload, user, db, None, scope=FileScope.FILESYSTEM, execution_agent_id=agent_id)
+    assert error.value.code == code
+    db.commit.assert_not_awaited()

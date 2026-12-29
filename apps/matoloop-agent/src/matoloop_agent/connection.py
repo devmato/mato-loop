@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from .activity import AgentActivity
 from .browser_contracts import BROWSER_ARGUMENT_MODELS, BrowserProfileArguments
 from .config import AgentConfig
+from .copy_progress import CopyProgress
 from .credentials import CredentialError, ResolvedCredential, confirm_signing_key
 from .errors import AgentError, argument_details, filesystem_error_code
 from .maintenance_results import replay_maintenance_results
@@ -424,6 +425,16 @@ class MatoLoopAgent:
                 arguments.parents,
             )
         if isinstance(arguments, CopyMoveArguments):
+            if operation == "filesystem.copy.local":
+                progress = CopyProgress(self.config.explorer_transfer_limit)
+                async with progress.reporting(stream):
+                    return await progress.work(
+                        self.filesystem.copy_or_move,
+                        arguments.path,
+                        arguments.destination,
+                        move=False,
+                        progress=progress,
+                    )
             return await _run_mutation(
                 self.filesystem.copy_or_move,
                 arguments.path,
@@ -443,6 +454,18 @@ class MatoLoopAgent:
                 arguments.recursive,
             )
         if isinstance(arguments, ImportArguments):
+            if operation == "filesystem.import.stream":
+                progress = CopyProgress(self.config.explorer_transfer_limit)
+                progress.start(arguments.size)
+                staging = self.filesystem.staged_import(arguments.path, progress)
+                async with progress.reporting(stream), progress.opened(staging) as target:
+                    await self.transfer.download_into(
+                        arguments.transfer,
+                        target,
+                        expected_sha256=arguments.sha256,
+                        progress=progress,
+                    )
+                return {"path": arguments.path, "size": arguments.size, "sha256": arguments.sha256}
             transfer_dir = self.config.data_dir / "transfers"
             temporary = await self.transfer.download(
                 arguments.transfer,
@@ -462,9 +485,13 @@ class MatoLoopAgent:
             finally:
                 temporary.unlink(missing_ok=True)
         if isinstance(arguments, ExportArguments):
-            export = self.filesystem.open_export(arguments.path)
-            handle, size, digest = await asyncio.to_thread(export.__enter__)
-            try:
+            streaming = operation == "filesystem.export.stream"
+            progress = CopyProgress(self.config.explorer_transfer_limit)
+            export = self.filesystem.open_export(arguments.path, progress if streaming else None)
+            async with (
+                progress.reporting(stream if streaming else None),
+                progress.opened(export) as (handle, size, digest),
+            ):
                 if arguments.expected_sha256 is not None and digest != arguments.expected_sha256:
                     raise AgentError("file.changed", "File changed since it was selected")
                 await self.transfer.upload(
@@ -472,9 +499,8 @@ class MatoLoopAgent:
                     handle,
                     size=size,
                     sha256=digest,
+                    **({"progress": progress} if streaming else {}),
                 )
-            finally:
-                await asyncio.to_thread(export.__exit__, None, None, None)
             return {"size": size, "sha256": digest}
         if isinstance(arguments, CacheEnsureArguments):
             if arguments.artifact.backend_id != backend_id:
@@ -682,6 +708,8 @@ class MatoLoopAgent:
 
                 try:
                     result = await self.dispatch(request, stream, backend_id=hello.agent_id)
+                    # Dispatch may have committed. A late cancel must not replace its reply.
+                    completed.add(request.id)
                     await send(Response(id=request.id, ok=True, result=result))
                 except asyncio.CancelledError:
                     with suppress(Exception):
@@ -765,9 +793,11 @@ class MatoLoopAgent:
                             tasks[message.id].add_done_callback(
                                 lambda _, key=message.id: finish(key)
                             )
+                            # Install the handler before a buffered cancel can arrive.
+                            await asyncio.sleep(0)
                     elif isinstance(message, Cancel):
                         task = tasks.get(message.id)
-                        if task is not None:
+                        if task is not None and message.id not in completed:
                             task.cancel()
             finally:
                 try:

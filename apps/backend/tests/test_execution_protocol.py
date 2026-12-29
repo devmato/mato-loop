@@ -223,6 +223,9 @@ def test_supported_operations_match_the_execution_agent() -> None:
         "filesystem.delete",
         "filesystem.edit",
         "filesystem.copy",
+        "filesystem.copy.local",
+        "filesystem.import.stream",
+        "filesystem.export.stream",
         "filesystem.move",
         "filesystem.patch",
         "filesystem.import",
@@ -446,6 +449,36 @@ async def test_caller_cancellation_sends_cancel_and_ignores_late_response() -> N
         ),
     )
     assert manager.is_connected(hello.agent_id)
+
+
+@pytest.mark.parametrize("committed", [False, True, None])
+async def test_copy_cancellation_waits_for_the_actual_agent_result(committed, monkeypatch) -> None:
+    if committed is None:
+        monkeypatch.setattr("mato_loop_backend.execution.manager.COPY_CANCEL_TIMEOUT_SECONDS", 0.02)
+    manager = ExecutionAgentConnectionManager()
+    socket = FakeWebSocket()
+    operation = "filesystem.copy.local"
+    agent = _hello(operations=[operation])
+    await manager.register(agent, socket)
+    task = asyncio.create_task(manager.request(agent.agent_id, operation, {}))
+    await asyncio.sleep(0)
+    request_id = json.loads(socket.sent[0])["id"]
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done() and json.loads(socket.sent[-1]) == {"type": "cancel", "id": request_id}
+    if committed is None:
+        with pytest.raises(ExecutionAgentError, match="outcomeUnknown"):
+            await task
+        return
+    result = {"result": {"path": "/to"}} if committed else {"error": {"code": "operation.cancelled"}}
+    await manager.receive(agent.agent_id, socket, json.dumps({
+        "type": "response", "id": request_id, "ok": committed, **result,
+    }))
+    if committed:
+        assert (await task).result == result["result"]
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 async def test_caller_cancellation_abandons_dispatched_workspace_mutation() -> None:

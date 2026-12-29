@@ -83,7 +83,7 @@ In den Listen für Skills, Agenten, Provider, Modelle, Integrationen und MCP-Ser
 
 ## Control Center
 
-Die schwebende Schaltfläche öffnet das Control Center. **Session** ist der feste Einstellungsbereich. Neue Sessions haben außerdem die App **Ablage**; **Computer-Dateien**, **Automationen**, **Terminal**, **Browser** und andere verfügbare Apps fügst du über den Launcher hinzu. Sessiongebundene Apps können einen Entwurf als leere Session speichern.
+Die schwebende Schaltfläche öffnet das Control Center. **Session** ist der feste Einstellungsbereich. Neue Sessions haben außerdem die App [**Dateien**](dateien-und-arbeitsordner.md) für Ablage und Computer. **Automationen**, **Terminal**, **Browser** und andere verfügbare Apps fügst du über den Launcher hinzu. Sessiongebundene Apps können einen Entwurf als leere Session speichern.
 
 Apps lassen sich umordnen und aus der Session entfernen. Eine Automation läuft danach weiter. **Browser aus Session entfernen** ist eine Ausnahme: Nach Rückfrage werden die [Browserdaten auf dem ausgewählten Computer](browser.md#browserdaten-loschen) gelöscht. Das Zuklappen des Panels erhält Tabs und Dateientwürfe und beendet den Browser nicht. Beim Schließen einer Datei mit ungespeicherten Änderungen erscheint eine Rückfrage. Der feste Sessionbereich kann nicht entfernt werden.
 

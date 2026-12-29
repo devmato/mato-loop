@@ -137,6 +137,8 @@ class PersonalStorage:
             if path == '.':
                 self._prepare(create=False)
                 return entry(path, 'directory', None, None)
+            if '/' not in path and not self._prepare(create=False):
+                raise RootFileError('file.pathNotFound', 'Path not found')
             with self._parent(path) as (fd, name):
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):

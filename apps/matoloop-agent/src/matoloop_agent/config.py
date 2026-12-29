@@ -72,6 +72,10 @@ class AgentConfig(BaseModel):
     _data_directory: Path = PrivateAttr(default_factory=Path.cwd)
 
     @property
+    def explorer_transfer_limit(self) -> int | None:
+        return self.max_transfer_bytes if "max_transfer_bytes" in self.model_fields_set else None
+
+    @property
     def interactive_shell_timeout_seconds(self) -> float | None:
         # The legacy field default is not an administrator-configured maximum.
         return self.max_timeout_seconds if "max_timeout_seconds" in self.model_fields_set else None

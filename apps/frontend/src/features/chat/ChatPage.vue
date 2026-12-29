@@ -530,18 +530,32 @@ function updateComposerDraft(message, scopeKey) {
 const canQuote = computed(() => Boolean(composer.value) && !composer.value?.quoteEditing && !composerActionsDisabled.value)
 const fileCommentComposer = inject(fileCommentComposerKey, null)
 const canAttachFileComment = computed(() => canQuote.value && !composerDraftDisabled.value)
+const attachmentScope = computed(() => canAttachFileComment.value && !voice.active && !composer.value?.hasAudioActivity?.()
+  && chat.activeAttachmentDraft.length < instanceLimits.maxAttachmentsPerMessage ? composerScopeKey.value : null)
+function matchesFileDraft(sessionId, owner) {
+  return canAttachFileComment.value && owner === chat.draftOwnerUserId && (!sessionId || sessionId === chat.current?.id)
+}
+async function showAttachedDraft(scope) {
+  if (!$q.screen.gt.sm && controlCenter.open) {
+    try { await controlCenter.setOpen(false) } catch { /* The API handler reports the error. */ }
+  }
+  if (scope === composerScopeKey.value) controlCenterMaximized.value = false
+}
 const fileCommentBridge = {
   available: canAttachFileComment,
+  attachmentScope,
+  async attachFile(file, sessionId, owner, scope) {
+    if (!scope || scope !== attachmentScope.value || !matchesFileDraft(sessionId, owner)) return false
+    if (!addAttachmentFiles([file])?.added) return false
+    $q.notify({ type: 'positive', message: 'Datei zum Chatentwurf hinzugefügt.' })
+    await showAttachedDraft(scope)
+    return true
+  },
   async attach(quote, sessionId, owner) {
-    if (!canAttachFileComment.value || owner !== chat.draftOwnerUserId
-      || (sessionId && sessionId !== chat.current?.id)) return false
+    if (!matchesFileDraft(sessionId, owner)) return false
     const scope = composerScopeKey.value
     const added = await composer.value?.insertQuote(quote, { focus: false })
-    if (scope !== composerScopeKey.value) return added
-    if (added && !$q.screen.gt.sm && controlCenter.open) {
-      try { await controlCenter.setOpen(false) } catch { /* The API handler reports the error. */ }
-    }
-    if (added) controlCenterMaximized.value = false
+    if (added && scope === composerScopeKey.value) await showAttachedDraft(scope)
     return added
   }
 }
@@ -1028,6 +1042,7 @@ function addAttachmentFiles(files, done, options) {
   const result = chat.addAttachmentFiles(files, options)
   if (result.error) $q.notify({ type: 'negative', message: result.error })
   done?.(result)
+  return result
 }
 
 watch(() => chat.outboxSaving, saving => {

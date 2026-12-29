@@ -409,7 +409,7 @@ describe('chat drafts', () => {
     expect(chat.activeDraft).toBe('Nicht verlieren')
   })
 
-  it('creates the session when the already visible Ablage tab is activated', async () => {
+  it('creates the session when the already visible Dateien tab is activated', async () => {
     const center = useControlCenterStore()
     api.post.mockImplementation(async (_url, payload) => ({ data: { session: {
       id: 'session-files', projectId: null, controlCenter: {

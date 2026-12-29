@@ -525,21 +525,36 @@ describe('control center store', () => {
     expect(store.activeAppId).toBe('files')
   })
 
-  it('returns to each file explorer rather than a neighboring file tab', async () => {
+  it('merges legacy explorer tabs and retains both views and the active computer', () => {
     const store = useControlCenterStore()
-    await store.ensureApp('computer-files')
+    const computer = {
+      scope: 'filesystem', selectedPath: '/repo/src', selectedKind: 'directory', viewedFilePath: null,
+      currentDirectory: '/repo', executionAgentId: 'agent-1'
+    }
+    store.syncSession({ id: 'session-1', controlCenter: {
+      tabs: [tab('computer-files'), tab('files')], activeAppId: 'computer-files',
+      fileView: sessionFileView, fileViews: { filesystem: computer }
+    } })
+    expect(store.tabs).toEqual([tab('session'), tab('files')])
+    expect(store.activeAppId).toBe('files')
+    expect(store.fileView).toEqual(computer)
+    expect(store.fileViews).toEqual({ session: sessionFileView, filesystem: computer })
+  })
+
+  it('returns to Files from either storage rather than a neighboring file tab', async () => {
+    const store = useControlCenterStore()
     const stored = await store.openFile({
       scope: 'session', path: 'notes.md', rootIdentity: '550e8400-e29b-41d4-a716-446655440000'
     }, { returnTabId: 'files' })
     const local = await store.openFile({
       scope: 'filesystem', path: '/repo/local.md', executionAgentId: 'agent-1', currentDirectory: '/repo'
-    }, { returnTabId: 'computer-files' })
+    }, { returnTabId: 'files' })
 
     await store.closeFile(local)
     const afterLocal = store.activeAppId
     await store.openApp(stored)
     await store.closeFile(stored)
-    expect([afterLocal, store.activeAppId]).toEqual(['computer-files', 'files'])
+    expect([afterLocal, store.activeAppId]).toEqual(['files', 'files'])
   })
 
   it('reveals a legacy read-only computer tab as an editable file from session state', async () => {

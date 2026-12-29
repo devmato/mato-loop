@@ -16,8 +16,10 @@ MAX_OUTPUT_BYTES = 1_048_576
 MCP_MANAGE_OPERATION = "integration.mcp.manage"
 INTERACTIVE_SHELL_RUN_OPERATION = "shell.run.chat"
 FILESYSTEM_GREP_OPERATION = "filesystem.grep.extended"
+EXPLORER_COPY_OPERATIONS = frozenset({"filesystem.copy.local", "filesystem.export.stream", "filesystem.import.stream"})
 SUPPORTED_OPERATIONS = frozenset(
     {
+        *EXPLORER_COPY_OPERATIONS,
         "cache.clear",
         "cache.ensure",
         "cache.skills.prepare",
@@ -172,7 +174,7 @@ class RequestMessage(WireModel):
 class EventMessage(WireModel):
     type: Literal["event"]
     id: UUID
-    event: Literal["stdout", "stderr"]
+    event: Literal["stdout", "stderr", "progress"]
     data: str = Field(max_length=MAX_EVENT_BYTES)
 
 

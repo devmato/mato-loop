@@ -128,6 +128,7 @@ function normalizedTab(value) {
       fileTarget: target
     }
   }
+  if (value?.appId === 'computer-files') return appTab('files')
   if (!controlCenterIntegrationIds.has(value?.appId)) return null
   const definition = appTab(value.appId)
   return definition.appId === 'file-viewer' ? null : definition
@@ -174,7 +175,8 @@ function normalizeState(value) {
     seen.add(normalized.tabId)
     tabs.push(normalized)
   }
-  const requestedActive = value?.activeTabId || value?.activeAppId
+  const savedActive = value?.activeTabId || value?.activeAppId
+  const requestedActive = savedActive === 'computer-files' ? 'files' : savedActive
   const activeAppId = tabs.some((tab) => tab.tabId === requestedActive)
     ? requestedActive
     : tabs[0]?.tabId || null
@@ -186,7 +188,8 @@ function normalizeState(value) {
   if (legacyFileView && !fileViews[legacyFileView.scope]) {
     fileViews[legacyFileView.scope] = legacyFileView
   }
-  return { tabs, activeAppId, browserTabHandled: value?.browserTabHandled === true, fileView: legacyFileView, fileViews }
+  const fileView = savedActive === 'computer-files' ? fileViews.filesystem : legacyFileView
+  return { tabs, activeAppId, browserTabHandled: value?.browserTabHandled === true, fileView, fileViews }
 }
 
 function normalizeFileView(value) {
@@ -286,7 +289,7 @@ export const useControlCenterStore = defineStore('control-center', {
     activeContentId: (state) => state.activeGlobalSectionId || state.activeAppId,
     activeTab: (state) => state.tabs.find((tab) => tab.tabId === state.activeAppId) || null,
     tabComputerId: state => id => {
-      if (['terminal', 'computer-files', 'git', 'browser'].includes(id)) {
+      if (['terminal', 'git', 'browser'].includes(id)) {
         const chat = useChatStore()
         return (state.sessionId ? chat.current : chat.activeContext)?.preferredExecutionAgentId
       }

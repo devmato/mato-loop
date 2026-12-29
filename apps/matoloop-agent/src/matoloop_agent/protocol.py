@@ -237,7 +237,7 @@ class Response(StrictModel):
 class Event(StrictModel):
     type: Literal["event"] = "event"
     id: str = Field(pattern=UUID_PATTERN)
-    event: Literal["stdout", "stderr"]
+    event: Literal["stdout", "stderr", "progress"]
     data: str = Field(max_length=65_536)
 
 
@@ -446,6 +446,10 @@ class ImportArguments(PathArguments):
     size: int = Field(ge=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     overwrite: bool = False
+
+
+class StreamImportArguments(ImportArguments):
+    overwrite: Literal[False] = False
 
 
 class ExportArguments(PathArguments):
@@ -804,9 +808,12 @@ ARGUMENT_MODELS: dict[str, type[StrictModel] | TypeAdapter] = {
     "filesystem.rename": RenameArguments,
     "filesystem.delete": DeleteArguments,
     "filesystem.copy": CopyMoveArguments,
+    "filesystem.copy.local": CopyMoveArguments,
     "filesystem.move": CopyMoveArguments,
     "filesystem.import": ImportArguments,
+    "filesystem.import.stream": StreamImportArguments,
     "filesystem.export": ExportArguments,
+    "filesystem.export.stream": ExportArguments,
     "shell.run": ShellArguments,
     INTERACTIVE_SHELL_RUN_OPERATION: InteractiveShellArguments,
     "shell.inspect": ShellInspectArguments,

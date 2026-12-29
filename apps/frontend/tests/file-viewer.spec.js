@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, shallowRef } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { copyToClipboard } from 'quasar'
@@ -10,6 +10,8 @@ import { useControlCenterStore } from '../src/stores/control-center'
 import { useWorkspaceStore } from '../src/stores/workspace'
 import { useExecutionAgentStore } from '../src/stores/execution-agents'
 import { useGitChangesStore } from '../src/features/files/git-store'
+import { fileCommentComposerKey } from '../src/features/files/file-comments'
+import { useChatStore } from '../src/features/chat/store'
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), api: { get: vi.fn(), put: vi.fn() } }))
 
@@ -155,7 +157,7 @@ it('activates a historical revision only after confirmation', async () => {
   expect(activate).toHaveBeenCalledWith('note.txt', 1, state)
 })
 
-async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = null, agentConnected = true, toolbar, viaApp = false, fullscreen = false, fullscreenToggle = false, previewError = null, deletedDiff = false, historical = false } = {}) {
+async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = null, agentConnected = true, toolbar, viaApp = false, fullscreen = false, fullscreenToggle = false, previewError = null, deletedDiff = false, historical = false, composer } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const workspace = useWorkspaceStore()
@@ -190,6 +192,7 @@ async function mountLiveViewer({ kind = 'text', path = 'note.txt', fileAction = 
     toolbar ? { toolbar } : undefined
   ) })
   app.use(pinia)
+  if (composer) app.provide(fileCommentComposerKey, shallowRef(composer))
   app.config.globalProperties.$q = { screen: { gt: { xs: true }, lt: { sm: false } } }
   for (const name of ['QToolbar', 'QToolbarTitle', 'QTooltip', 'QSeparator', 'QBanner', 'QSpinner', 'QIcon', 'QCard', 'QCardSection', 'QCardActions', 'QItemSection', 'QItemLabel', 'QChip', 'QList']) {
     app.component(name, { render() { return h('div', {
@@ -638,6 +641,20 @@ it('does not forward an absent app toolbar over the editor default', async () =>
   const { root } = await mountLiveViewer({ viaApp: true })
   expect(root.querySelectorAll('[role="toolbar"]')).toHaveLength(1)
   expect(root.querySelector('[data-editor-toolbar]')).not.toBeNull()
+})
+
+it('adds the saved file from the editor menu to the active chat draft', async () => {
+  const { root } = await mountLiveViewer({ viaApp: true, composer: {
+    available: shallowRef(true), attachmentScope: shallowRef('draft'),
+    attachFile: file => useChatStore().addAttachmentFiles([file])
+  } })
+  const chat = useChatStore()
+  chat.draftOwnerUserId = 'owner'
+  chat.current = { id: 'session-id' }
+  await nextTick()
+  mocks.api.get.mockResolvedValueOnce({ data: new Blob(['original']) })
+  button(root.querySelector('[data-file-menu]'), 'Zum Chat hinzufügen').click()
+  await vi.waitFor(() => expect(chat.activeAttachmentDraft.map(item => item.file.name)).toEqual(['note.txt']))
 })
 
 it('uses existing file actions from the editor menu without exporting an unsaved PDF or switching versions', async () => {
