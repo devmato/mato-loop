@@ -119,7 +119,6 @@ def select_turn_tools(
     tool_budget_exhausted: bool,
     max_integration_overview_characters: int = DEFAULT_INTEGRATION_OVERVIEW_CHARACTERS,
     end_turn_available: bool = False,
-    wakeup_available: bool = True,
     remaining_tool_calls: int | None = None,
     configured_webfetch_provider: str | None = None,
     discovery_records: list[Message] | None = None,
@@ -202,7 +201,7 @@ def select_turn_tools(
             toolset = toolset.without("session_handoff", "project_create", "create_automation", "edit_automation", "run_automation")
         if not main_chat or run.automation_origin or delegated:
             toolset = toolset.without(*SHELL_JOB_TOOLS, "schedule_wakeup")
-        elif not wakeup_available or remaining_tool_calls == 1:
+        elif remaining_tool_calls == 1:
             toolset = toolset.without("schedule_wakeup")
         if ceiling is not None:
             toolset = toolset.only(*ceiling["toolNames"])

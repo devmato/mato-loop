@@ -15,9 +15,7 @@
               v-if="todos.length"
               icon="checklist"
               :aria-label="`Aufgaben · ${completedCount} von ${todos.length} erledigt`"
-              :expanded="selected === 'todos'"
-              :aria-controls="selected === 'todos' ? detailsId : undefined"
-              @click="toggle('todos')"
+              v-bind="chipControls('todos')"
             >
               <span class="session-activity__label">Aufgaben ·</span>
               <span class="session-activity__count session-activity__count--tasks">{{ completedCount }}/{{ todos.length }}</span>
@@ -26,9 +24,7 @@
               v-if="subagents.length"
               icon="account_tree"
               :aria-label="`Subagenten · ${subagents.length} aktiv`"
-              :expanded="selected === 'subagents'"
-              :aria-controls="selected === 'subagents' ? detailsId : undefined"
-              @click="toggle('subagents')"
+              v-bind="chipControls('subagents')"
             >
               <span class="session-activity__label">Subagenten ·</span>
               <span class="session-activity__count">{{ subagents.length }}</span>
@@ -38,9 +34,7 @@
               v-if="wakeup"
               icon="hourglass_empty"
               :aria-label="`Wartet · ${remaining}`"
-              :expanded="selected === 'wakeup'"
-              :aria-controls="selected === 'wakeup' ? detailsId : undefined"
-              @click="toggle('wakeup')"
+              v-bind="chipControls('wakeup')"
             >
               <span class="session-activity__label">Wartet ·</span>
               <span class="session-activity__count" role="timer">{{ remaining }}</span>
@@ -49,9 +43,7 @@
               v-for="job in shellJobs" :key="job.id"
               icon="terminal"
               :aria-label="`Shell: ${job.command || 'Befehl'} · ${shellJobStatus(job)}`"
-              :expanded="job.id === selectedJob?.id"
-              :aria-controls="job.id === selectedJob?.id ? detailsId : undefined"
-              @click="toggle(job.id)"
+              v-bind="chipControls(job.id)"
             >
               <span class="ellipsis session-activity__command">{{ shellCommandPreview(job.command) || 'Shell-Befehl' }}</span>
               <template #action>
@@ -71,9 +63,7 @@
               v-if="compacting"
               icon="compress"
               aria-label="Kontextverdichtung läuft"
-              :expanded="selected === 'compaction'"
-              :aria-controls="selected === 'compaction' ? detailsId : undefined"
-              @click="toggle('compaction')"
+              v-bind="chipControls('compaction')"
             >
               <span class="session-activity__label">Kontextverdichtung</span>
             </SessionActivityChip>
@@ -199,8 +189,13 @@ watch(() => props.wakeup?.dueAt, (dueAt, _, onCleanup) => {
 const selected = ref(null)
 const compacting = computed(() => props.backgroundCompaction?.ready === false)
 const selectedJob = computed(() => props.shellJobs.find(job => job.id === selected.value))
-function toggle(section) {
-  selected.value = selected.value === section ? null : section
+function chipControls(section) {
+  const expanded = selected.value === section
+  return {
+    expanded,
+    'aria-controls': expanded ? detailsId : undefined,
+    onClick: () => { selected.value = expanded ? null : section }
+  }
 }
 watch(() => {
   if (selected.value === 'todos') return props.todos.length > 0

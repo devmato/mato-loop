@@ -11,7 +11,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent import wakeups
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.events import run_events
@@ -110,39 +109,14 @@ def _unreported_instruction(runtime: type[AgentRuntime], child: ChildTask) -> as
     return instruction if instruction is not child.reported_instruction_wait else None
 
 
-async def wait_for_work(runtime: type[AgentRuntime], run_id: UUID) -> bool:
-    """Resume on child updates, direct input or timeout. Finish if only a cancelled timer remains."""
-    from mato_loop_backend.agent.run_support import _publish_run_phase
-
-    tracked = _children.get(run_id, {})
-    await _publish_run_phase(
-        run_id, "processing_tool", tool="task" if tracked else "schedule_wakeup",
-        activityLabel="Subagenten arbeiten" if tracked else "Agent wartet",
-    )
-    wakeup = runtime._continuation_wakeups.setdefault(run_id, asyncio.Event())
-    while True:
-        # Producers record state before signaling. Recheck it without yielding
-        # after clearing, and never wait again on an already completed signal task.
-        wakeup.clear()
-        if run_id in runtime._pending_continuations or any(
-            _unreported_instruction(runtime, child) is not None for child in tracked.values()
-        ):
-            return True
-        pending = [child.task for child in tracked.values() if not child.task.done()]
-        timer = wakeups.pending(run_id)
-        if timer and timer.action == "cancel" and not tracked and run_id not in runtime._continuations:
-            runtime._cancellable_runs.discard(run_id)
-            await _publish_run_phase(run_id, "finalizing")
-            return False
-        timeout = timer.remaining() if timer and timer.action != "cancel" else None
-        if len(pending) < len(tracked) or timeout == 0 or (not pending and timeout is None):
-            return True
-        signal = asyncio.create_task(wakeup.wait())
-        try:
-            await asyncio.wait([*pending, signal], timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            signal.cancel()
-            await asyncio.gather(signal, return_exceptions=True)
+def pending_child_tasks(runtime: type[AgentRuntime], run_id: UUID) -> list[asyncio.Task[None]] | None:
+    """Return None when a child update is ready, otherwise the tasks still running."""
+    tasks = []
+    for child in _children.get(run_id, {}).values():
+        if child.task.done() or _unreported_instruction(runtime, child) is not None:
+            return None
+        tasks.append(child.task)
+    return tasks
 
 
 def forget_children(run_id: UUID, children: list[ChildTask]) -> None:

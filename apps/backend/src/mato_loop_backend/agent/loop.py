@@ -24,6 +24,7 @@ from mato_loop_backend.agent.memory_context import prepare_memory_context
 from mato_loop_backend.agent.model_turn import (
     ProviderContextRejected,
     complete_model_turn,
+    mark_continuation,
     persist_model_response,
 )
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
@@ -54,6 +55,7 @@ from mato_loop_backend.agent.run_support import (
     logger,
 )
 from mato_loop_backend.agent.run_timing import run_timing_payload, transition_run_status
+from mato_loop_backend.agent.run_wait import keeps_run_open, wait_for_work
 from mato_loop_backend.agent.session_context import (
     assistant_review,
     assistant_session_id,
@@ -72,10 +74,8 @@ from mato_loop_backend.agent.subagents import (
     apply_delegation_ceiling,
     delegation_snapshot,
     deliver_updates,
-    has_children,
     integration_ceiling_ids,
     stop_children_waiting_for_instruction,
-    wait_for_work,
 )
 from mato_loop_backend.agent.tool_round import execute_tool_batch
 from mato_loop_backend.agent.turn_context import TurnCounts, build_turn_context
@@ -311,7 +311,6 @@ async def execute_loop_body(
         if had_draft:
             await run_events.publish(run.id, {"type": "message.continued"})
 
-    wakeups_fired = 0
     wakeup_hint = ""
     last_tool_result_at: float | None = None
     counts = TurnCounts()
@@ -371,7 +370,7 @@ async def execute_loop_body(
         if tool_execution_stopped:
             await wakeups.clear(run.id)
         elif timer := wakeups.pending(run.id):
-            wakeups_fired, wakeup_hint = await timer.advance(run.id, wakeups_fired)
+            wakeup_hint = await timer.advance(run.id)
         if tool_budget_exhausted:
             memory_write_pending = False
             openscad_render_pending = False
@@ -399,16 +398,15 @@ async def execute_loop_body(
             chat_session, agent_profile_id,
         )
         apply_run_target(ai_settings, run, input_metadata)
-        shell_delivery_allowed = False
+        shell_ready = None
         if shell_continuation or run.execution_agent_id is not None and not delegated and not run.automation_origin:
             current_model = agent_run_support._model_for_id(ai_settings, run.model_config_id or ai_settings.default_model_id)
             current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
-            shell_delivery_allowed = current_provider is not None and current_model is not None
-            if not shell_delivery_allowed and shell_continuation:
-                raise AgentRunError("session.queueContextChanged")
-            if shell_delivery_allowed:
-                await deliver_round(db, chat_session, run)
+            if current_provider is not None and current_model is not None:
+                shell_ready = await deliver_round(db, chat_session, run)
                 apply_run_session_settings(chat_session, run)
+            elif shell_continuation:
+                raise AgentRunError("session.queueContextChanged")
         runtime_settings, instance_limits, memory_settings = await SettingsStore.load_turn_settings(db, chat_session.user_id)
         integration_settings = await load_effective_integrations(
             db, chat_session.user_id
@@ -540,12 +538,10 @@ async def execute_loop_body(
             render_pending=openscad_render_pending,
             configured_webfetch_provider=configured_webfetch_provider,
             tool_budget_exhausted=tool_budget_exhausted,
-            wakeup_available=wakeups_fired < wakeups.MAX_WAKEUPS,
             end_turn_available=(
-                shell_delivery_allowed and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
-                and openscad_source_review_pending is None and not has_children(run.id) and not wakeups.pending(run.id)
-                and run.execution_agent_id is not None and chat_session.session_type == "chat"
-                and chat_session.parent_session_id is None and run.parent_run_id is None and not run.automation_origin
+                shell_ready is not None and not tool_execution_stopped and not memory_write_pending and not openscad_render_pending
+                and openscad_source_review_pending is None and not keeps_run_open(run.id)
+                and run.parent_run_id is None
                 and await has_pending_shell_result(db, run, records)
             ),
             remaining_tool_calls=(None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used)),
@@ -785,7 +781,6 @@ async def execute_loop_body(
                 round_context="\n\n".join(filter(None, (
                     disabled_hint,
                     wakeup_hint,
-                    "Wakeup limit reached for this run. Do not reschedule." if wakeups_fired >= wakeups.MAX_WAKEUPS else None,
                     _TOOL_REPAIR_FINALIZATION_HINT if tool_repair_finalization else tool_budget_prompt(
                         None if tool_call_limit is None else max(0, tool_call_limit - tool_calls_used),
                     ),
@@ -1128,10 +1123,10 @@ async def execute_loop_body(
         if rejected_final_response:
             raise AgentRunError("agent.repeatedToolCall" if tool_repair_finalization else "agent.toolCallLimitReached")
         if not normalized_calls:
-            if has_children(run.id) or wakeups.pending(run.id):
+            if keeps_run_open(run.id):
                 if tool_execution_stopped:
                     await stop_children_waiting_for_instruction(cls, run.id)
-                if not await wait_for_work(cls, run.id):
+                if not await wait_for_work(cls, run.id, shell_ready):
                     return
                 continue
             await agent_run_support._publish_run_phase(run.id, "finalizing")
@@ -1259,6 +1254,8 @@ async def execute_loop_body(
         timer = wakeups.pending(run.id)
         if (timer and timer is not previous_wakeup and len(normalized_calls) == 1
                 and not budget_finalization and not tool_repair_finalization):
+            if assistant.content:
+                await mark_continuation(db, run, assistant)
             last_tool_result_at = None
-            if not await wait_for_work(cls, run.id):
+            if not await wait_for_work(cls, run.id, shell_ready):
                 return

@@ -2056,7 +2056,7 @@ async def test_active_run_cancellation_is_requested_without_waiting(monkeypatch,
 
 @pytest.mark.parametrize("action", ["resume", "cancel"])
 async def test_wakeup_control_targets_only_the_current_timer(action, monkeypatch):
-    from mato_loop_backend.agent import subagents, wakeups
+    from mato_loop_backend.agent import run_wait, wakeups
     from mato_loop_backend.api.routes.sessions import control_wakeup
     from mato_loop_backend.events import run_events
 
@@ -2075,7 +2075,7 @@ async def test_wakeup_control_targets_only_the_current_timer(action, monkeypatch
             await control_wakeup(session.id, run.id, old.id, action, user, db)
         assert stale.value.status_code == 409
         current = wakeups.pending(run.id)
-        waiting = asyncio.create_task(subagents.wait_for_work(AgentRuntime, run.id))
+        waiting = asyncio.create_task(run_wait.wait_for_work(AgentRuntime, run.id))
         await asyncio.sleep(0)
         assert not waiting.done()
         response = await control_wakeup(session.id, run.id, current.id, action, user, db)

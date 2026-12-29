@@ -60,11 +60,14 @@ describe('chat transcript', () => {
       .toEqual([['Question', 'Answer', 'Follow-up'], ['Question', 'Answer', 'Follow-up']])
   })
 
-  it('updates the live reply including its continuation prefix without rebuilding the transcript', () => {
+  it('keeps wait replies separate while streaming without rebuilding the transcript', () => {
     const text = ref('First chunk')
     const hasText = computed(() => Boolean(text.value))
     const transcript = computed(() => buildChatTranscript([
       { id: 'user', role: 'user', content: 'Start' },
+      { id: 'timer', role: 'assistant', content: 'Checking later', continuationSegment: true, toolCalls: [
+        { id: 'wait', name: 'schedule_wakeup' }
+      ] },
       { id: 'partial', role: 'assistant', content: 'Prefix', continuationSegment: true },
       { id: 'update', role: 'assistant', kind: 'subagent_update', continuationSegment: true,
         content: 'Aktualisierungen delegierter Aufgaben sind eingetroffen.' }
@@ -73,8 +76,9 @@ describe('chat transcript', () => {
     } }))
     const original = transcript.value
     text.value += ' and more'
-    expect([transcript.value === original, chatMessageText(transcript.value.messages.at(-1))])
-      .toEqual([true, 'Prefix\n\nFirst chunk and more'])
+    expect([transcript.value === original, ...transcript.value.messages.slice(1).map(message =>
+      [chatMessageText(message), message.currentTurn])])
+      .toEqual([true, ['Checking later', false], ['Prefix', false], ['First chunk and more', true]])
   })
 
   it('does not give a new run result to an unanswered earlier call with the same id', () => {

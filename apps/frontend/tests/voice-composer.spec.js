@@ -1116,7 +1116,7 @@ describe('voice attachment composer', () => {
     } finally { focusSpy.mockRestore() }
   })
 
-  it('highlights the reply from the linked section after joining it to newer turns', async () => {
+  it('highlights the linked intermediate reply itself after joining newer turns', async () => {
     const id = '550e8400-e29b-41d4-a716-446655440005'
     const message = (id, role, second) => ({ id, role, content: id, createdAt: `2026-01-01T00:00:0${second}Z` })
     const section = [message('user', 'user', 1), { ...message(id, 'assistant', 2), continuationSegment: true }, message('reply', 'assistant', 3)]
@@ -1125,7 +1125,7 @@ describe('voice attachment composer', () => {
       : url.endsWith('/window') ? { items: section, newerCursor: 'reply' } : { items: [] } }))
     await router.push(`/?session=session-1&message=${id}`)
     showPage.value = true
-    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId).toBe('reply'))
+    await vi.waitFor(() => expect(root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId).toBe(id))
   })
 
   it('shows the saved command prompt instead of its invocation in the user message', async () => {

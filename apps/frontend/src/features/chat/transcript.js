@@ -11,6 +11,10 @@ function hasMessageText(message) {
   return Boolean(message.content || message.liveText)
 }
 
+function isWaitReply(message) {
+  return message?.continuationSegment && Boolean(message.content?.trim())
+}
+
 function finalAssistantAnswer(section) {
   const isModelResponse = (message) => message.kind !== 'runtime_error'
   if (section.some((message) => message.generationStatus === 'interrupted' && !message.redirected)) {
@@ -19,7 +23,8 @@ function finalAssistantAnswer(section) {
   const lastResponse = section.findLast((message) => (
     isModelResponse(message) && (hasMessageText(message) || message.toolCalls.length)
   ))
-  return lastResponse && hasMessageText(lastResponse) && !lastResponse.toolCalls.length ? lastResponse : null
+  return lastResponse && hasMessageText(lastResponse) && (!lastResponse.toolCalls.length || isWaitReply(lastResponse))
+    ? lastResponse : null
 }
 
 function hasNonTextAssistantOutput(message) {
@@ -293,11 +298,11 @@ export function buildChatTranscript(
     return events
   }
 
-  function flushAssistantSection() {
+  function flushAssistantSection(resumed = false) {
     if (!assistantSection.length) return
     const live = assistantSection.find((message) => message.id === liveMessage?.id)
     const liveHistory = live ? liveMessage.workHistory : null
-    const currentTurn = running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
+    const currentTurn = !resumed && running && (!runId || !sectionRunId || sectionRunId === runId) && assistantSection.some((message) => (
       message === live || message._sourceIndex > lastUserIndex || (!liveContinuation && (
         message.contextSummaryEntry?.current || message.toolCalls.some((tool) => tool.active || tool.approval || tool.question)
       ))
@@ -311,19 +316,13 @@ export function buildChatTranscript(
     const finalAnswer = silentEnd
       ? assistantSection.findLast((message) => message.content?.trim())
       : finalAssistantAnswer(assistantSection)
-    if (finalAnswer && !finalAnswer.continuationSegment) {
-      const partial = assistantSection.filter((message) => message.continuationSegment && message.content)
-      if (partial.length) {
-        finalAnswer.content = `${partial.map((message) => message.content).join('\n\n')}\n\n${finalAnswer.content || ''}`
-      }
-    }
     const workEntries = assistantSection.flatMap((message) => [
       ...(message.contextSummaryEntry ? [message.contextSummaryEntry] : []),
       ...(message.reasoning && !(silentEnd && message === lastResponse && !hasMessageText(message))
         ? [{ key: `reasoning-${message.id || message._sourceIndex}`, type: 'reasoning', reasoning: message.reasoning }]
         : []),
       ...runWarningEntries(message.warnings, message.id || message._sourceIndex),
-      ...(hasMessageText(message) && message.kind !== 'runtime_error' && message !== finalAnswer && !message.continuationSegment
+      ...(hasMessageText(message) && message.kind !== 'runtime_error' && message !== finalAnswer
         ? [{
             key: `commentary-${message.id || message._sourceIndex}`,
             type: 'commentary',
@@ -446,6 +445,12 @@ export function buildChatTranscript(
       if (newRun || message.sourceType === 'automationRun') {
         flushAssistantSection()
         turnRenderId = message.runId || message.id
+        turnStartedAt = message.createdAt || null
+      } else if (isWaitReply(assistantSection.at(-1)) && (message.id !== liveMessage?.id || hasMessageText(message))) {
+        // A live placeholder still belongs to the wait. Only actual follow-up work starts a new row.
+        const previous = assistantSection.at(-1)
+        flushAssistantSection(true)
+        turnRenderId = `after-${previous.id}`
         turnStartedAt = message.createdAt || null
       }
       sectionRunId ||= message.runId

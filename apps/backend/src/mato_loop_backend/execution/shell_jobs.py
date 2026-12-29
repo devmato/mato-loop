@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +26,16 @@ logger = logging.getLogger(__name__)
 ACTIVE = ("running", "stopping")
 BackgroundSource = Literal["user", "auto", "agent"]
 CommandKey = tuple[str, str, bytes]
+
+# The model round owns the listener. Never retain a run (or output) for a detached job.
+_deliveries: WeakValueDictionary[tuple[UUID, UUID], asyncio.Future[None]] = WeakValueDictionary()
+
+
+def next_delivery(session_id: UUID, agent_id: UUID) -> asyncio.Future[None]:
+    key = session_id, agent_id
+    if (signal := _deliveries.get(key)) is None:
+        _deliveries[key] = signal = asyncio.get_running_loop().create_future()
+    return signal
 
 
 def model_output(output: dict, *, failed: bool = False, delivery: bool = False) -> dict:
@@ -186,6 +197,8 @@ class LiveShellJob:
         if queued:
             from mato_loop_backend.sessions.message_queue import schedule_delivery
 
+            if signal := _deliveries.pop((self.row.session_id, self.row.execution_agent_id), None):
+                signal.set_result(None)
             schedule_delivery(self.row.session_id)
 
 

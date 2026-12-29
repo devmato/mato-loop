@@ -178,12 +178,16 @@ Während einer internen Reparaturrunde bleibt die Aktivitätsanzeige neutral. Ge
 
 ### Automatische Fortsetzung steuern
 
-Der Hauptagent kann eine spätere Prüfung einplanen, etwa für den Status eines externen Deployments. **Wartet · 02:53** in der Aktivitätsleiste zeigt die verbleibenden Minuten und Sekunden. Tippe auf die Anzeige, um Uhrzeit und Grund zu sehen. Währenddessen können Subagenten weiterarbeiten. Ihre Ergebnisse kommen sofort an und ändern den geplanten Zeitpunkt nicht.
+Der Hauptagent kann eine spätere Prüfung einplanen, etwa für den Status eines externen Deployments. **Wartet · 02:53** in der Aktivitätsleiste zeigt die verbleibenden Minuten und Sekunden. Tippe auf die Anzeige, um Uhrzeit und Grund zu sehen.
+
+Wird vorher ein Subagent oder ein Shell-Befehl im Hintergrund fertig, kann der Hauptagent das Ergebnis schon verarbeiten. Der geplante Zeitpunkt bleibt dabei erhalten. Schreibt der Agent vor dem Warten eine Zwischenantwort, bleibt sie als eigene Nachricht sichtbar. Gewöhnliche Kommentare zu Toolaufrufen findest du im Arbeitsverlauf.
 
 - **Jetzt fortsetzen** zieht die Prüfung vor, ohne laufende Arbeit zu unterbrechen.
 - **Fortsetzung abbrechen** streicht die geplante Prüfung. Wartet der Agent nur noch darauf, endet der Lauf. Der Stoppknopf beendet dagegen den ganzen Lauf einschließlich laufender Arbeit.
 
-Pro Lauf sind höchstens zwölf automatische Fortsetzungen möglich, jeweils nach einer Minute bis zu einer Stunde. Du kannst den Tab schließen. Ein Profilwechsel im Lauf oder ein Backend-Neustart hebt die geplante Fortsetzung auf. Für regelmäßige Aufgaben nutze [Automationen](automationen.md).
+Der Agent kann die nächste Prüfung für einen Zeitpunkt in einer Minute bis zu einer Stunde planen. Jede Planung zählt als Toolaufruf. Ist nur noch ein Aufruf übrig, bleibt er für die eigentliche Arbeit reserviert. Ohne Tool-Limit im Profil kann der Agent immer wieder neue Prüfungen planen und dabei weitere Modellkosten verursachen.
+
+Du kannst den Tab schließen. Ein Profilwechsel im Lauf oder ein Backend-Neustart hebt die geplante Fortsetzung auf. Für regelmäßige Aufgaben nutze [Automationen](automationen.md).
 
 Im Agentenprofil **Allgemein** ist das Tool **Automatisch fortsetzen** standardmäßig deaktiviert.
 
@@ -191,7 +195,7 @@ Im Agentenprofil **Allgemein** ist das Tool **Automatisch fortsetzen** standardm
 
 Strukturierte Rückfragen erscheinen direkt im Chat. **Weiter** navigiert, **Fertig** sendet auch unvollständige Antworten. Bei mehreren Fragen leert **Überspringen** nur die aktuelle Antwort und wechselt zur nächsten Frage. Übersprungene Fragen bleiben unbeantwortet; auch eine vorgegebene Standardantwort wird nicht übernommen. Bei der letzten Frage sendet **Überspringen und senden** die übrigen Antworten; vorherige Antworten bleiben erhalten. Bei einer einzelnen Frage verwirft **Ablehnen** den Entwurf. Mit **Jetzt senden** kannst du stattdessen nachfragen oder die Richtung ändern. Geheimnisse gehören nur in [geschützte Eingabefelder](variablen-und-secrets.md).
 
-Über dem Eingabefeld zeigen zwei schwebende Chips den Aufgabenfortschritt und die Zahl aktiver Subagents. Im schmalen Chatbereich bleiben nur Symbole und Zähler sichtbar. Tippe auf einen Chip, um seine Liste nach oben zu öffnen, oder erneut darauf, um sie zu schließen. Nur eine Liste ist gleichzeitig offen. Tippe auf einen Subagent, um seinen schreibgeschützten Verlauf und den vollständigen Auftrag zu öffnen. **Wartet** umfasst auch offene Freigaben und Rückfragen.
+Die Aktivitätsleiste über dem Eingabefeld zeigt den Aufgabenfortschritt, aktive Subagenten, Hintergrundbefehle und geplante Fortsetzungen. Tippe auf eine Anzeige, um die Details zu öffnen oder wieder zu schließen. Es ist immer nur ein Bereich geöffnet. Tippe in der Liste auf einen Subagenten, um seinen schreibgeschützten Verlauf und den vollständigen Auftrag zu öffnen. Der Status **Wartet** in der Liste umfasst auch offene Freigaben und Rückfragen.
 
 Beim Start erscheint **Subagent starten**. Sobald der Subagent verfügbar ist, steht sein Live-Status in der Liste über der Eingabe. Startinformationen und beendete Aufträge findest du beim jeweiligen Startaufruf im aufgeklappten Arbeitsverlauf. Scheitert der Start, bleibt der Tool-Fehler dort sichtbar. Ältere Nachrichten werden auch im Subagentenverlauf beim Hochscrollen nachgeladen. Rückfragen und Freigaben bleiben im Hauptchat bedienbar.
 

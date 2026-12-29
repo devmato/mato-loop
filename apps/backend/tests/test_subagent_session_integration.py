@@ -399,11 +399,22 @@ async def test_shell_completion_waits_for_chat_and_uses_existing_queue(tree, mon
     await message_queue.deliver_next(session.id)
     before = schedule.call_count
     if blocker == "active":
+        from mato_loop_backend.agent import run_wait, wakeups
+        from mato_loop_backend.events import run_events
+
         origin.status = "running"
         await db.commit()
-        await deliver_round(db, session, origin)
-        for job in jobs[2:]:
-            await finish(job)
+        signal = await deliver_round(db, session, origin)
+        monkeypatch.setattr(AgentRuntime, "_continuation_wakeups", {})
+        try:
+            await wakeups.schedule(origin.id, 60, "Check CI")
+            async with asyncio.timeout(3):
+                resumed, _ = await asyncio.gather(run_wait.wait_for_work(AgentRuntime, origin.id, signal), finish(jobs[2]))
+            assert resumed and wakeups.pending(origin.id).remaining() > 0
+        finally:
+            await wakeups.clear(origin.id)
+            run_events.discard(origin.id)
+        await finish(jobs[3])
         await deliver_round(db, session, origin)
         await deliver_round(db, session, origin)
         anchors = (await db.scalars(select(Message).where(

@@ -44,7 +44,7 @@
       :message-props="transcriptMessageProps"
       :message-actions="transcriptMessageActions"
       :show-messages="showTranscript"
-      :reserve-overlay="showActivityChips || showShellJobs || showBackgroundCompaction"
+      :reserve-overlay="showActivityChips"
       :load-error="Boolean(chat.loadError)"
       :history-paused="chat.transcriptUnverified"
       :git-agent-id="currentGitContext?.executionAgentId"
@@ -112,14 +112,10 @@
       </template>
       <template #overlay>
         <SessionActivityStrip
-          v-if="showActivityChips || showShellJobs || showBackgroundCompaction || (!composerReadOnly && showScrollToBottom)"
+          v-if="showActivityChips || (!composerReadOnly && showScrollToBottom)"
           :key="composerScopeKey"
-          :todos="showActivityChips ? chat.current.todos || emptyItems : emptyItems"
-          :subagents="showActivityChips ? activeSubagents : emptyItems"
-          :wakeup="showActivityChips ? activeWakeup : null"
+          v-bind="sessionActivity"
           :session-id="shellJobSessionId"
-          :shell-jobs="showShellJobs ? shellJobs.activeJobs : emptyItems"
-          :background-compaction="backgroundCompaction"
           :pending-jobs="shellJobs.pending"
           :shell-stop-disabled="!canStopShellJob"
           @shell-job-action="runShellJobAction"
@@ -469,8 +465,6 @@ const shellJobSessionId = computed(() => chat.draftOwnerUserId && !chat.loadErro
 watch([shellJobSessionId, () => chat.draftOwnerUserId], ([id, owner]) => {
   shellJobs.setSession(id, owner)
 }, { immediate: true, flush: 'sync' })
-const backgroundCompaction = computed(() => routeSubagentId.value ? null : chat.backgroundCompactions.get(shellJobSessionId.value))
-const showBackgroundCompaction = computed(() => backgroundCompaction.value?.ready === false)
 let loadedShellJobSessionId = null
 watch(() => transcriptPositioned.value && !routeSubagentId.value ? shellJobSessionId.value : null, id => {
   if (!id || id === loadedShellJobSessionId) return
@@ -636,7 +630,6 @@ const transcript = computed(() => {
   return result
 })
 const sessionSubagents = computed(() => subagents.parentId === routeSessionId.value ? subagents.children : emptyItems)
-const activeSubagents = computed(() => sessionSubagents.value.filter(isActiveSubagent))
 const childrenByMessage = computed(() => {
   const result = new Map()
   if (!sessionSubagents.value.length) return result
@@ -670,11 +663,23 @@ const trustedImageOrigins = computed(() => (
 ))
 const showTranscript = computed(() => !chat.loadError && Boolean(routeSessionId.value
   ? chat.current?.id === routeSessionId.value : chat.current || chat.activeQueuedMessages.length))
-const activeWakeup = computed(() => chat.running && !routeSubagentId.value && chat.runSessionId === routeSessionId.value
-  ? chat.activity.wakeup : null)
-const showActivityChips = computed(() => Boolean(!composerReadOnly.value && showTranscript.value && routeSession.value
-  && (chat.current.todos?.length || activeSubagents.value.length || activeWakeup.value)))
-const showShellJobs = computed(() => Boolean(shellJobSessionId.value && !routeSubagentId.value && shellJobs.activeJobs.length))
+const sessionActivity = computed(() => {
+  const interactive = !composerReadOnly.value && showTranscript.value && routeSession.value
+  const sessionId = !routeSubagentId.value && shellJobSessionId.value
+  const compaction = sessionId && chat.backgroundCompactions.get(sessionId)
+  return {
+    todos: interactive ? chat.current.todos || emptyItems : emptyItems,
+    subagents: interactive ? sessionSubagents.value.filter(isActiveSubagent) : emptyItems,
+    wakeup: interactive && !routeSubagentId.value && chat.running && chat.runSessionId === routeSessionId.value
+      ? chat.activity.wakeup : null,
+    shellJobs: sessionId ? shellJobs.activeJobs : emptyItems,
+    backgroundCompaction: compaction?.ready === false ? compaction : null
+  }
+})
+const showActivityChips = computed(() => {
+  const { todos, subagents, wakeup, shellJobs, backgroundCompaction } = sessionActivity.value
+  return Boolean(todos.length || subagents.length || wakeup || shellJobs.length || backgroundCompaction)
+})
 const showScrollToBottom = computed(() => showTranscript.value && transcriptView.value?.showScrollToBottom)
 const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)
 const positionLoadFailed = computed(() => transcriptView.value?.positionLoadFailed)

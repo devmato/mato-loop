@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mato_loop_backend.agent import run_support, wakeups
+from mato_loop_backend.agent import run_support
 from mato_loop_backend.agent.activity import reasoning_activity_label
 from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.noninteractive import noninteractive_policy
@@ -16,7 +16,7 @@ from mato_loop_backend.agent.projection import ContextProjection
 from mato_loop_backend.agent.research import _research_snapshot
 from mato_loop_backend.agent.run_contracts import _VisibleResponse
 from mato_loop_backend.agent.run_support import GATED_DELTA_CHARACTERS, logger
-from mato_loop_backend.agent.subagents import has_children
+from mato_loop_backend.agent.run_wait import keeps_run_open
 from mato_loop_backend.diagnostics.service import (
     diagnostic_access_active,
     schedule_diagnostic_event,
@@ -264,6 +264,16 @@ async def complete_model_turn(
     )
 
 
+async def mark_continuation(db: AsyncSession, run: AgentRun, assistant: Message) -> None:
+    """Publish a reply boundary that became known after the model response was saved."""
+    data = assistant.provider_data or {}
+    metadata = data.get("_matoloop", {})
+    if not metadata.get("continuationSegment"):
+        assistant.provider_data = {**data, "_matoloop": {**metadata, "continuationSegment": True}}
+        await db.commit()
+    await run_events.publish(run.id, {"type": "message.updated", "messageId": str(assistant.id)})
+
+
 async def persist_model_response(
     runtime,
     db: AsyncSession,
@@ -301,7 +311,7 @@ async def persist_model_response(
         or openscad_source_review_pending is not None or starts_memory_workflow
         or bool(rejected_batch_code)
     )
-    waiting = not calls and (has_children(run.id) or wakeups.pending(run.id) is not None)
+    waiting = not calls and keeps_run_open(run.id)
     message_warnings = list(visible_response.warnings)
     if completion_cause is not None:
         message_warnings.append(completion_cause)
@@ -352,15 +362,7 @@ async def persist_model_response(
     await EpisodeIndexService.enqueue(db, assistant)
     await db.commit()
     if not calls and await runtime._await_continuations(run.id):
-        metadata = (assistant.provider_data or {}).get("_matoloop", {})
-        assistant.provider_data = {
-            **(assistant.provider_data or {}),
-            "_matoloop": {**metadata, "continuationSegment": True},
-        }
-        await db.commit()
-        await run_events.publish(run.id, {
-            "type": "message.updated", "messageId": str(assistant.id),
-        })
+        await mark_continuation(db, run, assistant)
         visible_response.reset()
         await runtime._resume_continuation(db, run, visible_response)
         return assistant, True

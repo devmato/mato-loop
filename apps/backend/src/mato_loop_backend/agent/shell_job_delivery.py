@@ -1,5 +1,6 @@
 """Deliver queued shell completions as evidence, not as user input."""
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -8,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.run_contracts import AgentRunError
-from mato_loop_backend.execution.shell_jobs import model_output
+from mato_loop_backend.execution.shell_jobs import model_output, next_delivery
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -177,31 +178,38 @@ async def _compatible_results(db, session, entries, binding, *, active_run=None)
     return results
 
 
-async def deliver_round(db: AsyncSession, session: ChatSession, run: AgentRun) -> None:
-    """Append one batch to a running chat at a model boundary."""
+async def deliver_round(db: AsyncSession, session: ChatSession, run: AgentRun) -> asyncio.Future[None] | None:
+    """Append one eligible batch and watch for the next commit, including during model/tool work."""
     from mato_loop_backend.agent.runtime import AgentRuntime
 
-    if session.session_type != "chat" or session.parent_session_id is not None or run.automation_origin:
-        return
-    if run.execution_agent_id is None or not await db.scalar(select(_entries(session.id).exists())):
-        return
+    if (session.session_type != "chat" or session.parent_session_id is not None
+            or run.automation_origin or run.execution_agent_id is None):
+        return None
+    signal = next_delivery(session.id, run.execution_agent_id)
+    if not await db.scalar(select(_entries(session.id).exists())):
+        return signal
     await AgentRuntime._ensure_user_active(db, session.user_id, for_update=True)
     if await db.scalar(select(ChatSession.id).where(ChatSession.id == session.id).with_for_update()) is None:
-        return
+        return None
     await db.refresh(session)
     if await session_work_blocked(db, session):
         await db.commit()
-        return
+        return None
     agent_revision = await db.scalar(select(ExecutionAgent.revision).where(
         ExecutionAgent.id == run.execution_agent_id, ExecutionAgent.user_id == session.user_id,
         ExecutionAgent.revoked_at.is_(None),
     ))
-    if agent_revision is not None and agent_revision == run.execution_agent_revision:
-        results = await _compatible_results(db, session, (await db.scalars(_entries(session.id))).all(),
-                                            _run_binding(run), active_run=run)
-        if results:
-            db.add(_message(run, session, results, inline=True))
+    if agent_revision is None or agent_revision != run.execution_agent_revision:
+        await db.commit()
+        return None
+    # The session lock excludes new finishes. Earlier signals belong to the batch we are about to read.
+    signal = next_delivery(session.id, run.execution_agent_id)
+    results = await _compatible_results(db, session, (await db.scalars(_entries(session.id))).all(),
+                                        _run_binding(run), active_run=run)
+    if results:
+        db.add(_message(run, session, results, inline=True))
     await db.commit()
+    return signal
 
 
 async def admit(db: AsyncSession, session: ChatSession, entry: QueuedMessage) -> None:

@@ -8,9 +8,6 @@ from uuid import UUID, uuid4
 
 from mato_loop_backend.events import run_events
 
-# Some profiles have no tool-call cap. Never run an unbounded unattended loop.
-MAX_WAKEUPS = 12
-
 
 @dataclass
 class Wakeup:
@@ -21,14 +18,14 @@ class Wakeup:
     def remaining(self) -> float:
         return 0 if self.action else max(0, self.deadline - time.monotonic())
 
-    async def advance(self, run_id: UUID, fired: int) -> tuple[int, str]:
+    async def advance(self, run_id: UUID) -> str:
         if self.remaining():
-            return fired, "A wakeup is pending. Use schedule_wakeup(stop=true) if no longer needed."
+            return "A wakeup is pending. Use schedule_wakeup(stop=true) if no longer needed."
         await clear(run_id)
         if self.action == "cancel":
-            return fired, "The user cancelled the wakeup. Do not retry it."
+            return "The user cancelled the wakeup. Do not retry it."
         # Never promote the model-written reason to host instructions.
-        return fired + 1, f"Scheduled wakeup {self.id} fired. Continue only if still relevant. No new authorization."
+        return f"Scheduled wakeup {self.id} fired. Continue only if still relevant. No new authorization."
 
 
 _pending: dict[UUID, Wakeup] = {}

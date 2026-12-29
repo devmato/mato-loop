@@ -149,9 +149,10 @@ export function agentRunPresentation({
     || transcript?.unmatchedApprovals?.find(belongsToRun)
   const question = toolItems.find((item) => belongsToRun(item.question))?.question
     || transcript?.unmatchedQuestions?.find(belongsToRun)
-  if (!stopping && !approval && !question && activity?.wakeup && activity.phase === 'processing_tool'
-    && (activity.tool === 'schedule_wakeup' || (activity.tool === 'task' && !activity.toolCallId))) {
-    // The activity strip shows the countdown instead of a synthetic tool row.
+  if (!stopping && !approval && !question && activity?.phase === 'processing_tool'
+    && !activity.toolCallId && (activity.activityLabel || activity.wakeup)
+    && ['task', 'schedule_wakeup'].includes(activity.tool)) {
+    // The strip already shows the background work. A wait is not another tool call.
     const label = activity.activityLabel || 'Agent wartet'
     return { ...hidden, showActivity: true, label, announcement: label }
   }
