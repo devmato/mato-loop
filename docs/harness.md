@@ -101,42 +101,20 @@ personal chat even after switching. Only the authenticated socket can follow
 an owned chat switch. Apply the ordinary voice rules for playback, requests,
 approvals and delegation; never infer speaker identity from the device grant.
 
-The OpenAI API preset identifies supported conversational GPT-Realtime and
-GPT-Live IDs on the official endpoint during sync and manual configuration.
-The provider settings response supplies the same ID map for manual entry;
-the client does not maintain a second model list.
-Reuse its scoped credential. Never infer support from a name prefix on a custom
-URL. Existing manual capability overrides survive discovery. The separate
+The OpenAI API preset reuses its scoped credential for WebRTC. On the official
+endpoint, prefer explicit task capabilities; for ID-only catalogs and manual
+entry recognize conversational `gpt-realtime` releases, including numeric
+versions, mini variants and dated snapshots. Exclude transcription and translation.
+Never infer support from a name on a custom URL. Keep manual capability overrides
+and do not auto-enable newly discovered models. The client uses `realtime_audio`
+and the executable capabilities for one shared default across transports.
+Voice and transcription belong to the selected model, not the default. The separate
 Realtime provider still offers an Azure/OpenAI-compatible service choice,
 separate from ordinary Chat Completions/Responses transports. Persisted
 `azure-openai-realtime` and `openai-realtime` adapter types retain their distinct
 authentication and endpoint validation. Existing connections use the same form
 without changing their stored service, credentials or model references; the service
 cannot be changed when editing a connection.
-
-GPT-Live uses [client delegation](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=client)
-on a server-owned `/v1/live/sessions` WebSocket with `store: false`. Open it
-only after authenticated PCM attachment. Interpolate 16 kHz microphone samples
-to 24 kHz; relay 24 kHz replies on the existing client channel. Send silence
-while muted. No chained ASR, TTS or classic Realtime response commands run.
-Use the latest cumulative usage seconds and distinguish unconfirmed shutdown.
-Muting the microphone does not stop provider billing.
-
-Direct dialogue stays with GPT-Live. Only a client delegation triggers the
-shared voice controller, using the explicit `config.chatModelId` target and
-the caller's transcript through the delegation offset. Only wait for late
-fragments if the caller's transcript has not reached that offset. A standalone
-`sessions` query can request `read_aloud` to return the verified facts directly
-to GPT-Live. Queries for further checks or conditional work keep the correlated
-tool loop. Protected prompts still require exact delivery. Bind the target and
-credential revision to the connection. Correlate results to the delegation
-on the original speech turn, including work that finishes after another request.
-Keep the ordinary operation IDs, revisions and authorization checks. Use
-thinking appends for data and commentary for spoken results. Append receipts
-do not establish playback. Live has no end-of-audio event: a quiet boundary
-requests a single-use client drain receipt shared with chained PCM. For protected prompts additionally require
-matching words, enough PCM for the transcript interval and no overlapping
-caller speech. Leave unverified decisions to the chat.
 
 The credential-free `internal-realtime` provider can contain multiple named virtual
 Realtime models. Each stores its own transcription, direct chat, synthesis and
@@ -208,11 +186,18 @@ recorded as a visible failure rather than claimed as remote success.
 Authentication invalidation disposes local media and connection state without awaiting
 authenticated HTTP teardown; backend control loss still terminates the call.
 
-Use the internal stack's exact chat target, the explicit GPT-Live delegation
-target or the native Realtime deployment.
+Use the internal stack's exact chat target or the native Realtime deployment.
 Never route an external transcript to the session's working model as a fallback.
 All transports share one conversation contract. Supply
 current state as data, not competing instructions for each active condition.
+Report verified outcomes naturally. A successful switch or status update does
+not require a literal chat title in the spoken reply. Keep the original question
+and its chat name for pending agent questions. The host appends numbered labels
+and supplies the exact scope for confirmations and approvals.
+When a survey exceeds 4,000 characters, omit optional descriptions.
+Internal question and confirmation handling and shared wording use the 16,000-character
+voice history budget as a hard limit. Never truncate a question, choice label,
+caller answer or consent scope to fit. Consent has its own playback limits.
 Keep recent dialogue verbatim within the speech budget; bound oversized
 previews and mark omissions. Only the last eight entries can include standalone
 readings. On long calls, prepare one rolling handoff in the background using
@@ -271,6 +256,8 @@ recent chats (sanitized title, project, status and last activity) and notice
 metadata. Query the same owner-scoped ranking for each conversation snapshot
 and explicit `sessions(view=recent)` refresh. Keep only the order for positional
 follow-ups, never infer destinations by parsing the assistant's words.
+Clarify ambiguous names. Duplicate titles do not invalidate explicit
+positions. Do not silently substitute a new ranking for an expired list.
 Keep the last discussed target separate from an intervening notice. Read live
 work before archived answers, even for an unqualified result lookup. Only an
 explicit request for an older answer selects `previous` during active work.
@@ -315,7 +302,8 @@ snapshot for current and discussed sessions, with the current request, decision
 state, step, last answer attribution and changes since the last query. A committed
 result wakes active voice listeners independently of push delivery. Preserve
 explicit suppression and recheck the owner, main chat and message identity.
-Group updates into one short sentence. Routine progress may stay silent. Retain
+Ask for one short sentence per group of updates. Do not discard an otherwise
+valid PCM announcement based on character count. Routine progress may stay silent. Retain
 references from audio start, but only record progress after playback. Do not mark individual steps in a
 grouped summary as heard. Retain up to 128 result IDs on this connection for
 explicit missed-event queries, including during focus. Never auto-replay the
@@ -331,8 +319,12 @@ the original request; a failed task does not imply the chat was never created.
 Discuss and refine wording in the conversation. Only delegate on request.
 Voice has no access to local drafts or uploads, and cannot change the computer
 or directory. Keep the current chat's defaults unless the user asks to select
-a profile, work model or reasoning effort. Bind the available choice and chat
-settings to the spoken confirmation and recheck both before saving.
+a profile, work model or reasoning effort. For profiles and work models, read
+up to ten numbered labels in order. Only a fully played list supplies
+`preferences.number` for the next selection. Resolve it against the original
+category, name, ID and chat settings, not the current catalog order. A number
+proposes a change, never confirms it. Recheck availability, identity and chat
+settings before presenting the change and again before saving.
 Corrections to an addressed run use normal continuation. Independent background
 work and explicit `queue` requests use the regular FIFO, even while a decision
 is pending. Enqueuing never resolves the decision. Only the locked head
@@ -366,7 +358,7 @@ path are used. The raw transcript, command checks and permission checks are
 unchanged. The controller's separate requests are
 accounted as `voice_controller` and `voice_summary`.
 
-Classic Realtime VAD item IDs order completed transcripts and suppress duplicate events.
+Realtime VAD item IDs order completed transcripts and suppress duplicate events.
 Use semantic VAD for native calls on the OpenAI API endpoint and server VAD
 on compatible deployments. Neither automatically starts or interrupts a response.
 During native playback, check overlapping audio with a silent, action-free
@@ -419,7 +411,10 @@ transcript and validated voice tool arguments, not raw provider output. Ignored
 background input does not produce a transcript-bearing decision event. The
 input transcript comes from the configured transcription service. A decision
 is not evidence that an action ran. `voice.rejected` identifies the turn and
-the rejection reason without copying provider output. `voice.lookup` records
+the rejection reason without copying provider output. A `wording_*` reason
+and `outcome` identify a failed spoken report, not a rejected tool call.
+For example, `opened` with `wording_empty` means the session changed but the
+model returned no text. Never retry an action to repair its wording. `voice.lookup` records
 project and session candidates, notification counts, or lookup facts and wording.
 Only `get_diagnostic_event` exposes these pseudonymized `details`. Correlate by
 connection and `turnId`. Exclude detected credentials, pending agent questions,
@@ -510,8 +505,11 @@ Run local admission separately from input processing. A subsequent send or
 switch waits for the handoff; ordinary conversation can continue. The model
 can leave `session_send.cue` empty. Start the acknowledgement deadline only
 for a safe, prospective model cue on a new local handoff with waiting remarks enabled.
-Normalize it like other speech without requiring punctuation. After acceptance use it only
-for queued or running work. Never fill silence with a substitute for an empty
+Normalize it like other speech without requiring punctuation. Drop a cue over
+480 characters after cleanup, not the work request. Changes to the cue and
+preference schemas and voice prompts invalidate affected voice prefixes only,
+not agent history or permissions. After acceptance use the cue only for queued
+or running work. Never fill silence with a substitute for an empty
 or unsafe cue. Skip repeated, superseded or already acknowledged cues.
 Committed messages and run changes wake the same result worker for both audio
 adapters. A cue remains eligible until playback completes, the caller stops it,

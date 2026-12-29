@@ -35,7 +35,8 @@ it('keeps global and personal lists and creation scopes separate when switching 
     } })
     if (url === '/providers' && config?.params?.scope === 'personal') return Promise.resolve({ data: {
       providers: [
-        { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://mine.example' } },
+        { id: 'mine', name: 'Privat', adapterType: 'openai-compatible', enabled: true, hasCredential: true,
+          config: { baseUrl: 'https://api.openai.com/v1' }, supportsRealtime: true },
         { id: 'mini', name: 'MiniMax', adapterType: 'openai-compatible', enabled: true, hasCredential: true, supportsAccountQuota: true,
           config: { baseUrl: 'https://api.minimax.io/anthropic/v1', apiType: 'messages' } },
         { id: 'claude', name: 'Anthropic', adapterType: 'anthropic', enabled: true, supportsUsageAccounting: true },
@@ -43,6 +44,8 @@ it('keeps global and personal lists and creation scopes separate when switching 
         { id: 'internal', name: 'Sprachstack', adapterType: 'internal-realtime', enabled: true }
       ],
       models: [
+        { id: 'rt', modelId: 'realtime', providerId: 'mine', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: [] },
+        { id: 'chat', modelId: 'chat', providerId: 'mine', enabled: true, capabilities: ['chat'], executableCapabilities: ['chat'] },
         { id: 'ready', name: 'Verfügbar', providerId: 'internal', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'] },
         { id: 'broken', name: 'Defekt', providerId: 'internal', enabled: true, capabilities: ['realtime_audio'], executableCapabilities: [] }
       ]
@@ -129,6 +132,9 @@ it('keeps global and personal lists and creation scopes separate when switching 
   api.post.mockImplementationOnce(() => new Promise(resolve => { finishSync = resolve }))
   root.querySelector('[aria-label="Modelle für Privat anzeigen"]').click()
   const sync = await vi.waitUntil(() => root.querySelector('[aria-label="Modelle aktualisieren"]:not(:disabled)'))
+  const mixedProvider = sync.closest('.provider-card')
+  expect(mixedProvider.textContent).toContain('Nicht verfügbar')
+  expect(mixedProvider.textContent).toContain('1 aktiv · 2 Modelle')
   sync.click()
   await vi.waitFor(() => expect(Notify.create).toHaveBeenCalledWith(expect.objectContaining({
     message: 'Provider-Modelle werden synchronisiert …', spinner: true

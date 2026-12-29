@@ -34,6 +34,7 @@ class Preferences(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, frozen=True)
     action: Literal['settings', 'profiles', 'models', 'efforts', 'profile', 'model', 'reasoning']
     value: str = Field(default='', max_length=200, description='Exact spoken profile or work model name only.')
+    number: int | None = Field(default=None, ge=1, le=10, description='For profile or model: position in the last spoken list, instead of value.')
     effort: Literal['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] = Field(
         default='', description='Only for reasoning: the requested effort level.',
     )
@@ -44,6 +45,9 @@ class Pending:
     binding: tuple
     tool: Preferences
     selection: UUID
+
+    async def current(self, db, session: ChatSession) -> bool:
+        return self.binding == _binding(session) and await _selection(db, session, self.tool) == self.selection
 
 
 _FIELDS = {'profile': 'Agentenprofil', 'model': 'Arbeitsmodell', 'reasoning': 'Denkstufe'}
@@ -109,18 +113,37 @@ async def execute(db, live, session, tool: Preferences, text: str) -> str:
     if session.id != live.session_id or session.user_id != live.user_id or session.parent_session_id:
         return outcome('settings_unavailable')
     action = tool.action
-    if ((action in {'profile', 'model'}) != bool(tool.value) or (action == 'reasoning') != bool(tool.effort)
-            or (tool.value and not _spoken(tool.value, text))):
+    options, live.turn.options = live.turn.options, ()
+    if tool.number is not None:
+        if (tool.value or tool.effort or tool.number > len(options)
+                or options[tool.number - 1].tool.action != action):
+            return outcome('exact_setting_name_required', field=action)
+        pending = options[tool.number - 1]
+        tool = pending.tool
+        if not await pending.current(db, session):
+            return outcome('selection_changed', saved=False)
+    elif ((action in {'profile', 'model'}) != bool(tool.value) or (action == 'reasoning') != bool(tool.effort)
+          or (tool.value and not _spoken(tool.value, text))):
         return outcome('exact_setting_name_required', field=action)
-    if action == 'settings':
+    elif action == 'settings':
         return await _settings(db, session)
-    if action in {'profiles', 'models', 'efforts'}:
-        names = [name for name, _ in await _options(db, session, action)]
-        return outcome('options', category=action, labels=names[:10], more=len(names) > 10)
-    selected = await _selection(db, session, tool)
-    if selected is None:
-        return outcome('setting_not_unique', field=action, check_in_chat=True)
-    live.confirmation, live.confirm_until = ('preferences', Pending(_binding(session), tool, selected)), 0
+    elif action in {'profiles', 'models', 'efforts'}:
+        rows = await _options(db, session, action)
+        shown = rows[:10]
+        labels = [name for name, _ in shown]
+        if not shown or action == 'efforts':
+            return outcome('options', category=action, labels=labels, more=len(rows) > 10)
+        reply = outcome('options', category=action, labels=labels, total=len(rows), exact=True)
+        binding = _binding(session)
+        change = 'model' if action == 'models' else 'profile'
+        reply.options = tuple(Pending(binding, Preferences(action=change, value=name), key) for name, key in shown)
+        return reply
+    else:
+        selected = await _selection(db, session, tool)
+        if selected is None:
+            return outcome('setting_not_unique', field=action, check_in_chat=True)
+        pending = Pending(_binding(session), tool, selected)
+    live.confirmation, live.confirm_until = ('preferences', pending), 0
     label = tool.value or _EFFORTS[tool.effort]
     scope = f'{_FIELDS[action]} im aktuellen Chat ab dem nächsten Auftrag auf „{label}“ setzen'
     if action == 'model':
@@ -134,8 +157,7 @@ async def confirm(db, live, pending: Pending) -> str:
 
     session = await db.get(ChatSession, live.session_id)
     if (not isinstance(pending, Pending) or not session or session.parent_session_id
-            or session.user_id != live.user_id or pending.binding != _binding(session)
-            or await _selection(db, session, pending.tool) != pending.selection):
+            or session.user_id != live.user_id or not await pending.current(db, session)):
         return outcome('selection_changed', saved=False)
     tool = pending.tool
     if tool.action == 'profile':

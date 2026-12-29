@@ -19,12 +19,9 @@
               Dieses Chatmodell steuert das Gespräch und antwortet kurz. Es braucht Streaming und Tool-Aufrufe.
               Aufgaben bearbeitet der Agent mit dem Chatmodell der Session.
             </div>
-            <div v-else-if="isLive" class="text-body2 app-muted">
-              GPT-Live führt das Gespräch. Bei delegierten Aufgaben kann das gewählte Chatmodell Gesprächsinhalte erhalten.
-              Es muss Streaming und Tool-Aufrufe unterstützen.
-            </div>
             <div v-else-if="isRealtime" class="text-body2 app-muted">
               Das Realtime-Modell führt das Gespräch. Aufgaben bearbeitet der Agent mit dem Chatmodell der Session.
+              <span v-if="isAzureRealtime">Prüfe unter „Erweitert“ den Namen deines Transkriptions-Deployments.</span>
             </div>
             <div v-else-if="isDecision" class="text-body2 app-muted">
               Dieses Modell kann in MatoLoop Adaptive die Stufe einer Anfrage bestimmen. Es antwortet nicht im Chat.
@@ -45,7 +42,7 @@
               v-model="form.modelId"
               outlined
               hide-bottom-space
-              label="Modell-ID"
+              :label="isAzureRealtime ? 'Deployment-Name' : 'Modell-ID'"
               lazy-rules
               :readonly="isDiscovered"
               :rules="[requiredRule]"
@@ -70,7 +67,7 @@
             />
             <AppSelect dense
               v-if="!isVirtual"
-              :model-value="voiceKind ? ['realtime_audio'] : form.capabilities"
+              :model-value="form.capabilities"
               class="provider-form-section"
               outlined
               hide-bottom-space
@@ -80,7 +77,7 @@
               map-options
               label="Modellfähigkeiten"
               :options="capabilityOptions"
-              :readonly="!!voiceKind || capabilitiesAreAuthoritative"
+              :readonly="dedicatedRealtime || capabilitiesAreAuthoritative"
               :hint="capabilityHint"
               lazy-rules
               :rules="[capabilityRule]"
@@ -95,8 +92,8 @@
                 :requires-tools="key !== 'classifier'"
               />
             </template>
-            <template v-else-if="isInternalRealtime || isLive">
-              <template v-for="{ key, label } in voiceFields" :key="key">
+            <template v-else-if="isInternalRealtime">
+              <template v-for="{ key, label } in internalModelFields" :key="key">
                 <AppSelect
                   v-model="form.config[key]"
                   outlined emit-value map-options lazy-rules
@@ -106,18 +103,14 @@
                   :rules="[value => validateInternalModel(key, value)]"
                 />
                 <AppSelect
-                  v-if="isInternalRealtime && key === 'chatModelId' && reasoningOptions.length > 1"
+                  v-if="key === 'chatModelId' && reasoningOptions.length > 1"
                   v-model="form.config.reasoningEffort"
                   outlined emit-value map-options label="Reasoning-Stufe"
                   :options="reasoningOptions"
                 />
               </template>
-              <q-input
-                v-if="isLive" v-model="form.realtimeVoice" dense outlined label="Live-Stimme" maxlength="100"
-                hint="Für Deutsch zum Beispiel nuri, juni oder flitz. Standard: marin." :rules="[requiredRule]"
-              />
               <AppSelect
-                v-else-if="speechVoices.length"
+                v-if="speechVoices.length"
                 v-model="form.config.voice"
                 outlined label="Stimme" :options="speechVoices"
                 lazy-rules :rules="[value => speechVoices.includes(value) || 'Wähle eine verfügbare Stimme.']"
@@ -146,12 +139,17 @@
               v-bind="privacyProps"
             />
             <template v-else-if="isRealtime">
-              <q-input v-model="form.realtimeVoice" dense outlined label="Realtime-Stimme" :rules="[requiredRule]" hint="Zum Beispiel marin; die Stimme muss vom Deployment unterstützt werden." />
-              <q-input v-model="form.realtimeTranscriptionModel" dense outlined label="Transkriptionsmodell" :rules="[requiredRule]" hint="Modell-ID, zum Beispiel gpt-4o-mini-transcribe. Bei Azure: Name des Transkriptions-Deployments." />
-              <template v-if="!voiceKind">
-                <q-checkbox v-model="form.inputModalities" val="audio" label="Native Audioauswertung auch bei eigenem Deployment-Namen verwenden" />
-                <div class="text-body2 app-muted">Bekannte GPT-Realtime-Modelle nutzen sie automatisch. Der Dienst muss Audioverweise und separate Funktionsantworten unterstützen.</div>
-              </template>
+              <AppSelect
+                v-model="form.realtimeVoice" class="provider-form-section" outlined label="Realtime-Stimme"
+                :options="realtimeVoices" use-input new-value-mode="add-unique" maxlength="100"
+                hint="Wähle eine Stimme oder bestätige eine eigene Stimmen-ID mit der Eingabetaste." :rules="[requiredRule]"
+              />
+              <q-expansion-item :duration="0" icon="tune" label="Erweitert" class="provider-form-section model-runtime-expansion">
+                <q-card-section class="q-px-none q-pb-none">
+                  <q-input v-model="form.realtimeTranscriptionModel" dense outlined label="Transkriptionsmodell"
+                    :rules="[requiredRule]" :hint="isAzureRealtime ? 'Name des Transkriptions-Deployments.' : 'Modell-ID, zum Beispiel gpt-4o-mini-transcribe.'" />
+                </q-card-section>
+              </q-expansion-item>
             </template>
             <q-banner v-else rounded class="provider-form-section app-surface-tonal">
               Die LLM-Laufzeitfelder gelten nur für Chatmodelle. Die ausgewählten Medienfähigkeiten bleiben davon unabhängig.
@@ -193,7 +191,7 @@ import { randomUuid } from 'src/utils/random-id'
 import ModelPrivacyFields from './ModelPrivacyFields.vue'
 import ModelRuntimeFields from 'src/features/providers/ModelRuntimeFields.vue'
 import { modelReasoningEffortOptions, modelRuntimeForm, modelRuntimePayload } from 'src/features/providers/model-runtime'
-import { adaptiveFields, internalModelFields, MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability, openAIVoiceKind } from './models'
+import { adaptiveFields, internalModelFields, isDedicatedRealtimeProvider, MODEL_CAPABILITY_OPTIONS, modelCanExecuteCapability, modelOption, modelSupportsCapability } from './models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
 
@@ -213,19 +211,12 @@ const form = reactive(defaultForm())
 const isAdaptive = computed(() => props.provider?.adapterType === 'adaptive')
 const isInternalRealtime = computed(() => props.provider?.adapterType === 'internal-realtime')
 const isVirtual = computed(() => isAdaptive.value || isInternalRealtime.value)
-const voiceKind = computed(() => {
-  const kind = openAIVoiceKind(props.provider, form.modelId)
-  if (!kind || props.model?.modelId !== form.modelId.trim() || modelSupportsCapability(form, 'realtime_audio')) return kind
-  // Only upgrade the old implicit chat fallback, never an explicit capability override.
-  if (props.model.discoveryMetadata?.capabilities_overridden || form.capabilities.some(value => value !== 'chat')) return null
-  return kind
-})
-const isLive = computed(() => voiceKind.value === 'live')
-const isRealtime = computed(() => Boolean(voiceKind.value) || ['azure-openai-realtime', 'openai-realtime'].includes(props.provider?.adapterType))
-const voiceFields = computed(() => isLive.value
-  ? [{ key: 'chatModelId', label: 'Gesprächsmodell für delegierte Aufgaben', capability: 'chat' }]
-  : internalModelFields)
-const internalModelOptions = computed(() => Object.fromEntries(voiceFields.value.map(({ key, capability }) => {
+const isAzureRealtime = computed(() => props.provider?.adapterType === 'azure-openai-realtime')
+const dedicatedRealtime = computed(() => isDedicatedRealtimeProvider(props.provider))
+const isRealtime = computed(() => dedicatedRealtime.value || (props.provider?.supportsRealtime
+  && form.capabilities.length === 1 && modelSupportsCapability(form, 'realtime_audio')))
+const realtimeVoices = computed(() => [...new Set([...(props.provider?.realtimeVoices || []), form.realtimeVoice])])
+const internalModelOptions = computed(() => Object.fromEntries(internalModelFields.map(({ key, capability }) => {
   const targets = capability === 'chat' ? providers.directChatTargets : providers.virtualTargets
   return [key, targets.filter(({ model, provider }) => canUseInternalTarget(model, provider, capability))
     .map(({ model, provider }) => modelOption(model, provider))]
@@ -252,19 +243,20 @@ const capabilitiesAreAuthoritative = computed(() => (
     || props.model?.discoveryMetadata?.capabilities_authoritative === true
   )
 ))
-const supportsChat = computed(() => !voiceKind.value && modelSupportsCapability(form, 'chat'))
-const isDecision = computed(() => !voiceKind.value && modelSupportsCapability(form, 'decision'))
+const supportsChat = computed(() => modelSupportsCapability(form, 'chat'))
+const isDecision = computed(() => modelSupportsCapability(form, 'decision'))
 const privacyProps = computed(() => ({
   providerTrustLevel: props.provider?.trustLevel,
   providerPseudonymizationEnabled: props.provider?.pseudonymizationEnabled,
   modelTrustEnabled: auth.modelTrustEnabled
 }))
-const capabilityOptions = computed(() => MODEL_CAPABILITY_OPTIONS.filter(option =>
-  option.value !== 'decision' || isDecision.value
-  || (props.provider?.adapterType === 'openai-compatible' && props.provider?.config?.apiType !== 'messages')
-))
+const capabilityOptions = computed(() => MODEL_CAPABILITY_OPTIONS.filter(({ value }) => {
+  if (value === 'realtime_audio') return dedicatedRealtime.value || props.provider?.supportsRealtime || form.capabilities.includes(value)
+  return value !== 'decision' || isDecision.value
+    || (props.provider?.adapterType === 'openai-compatible' && props.provider?.config?.apiType !== 'messages')
+}))
 const capabilityHint = computed(() => {
-  if (voiceKind.value) return 'Dieses Modell steht nur für den Echtzeit-Sprachmodus zur Verfügung.'
+  if (isRealtime.value) return 'Dieses Modell steht nur für den Echtzeit-Sprachmodus zur Verfügung.'
   if (capabilitiesAreAuthoritative.value) return 'Der Provider gibt diese Fähigkeiten bei der Modellerkennung verbindlich vor.'
   if (isDiscovered.value) return 'Erkannte Fähigkeiten können korrigiert oder ergänzt werden. Eigene Änderungen bleiben bei der Synchronisierung erhalten.'
   return 'Bestimmt, für welche Aufgaben das Modell auswählbar ist.'
@@ -312,14 +304,13 @@ function initialize() {
   }
   Object.assign(form, defaultForm(), props.model ? {
     modelId: props.model.modelId,
-    config: { chatModelId: props.model.config?.chatModelId ?? null },
     name: props.model.name === props.model.modelId ? '' : props.model.name || '',
     enabled: props.model.enabled,
     realtimeVoice: props.model.realtimeVoice || 'marin',
     realtimeTranscriptionModel: props.model.realtimeTranscriptionModel || 'gpt-4o-mini-transcribe',
     ...modelRuntimeForm(props.model)
   } : {})
-  if (isRealtime.value && !props.model) form.capabilities = ['realtime_audio']
+  if (dedicatedRealtime.value) form.capabilities = ['realtime_audio']
 }
 
 function requiredRule(value) {
@@ -331,12 +322,12 @@ function capabilityRule(value) {
 }
 
 function selectCapabilities(values) {
-  form.capabilities = values.includes('decision') && !isDecision.value
-    ? ['decision'] : values.filter(value => value !== 'decision')
+  const exclusive = ['decision', 'realtime_audio']
+  const selected = values.find(value => exclusive.includes(value) && !form.capabilities.includes(value))
+  form.capabilities = selected ? [selected] : values.filter(value => !exclusive.includes(value))
 }
 
 function canUseInternalTarget(model, provider, capability) {
-  if (isLive.value && (model.id === props.model?.id || openAIVoiceKind(provider, model.modelId))) return false
   if (capability === 'chat') return model.supportsStreaming === true && model.supportsTools === true
     && provider.adapterType !== 'anthropic' && provider.config?.apiType !== 'messages'
   if (capability === 'audio_transcription') {
@@ -373,20 +364,12 @@ function modelPayload() {
     name: form.name.trim() || null,
     enabled: form.enabled
   }
-  if (!voiceKind.value) Object.assign(payload, isAdaptive.value ? { config: form.config } : modelRuntimePayload(form))
   if (isRealtime.value) {
     payload.capabilities = ['realtime_audio']
     payload.realtime_voice = form.realtimeVoice.trim()
-    if (voiceKind.value) {
-      payload.supports_tools = !isLive.value
-      payload.supports_parallel_tool_calls = false
-      payload.supports_streaming = false
-    }
-    if (isLive.value) {
-      payload.config = { chatModelId: form.config.chatModelId }
-    } else {
-      payload.realtime_transcription_model = form.realtimeTranscriptionModel.trim()
-    }
+    payload.realtime_transcription_model = form.realtimeTranscriptionModel.trim()
+  } else {
+    Object.assign(payload, isAdaptive.value ? { config: form.config } : modelRuntimePayload(form))
   }
   if (capabilitiesAreAuthoritative.value) delete payload.capabilities
   return payload

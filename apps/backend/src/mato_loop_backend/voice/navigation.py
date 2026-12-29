@@ -68,7 +68,6 @@ def changed(live, target: ChatSession) -> None:
 
 
 async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expected_title=None, from_list=False) -> None:
-    from mato_loop_backend.voice.gpt_live import GptLiveVoice
     from mato_loop_backend.voice.service import owned_chat, resolve
 
     if live.phase in {'starting', 'ended', 'closing'}:
@@ -112,8 +111,6 @@ async def switch(coordinator, db: AsyncSession, live, session_id: UUID, *, expec
         await coordinator.interrupt(live)
     changed(live, target)
     live.result_wakeup.set()
-    if isinstance(live.internal, GptLiveVoice):
-        await live.internal.changed(target.title)
 
 
 async def notices(db, live, *, requested: bool = False) -> str:

@@ -152,8 +152,8 @@
             Nach der Modellerkennung kannst du die Modelle unter Standardmodelle für Transkription und Spracherzeugung auswählen.
           </q-banner>
           <q-banner v-if="providerType === 'openai-api'" rounded class="provider-form-section app-surface-tonal">
-            GPT-Live und GPT-Realtime nutzen denselben API-Key wie deine Chatmodelle. Wähle für GPT-Live nach der Synchronisierung im Modell ein Chatmodell für delegierte Aufgaben.
-            Unter „Standardmodelle“ kannst du dann den „Echtzeit-Sprachmodus“ festlegen.
+            GPT-Realtime nutzt denselben API-Key wie deine Chatmodelle. Aktiviere das gewünschte Modell nach der Synchronisierung
+            und wähle es unter „Standardmodelle“ → „Echtzeit-Sprachmodus“. Die Stimme stellst du am Modell ein.
             Bei Sprachgesprächen erhält OpenAI dein Mikrofon-Audio und kann private Sessioninhalte erhalten. Die Pseudonymisierung schützt deine Stimme nicht.
           </q-banner>
           <q-banner v-if="isRealtime" rounded class="provider-form-section app-surface-tonal">
@@ -273,7 +273,6 @@
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import VirtualModelPolicy from './VirtualModelPolicy.vue'
-import { OPENAI_API_BASE } from './models'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useConfirm } from 'src/composables/confirm'
@@ -302,7 +301,7 @@ const codexLogin = ref(null)
 const anthropicUrl = 'https://api.anthropic.com/v1'
 const compatiblePresets = {
   'openai-api': {
-    name: 'OpenAI API', url: OPENAI_API_BASE, protocol: 'responses', fixed: true, imageFormat: true
+    name: 'OpenAI API', url: 'https://api.openai.com/v1', protocol: 'responses', fixed: true, imageFormat: true
   },
   'kimi-code': {
     name: 'Kimi Code', url: 'https://api.kimi.ai/coding/v1', protocol: 'responses', legacyUrl: 'https://api.kimi.com/coding/v1'
@@ -419,7 +418,7 @@ const providerOptions = computed(() => [
     label: compatiblePresets['openai-api'].name,
     value: 'openai-api',
     icon: 'hub',
-    description: 'Responses API, Chat Completions, GPT-Live und GPT-Realtime'
+    description: 'Responses API, Chat Completions und GPT-Realtime'
   },
   {
     label: compatiblePresets.minimax.name,

@@ -46,7 +46,6 @@ from mato_loop_backend.providers.realtime import routing, transport
 from mato_loop_backend.providers.realtime.settings import (
     ResolvedVoiceStack,
     endpoint_for_model,
-    is_live_model,
     realtime_models,
 )
 from mato_loop_backend.search import ProjectSearchResult
@@ -97,7 +96,6 @@ from mato_loop_backend.voice.approvals import (
     voice_confirmation_intent,
 )
 from mato_loop_backend.voice.compaction import SpeechCompaction
-from mato_loop_backend.voice.gpt_live import GptLiveVoice
 from mato_loop_backend.voice.internal import InternalVoice
 
 logger = logging.getLogger(__name__)
@@ -144,23 +142,23 @@ async def resolve(
     model, provider, stack = selected
     key = ""
     dependencies = []
-    if stack is None or provider.credential_id is not None:
+    if stack is None:
         credential = await load_credential(db, provider.credential_id, owner_id=provider.owner_id)
         if credential is None:
             raise SessionServiceError(409, "provider.notConnected")
         key = read_credential(credential).get("api_key")
         if not isinstance(key, str):
             raise SessionServiceError(409, "provider.notConnected")
-        if stack is None:
-            endpoint_for_model(provider, model).headers(key)
+        endpoint_for_model(provider, model).headers(key)
         dependencies.append(str(credential.updated_at))
-    for target_model, target_provider in stack.targets if stack else ():
-        dependencies.append({
-            "model": target_model.model_dump(mode="json"),
-            "provider": target_provider.model_dump(mode="json"),
-            "ownerId": str(target_provider.owner_id),
-            "credentialRevision": await _credential_revision(db, target_provider),
-        })
+    else:
+        for target_model, target_provider in stack.targets:
+            dependencies.append({
+                "model": target_model.model_dump(mode="json"),
+                "provider": target_provider.model_dump(mode="json"),
+                "ownerId": str(target_provider.owner_id),
+                "credentialRevision": await _credential_revision(db, target_provider),
+            })
     try:
         profile = await load_agent_profile(db, session.user_id, session.agent_profile_id)
     except AgentProfileUnavailable as exc:
@@ -191,6 +189,7 @@ async def _credential_revision(db: AsyncSession, provider: LlmProviderConfig) ->
 class SpeechTurn:
     id: UUID = field(default_factory=uuid4)
     positions: tuple[SessionNotice, ...] = field(default=(), repr=False)
+    options: tuple[preferences.Pending, ...] = field(default=(), repr=False)
     operation_id: UUID | None = None
     started_at: float = field(default_factory=time.monotonic)
     stopped_at: float | None = None
@@ -199,7 +198,6 @@ class SpeechTurn:
     request: str = field(default='', repr=False)
     dialogue: controller.Dialogue | None = field(default=None, repr=False)
     revision: int = 1
-    delegation_id: str | None = None
 
     def elapsed(self) -> int | None:
         return round((time.monotonic() - self.stopped_at) * 1000) if self.stopped_at is not None else None
@@ -240,6 +238,7 @@ class Reading:
     summarize: bool = False
     exact: bool = False
     progress: dict[UUID, dict] | None = field(default=None, repr=False)
+    options: tuple[preferences.Pending, ...] = field(default=(), repr=False)
     trace: Callable[[str], None] | None = field(default=None, repr=False)
 
     @property
@@ -309,7 +308,7 @@ class LiveConnection:
     consent_at: float = 0
     chat_model_id: UUID | None = None
     reasoning_effort: ReasoningEffort | None = None
-    internal: InternalVoice | GptLiveVoice | None = field(default=None, repr=False)
+    internal: InternalVoice | None = field(default=None, repr=False)
     call_id: str | None = None
     socket: aiohttp.ClientWebSocketResponse | None = field(default=None, repr=False)
     controller: asyncio.Task | None = field(default=None, repr=False)
@@ -376,7 +375,10 @@ class LiveConnection:
         if self.turn is turn:
             return True  # A follow-up never takes the floor a second time.
         # An ordinal refers to the previous order, never to the freshly ranked chats.
-        if tool != 'reply':
+        if isinstance(tool, preferences.Preferences) and tool.number:
+            turn.options = self.turn.options
+            turn.positions = ()
+        elif tool != 'reply':
             turn.positions = self.turn.positions if getattr(tool, 'number', None) else ()
         self.accept_turn(turn)
         if trace and not isinstance(tool, preferences.Preferences):
@@ -491,6 +493,8 @@ class LiveConnection:
             return
         self.reading = None
         self.last_spoken = reading.text, reading.sources
+        if reading.options and playback.turn is self.turn:
+            self.turn.options = reading.options
         if reading.exact and reading.message_id in self.missed_results:
             self.missed_results.remove(reading.message_id)
         if reading.progress is not None:
@@ -509,6 +513,7 @@ class LiveConnection:
     def pause_reading(self, *, force: bool = True) -> None:
         if (reading := self.reading) and (force or reading.started):
             self.reading = None
+            reading.options = ()
             if reading.announcement:
                 return
             self.paused_reading = reading
@@ -532,9 +537,10 @@ class LiveConnection:
         self.reading = self.paused_reading = self.held_reading = None
         self.discussed = None
         self.turn.positions = ()
+        self.turn.options = ()
 
     def schedule_ack(self, cue: str) -> None:
-        if not cue or self.quiet_waits or self.turn.delegation_id:
+        if not cue or self.quiet_waits:
             return
         timer = asyncio.get_running_loop().call_later(_ACK_DELAY, self.result_wakeup.set)
         self.feedback = Feedback(self.turn, timer, cue)
@@ -680,12 +686,8 @@ class VoiceCoordinator:
         live.debug = await diagnostic_access_active(db, user_id)
         context_model = model
         if stack is not None:
-            if is_live_model(provider, model):
-                chat, = stack.targets
-                live.internal = GptLiveVoice(self, live, model.model_id, stack.voice)
-            else:
-                asr, chat, tts = stack.targets
-                live.internal = InternalVoice(self, live, asr, tts, stack.voice)
+            asr, chat, tts = stack.targets
+            live.internal = InternalVoice(self, live, asr, tts, stack.voice)
             context_model = chat[0]
             live.chat_model_id = context_model.id
             live.reasoning_effort = stack.reasoning_effort
@@ -1334,8 +1336,6 @@ class VoiceCoordinator:
                     live.accept_turn(turn)
                     return 'Mir fehlt ein verfügbares Gesprächsmodell. Ich habe keinen Auftrag gestartet.'
                 snapshot = await steering.orientation(db, session, run, live, text, turn=turn)
-                if turn.delegation_id:
-                    snapshot.tools['sessions'] = controller.SpokenSessions
             elif not isinstance(hint, (controller.VoiceTool, preferences.Preferences)) and not (snapshot and isinstance(hint, str)):
                 hint = controller.Rejected(reason='invalid_hint')
             source = 'audio' if hint else 'transcript'
@@ -1373,9 +1373,6 @@ class VoiceCoordinator:
                 live.diagnostic('voice.route', turnId=str(turn.id), action=type(tool).__name__,
                                 source=source, speechStoppedToRouteMs=turn.elapsed())
                 reply = await self._execute(db, live, session, run, tool, text, ref, operation.id, started, private_turn, prior)
-                if isinstance(tool, controller.SpokenSessions) and tool.read_aloud and not private_turn:
-                    turn.request = context.clean(text, 350)
-                    return reply
                 if (not snapshot or private_turn or live.question or live.confirmation or live.session_id != session_id
                         or not snapshot.output(tool, reply)):
                     return reply
@@ -1414,6 +1411,8 @@ class VoiceCoordinator:
             return navigation.focus(live, tool.action == 'focus_on')
         try:
             if isinstance(tool, preferences.Preferences):
+                if tool.action in {'models', 'profiles'} and not private_turn:
+                    turn.request = context.clean(text, 350)
                 return await preferences.execute(db, live, session, tool, text)
             ref = await navigation.destination(db, live, tool, text, selected=ref)
             if isinstance(ref, str):
@@ -1555,28 +1554,36 @@ class VoiceCoordinator:
         continuing = text if isinstance(text, Reading) else None
         reply = text if isinstance(text, navigation.Reply) else None
         progress = reply.progress if reply else None
-        continuous = live.internal and live.internal.continuous
-        summary = bool(reply and (reply.summarize or (
-            continuous and reply.facts and origin == 'navigation' and not reply.exact)))
+        summary = bool(reply and reply.summarize)
         if reply and reply.facts and not summary:
             facts = reply.facts
-            text = await steering.phrase(db, live, facts) if controller.safe_pair((text, '')) else ''
-            if not text:
-                live.diagnostic('voice.rejected', turnId=str(live.turn_id), reason='invalid_wording')
-                live.confirmation = live.question = approval = None
-                origin, text = 'error', 'Die Sprachausgabe ist fehlgeschlagen. Bitte prüfe den Chat.'
-        if summary and (live.native or continuous):
+            try:
+                if not controller.safe_pair((text, '')):
+                    raise steering.WordingError('wording_protected')
+                text = await steering.phrase(db, live, facts)
+            except steering.WordingError as exc:
+                live.diagnostic('voice.rejected', turnId=str(live.turn_id), reason=str(exc), outcome=facts['event'])
+                # A failed report neither reverses a completed action nor dismisses another prompt.
+                if origin == 'confirmation':
+                    live.confirmation = live.question = None
+                    live.confirm_until = 0
+                elif origin == 'question' and facts['event'] in {'question', 'choose'}:
+                    live.question = None
+                origin, approval = 'error', None
+                text = 'Ich konnte die Rückmeldung nicht formulieren. Bitte prüfe den Chat.'
+        if summary and live.native:
             text = await controller.summary_source(str(text), pseudonymize=live.pseudonymize)
             if not text or text == controller._UNSPEAKABLE:
                 if progress is not None:
                     return True
                 text, summary, message_id, progress = controller._UNSPEAKABLE, False, None, None
+        original = text
         reading = continuing
         if reading:
             text, origin, run_id = reading.parts[0], reading.origin, reading.run_id
         elif not text.strip() or text.strip() in {"…", "..."}:
             return True
-        elif (not live.internal or continuous) and live.pseudonymize:
+        elif live.internal is None and live.pseudonymize:
             protected = await asyncio.to_thread(RequestPseudonymizer().protect_text, text)
             if origin in {'confirmation', 'question'} and protected != text:
                 live.confirmation = live.question = None
@@ -1594,26 +1601,28 @@ class VoiceCoordinator:
             elif origin == 'navigation':
                 sources = tuple(ref for ref in live.references if ref.kind in {'listed', 'addressed'})
             # Scan the entire utterance before splitting; the PCM endpoint still checks each request.
-            if live.internal and not continuous and len(text) > 240:
+            if live.internal and (len(text) > 240 or reply and reply.options):
                 model, provider = live.internal.tts
                 if live.pseudonymize or effective_model_pseudonymization(provider, model):
                     text = await asyncio.to_thread(RequestPseudonymizer().protect_text, text)
             request = live.run_turns.get(run_id)
             exact = bool((reply and (reply.exact or reply.facts and not summary)) or (request and request.verbatim) or text == controller._UNSPEAKABLE
                          or text == live.last_spoken[0] or (origin == 'notification' and not summary))
-            summarize = summary or bool((live.native or continuous) and origin == 'task_result' and message_id and not exact)
+            summarize = summary or bool(live.native and origin == 'task_result' and message_id and not exact)
             parts = deque([text]) if summarize else deque(speech_segments(text, limit=120 if len(text) > 240 else 240))
             reading = Reading(origin, run_id, message_id, sources, parts, text, summarize=summarize, exact=exact, progress=progress)
             if origin == 'conversation':
                 reading.dialogue = live.turn.dialogue
             elif origin == 'navigation':
                 reading.query = live.turn.request
+                if reply and text == original:
+                    reading.options = reply.options
             text = parts[0]
         # Check before capturing content. The diagnostic writer checks access and ownership again.
         trace = None
         if db is not None:
             live.debug = await diagnostic_access_active(db, live.user_id)
-        if (db is not None and not continuous and live.debug and approval is None and origin in _TRACEABLE
+        if (db is not None and live.debug and approval is None and origin in _TRACEABLE
                 and (origin != 'navigation' or continuing or live.turn.trace_lookup)
                 and not await asyncio.to_thread(controller.protected, text)):
             trace = continuing.trace if continuing else live.speech_trace()
@@ -1628,7 +1637,7 @@ class VoiceCoordinator:
                 live.held_reading, live.reading = live.reading, None
             live.last_spoken = '', ()
         if live.internal is not None:
-            await live.internal.announce(text, approval=approval, origin=origin, run_id=run_id, on_segment=trace)
+            live.internal.announce(text, approval=approval, origin=origin, run_id=run_id, on_segment=trace)
         else:
             await self._play_external(live, text, run_id, origin, approval, on_segment=trace)
         return True
@@ -1675,7 +1684,7 @@ class VoiceCoordinator:
         if plain == controller._UNSPEAKABLE or (turn and turn.verbatim):
             live.diagnostic('voice.result_prepared', run_id=task.run_id, reason='direct')
             return plain
-        if live.native or live.internal and live.internal.continuous:
+        if live.native:
             return await controller.summary_source(plain, pseudonymize=live.pseudonymize) or controller._UNSPEAKABLE
         target = await steering.conversation_target(db, live)
         if not target:
@@ -1723,8 +1732,7 @@ class VoiceCoordinator:
         live.phase = "closing"
         try:
             if live.internal is not None:
-                close_error = await live.internal.close()
-                error_code = error_code or close_error
+                await live.internal.close()
             tasks = [task for task in (
                 live.controller, live.result_listener, live.result_worker, live.preparation, live.input_worker,
                 live.compaction.task,

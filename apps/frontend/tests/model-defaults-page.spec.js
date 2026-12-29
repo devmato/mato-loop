@@ -23,15 +23,24 @@ it('edits and resets profile overrides while retaining the standard models', asy
     inherited: { defaultModelId: 'default', subagentModelId: 'profile', imageEditingModelId: 'edits', profileModels: { plan: { modelId: 'profile', reasoningEffort: 'low' } } },
     profiles: [{ id: 'plan', name: 'Plan' }], personalSettingsEnabled: true
   }
+  const realtime = { enabled: true, capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'], agentAvailable: false }
   const inventory = {
-    providers: [{ id: 'provider', name: 'Provider', enabled: true }, { id: 'adaptive', name: 'Adaptive', adapterType: 'adaptive', enabled: true }],
+    providers: [
+      { id: 'provider', name: 'Provider', enabled: true, adapterType: 'openai-compatible', hasCredential: true },
+      { id: 'adaptive', name: 'Adaptive', adapterType: 'adaptive', enabled: true },
+      { id: 'azure', name: 'Azure', adapterType: 'azure-openai-realtime', enabled: true, hasCredential: true },
+      { id: 'internal', name: 'Intern', adapterType: 'internal-realtime', enabled: true }
+    ],
     models: [
       ...['default', 'profile', 'title'].map((id) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, supportsTools: true, reasoningEffort: 'high', reasoningEfforts: ['none', 'low', 'high'] })),
       { id: 'auto', name: 'Auto', providerId: 'adaptive', enabled: true, supportsTools: true },
       { id: 'text', name: 'Text', providerId: 'provider', enabled: true, supportsTools: false },
       { id: 'decision', name: 'Decision', providerId: 'provider', enabled: true, capabilities: ['decision'] },
-      { id: 'live', name: 'GPT-Live', providerId: 'provider', enabled: true, supportsTools: false, agentAvailable: false,
-        capabilities: ['realtime_audio'], executableCapabilities: ['realtime_audio'] },
+      { ...realtime, id: 'openai', name: 'GPT-Realtime', providerId: 'provider' },
+      { ...realtime, id: 'deployment', name: 'Deployment', providerId: 'azure' },
+      { ...realtime, id: 'stack', name: 'Sprachstack', providerId: 'internal', supportsTools: false },
+      { ...realtime, id: 'disabled', name: 'Deaktiviert', providerId: 'provider', enabled: false },
+      { ...realtime, id: 'broken', name: 'Defekt', providerId: 'internal', executableCapabilities: [] },
       ...[['images', ['image_generation']], ['edits', ['image_editing']], ['videos', ['video_generation']]]
         .map(([id, capabilities]) => ({ id, name: id, modelId: id, providerId: 'provider', enabled: true, capabilities }))
     ]
@@ -75,8 +84,10 @@ it('edits and resets profile overrides while retaining the standard models', asy
   page.form.videoGenerationModelId = 'videos'
   const voice = [...root.querySelectorAll('.q-field')].find(field => field.textContent.includes('Echtzeit-Sprachmodus'))
   voice.querySelector('[role="combobox"]').click()
-  const live = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('GPT-Live')))
-  live.click()
+  await vi.waitUntil(() => document.querySelector('[role="option"]'))
+  const voices = new Map([...document.querySelectorAll('[role="option"]')].map(item => [item.querySelector('.q-item__label').textContent, item]))
+  expect(new Set(voices.keys())).toEqual(new Set(['Automatische Auswahl', 'GPT-Realtime', 'Deployment', 'Sprachstack']))
+  voices.get('GPT-Realtime').click()
   await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
   const memoryField = [...root.querySelectorAll('.q-field')].find((field) => field.textContent.includes('Memory / Dreaming'))
   expect(memoryField.parentElement.textContent).toContain('Effektiv: Hoch')
@@ -86,7 +97,7 @@ it('edits and resets profile overrides while retaining the standard models', asy
   expect(api.put.mock.calls[0][1]).toMatchObject({
     defaultModelId: 'default', subagentModelId: 'auto', subagentInheritance: null, titleGenerationModelId: 'title',
     dreamingModelId: 'default', dreamingReasoningEffort: 'high',
-    imageGenerationModelId: 'images', imageEditingModelId: 'edits', videoGenerationModelId: 'videos', realtimeModelId: 'live',
+    imageGenerationModelId: 'images', imageEditingModelId: 'edits', videoGenerationModelId: 'videos', realtimeModelId: 'openai',
     profileModels: { plan: { modelId: 'profile', reasoningEffort: 'high' } }
   })
 

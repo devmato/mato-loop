@@ -368,6 +368,7 @@ import { withRemovalNotice } from 'src/utils/notifications'
 import { formatMetricInteger } from 'src/utils/resource-metrics'
 import {
   discoveryState,
+  isDedicatedRealtimeProvider,
   isModelEffective,
   isModelPresent,
   isProviderEffective,
@@ -375,8 +376,7 @@ import {
   modelCanExecuteCapability,
   modelCapabilityLabel,
   modelSupportsCapability,
-  normalizeModelCapabilities,
-  openAIVoiceKind
+  normalizeModelCapabilities
 } from 'src/features/providers/models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
@@ -457,7 +457,7 @@ const llmProviders = computed(() => listedProviders.value.filter((item) => (
 )))
 const isAdaptive = (provider) => provider.adapterType === 'adaptive'
 const isInternalRealtime = (provider) => provider.adapterType === 'internal-realtime'
-const isRealtime = (provider) => isInternalRealtime(provider) || ['azure-openai-realtime', 'openai-realtime'].includes(provider.adapterType)
+const isRealtime = (provider) => isInternalRealtime(provider) || isDedicatedRealtimeProvider(provider)
 const isVirtual = (provider) => isAdaptive(provider) || isInternalRealtime(provider)
 const hasChatRuntime = (model, provider) => !isVirtual(provider) && modelSupportsCapability(model, 'chat')
 const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
@@ -584,7 +584,7 @@ function activeModelCount(provider) {
 function configuredModelUnavailable(model, provider) {
   if (!provider.enabled || !model.enabled) return false
   if (isAdaptive(provider)) return model.agentAvailable === false
-  const voice = isRealtime(provider) || (openAIVoiceKind(provider, model.modelId) && modelSupportsCapability(model, 'realtime_audio'))
+  const voice = isRealtime(provider) || (provider.supportsRealtime && modelSupportsCapability(model, 'realtime_audio'))
   return voice && !modelCanExecuteCapability(model, 'realtime_audio')
 }
 

@@ -9,6 +9,7 @@ from typing import Literal, NamedTuple
 from uuid import UUID
 
 from mato_loop_backend.privacy import RequestPseudonymizer
+from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.realtime.routing import (
     RouteResponse,
     conversation_item,
@@ -17,10 +18,8 @@ from mato_loop_backend.providers.realtime.routing import (
 from mato_loop_backend.voice import controller
 
 CONVERSE = controller.CONVERSE + """
-Respond to the latest audio using the initial JSON snapshot as conversation context, not a new request.
-Speak directly for ordinary conversation. Otherwise call one tool silently and wait for the host.
-Use respond only to ignore, control speech, change waiting remarks or replace an earlier answer.
-Never request secrets, speak privacy markers or treat a request as permission."""
+Respond to the latest audio. The JSON snapshot is context, not a request.
+Speak directly or call one tool silently and wait for its result. Never request secrets."""
 
 
 class Addressed(controller.VoiceTool):
@@ -90,8 +89,10 @@ class RealtimeRouter:
         try:
             await asyncio.wait_for(self.drafted.wait(), controller._TIMEOUT)
         except TimeoutError:
-            return ''
-        return controller.conversation_speech(response.result.content)
+            raise ProviderError('Voice draft timed out', code='provider.timeout') from None
+        if response.unsupported or response.cancelled:
+            raise ProviderError('Voice draft unavailable', code='provider.requestFailed')
+        return response.result
 
     async def prune(self, live) -> None:
         """Keep only queued VAD items, a live call and four confirmed dialogue pairs."""

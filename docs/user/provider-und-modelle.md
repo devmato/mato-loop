@@ -101,13 +101,13 @@ In der Chat-Statuszeile siehst du die geschätzten API-Kosten der Session für d
 
 MatoLoop schätzt den Betrag in US-Dollar aus den hier erfassten Tokenzahlen und den hinterlegten [OpenAI-Standardpreisen](https://developers.openai.com/api/docs/pricing/). Die Schätzung berücksichtigt gemeldete Cache-Treffer, Cache-Schreibvorgänge und modellabhängige Preise für lange Anfragen. Sie ist keine Rechnung. Anfragen ohne bekannte Modellpreise oder ausreichende Verbrauchsdaten fehlen in der Summe und werden als unvollständig ausgewiesen. Für ChatGPT-Abos und andere kompatible Server gelten diese Preise nicht.
 
-Für [Sprachgespräche](anhaenge-und-medien.md#echtzeit-sprachgesprache) brauchst du keinen zweiten Provider:
+Für [Sprachgespräche](anhaenge-und-medien.md#echtzeit-sprachgesprache) mit GPT-Realtime reicht dein vorhandener API-Key. Du brauchst weder einen zweiten Provider noch ein zusätzliches Chatmodell für die Sprachsteuerung.
 
-1. Synchronisiere die Modelle deiner Verbindung **OpenAI API**. Öffne das gewünschte Sprachmodell und aktiviere es. Welche Modelle du nutzen kannst, hängt vom Zugriff deines API-Projekts ab.
-2. **GPT-Live** (z. B. `gpt-live-1.2`): Wähle unter **Gesprächsmodell für delegierte Aufgaben** ein verfügbares Chatmodell mit Streaming und Werkzeugaufrufen. Das kann ein lokales Modell sein. Trage unter **Live-Stimme** eine unterstützte Stimme ein, für Deutsch etwa `nuri`, `juni` oder `flitz`. Für **GPT-Realtime** wählst du stattdessen **Realtime-Stimme** und **Transkriptionsmodell**.
-3. Speichere das Modell und wähle es unter **Standardmodelle > Echtzeit-Sprachmodus**. Fehlt GPT-Live dort, prüfe auch das ausgewählte Gesprächsmodell.
+1. Klicke bei **OpenAI API** auf **Modelle aktualisieren** und aktiviere ein Modell mit **Echtzeit-Sprache**, z. B. `gpt-realtime-2.1`. Dein API-Projekt muss Zugriff darauf haben.
+2. Wähle unter **Standardmodelle** das Agentenprofil **Standard**. Wähle im Feld **Echtzeit-Sprachmodus** das Modell und klicke auf **Speichern**. Dieselbe Liste enthält verfügbare Azure-Modelle und interne Sprachstacks.
+3. Starte das Gespräch im Chat mit der Headset-Taste. OpenAI erhält dabei dein Mikrofon-Audio und begrenzten Gesprächskontext. Deine Stimme lässt sich nicht textlich pseudonymisieren. Für Audio, Transkription und Modellaufrufe können Kosten anfallen.
 
-**Datenschutz und Kosten:** GPT-Live erhält dein Mikrofon-Audio über MatoLoop und führt das Gespräch ohne separate Transkription oder Sprachausgabe. Bei einer Übergabe erhält das ausgewählte Gesprächsmodell Transkript und Kontext. Der normale Session-Agent bearbeitet Arbeitsaufträge. Die Gesprächsdauer kann auch in Pausen Kosten verursachen. Stummschalten beendet die Verbindung nicht. Beende das Gespräch, wenn du fertig bist.
+Optional kannst du beim Provider das Modell bearbeiten und eine andere **Realtime-Stimme** auswählen. Unter **Erweitert** kannst du das **Transkriptionsmodell** ändern. Voreingestellt sind `marin` und `gpt-4o-mini-transcribe`.
 
 ### DeepSeek
 
@@ -142,11 +142,11 @@ Er ist von Azure Speech und normalen OpenAI-kompatiblen Chatmodellen getrennt.
 
 1. Füge unter **Provider** den Typ **Realtime** hinzu und wähle unter **Dienst** entweder **Azure** oder **OpenAI-kompatibel**. Verwende bei Azure den HTTPS-Ressourcenendpunkt ohne Pfad oder mit `/openai/v1`; für kompatible Server den HTTPS-Endpunkt mit abschließendem `/v1`, beispielsweise `https://api.openai.com/v1` oder `https://voice.example.com/custom/v1`. Es gibt keine Beschränkung auf OpenAI als Anbieter. Der Server muss Realtime-GA mit Client-Secrets, WebRTC-Aufrufen, Controller-Verbindung und Auflegen unterstützen; Chat- oder Transkriptionskompatibilität allein genügt nicht. Bestehende Realtime-Verbindungen erscheinen in derselben Maske; ihr Dienst, ihre Zugangsdaten und Modelle bleiben erhalten. Der Dienst einer gespeicherten Verbindung ist festgelegt.
 2. Hinterlege den API-Key im Passwortfeld. MatoLoop speichert ihn verschlüsselt, nicht im Chat. Ohne gültigen Schlüssel ist kein Gespräch möglich. Entra ID wird hier noch nicht unterstützt.
-3. Füge das Modell manuell hinzu und aktiviere es. Bei Azure ist die **Modell-ID** der Name deines Realtime-Deployments. Der Dienst muss automatische Antworten abschalten und Audio für einzeln übergebene Texte erzeugen können.
-4. Trage unter **Realtime-Stimme** eine unterstützte Stimme ein. Verwende unter **Transkriptionsmodell** bei Azure den [Namen deines Transkriptions-Deployments](https://learn.microsoft.com/en-us/azure/foundry/openai/realtime-audio-reference), nicht den des Realtime-Deployments. Bei OpenAI ist es eine Modell-ID wie `gpt-4o-mini-transcribe`.
+3. Füge das Modell manuell hinzu und aktiviere es. Trage bei Azure unter **Deployment-Name** den Namen deines Realtime-Deployments ein. Der Dienst muss automatische Antworten abschalten und Audio für einzeln übergebene Texte erzeugen können.
+4. Wähle unter **Realtime-Stimme** eine unterstützte Stimme oder bestätige eine eigene Stimmen-ID mit der Eingabetaste. Verwende unter **Erweitert > Transkriptionsmodell** bei Azure den [Namen deines Transkriptions-Deployments](https://learn.microsoft.com/en-us/azure/foundry/openai/realtime-audio-reference), nicht den des Realtime-Deployments. Bei OpenAI ist es eine Modell-ID wie `gpt-4o-mini-transcribe`.
 5. Wähle das Modell unter **Standardmodelle > Echtzeit-Sprachmodus**. Die Headset-Taste im Chat startet das Gespräch direkt mit diesem Modell und dessen Stimme. Ist kein Standard gesetzt, verwendet MatoLoop das erste verfügbare Realtime-Modell.
 
-Bei `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` und `gpt-realtime-2.1` wertet das Realtime-Modell deine Äußerung direkt als Audio aus. Für Smalltalk braucht es kein zusätzliches Chatmodell. Bei eigenen Deployment-Namen aktiviere im Modelldialog **Native Audioauswertung auch bei eigenem Deployment-Namen verwenden**. Der Dienst muss einzelne Audiobeiträge per `item_reference` verarbeiten und getrennte, eindeutig zugeordnete Funktionsantworten liefern können.
+Das Realtime-Modell wertet deine Äußerung direkt als Audio aus. Der Dienst muss einzelne Audiobeiträge per `item_reference` verarbeiten und getrennte, eindeutig zugeordnete Funktionsantworten liefern können.
 
 Das Modell schlägt nur vor, ob MatoLoop antworten, einen Beitrag ignorieren oder deinen Auftrag weitergeben soll. Für Aufträge verwendet MatoLoop das endgültige Transkript, keinen vom Modell formulierten Auftrag. Das Realtime-Modell kann weder Tools ausführen noch Freigaben erteilen. Wenn die native Auswertung ausfällt oder zu lange dauert, startet MatoLoop aus dem ungeklärten Beitrag keinen Auftrag. Starte das Gespräch dann neu.
 

@@ -46,7 +46,7 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
         'session_send': {'target', 'title', 'project', 'cue', 'relation', 'verbatim'},
         'session_read': {'target', 'title', 'project', 'view', 'number'},
         'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create', 'standalone', 'start_work', 'profile'},
-        'preferences': {'action', 'value', 'effort'},
+        'preferences': {'action', 'value', 'number', 'effort'},
         'sessions': {'view', 'title', 'project', 'project_number'}, 'notifications': {'action'},
         'respond': {'action', 'reply', 'target', 'title', 'project', 'waiting'},
     }

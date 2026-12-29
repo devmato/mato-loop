@@ -96,9 +96,10 @@ async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
     assert not await router.resume(live, 'vad', live.turn, text)
 
 
-async def test_send_discards_sensitive_cue_and_does_not_restart_the_turn():
+@pytest.mark.parametrize('cue', ['Dein Passwort ist privat.', 'Zu lang. ' * 60])
+async def test_send_discards_unusable_cue_and_does_not_restart_the_turn(cue):
     router, _, response = await start_route()
-    assert router.consume(done(response, 'session_send', '{"target":"current","cue":"Dein Passwort ist privat."}'))
+    assert router.consume(done(response, 'session_send', json.dumps({'target': 'current', 'cue': cue})))
     duplicate = AsyncMock()
     await router.request(duplicate, "vad", "Hallo", snapshot=router.snapshot, pseudonymize=False)
     duplicate.assert_not_awaited()

@@ -46,8 +46,6 @@ from mato_loop_backend.providers.codex import oauth as codex_oauth
 from mato_loop_backend.providers.openai_compatible import DiscoveredModel, _responses_body
 from mato_loop_backend.providers.realtime.settings import (
     endpoint_for_model,
-    is_live_model,
-    live_chat_target,
     realtime_models,
     resolve_internal_stack,
 )
@@ -855,87 +853,86 @@ async def test_sync_adds_updates_and_removes_missing_discovered_models(monkeypat
     assert result["models"][-1]["modelId"] == "opaque/vendor:model@1"
 
 
-async def test_openai_voice_sync_and_explicit_live_destination(monkeypatch):
+def test_openai_realtime_sync_recognizes_releases_and_respects_overrides():
     provider = LlmProviderConfig(
         name="OpenAI", adapter_type="openai-compatible", credential_id=uuid4(),
         config={"base_url": "https://api.openai.com/v1", "api_type": "responses"},
     )
-    chat = ModelConfig(provider_id=provider.id, model_id="chat")
-    old = ModelConfig(provider_id=provider.id, model_id="gpt-live-1.2", origin=ModelOrigin.DISCOVERED)
+    old = ModelConfig(provider_id=provider.id, model_id="gpt-realtime-2.1", origin=ModelOrigin.DISCOVERED)
     custom = ModelConfig(
-        provider_id=provider.id, model_id="gpt-live-1", origin=ModelOrigin.DISCOVERED,
+        provider_id=provider.id, model_id="gpt-realtime-1.5", origin=ModelOrigin.DISCOVERED,
         capabilities=set(), discovery_metadata={"capabilities_overridden": True},
     )
-    settings = AiSettings(providers=[provider], models=[chat, old, custom], default_model_id=chat.id)
-    _mock_settings(monkeypatch, settings)
-    db = _db()
-    discovered = [DiscoveredModel(id=name) for name in (old.model_id, custom.model_id, "gpt-realtime-2.1")]
-    ProviderSettingsService._reconcile_discovered_models(settings, provider, discovered)
-    realtime = settings.models[-1]
-    assert old.capabilities == realtime.capabilities == {ModelCapability.REALTIME_AUDIO}
-    assert not old.supports_tools and not custom.capabilities and not realtime.enabled
-    assert not list(realtime_models(settings))  # No implicit delegation to the default model.
-    with pytest.raises(ProviderError):
-        endpoint_for_model(provider, old)
-    with pytest.raises(ApiError, match="provider.modelCapabilityUnavailable"):
-        await run_model_test(old.id, db)
-    binding = {"chatModelId": str(chat.id)}
-    await update_model(old.id, ModelRequest(model_id=old.model_id, config=binding, trust_level="private"), db)
-    ProviderSettingsService._reconcile_discovered_models(settings, provider, discovered)
-    live = settings.models[1]
-    assert live_chat_target(settings, provider, live) == (chat, provider)
+    settings = AiSettings(providers=[provider], models=[old, custom])
+    discovered = [DiscoveredModel(id=name) for name in (
+        old.model_id, custom.model_id, "gpt-realtime", "gpt-realtime-mini-2025-12-15",
+        "gpt-realtime-2.1-mini", "gpt-realtime-9.4", "gpt-realtime-9.4-mini-2030-01-01",
+    )]
+    for _ in range(2):
+        ProviderSettingsService._reconcile_discovered_models(settings, provider, discovered)
+    assert not custom.capabilities
+    assert all(m.capabilities == {ModelCapability.REALTIME_AUDIO} and m.supports_tools for m in settings.models if m != custom)
+    assert [m.id for m, _, _ in realtime_models(settings)] == [old.id]
     configured = _settings_payload(settings)
-    assert configured["models"][1]["config"] == binding
-    kinds = configured["providers"][0]["openaiVoiceKinds"]
-    assert kinds["gpt-live-1.1"] == "live" and kinds[realtime.model_id] == "realtime"
+    assert configured["providers"][0]["supportsRealtime"] and "marin" in configured["providers"][0]["realtimeVoices"]
     redacted = _settings_payload(settings, include_configuration=False)
-    assert "openaiVoiceKinds" not in redacted["providers"][0]
-    public = redacted["models"][1]
-    assert "config" not in public and public["effectiveTrustLevel"] == "public"
+    assert "realtimeVoices" not in redacted["providers"][0]
+    public = redacted["models"][0]
+    assert public["voiceTransport"] == "webrtc"
     assert public["executableCapabilities"] == ["realtime_audio"] and not public["agentAvailable"]
-    chat.enabled = False
-    assert not model_reference_available(settings, "realtime_model_id", live.id)
-    realtime.enabled = True
-    assert model_reference_available(settings, "realtime_model_id", realtime.id)
-    assert endpoint_for_model(provider, realtime).adapter == "openai-realtime"
-    realtime.supports_tools = False
-    assert not list(realtime_models(settings))
+
+
+def test_realtime_catalog_capabilities_take_precedence_over_names():
+    provider = LlmProviderConfig(name="OpenAI", adapter_type="openai-compatible", credential_id=uuid4(),
+                                 config={"base_url": "https://api.openai.com/v1"})
+    settings = AiSettings(providers=[provider])
+    entries = [DiscoveredModel(id="future", capabilities=["realtime_audio"], supports_tools=True),
+               DiscoveredModel(id="gpt-realtime-2", capabilities=["audio_transcription"]),
+               DiscoveredModel(id="gpt-realtime-2.1")]
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, entries)
+    for item in settings.models:
+        item.enabled = True
+    entries[-1] = DiscoveredModel(id=entries[-1].id, supports_tools=False)
+    ProviderSettingsService._reconcile_discovered_models(settings, provider, entries)
+    assert [m.model_id for m, _, _ in realtime_models(settings)] == ["future"]
+    assert settings.models[1].capabilities == {ModelCapability.AUDIO_TRANSCRIPTION}
 
 
 @pytest.mark.parametrize("base_url,model_id", [
-    ("https://api.openai.com.invalid/v1", "gpt-live-1.1"),
+    ("https://api.openai.com.invalid/v1", "gpt-realtime"),
     ("https://local/v1", "gpt-realtime-2.1"),
-    ("https://api.openai.com/v1", "gpt-live-transcribe"),
+    ("https://api.openai.com/v1", "gpt-live-1.2"),
+    ("https://api.openai.com/v1", "gpt-realtime-transcribe"),
     ("https://api.openai.com/v1", "gpt-realtime-translate"),
+    ("https://api.openai.com/v1", "gpt-realtime-2.1-unknown"),
 ])
 def test_openai_voice_requires_official_conversational_model(base_url, model_id):
     provider = LlmProviderConfig(name="Test", adapter_type="openai-compatible", credential_id=uuid4(), config={"base_url": base_url})
     settings = AiSettings(providers=[provider])
     ProviderSettingsService._reconcile_discovered_models(settings, provider, [DiscoveredModel(id=model_id)])
-    model, = settings.models
-    assert not is_live_model(provider, model) and ModelCapability.REALTIME_AUDIO not in model.capabilities
-    assert model_id not in _settings_payload(settings)["providers"][0].get("openaiVoiceKinds", {})
-    model.enabled, model.capabilities = True, {ModelCapability.REALTIME_AUDIO}
+    assert not any(ModelCapability.REALTIME_AUDIO in model.capabilities for model in settings.models)
+    model = ModelConfig(provider_id=provider.id, model_id=model_id, capabilities={ModelCapability.REALTIME_AUDIO})
+    settings.models = [model]
     assert not list(realtime_models(settings))
+    with pytest.raises(ProviderError):
+        endpoint_for_model(provider, model)
 
 
-async def test_live_requires_scoped_chat_and_voice_credential(monkeypatch):
+async def test_manual_realtime_reuses_openai_api_connection_without_chat(monkeypatch):
     provider = LlmProviderConfig(
         name="OpenAI", adapter_type="openai-compatible", config={"base_url": "https://api.openai.com/v1/"},
     )
-    other = LlmProviderConfig(name="Personal", adapter_type="openai-compatible", owner_id=uuid4())
-    chat = ModelConfig(provider_id=other.id, model_id="chat")
-    settings = AiSettings(providers=[provider, other], models=[chat])
+    settings = AiSettings(providers=[provider])
     _mock_settings(monkeypatch, settings)
-    payload = ModelRequest(model_id="gpt-live-1.1", config={"chatModelId": str(chat.id)})
-    with pytest.raises(ApiError) as rejected:
-        await create_manual_model(provider.id, payload, _db())
-    assert rejected.value.code == "provider.configurationInvalid"
-    other.owner_id = None
-    await create_manual_model(provider.id, payload, _db())
+    await create_manual_model(provider.id, ModelRequest(model_id="gpt-realtime-2.1"), _db())
     assert not list(realtime_models(settings))
     provider.credential_id = uuid4()
-    assert model_reference_available(settings, "realtime_model_id", settings.models[-1].id)
+    (model, owner, stack), = realtime_models(settings)
+    assert owner == provider and stack is None and model_reference_available(settings, "realtime_model_id", model.id)
+    assert endpoint_for_model(owner, model).adapter == "openai-realtime"
+    assert (model.realtime_voice, model.realtime_transcription_model) == ("marin", "gpt-4o-mini-transcribe")
+    with pytest.raises(ApiError, match="provider.modelCapabilityUnavailable"):
+        await run_model_test(model.id, _db())
 
 
 @pytest.mark.parametrize("mode", ["new", "following", "overridden", "legacy", "manual"])

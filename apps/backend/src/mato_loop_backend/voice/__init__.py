@@ -7,6 +7,8 @@ from uuid import UUID
 class Reply(str):
     """A delivery with its receipts. Facts require model wording before playback."""
 
+    options = ()  # Host-only preference bindings; never serialize them as tool facts.
+
     def __new__(cls, text: str, origin: str = 'conversation', message_id: UUID | None = None, *,
                 summarize=False, progress=None, exact=False, sources=(), facts=None):
         reply = super().__new__(cls, text)

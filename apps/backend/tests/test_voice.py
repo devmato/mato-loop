@@ -46,7 +46,6 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.providers import lemonade
 from mato_loop_backend.providers.realtime import transport
-from mato_loop_backend.providers.realtime.live import LiveSocket
 from mato_loop_backend.providers.realtime.settings import InternalVoiceConfig, realtime_models
 from mato_loop_backend.security import store_credential
 from mato_loop_backend.sessions.contracts import SessionUpdateRequest
@@ -381,134 +380,6 @@ _VOWEL = struct.pack("<320h", *(
 ))
 
 
-@pytest.fixture
-async def live_audio(voice_db, monkeypatch):
-    tree = voice_db
-    async with tree.factory() as db:
-        settings = await SettingsStore.load(db, AiProviderSettings)
-        provider, model = settings.providers[0], settings.models[0]
-        provider.adapter_type = 'openai-compatible'
-        provider.config = {'base_url': 'https://api.openai.com/v1'}
-        chat = ModelConfig(provider_id=settings.providers[1].id, model_id='voice-controller')
-        settings.models.append(chat)
-        model.model_id = 'gpt-live-1.2'
-        model.config = {'chatModelId': str(chat.id)}
-        model.supports_tools = False
-        await SettingsStore.save(db, settings)
-        await db.commit()
-        result = await tree.coordinator.start(db, tree.session.id, tree.user.id, None, model.id)
-    assert result['transport'] == 'pcm'
-    live = tree.coordinator.live[UUID(result['connectionId'])]
-    assert live.chat_model_id == chat.id
-    transport.negotiate.assert_not_awaited()
-    provider = SimpleNamespace(send=AsyncMock(), send_pcm=AsyncMock(), receive=tree.queue.get,
-                               close=AsyncMock(), usage_seconds=1, finalized=True)
-    monkeypatch.setattr(LiveSocket, 'connect', AsyncMock(spec=LiveSocket.connect, return_value=provider))
-    monkeypatch.setattr(internal_voice, 'AsyncSessionFactory', tree.factory)
-    sent = asyncio.Queue()
-    await live.internal.attach(SimpleNamespace(send_json=sent.put, send_bytes=sent.put))
-    live.result_worker.cancel()
-    await asyncio.gather(live.result_worker, return_exceptions=True)
-    return live, provider, sent
-
-
-async def test_live_delegates_the_callers_words_once_and_returns_the_correlated_result(live_audio, voice_db):
-    live, provider, sent = live_audio
-    audio = live.internal
-    await audio.frame(_VOWEL)
-    assert len(provider.send_pcm.await_args.args[0]) == 960
-    for i, delta in enumerate(['Wie ist das', ' Wetter?']):
-        await audio._event({'type': 'session.input_transcript.delta', 'delta': delta, 'start_ms': i * 300, 'end_ms': (i + 1) * 300})
-    controller.converse.assert_not_awaited()
-    request = {'type': 'session.delegation.created', 'offset_ms': 700, 'delegation': {'id': 'weather', 'target': 'client'}}
-    await audio._event(request)
-    await audio._event(request)
-    await audio._event({'type': 'session.input_transcript.delta', 'delta': ' Noch etwas.', 'start_ms': 710, 'end_ms': 920})
-    await live.input_worker
-    if live.handoff:
-        await live.handoff.task
-    AgentRuntime._schedule_run.assert_called_once()
-    async with voice_db.factory() as db:
-        assert await db.scalar(select(Message.content).where(Message.session_id == live.session_id)) == 'Wie ist das Wetter?'
-    async with asyncio.timeout(3):
-        while not voice_db.coordinator._result_idle(live):
-            live.result_wakeup.clear()
-            await live.result_wakeup.wait()
-    assert await voice_db.coordinator._speak(live, 'Es regnet.', run_id=live.current_request)
-    event = provider.send.await_args.args[0]
-    assert (event['type'], event['delegation_id'], event['content']) == ('session.commentary.append', 'weather', 'Es regnet.')
-    await voice_db.queue.put({'type': 'session.output_audio.delta', 'delta': 'AQI='})
-    assert await asyncio.wait_for(sent.get(), 2) == b'\x01\x02'
-    await voice_db.coordinator.stop(live.id)
-    provider.close.assert_awaited_once()
-
-
-async def test_live_presents_a_standalone_lookup_without_another_model_round(live_audio, voice_db):
-    live, provider, _ = live_audio
-    controller.converse.reset_mock(return_value=True)
-    complete = controller.ProviderService.complete
-    complete.return_value = controller.ProviderResult(tool_calls=[
-        controller.ToolCall('lookup', 'sessions', {'view': 'current', 'read_aloud': True}),
-    ])
-    await live.internal._event({'type': 'session.input_transcript.delta', 'delta': 'Wo bin ich?', 'start_ms': 0, 'end_ms': 600})
-    await live.internal._event({'type': 'session.delegation.created', 'offset_ms': 600,
-                                'delegation': {'id': 'location', 'target': 'client'}})
-    await live.input_worker
-    assert await voice_db.coordinator._announce(live)
-    complete.assert_awaited_once()
-    event = provider.send.await_args.args[0]
-    assert event['type'] == 'session.commentary.append' and event['delegation_id'] == 'location'
-    assert json.loads(event['content'])['chat'] == voice_db.session.title
-
-
-async def test_live_delegation_uses_played_clarification_and_retained_project(live_audio, voice_db):
-    live, _, sent = live_audio
-    async with voice_db.factory() as db:
-        project = Project(user_id=live.user_id, name='MatoLoop')
-        db.add_all([project, Project(user_id=live.user_id, name='Training')])
-        await db.flush()
-        db.add(ChatSession(user_id=live.user_id, project_id=project.id, title='Sprachmodus'))
-        await db.commit()
-    await voice_db.coordinator.submit(live, 'list', 'Welche Projekte?', hint=controller.Sessions(view='projects'))
-    audio = live.internal
-    await audio._event({'type': 'session.input_transcript.delta', 'delta': 'Wechsle ins Projekt Meito-Loop.', 'start_ms': 0, 'end_ms': 700})
-    await audio._event({'type': 'session.output_transcript.delta', 'delta': 'Meinst du MatoLoop?', 'start_ms': 800, 'end_ms': 1300})
-    await audio._event({'type': 'session.output_audio.delta', 'delta': 'AQID' * 8000})
-    await sent.get()
-    assert not live.history
-    audio.playback_done((await asyncio.wait_for(sent.get(), 3))['playbackId'])
-    controller.converse.reset_mock(return_value=True)
-    controller.ProviderService.complete.return_value = controller.ProviderResult(tool_calls=[
-        controller.ToolCall('pick', 'session_switch', {'target': 'current', 'project': 'MatoLoop'}),
-    ])
-    await audio._event({'type': 'session.input_transcript.delta', 'delta': 'Ja, genau.', 'start_ms': 1400, 'end_ms': 1700})
-    await audio._event({'type': 'session.delegation.created', 'offset_ms': 1800, 'delegation': {'id': 'pick', 'target': 'client'}})
-    await live.input_worker
-    assert controller.Dialogue('Wechsle ins Projekt Meito-Loop.', 'Meinst du MatoLoop?') in live.history
-    assert live.question.questions[0].options[0].label == 'Sprachmodus'
-    assert live.session_id == voice_db.session.id
-    AgentRuntime._schedule_run.assert_not_called()
-
-
-@pytest.mark.parametrize('case', ['complete', 'missing_words', 'truncated_audio', 'early'])
-async def test_live_consent_requires_exact_uninterrupted_client_playback(live_audio, case):
-    live, _, sent = live_audio
-    live.confirmation = ('stop', str(uuid4()))
-    audio = live.internal
-    await audio.announce('Auftrag stoppen?', origin='confirmation', approval=None, run_id=None)
-    spoken = 'Auftrag' if case == 'missing_words' else 'Auftrag stoppen?'
-    await audio._event({'type': 'session.output_audio.delta', 'delta': 'AQID' * (100 if case == 'truncated_audio' else 4800)})
-    await sent.get()
-    await audio._event({'type': 'session.output_transcript.delta', 'delta': spoken, 'start_ms': 0, 'end_ms': 300})
-    if case == 'early':
-        await audio._event({'type': 'session.input_transcript.delta', 'delta': 'Ja', 'start_ms': 200, 'end_ms': 400})
-    done = await asyncio.wait_for(sent.get(), 4)
-    audio.playback_done('wrong')
-    assert not live.confirm_until
-    audio.playback_done(done['playbackId'])
-    assert bool(live.confirm_until) == (case == 'complete')
-
-
 async def test_internal_voice_filters_short_noise_but_preserves_short_replies():
     live = SimpleNamespace(audio_buffer_pending=True, user_speaking=False, diagnostic=Mock(), result_wakeup=asyncio.Event(),
                            playback=True, replay_prompt=Mock())
@@ -558,7 +429,7 @@ async def test_whisper_context_is_scoped_to_played_question_and_never_approval(v
     monkeypatch.setattr(internal_voice, "stream_voice_pcm", speak)
     await live.internal.attach(SimpleNamespace(send_json=sent, send_bytes=AsyncMock()))
     for approval in (None, voice_approvals.SpokenApproval(uuid4(), uuid4(), "a" * 64)):
-        await live.internal.announce("Freigeben?" if approval else "Für welchen Ort?", approval=approval)
+        live.internal.announce("Freigeben?" if approval else "Für welchen Ort?", approval=approval)
         await live.internal._response
         await live.internal._transcribe(_VOWEL * 10, voice.SpeechTurn())
     context, approval = [call.kwargs.get("prompt") for call in transcribe.await_args_list]
@@ -647,7 +518,7 @@ async def test_interrupted_pcm_notice_is_not_replayed_after_ignored_speech(voice
     notice = voice.navigation.Reply('Coding', 'notification', summarize=True, progress={}, sources=(source,))
     monkeypatch.setattr(lemonade, 'transcribe_audio', AsyncMock(return_value='Okay, passt schon, das reicht.'))
     controller.converse.return_value = controller.Respond(action='ignore')
-    controller.summarize.side_effect = ['Ein Text. ' * 60, 'In Coding gibt es eine neue Antwort.']
+    controller.summarize.side_effect = ['', 'In Coding gibt es eine neue Antwort. ' * 5]
     await voice_db.coordinator._speak(live, notice, origin='notification')
     await live.internal._response
     assert not live.reading and sent.empty()
@@ -671,7 +542,7 @@ async def test_pcm_early_consent_requires_replay(pcm_playback, monkeypatch, orig
     approval = voice_approvals.SpokenApproval(uuid4(), uuid4(), 'a' * 64) if origin == 'approval' else None
     if not approval:
         live.confirmation = ('stop', str(uuid4()))
-    await live.internal.announce('Auftrag stoppen?', origin=origin, approval=approval)
+    live.internal.announce('Auftrag stoppen?', origin=origin, approval=approval)
     async with asyncio.timeout(3):
         old = await sent.get()
         for frame in [_VOWEL] * 10 + [bytes(640)] * 30:
@@ -724,7 +595,7 @@ async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voi
     try:
         async with asyncio.timeout(5):
             await wait_for(lambda value: isinstance(value, dict) and value.get("phase") == "listening")
-            await live.internal.announce("Erste Antwort")
+            live.internal.announce("Erste Antwort")
             assert await wait_for(lambda value: isinstance(value, bytes)) == b"\x02\x00" * 240
             first = await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "done")
             for _ in range(8):
@@ -738,7 +609,7 @@ async def test_internal_voice_streams_and_interrupts_without_ending_the_chat(voi
             await live.input_worker
             if live.handoff:
                 await live.handoff.task
-            await live.internal.announce("Freigeben?", approval=voice_approvals.SpokenApproval(uuid4(), uuid4(), "a" * 64))
+            live.internal.announce("Freigeben?", approval=voice_approvals.SpokenApproval(uuid4(), uuid4(), "a" * 64))
             second = await wait_for(lambda value: isinstance(value, dict) and value.get("audio") == "done")
             for _ in range(5):
                 frame(_VOWEL)
@@ -765,12 +636,21 @@ def test_internal_voice_preserves_short_words_but_ignores_noise():
     assert not any(controller.non_speech(text) for text in ('Ja', 'Nein!', 'Stopp', 'Spiele [Musik]', '7', '2*3'))
 
 
-async def test_native_azure_deployment_needs_no_chat_default_and_never_forwards_unclassified_speech(voice_db):
+@pytest.mark.parametrize('adapter', ['azure-openai-realtime', 'openai-realtime'])
+async def test_native_realtime_needs_no_chat_default_and_never_forwards_unclassified_speech(voice_db, adapter):
     tree = voice_db
     async with tree.factory() as db:
+        if adapter == 'openai-realtime':
+            settings = await SettingsStore.load(db, AiProviderSettings)
+            provider = settings.providers[0]
+            provider.adapter_type = 'openai-compatible'
+            provider.config = {'base_url': 'https://api.openai.com/v1', 'api_type': 'responses'}
+            settings.models[0].model_id = 'gpt-realtime-2.1'
+            await SettingsStore.save(db, settings)
         await SettingsStore.save(db, ModelDefaultsSettings(realtime_model_id=tree.model.id))
         await db.commit()
     live, _ = await begin(tree, native=True)
+    assert transport.negotiate.await_args.args[0].adapter == adapter
     await say(tree, live, 'unclassified', 'Und morgen?')
     assert tree.socket.send_json.await_args.args[0]['response']['tool_choice'] == 'auto'
     controller.converse.assert_not_awaited()
@@ -1585,6 +1465,7 @@ async def test_recent_voice_chats_are_scoped_ranked_and_refreshable(voice_db):
         now = datetime.now(UTC)
         chats = [ChatSession(user_id=tree.user.id, title=f'Plan {i}', project_id=project.id,
                              created_at=now - timedelta(minutes=i)) for i in range(11)]
+        chats[3].title = chats[2].title  # Duplicate labels must not disable explicit positions.
         db.add_all([*chats, ChatSession(user_id=tree.user.id, title='Archiv', archived_at=now)])
         await db.flush()
         db.add(AgentRun(session_id=chats[0].id, status='running'))
@@ -1616,6 +1497,10 @@ async def test_recent_voice_chats_are_scoped_ranked_and_refreshable(voice_db):
     assert 'chatList' not in model_input()['session'] and chats[-1].title not in str(model_input()['session']['recentSessions'])
     reply = await tree.coordinator.submit(live, 'ambiguous', 'Öffne die zweite.', hint=controller.Switch(target='referenced', number=2))
     assert reply.facts['event'] == 'need_chat_name' and live.session_id == tree.session.id
+    controller.converse.return_value = 'Die ersten beiden Chats heißen Plan eins.'
+    await tree.coordinator.submit(live, 'fresh', 'Welche Chats sind jetzt aktuell?')
+    await tree.coordinator.submit(live, 'duplicate', 'Öffne den zweiten.', hint=controller.Switch(target='current', number=2))
+    assert live.session_id == chats[1].id
     AgentRuntime._schedule_run.assert_not_called()
 
 
@@ -1673,6 +1558,7 @@ async def test_native_menu_drafts_only_the_question_not_the_labels(voice_db, mon
     tree = voice_db
     live, _ = await begin(tree, native=True)
     monkeypatch.setattr(voice.steering, 'dialogue', dialogue)
+    words = 'Welches Projekt?'
 
     async def generate(event):
         request = event['response']
@@ -1682,13 +1568,15 @@ async def test_native_menu_drafts_only_the_question_not_the_labels(voice_db, mon
         await tree.coordinator.event(live, {'type': 'response.created', 'response': response})
         await tree.coordinator.event(live, {'type': 'response.done', 'response': {
             **response, 'status': 'completed', 'output': [{'type': 'message', 'role': 'assistant',
-                'content': [{'type': 'output_text', 'text': 'Welches Projekt?'}]}],
+                'content': [{'type': 'output_text', 'text': words}]}],
         }})
 
     tree.socket.send_json.side_effect = generate
     async with tree.factory() as db:
         facts = dict(event='choose', kind='project', labels=['Haus', 'Garten'])
         assert await voice.steering.phrase(db, live, facts) == 'Welches Projekt? 1: Haus 2: Garten'
+        words = '**Der Auftrag läuft.**'
+        assert await voice.steering.phrase(db, live, dict(event='started', chat='Budget 2026')) == 'Der Auftrag läuft.'
     tree.socket.send_json.side_effect = None
 
 
@@ -1849,7 +1737,7 @@ async def test_missing_project_resumes_creation_but_selection_is_not_consent(voi
     AgentRuntime._schedule_run.assert_not_called()
 
 
-async def test_free_spoken_switch_uses_only_current_words_and_updates_ui(voice_db):
+async def test_free_spoken_switch_uses_only_current_words_and_updates_ui(voice_db, monkeypatch):
     tree = voice_db
     async with tree.factory() as db:
         target = ChatSession(user_id=tree.user.id, title='Reiseplanung Berlin')
@@ -1859,8 +1747,17 @@ async def test_free_spoken_switch_uses_only_current_words_and_updates_ui(voice_d
     submit = tree.coordinator.submit
     controller.converse.return_value = controller.Switch(target='current', title='Berlin')
     words = 'Kannst du die Session Berlin aufrufen?'
-    assert 'Reiseplanung Berlin' in await submit(live, 'switch', words)
+    opened = await submit(live, 'switch', words)
+    assert 'Reiseplanung Berlin' in opened
     assert live.session_id == target.id and live.events[-1]['sessionId'] == str(target.id)
+    async with tree.factory() as db:
+        monkeypatch.setattr(voice.steering, 'dialogue', dialogue)
+        model = controller.ProviderService.complete
+        model.return_value = controller.ProviderResult(content='**Der Chat ist geöffnet.**')
+        await tree.coordinator._speak(live, opened, origin='navigation', db=db)
+        assert live.playback.origin == 'navigation' and live.playback.text == 'Der Chat ist geöffnet.'
+        model.assert_awaited_once()
+        await finish_playback(tree.coordinator, live)
     controller.converse.return_value = controller.Switch(target='current', title='Reiseplanung')
     reply = await submit(live, 'many', 'Bring mich bitte wieder in die Reiseplanung.')
     assert 'Berlin' in reply and 'Bonn' in reply and live.question
@@ -2197,6 +2094,22 @@ async def test_altered_stop_confirmation_cannot_arm_yes(voice_db, monkeypatch):
     await voice_db.coordinator._speak(live, prompt, origin='confirmation')
     await finish_playback(voice_db.coordinator, live)
     assert not live.confirmation and not live.confirm_until
+
+
+async def test_long_survey_preserves_all_choices_and_the_spoken_answer(voice_db, monkeypatch):
+    live, _ = await begin(voice_db)
+    labels = [f'Variante {i}' for i in range(10)]
+    live.question = questions.envelope(SimpleNamespace(id=uuid4(), session_id=live.session_id, run_id=uuid4(), questions=[
+        dict(id='pick', header='Auswahl', question='Welche Variante?', type='single_choice',
+             options=[dict(label=name, description='Details. ' * 50) for name in labels]),
+    ]))
+    monkeypatch.setattr(questions, 'bound_question', AsyncMock(return_value=(True, True)))
+    words = 'Zusatz. ' * 500 + 'Ich nehme die letzte Variante.'
+    async with voice_db.factory() as db:
+        await questions.interpret(db, live, words, None)
+    payload = json.loads(controller.ProviderService.complete.await_args.kwargs['messages'][-1]['content'])
+    assert payload['utterance'] == words
+    assert payload['survey']['questions'][0]['options'] == [{'label': name} for name in labels]
 
 
 @pytest.mark.parametrize('finish', ['answer', 'skip', 'ask', 'stop', 'background'])
@@ -2733,6 +2646,32 @@ def _result_announcement_setup(monkeypatch, count):
     ))
     coordinator._task_result = AsyncMock(return_value="Completed")
     return coordinator, live, tasks
+
+
+@pytest.mark.parametrize('draft,reason', [
+    (controller.ProviderResult(), 'wording_empty'),
+    (controller.ProviderError('private detail'), 'wording_provider_error'),
+    (controller.ProviderResult(content='<tool_call>private detail'), 'wording_unspeakable'),
+])
+async def test_failed_wording_keeps_unrelated_question_and_logs_only_reason(monkeypatch, draft, reason):
+    coordinator, live, _ = _result_announcement_setup(monkeypatch, 0)
+    question = live.question = object()
+    live.debug = True
+    live.native = SimpleNamespace(draft=AsyncMock(side_effect=[draft]))
+    await coordinator._speak(live, voice.outcome('opened', chat='Private title'), origin='navigation', db=AsyncMock())
+    assert live.question is question and live.playback.origin == 'error'
+    event, = [c.kwargs['payload'] for c in voice.schedule_diagnostic_event.call_args_list if c.args[1] == 'voice.rejected']
+    assert event == {'turnId': str(live.turn_id), 'reason': reason, 'outcome': 'opened'}
+
+
+@pytest.mark.parametrize('words', ['Welche Farbe?', 'Für Berlin: Welche Größe?'])
+async def test_question_still_requires_exact_chat_and_question(monkeypatch, words):
+    coordinator, live, _ = _result_announcement_setup(monkeypatch, 0)
+    live.question = object()
+    live.native = SimpleNamespace(draft=AsyncMock(return_value=controller.ProviderResult(content=words)))
+    prompt = voice.outcome('question', chat='Berlin', question='Welche Farbe?')
+    await coordinator._speak(live, prompt, origin='question', db=AsyncMock())
+    assert not live.question and live.playback.origin == 'error' and not live.confirm_until
 
 
 async def test_weather_request_takes_priority_over_background_notice(monkeypatch):

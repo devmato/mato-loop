@@ -67,7 +67,7 @@ Kann das Videomodell die Tonspur nicht selbst auswerten, brauchst du zusätzlich
 
 ## Echtzeit-Sprachgespräche
 
-Richte [GPT-Live oder GPT-Realtime über OpenAI API](provider-und-modelle.md#openai-api), einen [Realtime-Provider](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) oder einen [internen Sprachstack](provider-und-modelle.md#internen-sprachstack-einrichten) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost`. Klassische Realtime-Dienste nutzen WebRTC, GPT-Live und der interne Stack nutzen Web Audio.
+Richte [GPT-Realtime über OpenAI API](provider-und-modelle.md#openai-api), einen [Realtime-Provider](provider-und-modelle.md#azure-openai-realtime-und-openai-realtime) oder einen [internen Sprachstack](provider-und-modelle.md#internen-sprachstack-einrichten) ein. Dein Browser benötigt Mikrofonzugriff über HTTPS oder `localhost`. Externe Realtime-Dienste nutzen WebRTC, der interne Stack nutzt Web Audio.
 
 Dein Mikrofon-Audio geht an den Realtime-Dienst oder über MatoLoop an die Transkription und gegebenenfalls das audiofähige Gesprächsmodell. Es lässt sich nicht textlich pseudonymisieren. **Mit der Modellauswahl gibst du die für das Gespräch nötigen Daten auch für öffentliche Sprachdienste frei.** Dazu können private Profilangaben, Sessioninhalte und Freigabefragen gehören. Die Rechte des arbeitenden Agenten ändern sich nicht. Im Chat bleiben Arbeitsaufträge und Antworten erhalten, aber keine Audioaufnahme. Für die Aufbewahrung beim Provider gelten dessen Einstellungen. Transkription, Gesprächssteuerung, Agentenarbeit und Vorlesen können Kosten verursachen.
 
@@ -86,13 +86,15 @@ In langen Gesprächen kann MatoLoop ältere Dialoge im Hintergrund zusammenfasse
 
 Unter der Kugel wählst du wie im Textchat das Agentenprofil, das Arbeitsmodell und, falls das Modell es unterstützt, den Reasoning-Aufwand. Die Auswahl gilt für den nächsten Auftrag. Ein laufender Auftrag behält seine Einstellungen und das Gespräch bleibt verbunden. Das Arbeitsmodell kann vom Gesprächsmodell abweichen.
 
-Du kannst auch fragen: „Welche Profile stehen zur Auswahl?“ oder „Welche Denkstufen gibt es?“ Ändere jeweils eine Einstellung, etwa „Wechsle zu Build“ oder „Setze das Reasoning auf hoch“. Hör dir die Auswahl vollständig an und bestätige sie direkt. Ohne Änderungswunsch bleiben die bisherigen Einstellungen erhalten.
+Frage zum Beispiel: „Welche Arbeitsmodelle gibt es?“ oder „Welche Profile stehen zur Auswahl?“ Hör dir die Liste mit bis zu zehn Einträgen vollständig an und sage dann „Nimm das zweite“. MatoLoop nennt dir die geplante Änderung. Erst wenn du sie bestätigst, wird sie gespeichert. Hat sich die Auswahl inzwischen geändert, frage erneut nach der Liste.
+
+Du kannst eine Einstellung auch direkt nennen, etwa „Wechsle zu Build“ oder „Setze das Reasoning auf hoch“. Mit „Welche Denkstufen gibt es?“ hörst du die verfügbaren Stufen.
 
 Du kannst eine Nachricht im Gespräch entwickeln und korrigieren. Sage zum Beispiel „Lass uns das erst besprechen, noch nicht umsetzen“ und später „Setz das jetzt so um, wie wir es besprochen haben“. Der Sprachassistent liest oder versendet keine lokalen Textentwürfe. Wähle Anhänge, Computer und Arbeitsverzeichnis in der Oberfläche aus. Die Arbeit selbst kann weiterhin die zugelassenen Werkzeuge und Dateien nutzen.
 
 „In welchen Sessions waren wir zuletzt aktiv?“ bezieht sich auf bis zu zehn **andere** Chats, sortiert nach letzter Aktivität. Das Gesprächsmodell erhält dafür Titel, Projekt, Status und Zeitpunkt, keine Nachrichten aus diesen Chats. Mit „Prüf das noch einmal“ kannst du die Liste aktualisieren, ohne den Chat zu wechseln. Ältere Chats findest du über ihren Titel. „Was haben wir zuletzt gemacht?“ bezieht sich auf den offenen Chat.
 
-Mit „Gibt es das Projekt Urlaub?“ findest du auch leere Projekte. Frage dann „Welche Chats gibt es dort?“ und wähle aus der Liste mit „Öffne Budget“ oder „Öffne den zweiten“. Die Suche allein lässt den aktuellen Chat geöffnet. Bei einem ähnlich klingenden Namen kann MatoLoop nachfragen. Bestätigst du den Vorschlag, setzt MatoLoop deine ursprüngliche Anfrage mit dem richtigen Namen fort.
+Mit „Gibt es das Projekt Urlaub?“ findest du auch leere Projekte. Frage dann „Welche Chats gibt es dort?“ und wähle aus der Liste mit „Öffne Budget“ oder „Öffne den zweiten“. Haben mehrere Chats denselben Titel, nenne die Position in der Liste. Die Suche allein lässt den aktuellen Chat geöffnet. Bei einem ähnlich klingenden Namen kann MatoLoop nachfragen. Bestätigst du den Vorschlag, setzt MatoLoop deine ursprüngliche Anfrage mit dem richtigen Namen fort.
 
 Bei längeren Listen kann MatoLoop zuerst die Anzahl nennen. Antworte auf das Angebot zum Vorlesen mit „Ja, bitte“ oder sag „Lies mir alle einzeln vor“. Mit „Öffne den zweiten“ wählst du einen Treffer aus der vorgelesenen Liste aus.
 
@@ -140,7 +142,7 @@ Beim Verlassen der Chatseite, Schließen des Tabs oder Abmelden endet das Browse
 
 Arbeit übernimmt der normale Session-Agent mit seinem Modell, Profil, Verlauf, Arbeitsverzeichnis und Werkzeugen. Für Subagenten gelten dieselben Einstellungen wie im Textchat. Du kannst während der Arbeit weiterreden.
 
-Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle ein Arbeitsmodell und wiederhole den Auftrag. Klassische Realtime-Modelle brauchen Werkzeugunterstützung. Bei GPT-Live übernimmt das ausdrücklich gewählte Gesprächsmodell die delegierte Sprachsteuerung. MatoLoop weicht nicht auf das Arbeitsmodell aus.
+Fehlt zum Beispiel nach einem Chatwechsel ein verfügbares Arbeitsmodell, sagt MatoLoop dir das im Gespräch. Wähle ein Arbeitsmodell und wiederhole den Auftrag. Externe Realtime-Modelle brauchen Werkzeugunterstützung. Für die Sprachsteuerung weicht MatoLoop nicht auf das Arbeitsmodell aus.
 
 Eine Automation kann in derselben Session laufen, während du sprichst. Sprachbefehle zum Ergänzen, Freigeben oder Stoppen gelten nicht für die Automation. Ist die Session belegt, sagt MatoLoop dir, dass kein neuer Auftrag gestartet wurde. Wiederhole ihn später; er wird nicht automatisch nachgeholt.
 

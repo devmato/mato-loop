@@ -95,9 +95,15 @@ async def survey_context(db, live):
         return dict(current=1, menu=True, questions=[q.model_dump(exclude_none=True) for q in state.questions])
     if not state or not (await bound_question(db, live, state))[0]:
         return None
-    return dict(current=state.current_index + 1, questions=[dict(number=i, question=q.question, type=q.type,
+    survey = dict(current=state.current_index + 1, questions=[dict(number=i, question=q.question, type=q.type,
         options=[o.model_dump(exclude_none=True, exclude={'description'} if protected(o.description or '') else set()) for o in q.options], allow_custom=q.allow_custom,
         answers=state.answers.get(q.id, [])) for i, q in enumerate(state.questions, 1)])
+    # Descriptions are optional. Never shorten a question, choice label or answer.
+    if len(json.dumps(survey, ensure_ascii=False)) > 4_000:
+        for question in survey['questions']:
+            for option in question['options']:
+                option.pop('description', None)
+    return survey
 
 
 def render(state: MessagingQuestionEnvelope, chat: str = '') -> str:

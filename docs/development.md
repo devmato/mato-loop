@@ -216,7 +216,7 @@ voice functions, not the agent's tool catalog.
 For voice acceptance, prepare the worktree database with `./scripts/dev.sh db upgrade head`
 and run `./scripts/dev.sh test backend --voice-db`. These tests use simulated
 providers. Repeat the following on an isolated test account with each configured
-audio path (internal stack, classic Realtime and GPT-Live). Use different phrasings and
+audio path (internal stack, OpenAI API and Azure Realtime). Use different phrasings and
 real microphone input, including a second speaker. Check audible output, tool
 selection, the actual session/run records and playback receipts independently.
 
@@ -227,11 +227,14 @@ selection, the actual session/run records and playback receipts independently.
 3. Create standalone and project chats with an initial task. Reject a wrong
    project suggestion. No chat or work may start before confirmation. Try
    “Meito-Loop” followed by “MatoLoop” and an ordinal in a retained list.
-   Verify the selected project, not just the spoken response.
+   Verify the selected project, not just the spoken response. Include two chats
+   with the same title. Compare selection by ambiguous name and by position.
 4. Discuss a task, correct it and delegate it to a new chat. Check the original
    instruction and authorized excerpts. Do not copy unrelated dialogue.
-5. Select an allowed profile, work model and reasoning effort. Verify an
-   unchanged running task and updated next run. Do not access a local draft,
+5. Select an allowed profile and work model by position after playback. Check
+   that a reordered catalog keeps the original target and that a replaced model
+   cannot be confirmed. Verify a reasoning change, unchanged running task and
+   updated next run. Do not access a local draft,
    upload an attachment or change the execution computer or directory.
 6. Converse during work. Expect meaningful milestones, not individual tool calls.
 7. Compare TV, noise, side conversations, incomplete phrases and direct replies.
@@ -257,12 +260,11 @@ selection, the actual session/run records and playback receipts independently.
     recovery, WAV preview, direct send, sending from a draft and automatic
     transcription. Compare with the web recorder.
 
-For GPT-Live, use a test API project with approved billing. Verify an ordinary
-conversation without a separate controller call. Delegate a task and interrupt
-while it runs. Match the delegation ID to the caller's words, the single run
-and its result. Compare real transcript and PCM timing for a protected prompt;
-check that incomplete delivery cannot authorize anything. Verify final usage
-after hanging up. Use synthetic data, not a customer's recording.
+For OpenAI, use a test API project with approved billing. Sync the existing
+OpenAI API provider and enable a tool-capable Realtime model. Verify the shared
+voice picker, model-specific voice and WebRTC negotiation without a separate
+chat controller. Compare speech-stop, final transcript and routing timestamps.
+Use synthetic data, not a customer's recording.
 
 For long conversations on each transport, cross two `voice.compacted`
 boundaries. Correct an early constraint, change topics and delegate. Compare

@@ -1,14 +1,7 @@
 const unavailableStates = new Set(['missing', 'unavailable'])
 
-export const OPENAI_API_BASE = 'https://api.openai.com/v1'
-
-export function openAIVoiceKind(provider, modelId) {
-  const config = provider?.config
-  if (provider?.adapterType !== 'openai-compatible'
-    || (config?.baseUrl || config?.base_url || '').replace(/\/+$/, '') !== OPENAI_API_BASE
-    || !['chat_completions', 'responses'].includes(config.apiType || config.api_type || 'chat_completions')) return null
-  const kind = provider.openaiVoiceKinds?.[modelId?.trim()]
-  return kind === 'live' || kind === 'realtime' ? kind : null
+export function isDedicatedRealtimeProvider(provider) {
+  return ['azure-openai-realtime', 'openai-realtime'].includes(provider?.adapterType)
 }
 
 export const adaptiveFields = [
