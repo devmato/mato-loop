@@ -34,6 +34,19 @@ it('keeps the current theme after a stylesheet load failure', async () => {
   expect(document.getElementById('appearance-theme')).toBe(previous)
 })
 
+it('applies custom palettes locally and rejects CSS outside hex colors', async () => {
+  const store = useAppearanceStore()
+  const colors = { primary: '#112233', secondary: '#112233', accent: '#112233', pageBackground: '#112233', shellBackground: '#112233', surface: '#112233', text: '#112233', muted: '#112233', positive: '#112233', negative: '#112233', info: '#112233', warning: '#112233', codeBackground: '#112233', codeText: '#112233' }
+  const company = { id: 'company', custom: true, light: colors, dark: { ...colors, primary: '#ddeeff' } }
+  await store.assignAppearance({ effectiveThemeId: 'company', stylesheetUrl: null, themes: [company] })
+  const applied = document.getElementById('appearance-theme')
+  expect(applied.tagName).toBe('STYLE')
+  expect(applied.textContent).toContain('--q-primary: #ddeeff;')
+  await store.assignAppearance({ themes: [{ ...company, light: { ...colors, primary: 'red; } body { display: none' } }] })
+  expect(document.getElementById('appearance-theme')).toBe(applied)
+  expect(notifyError).toHaveBeenCalledWith({ error: { code: 'appearance.themeLoadFailed' } })
+})
+
 it('uses branding for title and icons without losing the unread count', () => {
   applyBranding({ appName: 'Teamchat', description: 'Unser Team', logoUrl: '/api/appearance/logo?v=123', customLogo: true }, 4)
   expect(document.title).toBe('(4) Teamchat')

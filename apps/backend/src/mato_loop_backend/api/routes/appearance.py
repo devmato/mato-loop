@@ -18,7 +18,6 @@ from mato_loop_backend.appearance import (
     appearance_payload,
     load_themes,
     normalize_logo,
-    theme_stylesheet,
 )
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.media.attachments import AttachmentError
@@ -43,19 +42,6 @@ async def get_logo(db: Database):
     if not settings.logo_png:
         return RedirectResponse("/icons/matoloop.svg", headers=NO_CACHE)
     return Response(base64.b64decode(settings.logo_png), media_type="image/png", headers=NO_CACHE)
-
-
-@router.get("/themes/{theme_id}/theme.css")
-async def get_theme_stylesheet(theme_id: str, db: Database):
-    settings = await SettingsStore.load(db, AppearanceSettings)
-    theme = load_themes(settings).get(theme_id)
-    if theme is None:
-        raise ApiError(404, "appearance.themeUnavailable")
-    return Response(
-        theme_stylesheet(theme),
-        media_type="text/css",
-        headers={"Cache-Control": "no-cache"},
-    )
 
 
 @router.get("/manifest.webmanifest")

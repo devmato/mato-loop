@@ -128,7 +128,7 @@ class AppearanceResponse(BaseModel):
     custom_logo: bool
     default_theme_id: str
     effective_theme_id: str
-    stylesheet_url: str
+    stylesheet_url: str | None
     themes: list[ThemeOption]
     theme_defaults: dict[str, ThemeColors]
 
@@ -166,55 +166,11 @@ def load_themes(settings: AppearanceSettings | None = None) -> dict[str, ThemeDe
     return themes
 
 
-def custom_theme_stylesheet(theme: CustomThemeDefinition) -> bytes:
-    def block(selector: str, colors: ThemeColors) -> str:
-        variables = {
-            "--q-primary": colors.primary,
-            "--q-secondary": colors.secondary,
-            "--q-accent": colors.accent,
-            "--q-dark": colors.surface,
-            "--q-dark-page": colors.page_background,
-            "--q-positive": colors.positive,
-            "--q-negative": colors.negative,
-            "--q-info": colors.info,
-            "--q-warning": colors.warning,
-            "--app-page-bg": colors.page_background,
-            "--app-shell-bg": colors.shell_background,
-            "--app-surface": colors.surface,
-            "--app-surface-tonal": "color-mix(in srgb, var(--q-primary) 5%, transparent)",
-            "--app-surface-border": "color-mix(in srgb, var(--app-text) 9%, transparent)",
-            "--app-text": colors.text,
-            "--app-muted": colors.muted,
-            "--app-hover": "color-mix(in srgb, var(--q-primary) 6%, transparent)",
-            "--app-active": "color-mix(in srgb, var(--q-primary) 10%, transparent)",
-            "--app-scrollbar-size": "10px",
-            "--app-scrollbar-thumb": "color-mix(in srgb, var(--app-text) 30%, transparent)",
-            "--app-scrollbar-thumb-hover": "color-mix(in srgb, var(--app-text) 46%, transparent)",
-            "--app-scrollbar-track": "transparent",
-            "--app-code-bg": colors.code_background,
-            "--app-code-text": colors.code_text,
-            "--app-code-keyword": colors.negative,
-            "--app-code-string": colors.info,
-            "--app-code-comment": colors.muted,
-            "--app-code-function": colors.accent,
-            "--app-code-number": colors.primary,
-        }
-        declarations = "\n".join(f"  {name}: {value};" for name, value in variables.items())
-        return f"{selector} {{\n{declarations}\n}}"
-
-    return f"{block(':root', theme.light)}\n\n{block('body.body--dark', theme.dark)}\n".encode()
-
-
-def theme_stylesheet(theme: ThemeDefinition) -> bytes:
+def theme_stylesheet_url(theme: ThemeDefinition) -> str | None:
+    # Clients generate custom theme CSS from the validated palette.
     if isinstance(theme, CustomThemeDefinition):
-        return custom_theme_stylesheet(theme)
-    return (themes_directory() / theme.id / "theme.css").read_bytes()
-
-
-def theme_stylesheet_url(theme: ThemeDefinition) -> str:
-    revision = hashlib.sha256(theme_stylesheet(theme)).hexdigest()[:16]
-    if isinstance(theme, CustomThemeDefinition):
-        return f"/api/appearance/themes/{theme.id}/theme.css?v={revision}"
+        return None
+    revision = hashlib.sha256((themes_directory() / theme.id / "theme.css").read_bytes()).hexdigest()[:16]
     return f"/themes/{theme.id}/theme.css?v={revision}"
 
 

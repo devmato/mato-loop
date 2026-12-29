@@ -39,8 +39,10 @@ at build time; runtime downloads and plugin code are not part of the contract.
 Each bundled theme supplies a complete stylesheet, including its `:root` and
 `body.body--dark` variables. Light/dark mode remains a separate Quasar state.
 Bundled themes are the source-level extension point for complete stylesheets.
-Custom themes expose only the supported color variables. MatoLoop generates
-their CSS server-side and serves it from `/api/appearance/themes/<id>/theme.css`.
+Custom themes expose only the supported color variables. The frontend generates
+their variables from the palette in `/api/appearance` and applies them as an
+inline stylesheet. Clients that block server-supplied styles, such as MatoLoop
+Desktop, therefore apply custom themes without an exception for API stylesheets.
 Relative assets and arbitrary selectors are intentionally unavailable to custom
 themes. Application markup and interactions are shared.
 
@@ -48,13 +50,16 @@ Bundled themes are trusted, reviewed source code. Preserve required decisions,
 errors, keyboard focus, accessible names and touch targets. Prefer application
 classes and CSS variables over Quasar implementation selectors. Shared layout
 CSS stays in the application; future changes to its classes may require theme
-updates. Custom theme colors accept only six-digit hexadecimal values, so stored
-settings cannot inject CSS declarations or URLs.
+updates. Custom theme colors accept only six-digit hexadecimal values. The
+backend validates stored settings, and the frontend rejects any other value
+before generating CSS, so neither stored settings nor API responses can inject
+CSS declarations or URLs.
 
 The HTML includes the MatoLoop stylesheet as a startup fallback. The central
 appearance boot layer loads the effective theme before mounting the UI. A new
 stylesheet replaces the previous one only after a successful load; a failed load
-keeps the previous appearance and reports a controlled error. Switching themes
+or invalid custom palette keeps the previous appearance and reports a controlled
+error. Switching themes
 does not reload or remount the application, so drafts and open files survive.
 Existing browsers fetch configuration on the next page load; an administrator's
 successful save applies immediately in that browser.

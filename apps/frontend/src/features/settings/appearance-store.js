@@ -2,6 +2,60 @@ import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
 import { notifyError } from 'src/utils/notifications'
 
+const hexColor = /^#[0-9a-f]{6}$/i
+
+function customThemeStylesheet(theme) {
+  function block(selector, colors) {
+    const variables = {
+      '--q-primary': colors?.primary,
+      '--q-secondary': colors?.secondary,
+      '--q-accent': colors?.accent,
+      '--q-dark': colors?.surface,
+      '--q-dark-page': colors?.pageBackground,
+      '--q-positive': colors?.positive,
+      '--q-negative': colors?.negative,
+      '--q-info': colors?.info,
+      '--q-warning': colors?.warning,
+      '--app-page-bg': colors?.pageBackground,
+      '--app-shell-bg': colors?.shellBackground,
+      '--app-surface': colors?.surface,
+      '--app-text': colors?.text,
+      '--app-muted': colors?.muted,
+      '--app-code-bg': colors?.codeBackground,
+      '--app-code-text': colors?.codeText,
+      '--app-code-keyword': colors?.negative,
+      '--app-code-string': colors?.info,
+      '--app-code-comment': colors?.muted,
+      '--app-code-function': colors?.accent,
+      '--app-code-number': colors?.primary
+    }
+    // Server data may supply colors only; the bundle owns every CSS token.
+    if (!Object.values(variables).every(value => hexColor.test(value))) {
+      throw { error: { code: 'appearance.themeLoadFailed' } }
+    }
+    Object.assign(variables, {
+      '--app-surface-tonal': 'color-mix(in srgb, var(--q-primary) 5%, transparent)',
+      '--app-surface-border': 'color-mix(in srgb, var(--app-text) 9%, transparent)',
+      '--app-hover': 'color-mix(in srgb, var(--q-primary) 6%, transparent)',
+      '--app-active': 'color-mix(in srgb, var(--q-primary) 10%, transparent)',
+      '--app-scrollbar-size': '10px',
+      '--app-scrollbar-thumb': 'color-mix(in srgb, var(--app-text) 30%, transparent)',
+      '--app-scrollbar-thumb-hover': 'color-mix(in srgb, var(--app-text) 46%, transparent)',
+      '--app-scrollbar-track': 'transparent'
+    })
+    return `${selector} {\n${Object.entries(variables).map(([name, value]) => `  ${name}: ${value};`).join('\n')}\n}`
+  }
+  return `${block(':root', theme.light)}\n\n${block('body.body--dark', theme.dark)}\n`
+}
+
+export function applyCustomTheme(theme) {
+  const style = document.createElement('style')
+  style.textContent = customThemeStylesheet(theme)
+  document.getElementById('appearance-theme')?.remove()
+  style.id = 'appearance-theme'
+  document.head.append(style)
+}
+
 export async function applyTheme(url) {
   const previous = document.getElementById('appearance-theme')
   if (previous?.getAttribute('href') === url) {
@@ -54,7 +108,9 @@ export const useAppearanceStore = defineStore('appearance', {
     async assignAppearance(data) {
       Object.assign(this, data)
       try {
-        await applyTheme(this.stylesheetUrl)
+        const custom = this.themes.find(theme => theme.custom && theme.id === this.effectiveThemeId)
+        if (custom) applyCustomTheme(custom)
+        else await applyTheme(this.stylesheetUrl)
         this.appliedThemeId = this.effectiveThemeId
       } catch (error) { notifyError(error) }
     },
