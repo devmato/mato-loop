@@ -1350,7 +1350,7 @@ async def test_selected_computer_metadata_does_not_relocate_session_files(bound)
 @pytest.mark.parametrize("serialize, history_key", [
     (service_module._chat_body, "messages"), (service_module._responses_body, "input"),
 ])
-@pytest.mark.parametrize("large_result", [None, "shell", "mcp", "text", "browser", "attachment", "m365_todo", "m365_search", "m365_calendar"])
+@pytest.mark.parametrize("large_result", [None, "shell", "mcp", "text", "browser", "attachment", "knowledge_search", "m365_todo", "m365_search", "m365_calendar"])
 async def test_recorded_computers_preserve_provider_request_prefix(serialize, history_key, large_result) -> None:
     session = _session()
     agent_id = uuid4()
@@ -1359,6 +1359,7 @@ async def test_recorded_computers_preserve_provider_request_prefix(serialize, hi
     records = [_message(session.id, "user", "Inspect the computer.")]
     bodies = []
     collection = {
+        "knowledge_search": ("results", "pageToken", "page"),
         "m365_todo": ("resources", "resourceToken", "task"),
         "m365_search": ("messages", "messageToken", "mail"),
         "m365_calendar": ("events", "eventToken", "event"),

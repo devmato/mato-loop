@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.models import Message
 
 _REFERENCE = re.compile(
-    r"^(event|task|mail|attachment|file):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{1,3})$"
+    r"^(event|task|mail|attachment|file|page):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{1,3})$"
 )
 _SOURCES = {
     "calendar_query_events": ("event", "events", "eventToken", True),
@@ -22,6 +22,10 @@ _SOURCES = {
     "tasks_create_many": ("task", "created", "taskToken", True),
     "tasks_update": ("task", "task", "taskToken", False),
     "tasks_set_completed": ("task", "task", "taskToken", False),
+    "knowledge_search": ("page", "results", "pageToken", True),
+    "knowledge_read_book": ("page", "pages", "pageToken", True),
+    "knowledge_read_page": ("page", "page", "pageToken", False),
+    "knowledge_create_page": ("page", "page", "pageToken", False),
     "mail_search": ("mail", "messages", "messageToken", True),
     "mail_create_draft": ("mail", None, "messageToken", False),
     "mail_attach_files": ("mail", None, "messageToken", False),
@@ -63,6 +67,11 @@ _TARGETS = {
     "tasks_update": ("task", "task_token"),
     "tasks_set_completed": ("task", "task_token"),
     "tasks_delete": ("task", "task_token"),
+    "knowledge_read_page": ("page", "page_token"),
+    "knowledge_update_page": ("page", "page_token"),
+    "knowledge_delete_page": ("page", "page_token"),
+    "knowledge_list_attachments": ("page", "page_token"),
+    "knowledge_create_attachment": ("page", "page_token"),
     "mail_get_message": ("mail", "message_token"),
     "mail_download_attachment": ("attachment", "attachment_token"),
     "mail_attach_files": ("mail", "message_token"),
