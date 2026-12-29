@@ -10,6 +10,7 @@ const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { checkUpdates, scheduleUpdate, download, verifyInstaller } = require('./updates.cjs')
 const { desktopBrowser } = require('./browser.cjs')
 const { setupAgent } = require('./agent.cjs')
+const { externalLogin, externalLoginTarget } = require('./external-login.cjs')
 const { desktopSetup, useSetupProfile, prepareUpdate } = require('./setup.cjs')
 const { loginItem } = require('./login.cjs')
 const { restoreWindow, saveWindow } = require('./window-state.cjs')
@@ -152,7 +153,13 @@ function open(origin, error = false) {
     if (mac) updateMenu(origin)
   })
   const navigate = (event, url) => { if (!allowed(url)) event.preventDefault() }
-  contents.on('will-navigate', navigate)
+  contents.on('will-navigate', (event, url) => {
+    const target = origin && externalLoginTarget(url, origin)
+    if (!target) return navigate(event, url)
+    // Identity providers run in a separate window; the shell never follows API redirects.
+    event.preventDefault()
+    if (win === window && allowed(contents.getURL())) void signInExternally(win, origin, target)
+  })
   contents.on('will-redirect', navigate)
   contents.setWindowOpenHandler(({ url }) => {
     if (origin && /^https?:\/\//i.test(url)) {
@@ -181,6 +188,12 @@ function open(origin, error = false) {
     if (origin) open(null, true)
     else app.exit(1)
   })
+}
+
+async function signInExternally(win, origin, target) {
+  const current = () => !quitting && win === window && !win.isDestroyed() && server === origin
+  const route = await externalLogin(win, origin, win.webContents.session, target, current)
+  if (route && current()) win.loadURL(origin + route).catch(() => {})
 }
 
 function currentSession() {
