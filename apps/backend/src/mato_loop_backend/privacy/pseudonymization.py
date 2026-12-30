@@ -267,6 +267,9 @@ class RequestPseudonymizer:
         self._protection_cache = protection_cache
         self._protection_cache_key = None
 
+    def new_request(self) -> RequestPseudonymizer:
+        return RequestPseudonymizer(key=self._key, protection_cache=self._protection_cache)
+
     def for_restoration(self) -> RequestPseudonymizer:
         restored = RequestPseudonymizer(key=self._key)
         restored._originals = self._originals.copy()

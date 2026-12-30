@@ -314,7 +314,8 @@ async def test_delta_after_final_answer_and_full_after_history_removal(unused_tc
             assert [event["type"] async for event in stream] == ["response.output_item.done", "response.completed"]
         assert diagnostic["checkpointBlockedBy"] == "outputViewsDiffer"
         assert (diagnostic["continuationBlockedBy"], diagnostic["outputDifference"]) == (
-            "outputChanged", {"position": 1, "previousItemKind": "assistant", "currentItemKind": "assistant"},
+            "outputChanged", {"position": 1, "previousItemKind": "assistant", "currentItemKind": "assistant",
+                              "changedFields": ["content"]},
         )
         assert received_limits == [limits] * 6
         assert [(body.get("previous_response_id"), body["input"]) for body in sent] == [

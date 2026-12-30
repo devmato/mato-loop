@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
+from itertools import islice
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -77,6 +80,7 @@ from mato_loop_backend.providers.base import (
     eligible_modality,
     reasoning_items,
     select_provider_media,
+    tool_arguments_json,
 )
 from mato_loop_backend.providers.output_budget import (
     document_input_tokens,
@@ -86,10 +90,14 @@ from mato_loop_backend.providers.output_budget import (
     model_input_capacity,
     raw_input_budget,
 )
+from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.settings.models import AgentRuntimeSettings, ModelConfig
+from mato_loop_backend.tools.arguments import TEMPORARY_REF
 
-SummaryCallback = Callable[[Callable[[int], str], int, list[dict[str, Any]], bool], Awaitable[SummaryResult]]
+if TYPE_CHECKING:
+    from mato_loop_backend.providers.service import PreparedRequest
 
+SummaryCallback = Callable[[Callable[[int], str], int, tuple[Callable, ...], bool], Awaitable[SummaryResult]]
 
 EstimateCallback = Callable[[list[dict[str, Any]]], Awaitable[int]]
 
@@ -916,8 +924,6 @@ class ContextManager:
 
     @staticmethod
     def _dependencies(rows, anchor):
-        from mato_loop_backend.providers.token_counting import ChatUsageSample
-
         ordered = _model_order(rows, rows.pairs)
         positions = {row.id: i for i, row in enumerate(rows)}
         # Do not freeze a recovery decision which depends on a later user/run.
@@ -1088,12 +1094,7 @@ class ContextManager:
         remaining, _ = input_limits(model, settings)
         return fitting_documents(costs, remaining)
 
-    @staticmethod
-    def summary_messages(prefix: list[dict] | None, excerpt: str | None, reminder: str | None) -> list[dict]:
-        messages = list(prefix) if prefix else agent_projection.compaction_messages(excerpt or "")
-        if reminder:
-            messages.append({"role": "user", "content": reminder})
-        return messages
+    summary_messages = staticmethod(agent_projection.compaction_messages)
 
     @staticmethod
     def response_data(data: dict, *, hide_draft: bool, content: str) -> dict:
@@ -1119,6 +1120,7 @@ class ContextManager:
                     "chat_reasoning_details", "responses_reasoning_rejected_for", "anthropic_replay"):
             data.pop(key, None)
         host = data.setdefault("_matoloop", {})
+        host.pop("referenceReceipts", None)
         host.pop("forkReadbackSource", None)
         if not restricted and (origin := history.reader_sources.get(original_id)):
             # The captured wire ID remains historical. Only the local link is rebound.
@@ -1135,10 +1137,6 @@ class ContextManager:
                 and update.get("key") != _MODEL_CONFIGURATION
                 and (not restricted or update.get("key") in CHRONOLOGICAL_CONTEXT)
             ]
-
-    @staticmethod
-    def summary_request(prefix: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [*agent_projection.model_browser_observations(prefix), agent_projection.compaction_messages("")[-1]]
 
     @staticmethod
     async def prepare_provider_inputs(messages, *, cpu_owner: UUID | None, **options):
@@ -1167,8 +1165,31 @@ class ContextManager:
         return messages, [item for item in selected if not item.attachment.get("over_budget")]
 
     @staticmethod
+    def retention_pattern(live_refs):
+        # A saved administrator credential can use a bare UUID rather than a temporary handle.
+        saved = (re.escape(ref) for ref in live_refs or () if not re.fullmatch(TEMPORARY_REF, ref))
+        return re.compile("|".join((TEMPORARY_REF, *saved)))
+
+    @staticmethod
+    def summary_references(live_refs, records):
+        # Expired handles are useful for redaction only. Never hydrate extra history for them.
+        known = set(live_refs or ())
+        for item in records:
+            for value in (vars(item).get("content") or "", str(item.tool_calls or "")):
+                if "-secret:" in value:
+                    known.update(re.findall(TEMPORARY_REF, value))
+        return frozenset(known)
+
+    @staticmethod
+    def summary_redactions(live_refs):
+        # A model may repeat the UUID without the host's run/session label.
+        ids = {ref.rsplit(":", 1)[-1] for ref in live_refs or ()}
+        return re.compile(ContextManager.retention_pattern(ids).pattern, re.IGNORECASE)
+
+    @staticmethod
     def render_provider_messages(
-        messages, *, selected, modalities, direct, preparation_cache=None, protected=True,
+        messages, *, selected, modalities, direct, preparation_cache=None, protected=True, retained=None, live_refs=(),
+        reference_rows=None,
     ) -> list[dict[str, Any]]:
         """Place media notices and authoritative tool provenance before protection and pricing."""
         def tool_text(content, computer, omitted):
@@ -1218,16 +1239,48 @@ class ContextManager:
         hidden = {HOST_RUNTIME_CONTEXT, PARALLEL_USER_TURN, "source_message_id", "_host_checkpoint",
                   _SNAPSHOT, _RECEIPT, TOOL_DIAGNOSTIC, "attachments", "image_attachment", "recorded_computer"}
         projected = []
+        references = ContextManager.retention_pattern(live_refs)
+        has_saved = references.pattern != TEMPORARY_REF
+
+        def append(row):
+            projected.append(row)
+            if retained is None or row.get(CONFIGURATION_MARKER):
+                return
+            # Share the rendered row unless it actually carries a live handle. Masking must
+            # preserve source offsets until privacy applies any deferred readback cut.
+            original = row
+            text = row.get("content") or ""
+            if has_saved or "-secret:" in text:
+                safe = references.sub(lambda match: "*" * len(match[0]), text)
+                if safe != text:
+                    row = {**row, "content": safe}
+            if calls := row.get("tool_calls"):
+                for j, call in enumerate(calls):
+                    args = str(call.get("arguments"))
+                    if (has_saved or "-secret:" in args) and references.search(args):
+                        if row["tool_calls"] is calls:
+                            row = {**row, "tool_calls": list(calls)}
+                        row["tool_calls"][j] = {**call, "arguments": {}}
+            if row is not original and live_refs and reference_rows is not None and agent_projection.READBACK_LIMIT not in original:
+                fields = {None: text} if text != (row.get("content") or "") else {}
+                for j, call in enumerate(calls or ()):
+                    if call is not row["tool_calls"][j]:
+                        fields[j] = tool_arguments_json(call)
+                refs = {ref for value in fields.values() for ref in references.findall(value)}
+                if refs and refs <= live_refs:
+                    reference_rows[len(retained)] = original, fields, refs
+            retained.append(row)
+
         for index, source in enumerate(messages):
             unavailable_image = index in unavailable or source.get("image_attachment") and "image" not in modalities
             plain = not (source.get("attachments") or unavailable_image or index in labels or source.get("role") == "tool")
             if preparation_cache is not None and plain and hidden.isdisjoint(source):
                 # The provider already owns a detached snapshot. No host fields or edits.
-                projected.append(source)
+                append(source)
                 continue
             message = {key: value for key, value in source.items() if key not in hidden}
-            projected.append(message)
             if plain:
+                append(message)
                 continue
             omitted = [
                 item.get("filename") for item in source.get("attachments") or ()
@@ -1249,6 +1302,7 @@ class ContextManager:
                 notices.append("[Image content unavailable to this model. Only image metadata is available.]")
             if notices:
                 message["content"] = "\n\n".join([message.get("content") or "", *notices])
+            append(message)
         return projected
 
     @staticmethod
@@ -1547,8 +1601,7 @@ class ContextManager:
         runtime_instructions: str = "",
         attachment_service: AttachmentService | None = None,
         pdf_context: dict[str, dict] | None = None,
-        native_documents: dict[str, int] | None = None,
-        media_evictions: set[str] | None = None,
+        current_request: Callable[[], PreparedRequest] | None = None,
         pseudonymization_enabled: bool = False,
         available_secret_references: set[str] | None = None,
         observations: ContextObservations | None = None,
@@ -1601,6 +1654,7 @@ class ContextManager:
         runtime_guidance = observations.values.get("runtime guidance", "") if observations else ""
 
         async def finish(messages: list[dict[str, Any]], estimated: int, *, compacted: bool = False) -> ContextProjection:
+            native_documents = current_request().document_tokens if current_request else None
             fallback = native_documents is not None and current_user and any(
                 (a.metadata_json or {}).get("mediaInput") in {"pdf", "office"} and str(a.id) not in native_documents
                 for a in current_user.attachments
@@ -1769,7 +1823,7 @@ class ContextManager:
             if len(previews) > 1 and sum(sizes) > budget:
                 await asyncio.to_thread(apply_preview_limit, previews, agent_projection._shared_preview_limit(sizes, budget))
             total = await estimate_request(messages)
-            if total > input_budget and native_documents:
+            if total > input_budget and current_request and (native_documents := current_request().document_tokens):
                 # Prefer verified text over compacting history just to fit a document.
                 # Work on this candidate only: an optional observation cannot evict media.
                 remaining = input_budget - total + sum(native_documents.values())
@@ -1832,6 +1886,8 @@ class ContextManager:
         if background and not background_enabled:
             return await finish(messages, estimated)
 
+        base_request = current_request() if current_request else None
+        media_evictions = base_request.evicted if base_request else ()
         draft = background_compactions.drafts.get(scope) if background_enabled else None
         check_draft = not background or estimated >= trigger_tokens - min(60_000, trigger_tokens // 2)
         check_draft = check_draft or (media_evictions and guarded_input_tokens(estimated) >= trigger_tokens)
@@ -1913,68 +1969,106 @@ class ContextManager:
                 return "access-revoked"
             return None
 
-        def summary_inputs(prefix, suffix):
-            # Classify the original envelopes, not shortened previews. Use this same
-            # exclusion for the fitted transcript, recent tail and wire prefix.
-            tools = agent_projection._summary_tool_context(prefix, tool_history)
-            # Use projected session history. Omit inactive skill results because their
-            # separate availability notice is not part of the transcript.
-            wire_history = {message.get("source_message_id"): message
-                            for message in agent_projection.model_browser_observations(base_messages)}
-            transcript = []
-            for item in prefix:
-                if (wire := wire_history.get(str(item.id))) and not wire.get("_host_inactive_skill_result"):
-                    text = wire.get("content") or ""
+        def summary_inputs(prefix, *, completed=0, reply=None):
+            # Classify original envelopes before clipping. Only the same-destination
+            # wire prefix may reuse verified fields, never the transcript or recent tail.
+            end = max(len(prefix), completed)
+            eligible = [projection_records[item.id] for item in islice(active_records, end)]
+            protected = {str(key) for key in agent_projection._restricted_result_ids(eligible, tool_history, target="secret_input")}
+            boundaries = {str(active_records[n].id): n for n in (len(prefix), end) if n < len(active_records)}
+            sources = {str(item.id): item for item in islice(eligible, len(prefix))}
+            records, omitted = [], set()
+            reusable = set()
+            owner, session_id = chat_session.user_id, chat_session.id
+            receipts = ()
+            if available_secret_references and base_request:
+                last = reply or next((m for m in reversed(active_records) if m.role == "assistant"), None)
+                if last:
+                    receipts = tuple((last.provider_data or {}).get("_matoloop", {}).get("referenceReceipts", ()))
+            checkpoint_skills = set()
+            cuts = {}
+            # Bind both views to the same rendered rows without visiting text or arguments.
+            visible = (row for row in base_messages if not row.get(CONFIGURATION_MARKER))
+            for i, row in enumerate(visible):
+                key = row.get("source_message_id")
+                if key in boundaries:
+                    cuts[i] = boundaries[key]
+                    if cuts[i] == end:
+                        break
+                item = sources.get(key)
+                if marker := row.get(agent_projection.SKILL_CHECKPOINT_MARKER):
+                    checkpoint_skills.update(map(UUID, marker))
+                if row.get(PROJECTED_CONTEXT_UPDATE) in LIVE_CONTEXT or key in protected:
+                    omitted.add(i)
+                    # Only the host's live block and direct, projected reference envelopes
+                    # qualify. Captured pages and unknown provenance stay withheld.
+                    if row.get(PROJECTED_CONTEXT_UPDATE) in LIVE_CONTEXT:
+                        reusable.add(i)
+                    elif receipts and not row.get("attachments") and tool_history.names.get(UUID(key)) == "secret_input":
+                        try:
+                            payload = json.loads(row.get("content"))
+                        except (TypeError, ValueError, RecursionError):
+                            payload = None
+                        if isinstance(payload, dict) and payload.get("environment") and "error" not in payload:
+                            reusable.add(i)
+                if item and not row.get("_host_inactive_skill_result"):
+                    records.append((item, row, i))
+
+            def prepare(cut, count, reminder=None):
+                excluded = {i for i in omitted if i < cut}
+                sample = None
+                if not excluded or receipts:
+                    assistant = next((eligible[i] for i in reversed(range(count)) if eligible[i].role == "assistant"), None)
+                    meta = (assistant.provider_data or {}).get("_matoloop", {}) if assistant else {}
+                    perf = meta.get("performance") or {}
+                    if perf.get("modelId") == model.model_id and perf.get("providerId") == str(model.provider_id):
+                        sample = ChatUsageSample.restore(meta.get("chatUsageSample"))
+                return base_request.for_compaction(cut, excluded, reminder, sample=sample, owner=owner, session=session_id,
+                                                   receipts=receipts, reusable=frozenset(reusable))
+
+            references = None
+
+            def transcript(items):
+                nonlocal references
+                for item, wire, index in items:
+                    if index in omitted:
+                        text = ""
+                    elif base_request:
+                        text = base_request.projected_content(index)
+                    else:
+                        text = wire.get("content") or ""
                     # The transport protects a whole page before applying its saved cut. Never
                     # copy the uncut page into a text transcript or the checkpoint's recent text.
                     if agent_projection.READBACK_LIMIT in wire:
                         page = agent_projection._readback_page(text)
                         if page is None or wire[agent_projection.READBACK_LIMIT] < len(page["content"]):
                             text = ""
-                    if pseudonymization_enabled and wire.get("_host_replayed_context"):
+                    replayed = text and pseudonymization_enabled and wire.get("_host_replayed_context")
+                    if replayed:
                         # The transcript has no restoration map for the original request's markers.
                         if not (current := base_skill_results.get(item.id)):
                             continue
                         tool_name = (item.provider_data or {}).get("_matoloop", {}).get("toolName")
                         text = agent_projection._render_tool_result(item.id, current, tool_name, None, False, False)
-                    entry = SimpleNamespace(**vars(projection_records[item.id]))
-                    entry.content = "" if item.id in tools[1] else text
-                    entry.tool_calls = wire.get("tool_calls") or []
-                    entry.created_at = None  # The projected user text already contains its timestamp.
-                    entry.provider_data = {}
-                    transcript.append(entry)
+                    if replayed or not base_request:
+                        references = references or ContextManager.retention_pattern(available_secret_references)
+                        text = references.sub("[Redacted]", text)
+                    yield SimpleNamespace(
+                        id=item.id, role=item.role, content=text, tool_calls=wire.get("tool_calls"),
+                        tool_call_id=item.tool_call_id, generation_status=item.generation_status, created_at=None, provider_data={},
+                    )
 
-            reason = None
-            # Keep the worker independent of the run's ORM objects and transaction.
-            previous = SimpleNamespace(content=latest.content) if latest else None
+            previous = latest.content if latest else None
 
             def fit_source(limit):
-                return agent_projection._summary_source(previous, transcript, max_characters=limit, projected_tools=tools)
-
-            cut = next((i for i, message in enumerate(base_messages)
-                        if suffix and message.get("source_message_id") == str(suffix[0].id)), 0)
-            wire_prefix = []
-            if not cut:
-                reason = "no-prefix"
-            # Previously retired references render as metadata only. Never infer retirement
-            # from a tentative selection: a shorter request could read those files again.
-            elif any(not item.get("media_evicted") for m in base_messages[:cut] for item in m.get("attachments") or ()):
-                reason = "attachments"
-            elif any(m.get("_host_inactive_skill_result") or m.get("_host_inactive_checkpoint_skills") for m in base_messages[:cut]):
-                reason = "inactive-skill"
-            elif latest and agent_projection.checkpoint_header(latest.content).get("anchorMessageId"):
-                # The wire repeats the covered user turn to orient the chat model. Summarize only new evidence.
-                reason = "covered-turn-anchor"
-            elif tools[1] or any(m.get(PROJECTED_CONTEXT_UPDATE) in LIVE_CONTEXT for m in base_messages[:cut]):
-                reason = "credential-reference"
-            else:
-                wire_prefix = [dict(message) for message in base_messages[:cut]]
-                agent_projection._strip_projection_metadata(wire_prefix)
+                return agent_projection._summary_source(previous, list(transcript(records)), max_characters=limit, history=tool_history)
 
             async def generate(output_tokens: int = summary_reserve) -> SummaryResult:
-                return await summarize(fit_source, output_tokens, wire_prefix, background)
+                # Foreground handoffs can see recent completed turns without moving the checkpoint.
+                prefixes = tuple(partial(prepare, cut, count) for cut, count in reversed(cuts.items()) if cut and base_request)
+                return await summarize(fit_source, output_tokens, prefixes, background)
 
-            return tools, transcript, generate, reason, wire_prefix
+            return transcript(reversed(records)), generate, checkpoint_skills if cuts else None
 
         async def prepare_background(reply: Message | None = None) -> str:
             # A final response warms the cache even when the previous turn was cold or switched models.
@@ -1999,15 +2093,13 @@ class ContextManager:
             if tail_too_long(boundary):
                 return "tail-too-long"
             prefix, suffix = active_records[:boundary], active_records[boundary:]
-            _, transcript, generate, _, wire = summary_inputs(prefix, suffix)
-            if not transcript:
+            _, generate, sources = summary_inputs(prefix, reply=reply)
+            if sources is None:
                 return "empty-prefix"
             # Track the covered exchanges, their readback sources and any included skill checkpoint.
-            sources = {item.id for item in prefix}
+            sources.update(item.id for item in prefix)
             readers = tool_history.reader_sources
             sources.update(readers[key][0].id for key in list(sources) if key in readers)
-            for message in wire:
-                sources.update(UUID(key) for key in message.get(agent_projection.SKILL_CHECKPOINT_MARKER, {}))
             sources &= active_skills(base_skill_results)
             if reply is not None and not await authorized(sources, fresh=True):
                 return "access-revoked"
@@ -2075,6 +2167,7 @@ class ContextManager:
                 background_metrics["backgroundDiscardReason"] = "access-revoked"
                 await invalidate(candidate)
                 base_messages, base_estimate = await project(latest, active_records)
+                base_request = current_request() if current_request else None
                 base_skill_results = skill_results or {}
                 continue
             tokens = agent_projection.estimate_tokens(prepared.content, characters_per_token)
@@ -2101,20 +2194,20 @@ class ContextManager:
         prefix, suffix = active_records[:boundary], active_records[boundary:]
         compacted = bool(prefix or latest)
         if compacted:
-            tools, transcript, generate, reason, _ = summary_inputs(prefix, suffix)
+            transcript, generate, _ = summary_inputs(prefix, completed=last_turn if not force_checkpoint else 0)
             # Keep the newest completed messages as bounded text beside the summary.
             tail_tokens = max(0, min(15_000, target_tokens - estimated - summary_reserve - summary_overhead))
             recent = agent_projection._checkpoint_tail(
-                transcript, int(tail_tokens * characters_per_token), *tools,
+                transcript, int(tail_tokens * characters_per_token), tool_history,
                 keep_all=bool(latest is not None and agent_projection._CHECKPOINT_RECENT_OPEN in latest.content),
             )
             if result is None:
                 output_tokens = max(1, input_budget - estimated - summary_overhead
                                     - agent_projection.estimate_tokens(recent, characters_per_token))
                 result = await generate(output_tokens)
-            else:
-                reason = None
-            content = result.content.strip()
+            redact = ContextManager.summary_redactions(ContextManager.summary_references(available_secret_references, active_records))
+            content = redact.sub("[Redacted]", result.content.strip())
+            recent = redact.sub("[Redacted]", recent)
             if not content or result.is_fallback:
                 raise ContextError("agent.compactionFailed")
             if prefix:
@@ -2129,7 +2222,7 @@ class ContextManager:
                 "acceptedPrefix": result.used_prefix,
                 "cachedInputTokens": result.cached_input_tokens,
                 **({"anchorMessageId": anchor_id} if anchor_id else {}),
-                **({"prefixSkipReason": reason} if reason else {}),
+                **({"prefixSkipReason": result.prefix_skip_reason} if result.prefix_skip_reason else {}),
             }) + "\n" + content
             pending_summary = ContextSummary(
                 id=uuid4(),

@@ -115,8 +115,8 @@ class SessionCacheEvaluator:
     async def prepare(self) -> None:
         async with AsyncSessionFactory() as db:
             user = await db.get(UserAccount, self.args.user_id)
-            if user is None or not user.is_active or user.is_admin:
-                raise RuntimeError("Select an active, non-admin evaluation account with --user-id.")
+            if user is None or not user.is_active:
+                raise RuntimeError("Select an active evaluation account with --user-id.")
             self.user_id = user.id
             active_runs = await db.scalar(
                 select(func.count(AgentRun.id))
@@ -741,7 +741,7 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument(
         "--reasoning-effort", choices=tuple(effort.value for effort in ReasoningEffort)
     )
-    value.add_argument("--user-id", required=True, type=UUID, help="Dedicated non-admin evaluation account")
+    value.add_argument("--user-id", required=True, type=UUID, help="Active test account in the isolated dev instance (admin or user)")
     value.add_argument('--run-timeout', type=float, default=180)
     value.add_argument('--title-timeout', type=float, default=60)
     value.add_argument('--output', default='/workspace/data/session-cache.json')

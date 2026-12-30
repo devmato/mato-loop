@@ -404,6 +404,7 @@ class ProviderResult:
     reasoning: PublicReasoning | None = None
     cache_diagnostic: dict[str, Any] = field(default_factory=dict, repr=False)
     reported_usage: ReportedUsage | None = None
+    reference_receipts: tuple[str, ...] = field(default=(), repr=False)
 
     def validate_tool_calls(self) -> ProviderResult:
         """Validate one provider batch, not call IDs from earlier rounds."""

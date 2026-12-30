@@ -216,17 +216,14 @@ async def test_preparation_reuses_only_unchanged_schema_and_message_work(monkeyp
     assert sum(call.args[0] == messages[2]["content"] for call in decode.call_args_list) == 1
 
 
-async def test_stale_server_count_cannot_bypass_final_budget():
+async def test_low_projection_estimate_cannot_bypass_final_budget():
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False)
     model = ModelConfig(provider_id=provider.id, model_id="test", context_window_tokens=2_048, max_output_tokens=100)
-    prepared = await ProviderService.prepare_request(
-        provider=provider, model=model, messages=[{"role": "user", "content": "Hello"}], tools=[],
-    )
     with pytest.raises(ProviderError) as error:
         await ProviderService.complete(
             AsyncMock(spec=AsyncSession), provider=provider, model=model, tools=[],
             messages=[{"role": "user", "content": "x" * 10_000}], estimated_input_tokens=100,
-            counted_input_fingerprint=prepared.input_token_fingerprint, safety_reserve_tokens=0,
+            safety_reserve_tokens=0,
         )
     assert error.value.code == "agent.contextWindowExceeded"
 
@@ -769,6 +766,70 @@ async def test_run_privacy_keeps_serialized_prefix_and_request_scope(monkeypatch
     with pytest.raises(service_module.PseudonymizationError):
         current.pseudonymizer.restore_value({"recipient": old_marker})
 
+    chat = await ProviderService.prepare_request(chat=True, messages=[
+        {"role": "system", "content": "System"}, {"role": "user", "content": old_marker}, *source,
+    ], **options)
+    summary = chat.for_compaction(2, {})
+    with pytest.raises(service_module.PseudonymizationError):
+        summary.pseudonymizer.restore_text(old_marker)
+    assert chat.pseudonymizer.restore_text(old_marker) == result.content
+
+
+async def test_retained_prefix_tracks_reference_changes_without_editing_chat():
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False)
+    model = ModelConfig(provider_id=provider.id, model_id="local")
+    ref = str(uuid4())
+    options = dict(chat=True, provider=provider, model=model, tools=[], messages=[{"role": "user", "content": ref}])
+    before = await ProviderService.prepare_request(**options)
+    current = await ProviderService.prepare_request(**options, prepared_request=before, live_refs={ref})
+    assert current.request.messages == before.request.messages and ref not in str(current.for_compaction(1, set()).request.messages)
+
+
+@pytest.mark.parametrize("privacy", [False, True])
+@pytest.mark.parametrize("api,serialize,transport", [
+    ("chat_completions", _chat_body, "chat_completions"), ("responses", _responses_body, "responses_api"),
+])
+async def test_compaction_reuses_only_delivered_live_fields(monkeypatch, api, serialize, transport, privacy):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=privacy,
+                                 config={"api_type": api, "base_url": "https://local.test/v1"})
+    model = ModelConfig(provider_id=provider.id, model_id="local")
+    owner, session, run = uuid4(), uuid4(), uuid4()
+    ref = f"run-secret:{uuid4()}"
+    messages = [{"role": "user", "content": f"Reference {ref}"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call", "name": "shell_run", "arguments": {"environment": {"ACCESS": ref}}}]},
+                {"role": "tool", "tool_call_id": "call", "content": "OK"}]
+    options = dict(chat=True, provider=provider, model=model, tools=[], run_id=run, messages=messages, live_refs={ref},
+                   pseudonymization_key=b"q" * 32, replay_binding={"provider": str(provider.id)})
+    chat = await ProviderService.prepare_request(**options)
+    db = AsyncMock(spec=AsyncSession)
+
+    async def send(request, **_):
+        await request.observe_body(serialize(request))
+        return ProviderResult(content="OK")
+
+    monkeypatch.setattr(service_module, transport, send)
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+    usage = UsageContext(owner, "chat", session, run)
+    result = await ProviderService.complete_chat(db, **await _chat_dispatch(db, chat, usage))
+    receipts = result.reference_receipts
+    assert receipts and ref not in str(receipts)
+    proof = dict(owner=owner, session=session, receipts=receipts)
+    key = "messages" if api == "chat_completions" else "input"
+    summary = chat.for_compaction(3, set(), **proof)
+    assert serialize(summary.request)[key][:-1] == serialize(chat.request)[key]
+    masked = serialize(chat.for_compaction(3, set()).request)[key]
+    assert masked != serialize(summary.request)[key]
+    for rejected in ({"session": uuid4()}, {"owner": uuid4()}, {"receipts": ()}):
+        assert serialize(chat.for_compaction(3, set(), **(proof | rejected)).request)[key] == masked
+    assert not chat.delivered_references({key: []}, owner, session)
+    for changed in ({"run_id": uuid4()}, {"live_refs": set()}, {"pseudonymization_enabled": not privacy},
+                    {"model": model.model_copy(update={"model_id": "other"})},
+                    {"provider": provider.model_copy(update={"config": {"api_type": api, "base_url": "https://other.test/v1"}})}):
+        other = await ProviderService.prepare_request(**(options | changed))
+        expected = serialize(other.for_compaction(3, set()).request)[key]
+        assert serialize(other.for_compaction(3, set(), **proof).request)[key] == expected
+
 
 async def test_privacy_drops_authority_for_serializer_omitted_fields() -> None:
     provider = LlmProviderConfig(
@@ -964,6 +1025,26 @@ async def test_codex_complete_uses_subscription_compatible_responses_payload(
     assert captured["headers"]["session-id"] == "session-1"
     assert "x-codex-turn-state" not in captured["headers"]
     assert captured["body"]["reasoning"]["effort"] == "low"
+
+    from mato_loop_backend.agent.projection import COMPACTION_HEADINGS
+
+    with monkeypatch.context() as patch:
+        patch.setattr("mato_loop_backend.agent.summarization.AsyncSessionFactory", lambda: db)
+        db.__aenter__.return_value = db
+        patch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+        summary = "\n".join(f"## {name}\nComplete." for name in COMPACTION_HEADINGS)
+        transport = AsyncMock(return_value=ProviderResult(content=summary))
+        patch.setattr(service_module, "responses_api", transport)
+        chat = await ProviderService.prepare_request(provider=provider, model=model, tools=[], chat=True,
+                                                     messages=[{"role": "system", "content": "History"}], prompt_cache_key="session-1")
+        await AgentRuntime._summarize(
+            "history", 1024, ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+            runtime_settings=AgentRuntimeSettings(), user_id=uuid4(), background=True, turn_state=turn_state,
+            prefixes=(lambda reminder: chat.for_compaction(1, set(), reminder),),
+        )
+        sent = transport.await_args.kwargs
+        assert not sent.get("responses_websocket") and sent["headers"]["x-codex-turn-state"] == "opaque-turn-token"
+        assert sent["request"].turn_state is not turn_state
 
     provider.websocket_enabled = False
     await ProviderService.complete(

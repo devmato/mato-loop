@@ -6142,7 +6142,7 @@ _V2_TOOL_DESCRIPTIONS = {
     ),
     "grep": (
         "Regex in a file or recursively in a directory; include glob filters directories only. "
-        "Explicit files bypass hidden/ignore discovery filters. Max 100 lines, 2000 characters/line. "
+        "Explicit files bypass hidden/ignore discovery filters. Max 100 lines, 500 characters/line. "
         "Skip .git/binary/symlinks. Directory root=computer skips hidden/ignored; "
         "root=files includes hidden; include overrides ignores. "
         "truncated=true: more/clipped text/size limit."
@@ -7382,7 +7382,7 @@ def build_case(
             messages[0]["content"] += TITLE_REPAIR_PROMPT
         return messages, []
     if case.kind == "compaction":
-        return ContextManager.summary_messages(None, case.user, None), []
+        return ContextManager.summary_messages(case.user), []
     if case.kind == "dreaming":
         return _dreaming_case(case)
     if case.kind == "reconciliation":

@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -34,9 +34,9 @@ from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.models import AgentRun, ChatSession
+from mato_loop_backend.providers.base import ProviderTurnState
 from mato_loop_backend.providers.output_budget import output_token_limit
 from mato_loop_backend.providers.service import ImageEncodings, PreparationCache, ProviderService
-from mato_loop_backend.providers.token_counting import ChatUsageSample
 from mato_loop_backend.providers.usage import UsageContext
 from mato_loop_backend.settings import AgentRuntimeSettings, AiSettings, InstanceLimits
 from mato_loop_backend.settings.models import (
@@ -90,7 +90,8 @@ async def build_turn_context(
     pdf_context: dict[str, dict] | None = None,
     session_contexts: dict[UUID, str | dict[str, str]] | None = None,
     load_skill_results: SkillResultsLoader | None = None,
-    previous_chat_usage: ChatUsageSample | None = None,
+    turn_state: ProviderTurnState | None = None,
+    run_reference_ids: Collection[UUID] = (),
     available_secret_references: set[str] | None = None,
     preview_cache: ToolPreviewCache | None = None,
     force_checkpoint: bool = False,
@@ -107,7 +108,7 @@ async def build_turn_context(
                                       "triggerTokens": threshold,
                                   })
 
-    async def summarize(source: Callable[[int], str], output_tokens: int, prefix: list[dict], background: bool) -> SummaryResult:
+    async def summarize(source, output_tokens, prefixes, background) -> SummaryResult:
         if noninteractive_policy(run) is not None:
             raise ContextError("agent.contextWindowExceeded")
         if not background:
@@ -137,8 +138,10 @@ async def build_turn_context(
             runtime_settings=settings, on_update=on_update,
             user_id=user_id, session_id=session_id, run_id=run_id,
             pseudonymization_enabled=pseudonymization_enabled or None,
-            prefix=ContextManager.summary_request(prefix) if prefix else None,
-            request_options=request_options, token_ratio=token_ratio if counting_available else 1.0,
+            prefixes=prefixes, turn_state=turn_state,
+            live_refs=ContextManager.summary_references(available_secret_references, history.active),
+            run_reference_ids=run_reference_ids,
+            count_prefix=count_request if counting_available and not background else None,
             background=background, diagnostics=diagnostics,
         )
 
@@ -152,8 +155,7 @@ async def build_turn_context(
     counting_available: bool | None = None
     prepared_request = None
     image_encodings: ImageEncodings = {}
-    native_documents: dict[str, int] = {}
-    media_evictions: set[str] = set()
+    previous_chat_usage = turn_state.chat_usage if turn_state else None
     preparation = {"requestPreparationMs": 0, "requestPreparationCount": 0, "requestPreparationReuseCount": 0}
     usage_calibration = "not-evaluated"
 
@@ -164,12 +166,8 @@ async def build_turn_context(
         prepared_request = await ProviderService.prepare_request(
             messages=messages, chat=True, run_id=run_id, cpu_owner=user_id,
             prepared_request=prepared_request, preparation_cache=counts.preparation_cache,
-            image_encodings=image_encodings, **request_options,
+            image_encodings=image_encodings, live_refs=available_secret_references, **request_options,
         )
-        native_documents.clear()
-        native_documents.update(prepared_request.document_tokens)
-        media_evictions.clear()
-        media_evictions.update(prepared_request.evicted)
         preparation["requestPreparationMs"] += round((time.monotonic() - started) * 1000)
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
         return prepared_request
@@ -307,8 +305,7 @@ async def build_turn_context(
                     settings=settings,
                     attachment_service=attachment_service(settings=instance_limits, run_id=run.id),
                     pdf_context=pdf_context,
-                    native_documents=native_documents,
-                    media_evictions=media_evictions,
+                    current_request=lambda: prepared_request,
                     pseudonymization_enabled=pseudonymization_enabled,
                     summarize=summarize,
                     estimate_request=estimate_base,

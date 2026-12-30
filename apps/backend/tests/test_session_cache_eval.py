@@ -55,8 +55,9 @@ async def test_session_payload_omits_unspecified_reasoning_effort() -> None:
     assert "reasoning_effort" not in payload
 
 
-async def test_prepare_uses_general_profile_for_ai_defaults(monkeypatch) -> None:
-    user = UserAccount(id=uuid4(), username="developer", is_active=True)
+@pytest.mark.parametrize("admin", [False, True])
+async def test_prepare_uses_general_profile_for_ai_defaults(monkeypatch, admin) -> None:
+    user = UserAccount(id=uuid4(), username="developer", is_active=True, is_admin=admin)
     db = AsyncMock()
     db.get.return_value = user
     db.scalar.return_value = 0

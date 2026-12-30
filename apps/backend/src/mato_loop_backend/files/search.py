@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from mato_loop_backend.tools.arguments import GrepArguments
 
 MAX_SEARCH_RESULTS = 100
-MAX_MATCH_TEXT = 2_000
+MAX_MATCH_TEXT = 500
 _MAX_RECORD_BYTES = 256 * 1024
 _MAX_STDERR_BYTES = 64 * 1024
 _MAX_OUTPUT_BYTES = 8 * 1024 * 1024

@@ -6,14 +6,15 @@ import hashlib
 import json
 import logging
 import math
+import secrets
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from io import BytesIO
-from itertools import batched, groupby
+from itertools import batched, groupby, islice
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -79,6 +80,7 @@ from mato_loop_backend.providers.base import (
     reasoning_items,
     replay_data,
     select_provider_media,
+    tool_arguments_json,
     unique_fields,
 )
 from mato_loop_backend.providers.codex import oauth as codex_oauth
@@ -131,6 +133,7 @@ _UNKNOWN_MARKER_REPLACEMENT = "[...]"
 _IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 _RETRY_DELAYS = (2.0, 5.0)
 _rejected_responses_reasoning: OrderedDict[tuple, None] = OrderedDict()
+_REFERENCE_KEY = secrets.token_bytes(32)
 _MODEL_IMAGE_MAX_EDGE = 2048
 _MODEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 _AUDIO_FORMATS = {
@@ -419,6 +422,9 @@ async def _provider_projection(
     preparation_cache: PreparationCache | None = None,
     image_encodings: ImageEncodings | None = None,
     protected: bool = True,
+    retained: list[dict] | None = None,
+    live_refs: frozenset[str] = frozenset(),
+    reference_rows: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[ProviderMedia]]:
     selected = selected_media
     if selected is None:
@@ -432,7 +438,8 @@ async def _provider_projection(
     projected_messages = await asyncio.to_thread(
         ContextManager.render_provider_messages,
         messages, selected=selected, modalities=modalities, direct=direct,
-        preparation_cache=preparation_cache, protected=protected,
+        preparation_cache=preparation_cache, protected=protected, retained=retained, live_refs=live_refs,
+        reference_rows=reference_rows,
     )
     if "image" not in modalities:
         direct = [item for item in direct if item.modality != "image"]
@@ -658,6 +665,7 @@ class _RequestInputs:
     binding: dict | None
     chat: bool
     run_id: UUID | None
+    live_refs: frozenset[str]
 
     def snapshot(self, schemas: _PreparedTools | None) -> _RequestInputs:
         # Keep each row private but copy only nested state, not scalar fields or
@@ -704,8 +712,128 @@ class PreparedRequest:
     configuration_changed: bool = False
     counted_tokens: int | None = None
     count_source: str = "estimate"
+    measured_tokens: int = 0
     evicted: frozenset[str] = frozenset()
     _media_sources: tuple[tuple, ...] = field(default=(), repr=False)
+    _projected: ProviderRequest | None = field(default=None, repr=False)
+    _reference_rows: dict[int, tuple[dict, dict[int | None, str], set[str]]] = field(default_factory=dict, repr=False)
+    reused_refs: frozenset[str] = field(default_factory=frozenset, repr=False)
+    _reference_offset: int = 0
+
+    def _reference_fields(self, owner: UUID, session: UUID, index: int):
+        # A receipt is not a credential. It expires on restart and cannot cross a fork or route.
+        row = self._request.messages[index + self._reference_offset]
+        for field_id, original in self._reference_rows[index][1].items():
+            if field_id is None:
+                wire = row.get("content")
+            else:
+                calls = row.get("tool_calls") or ()
+                wire = tool_arguments_json(calls[field_id]) if field_id < len(calls) else None
+            binding = (str(owner), str(session), self._request.continuation_scope, self._inputs.binding,
+                       str(self._inputs.run_id) if "run-secret:" in original else None,
+                       row["role"], field_id, original, wire)
+            tag = hashlib.blake2b(json.dumps(binding, sort_keys=True).encode(), key=_REFERENCE_KEY, digest_size=16)
+            yield wire, tag.hexdigest()
+
+    def delivered_references(self, body, owner: UUID, session: UUID) -> tuple[str, ...]:
+        """Only exact fields present after serialization and privacy processing count."""
+        pending = {}
+        for index, (_, fields, _) in self._reference_rows.items():
+            if not self._inputs.run_id and any("run-secret:" in text for text in fields.values()):
+                continue
+            for wire, tag in self._reference_fields(owner, session, index):
+                if wire:
+                    pending.setdefault(wire, set()).add(tag)
+        sent = set()
+
+        def visit(item):
+            if isinstance(item, str):
+                if item in pending:
+                    sent.update(pending[item])
+            elif isinstance(item, list):
+                for part in item:
+                    visit(part)
+            elif isinstance(item, dict):
+                for key in ("content", "text", "output", "arguments", "tool_calls", "function"):
+                    if key in item:
+                        visit(item[key])
+                if item.get("type") == "tool_use":
+                    visit(json.dumps(item.get("input"), sort_keys=True))
+
+        visit(body.get("input", body.get("messages", [])))
+        return tuple(sorted(sent))
+
+    def _finish(self, lengths: InputLengths | None = None) -> PreparedRequest:
+        request = self._request
+        if self.pseudonymizer is not None:
+            scope = request.continuation_scope
+            try:
+                request = replace(request, messages=self.pseudonymizer.protect_messages(
+                    request.messages, replay_scope=scope if "pseudonymizationKey" in scope else None,
+                    replay_fields=_REPLAY_FIELDS[self.api_type],
+                ))
+            except PseudonymizationError as exc:
+                raise _pseudonymization_provider_error(exc) from exc
+            if len(request.messages) > len(self._request.messages):
+                request.configuration_updates = {i + 1: v for i, v in request.configuration_updates.items()}
+                request.media = [replace(p, message_index=p.message_index + 1) for p in request.media]
+        reasoning = {}
+        if self.api_type == "responses":
+            body = _responses_body(request, reasoning_token_estimates=reasoning)
+        elif self.api_type == "messages":
+            body = anthropic.messages_body(request)
+        else:
+            body = _chat_body(request)
+        if self.pseudonymizer is not None:
+            self.pseudonymizer.retain_transmitted(body)
+        estimate = estimate_request_input_tokens(
+            body, self._inputs.model.characters_per_token, reasoning_token_estimates=reasoning,
+            document_tokens=tuple(self.document_tokens.values()), lengths=lengths,
+        )
+        return replace(self, _request=request, estimated_input_tokens=estimate,
+                       _reference_offset=len(request.messages) - len(self._request.messages))
+
+    def projected_content(self, index: int) -> str:
+        return self._projected.messages[index].get("content") or ""
+
+    def for_compaction(self, cut: int, omitted: set[int], reminder: str | None = None, *,
+                       sample: ChatUsageSample | None = None, owner: UUID | None = None, session: UUID | None = None,
+                       receipts: tuple[str, ...] = (), reusable: frozenset[int] = frozenset()) -> PreparedRequest:
+        from mato_loop_backend.agent.context import ContextManager
+
+        chat = self._projected
+        if chat is None or not 0 < cut <= len(chat.messages):
+            raise RuntimeError("Invalid chat prefix")
+        messages = ContextManager.summary_messages("", prefix=chat.messages[:cut], reminder=reminder)
+        reused = set()
+        if receipts and owner and session and self._reference_rows:
+            confirmed = set(receipts)
+            omitted = set(omitted)
+            for i, (row, _, refs) in self._reference_rows.items():
+                if i >= cut or (i in omitted and i not in reusable):
+                    continue
+                if all(wire and tag in confirmed for wire, tag in self._reference_fields(owner, session, i)):
+                    messages[i] = row
+                    reused.update(refs)
+                    omitted.discard(i)
+        for i in omitted:
+            messages[i] = {k: messages[i][k] for k in ("role", "tool_call_id") if k in messages[i]} | {"content": ""}
+        request = replace(chat, messages=messages, user_initiated=True,
+                          media=[p for p in chat.media if p.message_index < cut and p.message_index not in omitted],
+                          configuration_updates={i: v for i, v in chat.configuration_updates.items() if i <= cut})
+        documents = {key: self.document_tokens[key] for i, _, _, key, *_ in self._media_sources
+                     if i < cut and i not in omitted and key in self.document_tokens}
+        inputs = replace(self._inputs, messages=messages, chat=False, selected=None, media=None, live_refs=frozenset())
+        privacy = self.pseudonymizer.new_request() if self.pseudonymizer else None
+        summary = PreparedRequest(request, self.adapter, self.api_type, privacy, 0, self.replay_binding, inputs, documents,
+                                  reused_refs=frozenset(reused))._finish()
+        # Match the chat's source IDs before projection strips them. Never copy them or its
+        # restoration state into the handoff. A different media selection invalidates the count.
+        if sample and not omitted and len(request.media) == len(chat.media) and (history := self._usage_history(cut)):
+            total = sample.calibrated_tokens(history, summary.estimated_input_tokens)
+            if total is not None:
+                return summary.priced(total, "usage-calibrated", measured=sample.actual)
+        return summary
 
     @property
     def input_tokens(self) -> int:
@@ -715,9 +843,9 @@ class PreparedRequest:
     def reserved_output_tokens(self) -> int:
         return generation_reserve(self._inputs.model)
 
-    def priced(self, tokens: int, source: str) -> PreparedRequest:
-        guarded_input_tokens(tokens)
-        return replace(self, counted_tokens=tokens, count_source=source)
+    def priced(self, tokens: int, source: str, *, measured: int = 0) -> PreparedRequest:
+        guarded_input_tokens(tokens, measured)
+        return replace(self, counted_tokens=tokens, count_source=source, measured_tokens=measured)
 
     def replay_sources(self, *markers: str) -> list[dict]:
         return [{key: deepcopy(value) for key, value in message.items() if key == "source_message_id" or key in markers}
@@ -731,7 +859,7 @@ class PreparedRequest:
         memo = {id(self.adapter): self.adapter}
         if self.pseudonymizer is not None:
             memo[id(self.pseudonymizer)] = self.pseudonymizer.for_restoration()
-        return deepcopy(self, memo)
+        return deepcopy(replace(self, _projected=None), memo)
 
     @property
     def request(self) -> ProviderRequest:
@@ -765,13 +893,19 @@ class PreparedRequest:
 
     @property
     def usage_history(self) -> UsageHistory | None:
+        return self._usage_history(None)
+
+    def _usage_history(self, cut: int | None) -> UsageHistory | None:
         if self.api_type not in {"responses", "chat_completions"}:
             return None
         if len(self._media_sources) != len(self._request.media):
             # Missing files and transient helper inputs have no verified measurement binding.
             return None
+        messages: Iterable[dict] = self._inputs.messages
+        if cut is not None:
+            messages = islice((row for row in self._inputs.messages if not row.get(CONFIGURATION_MARKER)), cut)
         sources = []
-        for item in self._inputs.messages:
+        for item in messages:
             if boundary := item.get("_host_checkpoint"):
                 sources.append((f"checkpoint:{boundary}", hashlib.sha256(item["content"].encode()).hexdigest()))
             elif source := item.get("source_message_id"):
@@ -1009,6 +1143,7 @@ class ProviderService:
         chat: bool = False,
         run_id: UUID | None = None,
         cpu_owner: UUID | None = None,
+        live_refs: set[str] | None = None,
     ) -> PreparedRequest:
         """Prepare original candidate messages locally, without settings, auth, or transport."""
         if model.provider_id != provider.id:
@@ -1034,6 +1169,7 @@ class ProviderService:
             provider, model, messages, schemas.source if schemas else tools, tool_choice, timeout, target_trust_level,
             pseudonymization_enabled, pseudonymization_key, media_inputs,
             prompt_cache_key, reasoning_effort, selected_media, replay_binding, chat, run_id,
+            frozenset(live_refs or ()),
         )
         if prepared_request is not None and prepared_request._inputs.matches(inputs):
             return prepared_request
@@ -1100,6 +1236,8 @@ class ProviderService:
                     raise RuntimeError('Invalid voice projection')
                 messages = [messages[0], {k: v for k, v in messages[1].items() if k != '_voice_audio'}, *messages[2:]]
                 media_inputs = [audio]
+        retained = [] if chat else None
+        reference_rows = {}
         provider_messages, media = await _provider_projection(
             messages,
             modalities=modalities,
@@ -1109,6 +1247,7 @@ class ProviderService:
             document_tokens=document_tokens, characters_per_token=model.characters_per_token,
             image_encodings=image_encodings if chat else None,
             preparation_cache=preparation_cache if chat else None, protected=use_pseudonymization,
+            retained=retained, live_refs=inputs.live_refs, reference_rows=reference_rows,
         )
         pseudonymizer = (
             RequestPseudonymizer(
@@ -1128,15 +1267,6 @@ class ProviderService:
                 for message in provider_messages
             )
         )
-        if pseudonymizer is not None:
-            try:
-                provider_messages = await asyncio.to_thread(
-                    pseudonymizer.protect_messages, provider_messages,
-                    replay_scope=continuation_scope if "pseudonymizationKey" in continuation_scope else None,
-                    replay_fields=_REPLAY_FIELDS[api_type],
-                )
-            except PseudonymizationError as exc:
-                raise _pseudonymization_provider_error(exc) from exc
         request = ProviderRequest(
             model=wire_model,
             messages=provider_messages,
@@ -1202,8 +1332,7 @@ class ProviderService:
                 messages, continuation_scope, request.reasoning_effort,
             )
         if updates or any(message.get(CONFIGURATION_MARKER) for message in request.messages):
-            # Strip host positions on every adapter. Remap after privacy processing,
-            # which may have prepended a system message. Two changes can be adjacent.
+            # Keep source, wire and media indices aligned. Two changes can be adjacent.
             visible = []
             positions = []
             for message in request.messages:
@@ -1215,41 +1344,22 @@ class ProviderService:
             for part in request.media:
                 part.message_index = positions[part.message_index]
             changes = {}
-            offset = len(provider_messages) - len(messages)
             for index, value in updates.items():
-                changes.setdefault(positions[index + offset], []).append(value)
+                changes.setdefault(positions[index], []).append(value)
             request.configuration_updates = {key: tuple(values) for key, values in changes.items()}
-        characters_per_token = model.characters_per_token
 
-        def estimate() -> int:
-            reasoning_token_estimates: dict[int, int] = {}
-            if api_type == "responses":
-                body = _responses_body(request, reasoning_token_estimates=reasoning_token_estimates)
-            elif api_type == "messages":
-                body = anthropic.messages_body(request)
-            else:
-                body = _chat_body(request)
-            if pseudonymizer is not None:
-                pseudonymizer.retain_transmitted(body)
-            return estimate_request_input_tokens(
-                body, characters_per_token,
-                reasoning_token_estimates=reasoning_token_estimates,
-                document_tokens=tuple(document_tokens.values()),
-                lengths=schemas.lengths if schemas else None,
-            )
-
-        # Reuse the revision and digest verified by read_source. No second read,
-        # hash of base64 data, or copy of attachment metadata in the transport.
         media_sources = tuple(
             (part.message_index, part.modality, part.mime_type, ref.attachment["id"],
              ref.attachment.get("file_id"), ref.attachment.get("file_revision"), ref.attachment.get("sha256"))
             for ref, part in zip(selected_media, request.media, strict=True) if part.status == "ready"
         ) if chat and selected_media else ()
-        return PreparedRequest(
-            request, adapter, api_type, pseudonymizer, await asyncio.to_thread(estimate),
-            binding, inputs, document_tokens, len(messages) in updates, evicted=frozenset(evicted),
-            _media_sources=media_sources,
+        prepared = PreparedRequest(
+            request, adapter, api_type, pseudonymizer, 0,
+            binding, inputs, document_tokens, len(inputs.messages) in updates, evicted=frozenset(evicted),
+            _media_sources=media_sources, _projected=replace(request, messages=retained) if chat else None,
+            _reference_rows=reference_rows,
         )
+        return await asyncio.to_thread(prepared._finish, schemas.lengths if schemas else None)
 
     @staticmethod
     async def complete_chat(
@@ -1295,12 +1405,12 @@ class ProviderService:
         on_tool_signal: Callable[[], None] | None = None,
         max_output_tokens: int | None = None,
         estimated_input_tokens: int | None = None,
-        counted_input_fingerprint: str | None = None,
         reserved_output_tokens: int | None = None,
         safety_reserve_tokens: int | None = None,
         prepared_request: PreparedRequest | None = None,
         turn_state: ProviderTurnState | None = None,
         before_transport: Callable[[], Awaitable[None]] | None = None,
+        check_references: Callable[[], Awaitable[None]] | None = None,
         usage_context: UsageContext | None = None,
         cache_model_request: int | None = None,
         eval_api_key: str | None = None,
@@ -1311,7 +1421,6 @@ class ProviderService:
         estimated_input_tokens is an optional raw projection estimate, without
         proportional slack or fixed safety. Diagnostics are returned separately
         from provider usage in provider_data["output_budget"].
-        A matching counted_input_fingerprint uses the server or usage-calibrated count instead of the heuristic.
         An omitted safety reserve uses the stored global runtime setting; an
         explicit value preserves the caller's snapshot without another lookup.
         before_transport runs once, after credential preparation and before any completion attempt.
@@ -1327,6 +1436,7 @@ class ProviderService:
         request.turn_state = turn_state
         request.usage_context = usage_context
         snapshot = None
+        receipts = ()
         completed_transport = None
         replayed_thinking_blocks = None
         details = on_transport_event is not None or (chat is not None and bool(get_runtime_config().cache_eval_ledger))
@@ -1336,7 +1446,9 @@ class ProviderService:
             sources = cache_diagnostics.tool_sources(prepared._inputs.messages) if details else None
 
             async def observe_body(body):
-                nonlocal snapshot, replayed_thinking_blocks
+                nonlocal snapshot, replayed_thinking_blocks, receipts
+                if prepared._reference_rows:
+                    receipts = await asyncio.to_thread(prepared.delivered_references, body, usage_context.user_id, usage_context.session_id)
                 snapshot = await asyncio.to_thread(
                     cache_diagnostics.fingerprint, body, sources, moving_tail=provider.adapter_type == "anthropic",
                     projected_messages=request.messages if details else (), details=details,
@@ -1347,6 +1459,13 @@ class ProviderService:
                         for message in body["messages"] for block in message["content"]
                     )
 
+        elif prepared.reused_refs:
+            if check_references is None:
+                raise RuntimeError("Compaction requires a live reference check")
+
+            async def observe_body(_body):
+                # Check the final serialized request on every send, including retries.
+                await check_references()
         else:
             observe_body = None
         adapter = prepared.adapter
@@ -1356,15 +1475,16 @@ class ProviderService:
         if estimated_input_tokens is not None:
             # Validate before max(), which could otherwise conceal invalid negative inputs.
             guarded_input_tokens(estimated_input_tokens)
-        input_tokens = max(final_input_tokens, estimated_input_tokens or 0)
         if chat is not None:
             input_tokens = chat.input_tokens
             if prepared.count_source == "server-calibrated":
                 input_tokens = max(input_tokens, final_input_tokens)
             final_input_tokens = input_tokens
-        elif (estimated_input_tokens is not None and counted_input_fingerprint is not None
-                and counted_input_fingerprint == await prepared.token_fingerprint()):
-            input_tokens = final_input_tokens = estimated_input_tokens
+        elif prepared.measured_tokens:
+            input_tokens = final_input_tokens = prepared.input_tokens
+        else:
+            input_tokens = max(final_input_tokens, estimated_input_tokens or 0)
+        measured = prepared.measured_tokens if chat is None else 0
         unknown_media = any(item.modality != "image" and item.status == "ready" for item in request.media)
         limit = output_token_limit(model, max_output_tokens)
         reserve = (
@@ -1379,6 +1499,7 @@ class ProviderService:
             requested=max_output_tokens,
             reserved_output_tokens=reserve,
             safety_reserve_tokens=safety_reserve_tokens,
+            measured=measured,
         )
         request.max_output_tokens = (
             min(allocated, anthropic.DEFAULT_MAX_TOKENS) if provider.adapter_type == "anthropic" and limit is None
@@ -1390,7 +1511,7 @@ class ProviderService:
         output_budget = {
             "estimatedInputTokens": input_tokens,
             "finalEstimatedInputTokens": final_input_tokens,
-            "guardedInputTokens": guarded_input_tokens(input_tokens),
+            "guardedInputTokens": guarded_input_tokens(input_tokens, measured),
             "reservedOutputTokens": reserve,
             "allocatedOutputTokens": allocated,
             "transmittedMaxOutputTokens": request.max_output_tokens,
@@ -1461,6 +1582,7 @@ class ProviderService:
         reasoning_callback = tracked_reasoning if on_reasoning else None
 
         async def finalize(result: ProviderResult) -> ProviderResult:
+            result.reference_receipts = receipts
             if snapshot is not None:
                 scope = (usage_context.user_id, usage_context.session_id)
                 diagnostic = cache_diagnostics.observe(
@@ -1596,9 +1718,10 @@ class ProviderService:
 
         async def accounted_operation() -> ProviderResult:
             nonlocal stream_started, tool_signaled, delta_restorer, attempt, failed_attempt, abort_reason
-            nonlocal completed_transport, snapshot
+            nonlocal completed_transport, snapshot, receipts
             attempt += 1
             snapshot = None
+            receipts = ()
             abort_reason = "nonRetryableError"
             stream_started = False
             request.responses_websocket_attempt = False

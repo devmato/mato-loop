@@ -22,6 +22,8 @@ Solange der Debug-Zugang aktiv ist, zeichnet MatoLoop Ereignisse für Runs, Mode
 
 Wenn eine Modellanfrage scheitert, frag mit `get_diagnostics` nach `event_type: model.failed` und der `run_id`. Bei Provider-Fehlern siehst du den MatoLoop-Fehlercode (`errorCode`) und, falls vorhanden, den HTTP-Status (`statusCode`) sowie die gefilterte Provider-Kennung (`providerErrorCode`, `providerErrorType`). Nicht übernommene Werte erscheinen als `unrecognized`. In `model.transportFailed` siehst du auch die Retry-Entscheidung und gegebenenfalls das WebSocket-Fehlerereignis und die Wartezeitvorgabe des Providers. Rohe Provider-Antworten werden nicht gespeichert.
 
+Bei einer Kontextkomprimierung frag mit `get_diagnostics` nach `event_type: context.compaction.attempt`. `prefix` zeigt, ob MatoLoop den Anfang der Chatanfrage wiederverwendet hat. Bei einem Textauszug nennt `prefixSkipReason` den Grund. Ob der Provider tatsächlich Tokens aus dem Cache genutzt hat, erkennst du an `cachedInputTokens`. Ein fehlender Wert bedeutet nicht null.
+
 ## Sprachgespräche untersuchen
 
 **Bei aktivem Debug-Zugang können vertrauliche Gesprächsinhalte gespeichert werden.** Dazu gehören erkannte Sätze, Werkzeugargumente, Suchtreffer und Antworttexte. Auch nach der Pseudonymisierung können persönliche Angaben enthalten sein. MatoLoop speichert kein Audio. Erkannte Zugangsdaten, Antworten auf Freigaben, Bestätigungen und Rückfragen des Arbeitsagenten sind von den neuen Gesprächsdetails ausgenommen.

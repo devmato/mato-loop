@@ -89,7 +89,8 @@ class _CallFields:
 
 
 def _call_fields(item: dict) -> _CallFields:
-    fields = {key: _digest(item[key]) for key in ("name", "call_id", "arguments") if key in item}
+    keys = ("phase", "content") if item.get("role") == "assistant" else ("name", "call_id", "arguments")
+    fields = {key: _digest(item[key]) for key in keys if key in item}
     rest = {key: value for key, value in item.items() if key not in fields and key != "type"}
     if rest:
         fields["other"] = _digest(rest)
@@ -104,7 +105,7 @@ def _call_fields(item: dict) -> _CallFields:
 def _checkpoint_item(item: dict, *, details: bool = True) -> tuple[bytes, str, _CallFields | None]:
     normalized = _normalized_output(item)
     kind = _item_kind(item)
-    return _digest(normalized), kind, _call_fields(normalized) if details and kind == "function_call" else None
+    return _digest(normalized), kind, _call_fields(normalized) if details and kind in ("function_call", "assistant") else None
 
 
 @dataclass
@@ -146,9 +147,10 @@ class Channel:
                     difference = {
                         "position": index + 1, "previousItemKind": kind, "currentItemKind": current_kind,
                     }
-                    if previous is not None and current_kind == "function_call":
+                    if previous is not None and current_kind == kind:
                         current = _call_fields(normalized)
-                        difference["functionCallIndex"] = call_index
+                        if kind == "function_call":
+                            difference["functionCallIndex"] = call_index
                         difference["changedFields"] = sorted(
                             key for key in previous.fields.keys() | current.fields.keys()
                             if previous.fields.get(key) != current.fields.get(key)

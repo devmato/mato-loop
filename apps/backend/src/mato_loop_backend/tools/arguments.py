@@ -32,9 +32,8 @@ QR_CODE_MAX_CONTENT_BYTES = 2_000
 
 # Result handles are minted with uuid4; ordinary inputs also accept saved and session references.
 RUN_RESULT_PATTERN = r"^run-secret:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-ValueRef = UUID | Annotated[str, Field(
-    pattern=r"^(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-)]
+TEMPORARY_REF = r"(?:run|session)-secret:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+ValueRef = UUID | Annotated[str, Field(pattern=f"^{TEMPORARY_REF}$")]
 
 
 class ToolArguments(BaseModel):

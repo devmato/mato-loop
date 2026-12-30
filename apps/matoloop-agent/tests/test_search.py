@@ -214,10 +214,10 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_invalid_regex_and_truncates_match_text(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "long.txt").write_text("x" * (MAX_MATCH_TEXT + 10) + "\nx\n")
+            (root / "long.txt").write_text("ä" * 300 + "x" + "y" * 300 + "\nx\n", encoding="utf-8")
             agent = MatoLoopAgent(configuration(root), "secret")
             long = await agent.search.grep(str(root), "x+", "long.txt")
-            self.assertEqual(len(long["matches"][0]["text"]), MAX_MATCH_TEXT)
+            self.assertEqual(long["matches"][0]["text"], "ä" * 250 + "x" + "y" * 249)
             self.assertEqual([match["line"] for match in long["matches"]], [1, 2])
             self.assertTrue(long["truncated"])
             with self.assertRaises(AgentError) as rejected:

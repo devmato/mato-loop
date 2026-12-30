@@ -111,6 +111,7 @@ async def operation(
 
     websocket = bool(
         state is not None and request.prompt_cache_key and request.stream
+        and not (request.usage_context and request.usage_context.purpose == "compaction")
         and provider.websocket_enabled and get_runtime_config().codex_websocket_enabled
     )
 

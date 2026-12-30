@@ -1802,7 +1802,7 @@ def test_search_descriptions_explain_root_specific_exclusions_and_limits() -> No
         assert not {"hidden", "ignored"} & schemas[name]["parameters"]["properties"].keys()
     assert "Skip hidden/.git/symlinks" in schemas["glob"]["description"]
     assert "root=files includes hidden" in schemas["grep"]["description"]
-    assert "2000 characters" in schemas["grep"]["description"]
+    assert "500 characters/line" in schemas["grep"]["description"]
 
 
 @pytest.mark.parametrize("options", [{"context": -1}, {"context": 11}, {"context": True},
@@ -1894,7 +1894,7 @@ async def test_files_search_continues_after_an_oversized_record(tmp_path) -> Non
         FileRoot.SESSION, "long.txt", "needle.", None, literal=True, case_sensitive=False, limit=1
     )
     assert result == {
-        "matches": [{"path": "long.txt", "line": 3, "text": "ä" * 1993 + "NeEdLe."}],
+        "matches": [{"path": "long.txt", "line": 3, "text": "ä" * 493 + "NeEdLe."}],
         "truncated": True,
     }
 

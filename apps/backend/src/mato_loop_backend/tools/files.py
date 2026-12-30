@@ -1154,7 +1154,7 @@ GLOB = ToolDefinition(
 GREP = ToolDefinition(
             "grep",
             "Regex or literal=true. Paths by default; count: lines/file; context>0: content with lines/side. "
-            "100 rows, 2000 characters/line, 50 KiB. Skip .git/binary/symlinks. root=computer skips hidden/ignored; "
+            "100 rows, 500 characters/line, 50 KiB. Skip .git/binary/symlinks. root=computer skips hidden/ignored; "
             "root=files includes hidden. include overrides ignores. truncated=true: partial.",
             GrepArguments,
             _search,

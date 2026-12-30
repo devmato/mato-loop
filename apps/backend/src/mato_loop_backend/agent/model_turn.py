@@ -326,6 +326,7 @@ async def persist_model_response(
         provider_data["finish_reason"] = result.finish_reason
     provider_data["_matoloop"] = {
         **({'chatUsageSample': chat_usage_sample} if chat_usage_sample else {}),
+        **({'referenceReceipts': list(result.reference_receipts)} if result.reference_receipts else {}),
         **run_support._run_metadata(run),
         "modelSelection": model_selection,
         **dispatch_replay_metadata(calls),

@@ -255,12 +255,14 @@ def test_responses_input_replays_reasoning_before_assistant_output() -> None:
     ]
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_responses_input_does_not_split_same_length_edit_using_saved_boundaries(legacy) -> None:
+@pytest.mark.parametrize("legacy,empty_block", [(False, False), (False, True), (True, False)])
+def test_responses_input_does_not_split_same_length_edit_using_saved_boundaries(legacy, empty_block) -> None:
     scope = {"adapterType": "openai-codex"}
     original = [{"role": "assistant", "phase": "final_answer", "content": [
         {"type": "output_text", "text": "one"}, {"type": "output_text", "text": "two"},
     ]}]
+    if empty_block:
+        original[0]["content"].insert(0, {"type": "output_text", "text": ""})
     data = {"continuation_scope": scope}
     if legacy:
         data["responses_output_items"] = original

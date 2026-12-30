@@ -40,9 +40,10 @@ def generation_reserve(model: ModelConfig) -> int:
     return min(2_048, cap) if cap is not None else 2_048
 
 
-def guarded_input_tokens(estimated_input_tokens: int) -> int:
-    """Apply the shared ten-percent estimation slack exactly once (rounded up)."""
-    return (_validate_tokens(estimated_input_tokens) * 11 + 9) // 10
+def guarded_input_tokens(estimated_input_tokens: int, measured: int = 0) -> int:
+    """Only the unmeasured part of the total needs estimation slack."""
+    growth = _validate_tokens(_validate_tokens(estimated_input_tokens) - _validate_tokens(measured))
+    return measured + (growth * 11 + 9) // 10
 
 
 def raw_input_budget(context_capacity: int) -> int:
@@ -74,6 +75,7 @@ def allocate_output_tokens(
     requested: int | None = None,
     reserved_output_tokens: int | None = None,
     safety_reserve_tokens: int = 4_096,
+    measured: int = 0,
 ) -> int:
     """Allocate C - S - guarded I, capped only by present M/H/Q limits.
 
@@ -84,7 +86,7 @@ def allocate_output_tokens(
     reserve = (
         min(2_048, cap) if cap is not None else 2_048
     ) if reserved_output_tokens is None else _validate_tokens(reserved_output_tokens)
-    guarded_input = guarded_input_tokens(estimated_input_tokens)
+    guarded_input = guarded_input_tokens(estimated_input_tokens, measured)
     available = (
         _validate_tokens(model.context_window_tokens, minimum=1)
         - _validate_tokens(safety_reserve_tokens)

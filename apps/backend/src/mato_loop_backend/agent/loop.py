@@ -808,11 +808,12 @@ async def execute_loop_body(
                 memory_turn=memory_turn,
                 memory_read_enabled=memory_state.read_enabled,
                 request_options=request_options,
-                previous_chat_usage=provider_turn_state.chat_usage,
+                turn_state=provider_turn_state,
                 attachment_service=AttachmentService,
                 session_automations=(None if delegated or noninteractive else
                                      await AutomationService.session_definitions(db, chat_session) if show_automations else []),
                 repository_context_loader=repository_context_loader,
+                run_reference_ids=one_time_secrets.keys(),
                 available_secret_references=(await available_secret_references(db, chat_session, one_time_secrets)
                                              if not (noninteractive or voice) else {}),
                 preview_cache=preview_cache,

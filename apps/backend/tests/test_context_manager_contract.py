@@ -48,7 +48,6 @@ from mato_loop_backend.agent.projection import (
     _shared_preview_limit,
     _shorten_evidence_output,
     _summary_source,
-    _summary_tool_context,
     _tool_preview,
     _tool_result_page,
     checkpoint_header,
@@ -104,6 +103,7 @@ from mato_loop_backend.providers.anthropic import messages_body
 from mato_loop_backend.providers.base import (
     ProviderError,
     ProviderResult,
+    ProviderTurnState,
     select_provider_media,
 )
 from mato_loop_backend.providers.openai_compatible import _chat_messages
@@ -337,8 +337,47 @@ async def test_compaction_includes_shell_job_tool_output_in_both_inputs():
         model=_model(context_window_tokens=12_000), settings=_settings(), force_checkpoint=True,
         summarize=summarize, estimator_trust_level=TrustLevel.PRIVATE,
     )
-    source, _, prefix, _ = summarize.await_args.args
-    assert "private job bytes" in str(prefix) and "private job bytes" in source(20_000)
+    source, _, (prefix,), _ = summarize.await_args.args
+    assert "private job bytes" in str(prefix().request.messages) and "private job bytes" in source(20_000)
+
+
+async def test_compaction_direct_reference_does_not_authorize_history_pages_or_retention():
+    session = _session()
+    session.user_id = uuid4()
+    ref = f"session-secret:{uuid4()}"
+    direct = json.dumps({"environment": {"ACCESS": ref}})
+    page = json.dumps({"messages": [{"role": "tool", "toolName": "secret_input", "content": direct}]})
+    rows = [_message(session.id, "user", "Read")]
+    for name, content in (("secret_input", direct), ("session_read", page)):
+        call = _message(session.id, "assistant", "")
+        call.tool_calls = [{"id": name, "name": name, "arguments": {}}]
+        result = _message(session.id, "tool", content)
+        result.tool_call_id = name
+        rows.extend([call, result])
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = None
+    model = _model(context_window_tokens=32_000)
+    estimate = _request_estimator(model, chat=True, live_refs={ref})
+    summarize = AsyncMock(return_value=SummaryResult("Summary " + ref, None))
+
+    async def build(force):
+        return await ContextManager.build(
+            db, chat_session=session, history=await ContextManager.history(db, session.id, rows), model=model,
+            settings=_settings(), system_prompt="System", estimate_request=estimate, current_request=lambda: estimate.prepared,
+            available_secret_references={ref}, force_checkpoint=force, summarize=summarize,
+        )
+
+    await build(False)
+    sent = estimate.prepared
+    receipts = sent.delivered_references(service_module._chat_body(sent.request), session.user_id, session.id)
+    reply = _message(session.id, "assistant", "Done")
+    reply.provider_data = {"_matoloop": {"referenceReceipts": list(receipts)}}
+    rows.extend([reply, _message(session.id, "user", "Continue")])
+    projection = await build(True)
+    fit, _, (prepare,), _ = summarize.await_args.args
+    results = {m["tool_call_id"]: m["content"] for m in prepare().request.messages if m["role"] == "tool"}
+    assert ref in results["secret_input"] and results["session_read"] == ""
+    assert ref not in fit(20_000) + projection.context_summary.content
 
 
 async def test_compaction_withholds_captured_credentials_even_in_partial_readback():
@@ -357,6 +396,17 @@ async def test_compaction_withholds_captured_credentials_even_in_partial_readbac
                               "arguments": {"message_id": str(records[4].id), "offset": 1}}]
     records[6].tool_call_id = "page"
     records[6].content = json.dumps(_tool_result_page(records[4], "session_read", 1, available_secret_references={reference}))
+    call = _message(session.id, "assistant", "")
+    call.tool_calls = [
+        {"id": "use", "name": "shell_run", "arguments": {"environment": {"ACCESS": reference}}},
+        {"id": "read", "name": "read", "arguments": {"path": "retained.txt"}},
+    ]
+    handle = f"run-secret:{uuid4()}"
+    result = _message(session.id, "tool", f"Done: {handle}")
+    result.tool_call_id = "use"
+    read = _message(session.id, "tool", "Read")
+    read.tool_call_id = "read"
+    records[-1:-1] = [call, result, read]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summarize = AsyncMock(return_value=SummaryResult("Summary", None))
@@ -365,9 +415,13 @@ async def test_compaction_withholds_captured_credentials_even_in_partial_readbac
         model=_model(context_window_tokens=32_000), settings=_settings(), force_checkpoint=True,
         summarize=summarize, available_secret_references={reference},
     )
-    source, _, prefix, _ = summarize.await_args.args
+    source, _, (prepare,), _ = summarize.await_args.args
+    prefix = prepare().request_for_transport().messages
     saved = projection.context_summary.content
-    assert not prefix and "<recent-context>" in saved and reference not in source(20_000) + saved
+    assert "Earlier" in str(prefix) and "<recent-context>" in saved
+    assert not any(ref in source(20_000) + saved + str(prefix) for ref in (reference, handle))
+    assert "retained.txt" in str(prefix) and reference in str(call.tool_calls)
+    _assert_whole_tool_pairs(prefix)
 
 
 @pytest.mark.usefixtures("skill_library")
@@ -1783,7 +1837,7 @@ async def test_copilot_usage_calibrates_context_after_a_tool_result(monkeypatch,
             memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
             request_options={"provider": provider, "model": model, "tools": []},
             attachment_service=AttachmentService,
-            previous_chat_usage=previous_chat_usage,
+            turn_state=ProviderTurnState(chat_usage=previous_chat_usage),
         )
         return projection
 
@@ -1846,7 +1900,7 @@ async def test_copilot_followup_dispatches_with_saved_usage_below_the_raw_budget
         system_prompt="System", runtime_instructions="", offered_tool_names=frozenset(),
         memory_turn=MemoryTurn(candidates=[(None, 0, 0)]), memory_read_enabled=False,
         request_options=options, attachment_service=AttachmentService,
-        previous_chat_usage=_last_chat_usage_sample(records),
+        turn_state=ProviderTurnState(chat_usage=_last_chat_usage_sample(records)),
     )
     transport = AsyncMock(return_value=ProviderResult(content="OK"))
     monkeypatch.setattr(type(original.adapter), "operation", AsyncMock(return_value=transport))
@@ -3953,10 +4007,11 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
     run = AgentRun(id=uuid4(), session_id=session.id)
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
-    model = _model(context_window_tokens=12_000)
+    model = _model(context_window_tokens=16_000 if api_type == "responses" else 12_000, supports_image_input=api_type == "responses")
     pseudonymization_enabled = api_type == "chat_completions"
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
-                                 pseudonymization_enabled=pseudonymization_enabled, config={"api_type": api_type})
+                                 pseudonymization_enabled=pseudonymization_enabled,
+                                 config={"api_type": api_type, "base_url": "https://local.test/v1"})
     tools = [{"type": "function", "function": {"name": "shell_run", "parameters": {"type": "object"}}}]
     privacy_options = {"pseudonymization_key": b"r" * 32, "pseudonymization_cache": service_module.ProtectionCache()}
     records = [_message(session.id, role, text) for role, text in [
@@ -3968,6 +4023,10 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
     records[2].tool_call_id = "fetch"
     records[2].provider_data = {"_matoloop": {"toolName": "shell_run", "contextPreviewCharacters": None}}
     records[0].provider_data = {"_matoloop": {"agentProfileInstructions": "Historical profile reminder"}}
+    if model.supports_image_input:
+        image = _attach_image(records[0])
+        image.file_root_id, image.file_id, image.file_revision = session.id, uuid4(), 1
+        monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     for record in records:
         record.trust_level = "public"
     complete = AsyncMock(return_value=ProviderResult(
@@ -3975,15 +4034,24 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
         usage={"cached_input_tokens": 4900},
     ))
     monkeypatch.setattr(ProviderService, "count_input_tokens", AsyncMock(return_value=None))
-    monkeypatch.setattr(ProviderService, "complete", complete)
+    monkeypatch.setattr(service_module, "responses_api" if api_type == "responses" else "chat_completions", complete)
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
     monkeypatch.setattr("mato_loop_backend.agent.summarization.AsyncSessionFactory", lambda: db)
+    monkeypatch.setattr(projection_module, "_summary_source", Mock(side_effect=AssertionError("Unexpected text fallback")))
+    prepare = ProviderService.prepare_request
+
+    async def chat_only(**options):
+        assert options.get("chat"), "Summary reprojected the chat"
+        return await prepare(**options)
+
+    monkeypatch.setattr(ProviderService, "prepare_request", chat_only)
     monkeypatch.setattr(turn_context.run_support, "_publish_run_phase", AsyncMock())
     monkeypatch.setattr(turn_context.run_events, "publish", AsyncMock())
 
     async def build(history):
         projection, _, _ = await build_turn_context(
             AgentRuntime, db, run, session, ai_settings=AiSettings(providers=[provider], models=[model]), model=model,
-            trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=1, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
+            trust_level=TrustLevel.PUBLIC, settings=_settings(protected_recent_turns=2, compaction_trigger_ratio=0.67), instance_limits=InstanceLimits(),
             history=await ContextManager.history(db, session.id, history), system_prompt="System", runtime_instructions="",
             offered_tool_names=frozenset(), memory_turn=MemoryTurn(candidates=[(None, 0, 0)],
                 historical_contexts={records[0].id: "Earlier authorized Memory"}),
@@ -4002,22 +4070,21 @@ async def test_compaction_reuses_authorized_text_and_schema_prefix(monkeypatch, 
     first = await build(records)
     assert not first.compacted
     complete.assert_not_awaited()
-    records.append(_message(session.id, "assistant", "b" * 7_200))
+    records.extend([_message(session.id, "assistant", "Recent answer."), _message(session.id, "user", "b" * 7_200)])
     checkpoint = (await build(records)).context_summary
     assert checkpoint is not None
     assert checkpoint_header(checkpoint.content) == {"acceptedPrefix": True, "cachedInputTokens": 4900}
     complete.assert_awaited_once()
-    kwargs = complete.await_args.kwargs
-    assert kwargs["usage_context"].purpose == "compaction"
-    assert kwargs["tools"] == tools
-    assert kwargs["tool_choice"] == "auto"
-    summary_request = await ProviderService.prepare_request(**privacy_options, **{
-        key: kwargs[key] for key in ("provider", "model", "tools", "tool_choice", "messages")
-    })
-    before = serialize(first.prepared_request.request)[history_key]
-    after = serialize(summary_request.request_for_transport())[history_key]
+    summary_request = complete.await_args.kwargs["request"]
+    assert summary_request.usage_context.purpose == "compaction"
+    assert len(summary_request.media) == int(model.supports_image_input)
+    chat_body, summary_body = serialize(first.prepared_request.request), serialize(summary_request)
+    assert chat_body["tools"] == summary_body["tools"] and summary_request.tool_choice == "auto"
+    before, after = chat_body[history_key], summary_body[history_key]
     payload = json.dumps(after)
-    assert json.dumps(after[:-1]) == json.dumps(before[:len(after) - 1])
+    assert "Write one complete handoff" in str(after[-1])
+    assert json.dumps(after[:len(before)]) == json.dumps(before)
+    assert "Recent answer." in payload and "b" * 7_200 not in payload
     assert all(text in payload for text in ("a" * 4_900, "Selected computer", "Earlier authorized Memory",
                                            "Historical profile reminder", "Use test identity", "Authorized computer guidance"))
     if pseudonymization_enabled:
@@ -4254,6 +4321,7 @@ async def test_skill_catalog_retains_serialized_prefix_after_followup(monkeypatc
         load_results.return_value = results
         await build(reloaded, {}, force_checkpoint=True)
     assert [skill_text in call.args[0](20_000) for call in summarize.await_args_list] == [True, False]
+    assert skill_text in str(summarize.await_args.kwargs["prefixes"][0]().request.messages)
 
     db.scalar.return_value = ContextSummary(
         id=uuid4(), session_id=session.id, covered_through_message_id=skill_result.id,
@@ -5098,7 +5166,7 @@ async def test_existing_summary_is_recompacted_for_smaller_context_window() -> N
     source = summarize.await_args.args[0](20_000)
     assert source.startswith("PREVIOUS SUMMARY\n")
     assert checkpoint_text(summary.content) in source
-    assert not summarize.await_args.args[2] and covered.content not in source
+    assert covered.content in str(summarize.await_args.args[2][0]().request.messages) and covered.content not in source
     replacement = db.add.call_args.args[0]
     assert projection.context_summary is replacement
     assert replacement.previous_summary_id == summary.id
@@ -5271,7 +5339,7 @@ async def test_compaction_preserves_history_and_records_stable_summary_boundary(
 
     assert projection.compacted is True
     assert [message.id for message in records] == original_ids
-    assert bool(summarize.await_args.args[2]) is retired
+    assert summarize.await_args.args[2]
     assert projection.reserved_output_tokens == 100
     assert [message.content for message in records] == original_contents
     summary = db.add.call_args.args[0]
@@ -5469,14 +5537,15 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
                      can_load=True, reuse_history=True, computer_id=None)
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def summarize(source, limit, prefix, background):
+    async def summarize(source, limit, prefixes, background):
         if not started.is_set():
             started.set()
             await release.wait()
             if change == "revoked":
                 current.clear()
             return SummaryResult("Prepared", None)
-        assert "restricted text" not in source(20_000) and "restricted text" not in str(prefix)
+        assert "restricted text" not in source(20_000)
+        assert all("restricted text" not in str(prefix().request.messages) for prefix in prefixes)
         return SummaryResult("Fallback", None)
 
     build = partial(_build_context, db, chat_session=session, records=records, model=model, settings=_settings(),
@@ -6132,8 +6201,8 @@ async def test_compaction_keeps_delivered_session_evidence_and_followup() -> Non
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
 
-    async def summarize_source(source, _limit, prefix, _background):
-        assert fact in str(prefix) and records[3].content in source(20_000)
+    async def summarize_source(source, _limit, prefixes, _background):
+        assert fact in str(prefixes[0]().request.messages) and records[3].content in source(20_000)
         return SummaryResult("Decisions\n" + fact, None)
 
     summarize = AsyncMock(side_effect=summarize_source)
@@ -6292,7 +6361,7 @@ def test_fitted_summary_preserves_followup_when_output_does_not_fit() -> None:
     result.tool_call_id = "measure"
 
     records = [user, call, result, reply]
-    source = _summary_source(None, records, max_characters=900, projected_tools=_summary_tool_context(records))
+    source = _summary_source(None, records, max_characters=900, history=projection_module._ToolHistory(records))
 
     assert len(source) <= 900 and all(part in source for part in (
         reply.content, str(result.id), '"failed":2', '"value":12.75',

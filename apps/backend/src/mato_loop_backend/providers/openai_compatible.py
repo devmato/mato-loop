@@ -505,7 +505,7 @@ def _responses_phase(items: list[dict], text: str, calls: list[ToolCall]) -> str
     for item in items:
         if item.get("role") == "assistant":
             blocks = [part["text"] for part in item["content"]]
-            if not all(isinstance(block, str) and block for block in blocks):
+            if not all(isinstance(block, str) for block in blocks):
                 return None
             parts.extend(blocks)
             phase = item.get("phase")
@@ -560,7 +560,7 @@ def _replay_layout(saved: dict, text: str, calls: list[dict], reasoning: list[di
                 return None
             blocks = []
             for size in lengths:
-                if type(size) is not int or not 0 < size <= len(text) - offset:
+                if type(size) is not int or not 0 <= size <= len(text) - offset:
                     return None
                 blocks.append({"type": "output_text", "text": text[offset:offset + size]})
                 offset += size

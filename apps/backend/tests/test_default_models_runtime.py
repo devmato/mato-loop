@@ -11,6 +11,7 @@ import mato_loop_backend.agent.loop as mock_agent_loop
 import mato_loop_backend.agent.runtime as mock_agent_runtime
 import mato_loop_backend.agent.summarization as mock_agent_summarization
 import mato_loop_backend.agent.titles as mock_agent_titles
+from mato_loop_backend.agent.context import ContextManager
 from mato_loop_backend.agent.projection import (
     COMPACTION_HEADINGS,
     ContextError,
@@ -300,6 +301,67 @@ async def test_compaction_streams_visible_output_and_resets_failed_candidate(
     assert updates[-1] == (_VALID_SUMMARY, False)
 
 
+@pytest.mark.parametrize("background", [False, True])
+async def test_compaction_never_publishes_split_handles(monkeypatch, compaction_db, background):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
+    active = ModelConfig(provider_id=provider.id, model_id="chat")
+    helper = ModelConfig(provider_id=provider.id, model_id="helper")
+    handle, bare = f"session-secret:{uuid4()}", str(uuid4())
+    known = ContextManager.summary_references({bare}, [Message(role="tool", content=handle)])
+    echo = f"{handle} {bare} {handle.split(':')[1].upper()}"
+    updates = AsyncMock()
+
+    async def complete(_db, **kwargs):
+        assert kwargs["model"].id == helper.id and handle not in str(kwargs["messages"]) and bare not in str(kwargs["messages"])
+        for character in echo:
+            await kwargs["on_delta"](character)
+        return ProviderResult(content=_VALID_SUMMARY + "\n" + echo)
+
+    monkeypatch.setattr(ProviderService, "complete", complete)
+    result = await AgentRuntime._summarize(
+        echo, 512, active_model=active, runtime_settings=AgentRuntimeSettings(), live_refs=known,
+        ai_settings=AiSettings(providers=[provider], models=[active, helper], compaction_model_id=helper.id),
+        prefixes=(Mock(side_effect=AssertionError("Wrong destination")),), on_update=updates, background=background,
+    )
+    assert result.content.endswith("[Redacted] [Redacted] [Redacted]")
+    assert all(not any(value in call.args[0].lower() for value in ("session-secret:", bare[:8], handle.split(':')[1][:8]))
+               for call in updates.await_args_list)
+
+
+async def test_background_compaction_rechecks_run_handle_at_send(monkeypatch, compaction_db):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False,
+                                 config={"base_url": "https://local.test/v1"})
+    model = ModelConfig(provider_id=provider.id, model_id="test")
+    owner, session, run, key = uuid4(), uuid4(), uuid4(), uuid4()
+    ref = f"run-secret:{key}"
+    active = {key}
+    chat = await ProviderService.prepare_request(
+        provider=provider, model=model, tools=[], chat=True, run_id=run, live_refs={ref},
+        messages=[{"role": "user", "content": ref}],
+    )
+    receipts = chat.delivered_references(_chat_body(chat.request), owner, session)
+    sent = []
+
+    async def transport(request, **_):
+        body = _chat_body(request)
+        if request.observe_body:
+            active.clear()  # The worker prepared a valid prefix, then the originating run ended.
+            await request.observe_body(body)
+        sent.append(body)
+        return ProviderResult(content=_VALID_SUMMARY)
+
+    monkeypatch.setattr(service_module, "chat_completions", transport)
+    monkeypatch.setattr(service_module, "start_attempt", AsyncMock(return_value=None))
+    result = await AgentRuntime._summarize(
+        "Safe excerpt", 512, ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+        runtime_settings=AgentRuntimeSettings(), user_id=owner, session_id=session, run_id=run,
+        background=True, run_reference_ids=active, live_refs=frozenset({ref}),
+        prefixes=(lambda reminder: chat.for_compaction(1, set(), reminder, owner=owner, session=session, receipts=receipts),),
+    )
+    assert not active and result.prefix_skip_reason == "references-changed"
+    assert len(sent) == 1 and "Safe excerpt" in str(sent) and ref not in str(sent)
+
+
 async def test_compaction_disables_optional_reasoning(monkeypatch, compaction_db) -> None:
     provider = LlmProviderConfig(
         name="Local", adapter_type="openai-compatible", config={"base_url": "https://local.test/v1"},
@@ -354,18 +416,45 @@ async def test_compaction_rejects_invalid_output_after_one_reminder(
     assert messages[-1]["role"] == "user" and messages[-1]["content"].strip()
 
 
+@pytest.mark.parametrize("measured,expected", [(219_781, "recent"), (246_000, "older")])
+async def test_compaction_fits_measured_history_before_shortening(monkeypatch, compaction_db, measured, expected):
+    provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible", pseudonymization_enabled=False,
+                                 config={"base_url": "https://local.test/v1"})
+    model = ModelConfig(provider_id=provider.id, model_id="compact", context_window_tokens=262_144, characters_per_token=1)
+    chat = await ProviderService.prepare_request(provider=provider, model=model, tools=[], chat=True, messages=[
+        {"role": "user", "content": "older", "source_message_id": "1"},
+        {"role": "assistant", "content": "recent", "source_message_id": "2"},
+    ])
+    sample = service_module.ChatUsageSample.record(chat.usage_history, chat.estimated_input_tokens, measured)
+    transport = AsyncMock(return_value=ProviderResult(content=_VALID_SUMMARY))
+    monkeypatch.setattr(service_module, "chat_completions", transport)
+    await AgentRuntime._summarize(
+        "text fallback", 32_000, ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
+        runtime_settings=AgentRuntimeSettings(), prefixes=(
+            lambda reminder: chat.for_compaction(2, set(), reminder, sample=sample),
+            lambda reminder: chat.for_compaction(1, set(), reminder, sample=sample),
+        ),
+    )
+    assert transport.await_args.kwargs["request"].messages[-2]["content"] == expected
+
+
 async def test_compaction_refits_overflow_from_original_size(monkeypatch, compaction_db):
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="compact", context_window_tokens=200_000, characters_per_token=1)
     overflow = ProviderError("Too long", code="agent.contextWindowExceeded", status_code=400)
     complete = AsyncMock(side_effect=[overflow] * 5 + [ProviderResult(content=_VALID_SUMMARY)])
     monkeypatch.setattr(ProviderService, "complete", complete)
+    report = Mock()
+    monkeypatch.setattr(mock_agent_summarization, "schedule_diagnostic_event", report)
+    chat = await ProviderService.prepare_request(provider=provider, model=model, tools=[], chat=True,
+                                                 messages=[{"role": "system", "content": "Prefix"}])
     await AgentRuntime._summarize(
-        lambda size: "x" * min(size, 100_000), 512, prefix=[{"role": "user", "content": "Prefix"}],
-        request_options={"provider": provider, "model": model, "tools": []},
+        lambda size: "x" * min(size, 100_000), 512, prefixes=(lambda reminder: chat.for_compaction(1, set(), reminder),),
+        diagnostics=True, user_id=uuid4(),
         ai_settings=AiSettings(providers=[provider], models=[model]), active_model=model,
         runtime_settings=AgentRuntimeSettings(),
     )
+    assert [call.kwargs["payload"].get("prefixSkipReason") for call in report.call_args_list] == [None] + ["context-overflow"] * 5
     assert [len(call.kwargs["messages"][-1]["content"].split("Conversation:\n")[-1])
             for call in complete.await_args_list[1:]] == [100_000, 85_000, 70_000, 50_000, 35_000]
 
