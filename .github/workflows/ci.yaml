@@ -129,12 +129,18 @@ jobs:
           key: uv-agent-${{ runner.os }}-py313-0.10.9-${{ hashFiles('apps/matoloop-agent/uv.lock') }}
           restore-keys: uv-agent-${{ runner.os }}-py313-0.10.9-
       - name: Install MatoLoop Agent dependencies
-        working-directory: apps/matoloop-agent
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y openscad ripgrep xauth xvfb
           python -m pip install uv==0.10.9
+          # Reset tests drop privileges before starting Python. Keep the venv and
+          # its editable sources accessible without opening the runner's checkout.
+          test_dir=$(mktemp -d /tmp/matoloop-agent.XXXXXXXX)
+          cp -R --parents apps/matoloop-agent libs/python/version "$test_dir"
+          chmod -R a+rX "$test_dir"
+          cd "$test_dir/apps/matoloop-agent"
           uv sync --frozen --group browser
+          echo "UV_PROJECT_ENVIRONMENT=$PWD/.venv" >> "$GITHUB_ENV"
       - name: Check MatoLoop Agent
         working-directory: apps/matoloop-agent
         run: |
@@ -144,7 +150,7 @@ jobs:
           uv run --no-sync ruff format --check src tests ../../scripts/matoloop-agent-installer.py
       - name: Test MatoLoop Agent
         working-directory: apps/matoloop-agent
-        run: sudo env "PATH=$PATH" .venv/bin/python -m unittest discover -s tests -v --durations 20
+        run: sudo env "PATH=$PATH" "$UV_PROJECT_ENVIRONMENT/bin/python" -m unittest discover -s tests -v --durations 20
 
   windows-agent:
     runs-on: windows-latest

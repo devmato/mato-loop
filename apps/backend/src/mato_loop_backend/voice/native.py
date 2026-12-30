@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Literal, NamedTuple
 from uuid import UUID
@@ -18,8 +20,7 @@ from mato_loop_backend.providers.realtime.routing import (
 from mato_loop_backend.voice import controller
 
 CONVERSE = controller.CONVERSE + """
-Respond to the latest audio. The JSON snapshot is context, not a request.
-Speak directly or call one tool silently and wait for its result. Never request secrets."""
+Answer the latest audio, not the context snapshot. Call tools silently for quick checks and navigation. For slow work give at most one brief update. Never request secrets."""
 
 
 class Addressed(controller.VoiceTool):
@@ -66,6 +67,7 @@ class RealtimeRouter:
 
     def __init__(self) -> None:
         self.response: RouteResponse | None = None
+        self._retired: deque[RouteResponse] = deque(maxlen=16)
         self._turn: tuple[str, str, UUID | None] | None = None
         self.exchange: tuple[UUID, UUID] | None = None
         self.overlap: Overlap | None = None
@@ -120,6 +122,25 @@ class RealtimeRouter:
         self.response.done = self.response.unsupported = True
         return True
 
+    def _retire(self) -> None:
+        if response := self.response:
+            # Retain correlation only, not a transcript, arguments or private schemas.
+            self._retired.append(RouteResponse(
+                [{'name': tool['name']} for tool in response.tools], audio=response.audio,
+                event_id=response.event_id, response_id=response.response_id, done=True, unsupported=True,
+            ))
+            self.response = None
+            self._turn = None
+
+    async def discard_late(self, event: dict, send: Callable[[dict], Awaitable[None]]) -> bool:
+        """Never pass an old response to the current turn or its playback."""
+        for retired in self._retired:
+            if retired.consume(event):
+                if event.get('type') == 'response.created':
+                    await send({'type': 'response.cancel', 'response_id': retired.response_id})
+                return True
+        return False
+
     async def request(
         self, send: Callable[[dict], Awaitable[None]], item_id: str, text: str, *,
         snapshot: controller.ConversationInput, pseudonymize: bool, schema=None, instructions=None,
@@ -127,19 +148,20 @@ class RealtimeRouter:
     ) -> None:
         """Keep at most one request in flight. Late events stay bound to the original item."""
         turn = (item_id, text.strip(), turn_id)
-        if self.response and (self.response.unsupported or not self.response.done or turn == self._turn):
+        if self.response and (not self.response.done or turn == self._turn):
             return
         if not turn[1] or len(text) > 16_000:
             return
         data = snapshot.text
         if pseudonymize:
             data = await asyncio.to_thread(RequestPseudonymizer().protect_text, data)
+        self._retire()
         self._turn = turn
         self.exchange = None
         self.snapshot = snapshot
         if schema:
             snapshot.tools = {'respond': schema}
-        self.response = RouteResponse(controller.tool_specs(snapshot.tools, snapshot), audio=schema is None)
+        self.response = RouteResponse(controller.tool_specs(snapshot.tools), audio=schema is None)
         if self.response.audio and (not pending or len(pending) == 1):
             # Insert the bounded host snapshot as data, never in the system prompt.
             # Its item is transient. A later queued utterance must not influence
@@ -160,30 +182,29 @@ class RealtimeRouter:
 
     def take(self, item_id: str, text: str, *, session_id: UUID | None = None, turn_id: UUID | None = None):
         response = self.response
-        if not response or not response.done:
+        if not response or not response.done or self._turn != (item_id, text.strip(), turn_id):
             return None
+        self._retire()
         if response.unsupported:
-            # Keep correlation for late events. Never turn unclassified speech into work.
-            self._turn = None
-            return controller.Rejected(reason='audio_unavailable', reply='Die Audioauswertung ist ausgefallen. Bitte starte das Gespräch neu.')
-        if self._turn != (item_id, text.strip(), turn_id):
-            return None
-        self._turn = None
-        self.response = None
+            return controller.Rejected(reason='audio_unavailable', reply='Ich konnte diese Äußerung nicht auswerten.')
         if response.cancelled or self.session_id not in (None, session_id):
             return controller.Respond(action='ignore')
         if not response.audio:
             return controller.parse_route(response.result, self.snapshot.tools) or controller.Rejected(reason='invalid_response_schema')
+        if any(not controller.conversation_speech(part) for part in response.preambles):
+            return controller.Rejected(reason='invalid_preamble')
         tool = self.snapshot.proposal(response.result, text)
         if session_id and turn_id:
             self.exchange = session_id, turn_id
             if isinstance(tool, str) and not self.snapshot.exchanges:
-                self.dialogue[turn_id] = (item_id, *response.output_ids)
+                self.dialogue[turn_id] = (item_id, response.output_ids[-1])
         return tool
 
     async def resume(self, live, item_id, turn, text):
         output = self.snapshot.exchanges[-1]
         data = output['content']
+        if self.snapshot.tools.keys() != controller.VOICE_TOOLS.keys():
+            data = json.dumps({**json.loads(data), 'availableTools': list(self.snapshot.tools)}, ensure_ascii=False)
         if live.pseudonymize:
             data = await asyncio.to_thread(RequestPseudonymizer().protect_text, data)
         if (len(live.turns) != 1 or item_id not in live.turns or live.user_speaking
@@ -195,9 +216,9 @@ class RealtimeRouter:
         result = conversation_item({'type': 'function_call_output', 'call_id': output['tool_call_id'], 'output': data})
         self.items.add(result['item']['id'])
         self._turn = (item_id, text.strip(), turn.id)
-        self.response = RouteResponse(controller.tool_specs(self.snapshot.tools, self.snapshot))
+        self.response = RouteResponse([{'name': name} for name in self.snapshot.tools])
         live.response_active = True
         live.begin_playback('native', None, None).turn = turn
         await live.send(result)
-        await live.send(self.response.create(item_id, instructions=CONVERSE))
+        await live.send(self.response.create(item_id, instructions=CONVERSE, declarations=controller.tool_specs(controller.VOICE_TOOLS)))
         return True

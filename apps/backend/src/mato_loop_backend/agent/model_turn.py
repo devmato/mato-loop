@@ -216,7 +216,8 @@ async def complete_model_turn(
             # End context and credential preparation before waiting on the provider.
             # The run keeps its execution slot, not its database connection.
             before_transport=dispatch,
-            usage_context=(UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
+            usage_context=(run._voice.usage if getattr(run, '_voice', None) is not None else
+                           UsageContext(session.user_id, noninteractive.usage_surface) if noninteractive else
                            UsageContext(session.user_id, "chat", session.id, run.id, session.parent_session_id)),
             cache_model_request=model_request,
         )

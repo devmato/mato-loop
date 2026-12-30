@@ -37,6 +37,11 @@ def done(response, name, arguments):
     return {"type": "response.done", "response": {**response, "status": "completed", "output": [call]}}
 
 
+def speech(phase, text):
+    return {'id': phase, 'type': 'message', 'role': 'assistant', 'status': 'completed', 'phase': phase,
+            'content': [{'type': 'output_audio', 'transcript': text}]}
+
+
 async def test_native_reply_uses_the_audio_item_and_only_its_matching_final_transcript():
     router, request, response = await start_route()
     body = request["response"]
@@ -77,9 +82,11 @@ async def test_realtime_survey_offers_only_the_supplied_response_schema():
 async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
     session, turn = uuid4(), uuid4()
     text = 'Was ist der Status?'
-    router, _, response = await start_route(text, turn_id=turn)
+    router, request, response = await start_route(text, turn_id=turn)
     router.session_id = session
-    assert router.consume(done(response, 'session_read', '{"target":"current"}'))
+    event = done(response, 'session_read', '{"target":"current"}')
+    event['response']['output'].insert(0, speech('commentary', 'Ich schaue nach.'))
+    assert router.consume(event)
     assert router.take('vad', text, session_id=session, turn_id=uuid4()) is None
     tool = router.take('vad', text, session_id=session, turn_id=turn)
     assert tool == controller.Read(target='current', view='status')
@@ -93,6 +100,12 @@ async def test_native_tool_output_is_scoped_to_one_chat_and_one_turn():
     event = live.send.await_args_list[0].args[0]
     assert event['type'] == 'conversation.item.create' and event['item']['call_id'] == 'call_1'
     assert len(event['item']['id']) <= 32
+    assert json.loads(event['item']['output'])['availableTools'] == list(controller.LOOKUPS)
+    follow = live.send.await_args.args[0]['response']
+    assert follow['tools'] == request['response']['tools']
+    assert router.consume({'type': 'response.created', 'response': {'id': 'next', 'metadata': follow['metadata']}})
+    assert not router.consume({'type': 'response.output_item.added', 'response_id': 'next',
+                               'item': {'type': 'function_call', 'name': 'session_send'}})
     assert not await router.resume(live, 'vad', live.turn, text)
 
 
@@ -125,24 +138,33 @@ async def test_realtime_never_dispatches_a_partial_or_conflicting_batch(second):
     router, _, response = await start_route()
     event = done(response, 'session_send', '{"target":"current"}')
     output = event['response']['output']
-    output.append({**output[0], 'arguments': second})
+    output.append({**output[0], 'id': 'item_2', 'call_id': 'call_2', 'arguments': second})
     assert router.consume(event)
     assert isinstance(router.take('vad', 'Hallo'), controller.Rejected)
 
 
 @pytest.mark.parametrize("timeout", [True, False])
-async def test_unsupported_sideband_blocks_current_late_and_subsequent_work(timeout):
-    router, request, response = await start_route()
+async def test_unsupported_sideband_rejects_only_the_failed_turn(timeout):
+    router, send = native.RealtimeRouter(), AsyncMock()
+    await router.request(send, 'vad', 'Hallo', snapshot=controller.conversation_input([], None), pseudonymize=False)
+    request = send.await_args.args[0]
+    response = {'id': 'old', 'metadata': request['response']['metadata']}
     if timeout:
         assert router.expire()
     else:
+        assert router.consume({'type': 'response.created', 'response': response})
         assert router.consume({"type": "error", "error": {"event_id": request["event_id"]}})
-    assert router.consume(done(response, 'session_send', '{"target":"current"}'))
     assert isinstance(router.take("vad", "Hallo"), controller.Rejected)
-    assert isinstance(router.take("next", "Hallo"), controller.Rejected)
-    following = AsyncMock()
-    await router.request(following, "next", "Hallo", snapshot=router.snapshot, pseudonymize=False)
-    following.assert_not_awaited()
+    await router.request(send, 'next', 'Hallo', snapshot=controller.conversation_input([], None), pseudonymize=False)
+    current = {'id': 'new', 'metadata': send.await_args.args[0]['response']['metadata']}
+    assert router.consume({'type': 'response.created', 'response': current})
+    if timeout:
+        assert await router.discard_late({'type': 'response.created', 'response': response}, send)
+        send.assert_awaited_with({'type': 'response.cancel', 'response_id': 'old'})
+    assert await router.discard_late(done(response, 'session_send', '{"target":"current"}'), send)
+    output = [speech('commentary', 'Einen Moment.'), speech('final_answer', 'Hallo!')]
+    assert router.consume({'type': 'response.done', 'response': {**current, 'status': 'completed', 'output': output}})
+    assert router.take('next', 'Hallo') == 'Hallo!'
 
 
 async def test_internal_audio_enriches_one_conversation_call_with_original_asr(monkeypatch):

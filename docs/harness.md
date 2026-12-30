@@ -133,6 +133,21 @@ not transcription or dispatch. A bounded input queue processes accepted audio
 in order and can join adjacent fragments outside protected interactions. Both
 transports process input separately from the playback event loop. Internal
 chat models must support streaming and tool calls.
+
+Ordinary internal speech uses `AgentRuntime` in a hidden `ephemeral` session
+owned by the connection, not by the selected work chat. Keep only the current
+run and its input messages in the database; replace them on the next run and
+delete the session on disconnect or backend restart. Do not store microphone
+audio, protected decisions or generated drafts there. `ContextManager` seals
+the bounded playback snapshot and current voice tool exchanges, not the work
+chat prompt, tools, Memory or permissions. A completed generation is not a
+playback receipt. The voice executor validates the original utterance and
+destination before effects; only explicit work requests reach work runs.
+During generation a subsequent eligible PCM transcript can join the same
+voice run as a direct message. Finish an admitted action before handling the
+next utterance. Neither a speech interruption nor a voice continuation
+resolves a pending work approval. Native Realtime retains its audio conversation.
+
 The stack's optional reasoning effort is validated against that chat model and
 bound to the conversation controller only. An unset effort uses the model default, not the
 text chat's override. Chained transcription uses the voice-message language
@@ -224,13 +239,17 @@ request behind active work or an unspoken answer, the latest request revision,
 interrupted speech and its confirmed segments, a revision-checked session
 summary and up to five user or final assistant excerpts from before connection.
 Keep the spoken query with its played lookup answer in the recent window only.
-It is not a transferable instruction or a source for compaction. Include
+For a requested PCM reading from the current chat, keep a short excerpt only
+after the last segment drains. Never include a cross-chat notification body.
+Neither kind of reading is a transferable instruction or a source for compaction. Include
 acknowledged playback of waiting remarks as conversation context, not
 as task results or repeatable readings. Do not treat newly written answers as played speech.
 On internal speech onset, clear buffered PCM immediately without cancelling
 work. Keep the unconfirmed segment for replay unless the caller takes the floor.
 Interrupted automatic announcements never replay, even after ignored speech.
-Replay interrupted prompts before accepting an answer. A decision must start after playback completes, even
+During a started navigation-only PCM menu, process addressed selections against
+the same menu and replay it on ignored audio. Replay interrupted binding prompts
+before accepting an answer. A decision must start after playback completes, even
 when its transcript arrives later. Speak as one assistant across chats, naming
 the affected chat when necessary. Never change quotes or claim unverified work.
 Whole non-speech annotations and `respond(action=ignore)` do not replace
@@ -247,10 +266,20 @@ conversation, never in the agent instructions. `respond(action=replace)`
 replaces the preceding task's automatic reading, not the work itself. The
 independent `waiting` preference expires on chat switch or disconnect.
 Suppressing waiting remarks never suppresses a question or approval. The conversation
-loop has no arbitrary file access, Memory, workspace or separate chat. Only the conversation model receives `sessions`,
+loop has no arbitrary file access, Memory, workspace or separate user-visible chat. Only the conversation model receives `sessions`,
 `session_read`, `session_send`, `session_switch`, `notifications`, `preferences` and `respond`.
-Pending questions constrain the response to one `respond` schema. None of
-these declarations change the session agent's tool prefix or channel adapters.
+Keep these declarations in a fixed order even when no dialogue can be handed
+off, a tool becomes unavailable or the budget runs out. Internal voice uses
+the chat loop's per-session protection key and round guidance at completed
+exchanges. Realtime reports a narrowed `availableTools` list in the function
+output and checks events against that subset. Neither transport grants access
+based on a visible declaration. Always validate the arguments against the
+original bindings, including numbered dialogue and the destination.
+Pending questions constrain the response to one `respond` schema. A navigation
+menu accepts only a one-based position, cancel, show, ignore or a new topic.
+It cannot submit a survey or grant consent. Report an unconfirmed action
+directly without asking the model to rephrase the outcome. These schema and prompt changes
+invalidate the voice prefix once, not the working agent's tool prefix.
 Typed slash commands use normal command handling. Natural language in Teams
 and Telegram is never rewritten into a command. Without a usable conversation
 target, explain the problem instead of treating raw transcripts as work.
@@ -271,7 +300,11 @@ previous request and question. Use one-based `project_number` for the retained
 project list and `number` for the previous chat list. When spelling differs
 from the transcript, a unique label in the retained list can stand for its
 position in navigation, not a new search or work request. A single bound
-project can still be reused for confirmed chat creation. New names must come
+project can still be reused for confirmed chat creation. For browsing or
+switching, a project label from recent chats that differs from the transcript
+can only prompt a selection after a fresh owner-scoped check. An inferred
+recent chat title also requires a selection before switching. Neither can by
+itself open a chat, start work or authorize creation. New names must come
 from the current utterance. Only the host resolves IDs. The `projects` view of
 `sessions` queries owned active projects independently of chats and includes
 empty projects. The connection keeps up to ten project references separately
@@ -279,8 +312,11 @@ from the active chat and chat references. The model sees names and can refer
 to a position, not an ID. The host checks the original project ID and name
 before resolving its chats. Similar names from up to 100 recent candidates
 are suggestions only. A missing project and a proposed spelling correction
-use the same selection menu. Either resumes the original action and utterance,
-never granting consent. A unique listed chat title and its position select
+use the same selection menu. For one navigation-only suggestion, read the
+verified label as a question without a separate wording call. Both transports
+interpret the response against that menu rather than an agent questionnaire.
+Selection resumes the original action and utterance, never granting consent.
+A unique listed chat title and its position select
 the same chat ID. Further title matching stays within the listed project.
 `sessions(view=sessions, title=…)` checks a spoken title without switching.
 Reuse a unique retained match after checking ownership and title. Otherwise use
@@ -289,12 +325,13 @@ that chat. Only a timely affirmative reply after playback can accept the offer;
 check the ID and title again under lock before switching.
 Both transports use one snapshot per utterance and the same executor. Return ordinary tool facts
 to the model on the original call ID. The model chooses the next call or the
-spoken answer without planning the sequence up front. Use one deadline for the
-turn, not a fixed call count. Reject repeated calls and reused IDs. A focus
+spoken answer without planning the sequence up front. Share one model deadline
+across a turn. Internal voice also limits a run to six tool calls, then allows
+only a final answer. Reject repeated calls and reused IDs. A focus
 change or queue entry does not prevent other calls. Bind work to one operation,
 the original utterance and the original numbered exchanges. Recheck destinations
 and admission at execution. After new untrusted text, allow only session lookups,
-status and confirmation-bound preferences for the rest of the turn.
+status and read-only preferences for the rest of the turn.
 Isolate exact readings, pending decisions and asynchronous
 work from the tool loop. Invalid calls cannot run. Do not turn model failures into requests for
 the caller to repeat themselves. Read exact choices unchanged. For longer
@@ -369,7 +406,11 @@ During native playback, check overlapping audio with a silent, action-free
 addressing request. A timeout is not evidence that the speaker meant to interrupt.
 Native conversation uses the provider's default conversation, VAD audio items,
 a transient state snapshot and voice-only schemas. Keep confirmed dialogue and
-prune discarded turns and expired context. Allow direct audio or one validated function call per response. Match
+prune discarded turns and expired context. Allow direct audio or one validated function call per response.
+An explicitly phased assistant `commentary` may precede the final answer or
+the single call; wait for its playback to drain. Never treat a preamble as a
+result or consent. Reject incomplete responses for that turn, retaining bounded
+correlation for late events without replaying the action. Match
 metadata and response ID, and record a direct reply only after playback drains.
 Return conversational results as `function_call_output` on the original call ID.
 Isolate protected interactions, overlap checks and exact readings from the
@@ -785,7 +826,7 @@ Preserve the longest **unchanged, still-authorized** provider prefix, not a perm
 
 Outlook uses the same model and tool loop and `ContextManager` as chat. Each request supplies task instructions as workflow guidance. The switch from the original Outlook-specific prompt starts a new provider prefix.
 
-Execution mode and retention are independent. A run's non-interactive policy (`agent/noninteractive.py`) decides how it executes: it allows only explicitly offered integration reads with current automatic permission, never requests interactive approval, and does not compact through another model. The session type decides retention: an `ephemeral` session is hidden from history, search, debug tools, and indexing and is deleted after the request. Outlook combines both; neither is derived from the other.
+Execution mode and retention are independent. A run's non-interactive policy (`agent/noninteractive.py`) allows only explicitly offered integration reads with current automatic permission, never requests interactive approval, and does not compact through another model. An `ephemeral` session is hidden from history, search, debug tools and indexing. Outlook combines both and deletes the session after one request. Internal voice keeps an interactive session for the connection.
 
 1. **Keep the checkpoint prefix stable.** Preserve the ordered native schemas, system contract, and initial trust-filtered user-profile snapshot within a checkpoint. Do not put changing time, counters, inventories or executable offers in the prefix. Send declarations in the selected protocol's normal tool field. Discovered tools use `search_tools` and `call_tool`, not provider-specific schema updates. The host executor alone determines availability and authorization; schemas and history grant neither execution nor new reads.
 2. **Append changing guidance.** Put Tool Guidance, Computer Guidance and Runtime Guidance at the current user turn or completed tool exchange. Keep the current unavailable-tool list in the short round guidance so a readiness change does not repeat the tool instructions. Replay retained updates at their original positions. New guidance replaces or withdraws only the matching earlier guidance for current use. Runtime Guidance can replace the initial profile facts without rewriting the system prefix; null removes a fact and a direct user correction takes precedence.

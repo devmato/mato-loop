@@ -27,6 +27,7 @@ usage() {
         "  browser-performance  Compare synthetic browser tool contracts (requires a running backend)" \
         "  shell-decider        Evaluate shell classification models, including Qwen and teacher experiments" \
         "  voice-latency        Compare realtime speech strategies using synthetic text and mock tasks" \
+        "  voice-dialogue       Exercise live voice routes with synthetic callers in an isolated dev stack" \
         "  tool-latency         Compare synthetic mail evidence and provider cache boundaries" \
         "" \
         "Use <target> --help for evaluator-specific options."
@@ -48,6 +49,14 @@ case "${1:-}" in
     browser-performance) shift; compose exec -T backend /opt/mato-loop/backend/venv/bin/python -B -m mato_loop_backend.browser_perf_eval "$@" ;;
     shell-decider) shift; compose -f docker-compose.eval.yaml run --build --rm --no-deps shell-decider-eval "$@" ;;
     voice-latency) shift; compose exec -T backend uv run --no-sync python /workspace/scripts/voice-latency-eval.py "$@" ;;
+    voice-dialogue)
+        shift
+        deps=()
+        for arg in "$@"; do
+            if [[ "$arg" == --openai ]]; then deps=(--with aiortc==1.14.0); fi
+        done
+        compose exec -T backend uv run --no-sync "${deps[@]}" python -Bu /workspace/scripts/voice-dialogue.py "$@"
+        ;;
     tool-latency) shift; compose exec -T backend uv run --no-sync python /workspace/scripts/tool-latency-eval.py "$@" ;;
     help|-h|--help|'') usage ;;
     *) usage >&2; exit 1 ;;

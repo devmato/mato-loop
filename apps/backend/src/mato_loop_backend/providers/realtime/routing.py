@@ -27,6 +27,8 @@ class RouteResponse:
     unsupported: bool = False
     cancelled: bool = False
     output_ids: tuple[str, ...] = ()
+    preambles: tuple[str, ...] = field(default=(), repr=False)
+    _audio_items: set[str] = field(default_factory=set, repr=False)
     result: ProviderResult = field(default_factory=ProviderResult, repr=False)
 
     @property
@@ -34,11 +36,11 @@ class RouteResponse:
         phase = 'conversation' if self.audio else 'route'
         return {"matoloop_phase": phase, "matoloop_turn": self.event_id}
 
-    def create(self, item_id: str, *, instructions: str, context: str | None = None) -> dict:
+    def create(self, item_id: str, *, instructions: str, context: str | None = None, declarations: list[dict] | None = None) -> dict:
         response = {
             'conversation': 'auto' if self.audio else 'none', 'metadata': self.metadata,
             'output_modalities': ['audio' if self.audio else 'text'], 'instructions': instructions,
-            'max_output_tokens': 1024, 'tools': [{'type': 'function', **tool} for tool in self.tools],
+            'max_output_tokens': 1024, 'tools': [{'type': 'function', **tool} for tool in (declarations or self.tools)],
             'tool_choice': ('auto' if self.audio else 'required') if self.tools else 'none',
         }
         if context is not None:
@@ -56,8 +58,15 @@ class RouteResponse:
             error = event.get("error")
             if not isinstance(error, dict) or error.get("event_id") != self.event_id:
                 return False
-            self.done = self.unsupported = True
+            if not self.done:
+                self.done = self.unsupported = True
             return True
+        if kind == 'response.content_part.added' and self.audio and not self.done:
+            if (self.response_id and event.get('response_id') == self.response_id
+                    and isinstance(part := event.get('part'), dict) and part.get('type') in ('audio', 'output_audio')):
+                item_id = event.get('item_id')
+                self._audio_items.add(item_id if isinstance(item_id, str) else '')
+            return False  # Playback still needs this event.
         if kind in ("response.output_item.added", "response.output_item.done"):
             return bool(self.response_id and event.get("response_id") == self.response_id
                         and self._offered(event.get("item")))
@@ -71,8 +80,10 @@ class RouteResponse:
             return False
         if kind == "response.created":
             expected = ["audio" if self.audio else "text"]
-            if self.response_id or response.get("output_modalities", expected) != expected:
+            if response.get("output_modalities", expected) != expected:
                 return False
+            if self.response_id:
+                return self.done and self.unsupported and response_id == self.response_id
             self.response_id = response_id
             return True
         if response_id != self.response_id:
@@ -84,7 +95,7 @@ class RouteResponse:
         if self.audio and isinstance(output, list):
             self.output_ids = tuple(item['id'] for item in output if isinstance(item, dict)
                                     and isinstance(item.get('id'), str) and 1 <= len(item['id']) <= 210)
-            if len(self.output_ids) != len(output):
+            if len(set(self.output_ids)) != len(output):
                 self.unsupported = True
                 return True
         if self.cancelled or response.get('status') == 'cancelled':
@@ -93,20 +104,29 @@ class RouteResponse:
         if response.get("status") != "completed":
             self.unsupported = True
             return True
-        # A mixed response, partial call or second action is never an instruction.
-        if not isinstance(output, list) or len(output) != 1:
+        if not isinstance(output, list) or not output or (not self.audio and len(output) != 1):
             return True
-        item = output[0]
-        if self.audio and (speech := audio_transcript(response)):
-            self.result = ProviderResult(content=speech)
-            return True
+        item = output[-1]
+        if self.audio:
+            # Only explicitly phased assistant audio may precede the single outcome.
+            preambles = tuple(_audio_text(part, 'commentary') for part in output[:-1])
+            if not all(text.strip() for text in preambles):
+                return True
+            self.preambles = preambles
+            if speech := _audio_text(item, 'final_answer'):
+                self.result = ProviderResult(content=speech)
+                return True
+            # A call must account for every streamed audio part, even if the
+            # final batch omits the corresponding message.
+            if not self._audio_items.issubset(self.output_ids[:-1]):
+                return True
         if not self.tools and not self.audio:
             match item:
                 case {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': str(text)}]}:
-                    if item.get('status', 'completed') == 'completed':
+                    if item.get('status', 'completed') == 'completed' and item.get('phase') in (None, 'final_answer'):
                         self.result = ProviderResult(content=text)
             return True
-        if not self._offered(item) or item.get("status", "completed") != "completed":
+        if not self._offered(item) or item.get('phase') is not None or item.get("status", "completed") != "completed":
             return True
         args, call_id = item.get('arguments'), item.get('call_id', '')
         if (not isinstance(args, str) or len(args) > 4096 or not isinstance(call_id, str)
@@ -120,13 +140,21 @@ class RouteResponse:
         return True
 
 
-def audio_transcript(response: dict) -> str:
-    """Use only the final assistant message, never transcript deltas or tool arguments."""
-    match response:
-        case {'status': 'completed', 'output': [{'type': 'message', 'role': 'assistant',
-              'content': [{'type': 'output_audio' | 'audio', 'transcript': str(text)}]} as item]}:
-            if item.get('status', 'completed') == 'completed':
+def _audio_text(item: dict, phase: str) -> str:
+    match item:
+        case {'type': 'message', 'role': 'assistant',
+              'content': [{'type': 'output_audio' | 'audio', 'transcript': str(text)}]}:
+            actual = 'final_answer' if item.get('phase') is None else item['phase']
+            if item.get('status', 'completed') == 'completed' and actual == phase:
                 return text
+    return ''
+
+
+def audio_transcript(response: dict) -> str:
+    """Exact playback (including consent) never tolerates additional speech."""
+    match response:
+        case {'status': 'completed', 'output': [item]}:
+            return _audio_text(item, 'final_answer')
     return ''
 
 

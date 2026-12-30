@@ -36,6 +36,7 @@ from mato_loop_backend.voice import context, controller, steering
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
+    from mato_loop_backend.voice.agent import VoiceRun
     from mato_loop_backend.voice.approvals import SpokenApproval
     from mato_loop_backend.voice.service import LiveConnection, SpeechTurn, VoiceCoordinator
 
@@ -77,6 +78,9 @@ class InternalVoice:
         self._last_frame = 0.0
         self._response: asyncio.Task[None] | None = None
         self._segments = deque()
+        self.session_id = uuid4()
+        self.agent: VoiceRun | None = None
+        self._direct: asyncio.Task | None = None
         self._playback_id: str | None = None
         self._drained: asyncio.Event | None = None
         self._last_question = ""
@@ -181,14 +185,27 @@ class InternalVoice:
             return
         if len(self._segments) >= 16:
             raise SessionServiceError(502, 'voice.protocolError')
-        self._segments.append((turn, b''.join(chunk for chunk, _, _ in frames)))
+        pcm = b''.join(chunk for chunk, _, _ in frames)
+        if self.agent and self._direct and self._direct.done() and not self._direct.cancelled() and not self._direct.exception():
+            self._direct = None
+        if self.agent and not self._segments and not self._direct and self.live.input_worker:
+            # One ordered transcription may overtake a pending model response, never a tool effect.
+            self._direct = asyncio.create_task(self._transcribe(pcm, turn, interrupt=self.agent))
+            return
+        self._segments.append((turn, pcm))
         if not self.live.playback:
             self.live.phase = 'thinking'
         self.coordinator._start_input(self.live)
 
     async def listen(self):
         live = self.live
-        while self._segments:
+        while self._segments or self._direct:
+            if self._direct:
+                try:
+                    await self._direct
+                finally:
+                    self._direct = None
+                continue
             turn, pcm = self._segments.popleft()
             # Only combine adjacent fragments separated by a brief pause, never decisions.
             while self._segments and not (live.active_voice_approval or live.repeat_approval or live.confirmation or live.question):
@@ -204,8 +221,12 @@ class InternalVoice:
     def reset_input(self) -> None:
         self._segments.clear()
         worker = self.live.input_worker
-        if worker and worker is not asyncio.current_task():
+        if worker and asyncio.current_task() not in (worker, self._direct):
             worker.cancel()
+        if self._direct and self._direct is not asyncio.current_task():
+            self._direct.cancel()
+            if not worker or worker.done():
+                self._direct = None
         self._last_question = ""
         self._frames.clear()
         self._preroll.clear()
@@ -227,6 +248,9 @@ class InternalVoice:
 
     async def close(self) -> None:
         self.reset_input()
+        if self._direct and self._direct is not asyncio.current_task():
+            await asyncio.gather(self._direct, return_exceptions=True)
+            self._direct = None
         response = self._response
         if response is not None and response is not asyncio.current_task():
             response.cancel()
@@ -243,7 +267,7 @@ class InternalVoice:
         self.live.begin_playback(origin, run_id, approval, text=text)
         self._response = asyncio.create_task(self._answer(text, approval, origin, on_segment))
 
-    async def _transcribe(self, pcm: bytes, turn: SpeechTurn) -> None:
+    async def _transcribe(self, pcm: bytes, turn: SpeechTurn, *, interrupt: VoiceRun | None = None) -> None:
         live = self.live
         prompt = None
         wav = _wav(pcm)
@@ -265,6 +289,17 @@ class InternalVoice:
             asr, wav, language=language, prompt=prompt, force_pseudonymization=live.pseudonymize,
         )
         live.diagnostic('voice.transcribed', turnId=str(turn.id), speechStoppedToTranscriptMs=turn.elapsed())
+        if interrupt:
+            if live.session_id != interrupt.work_id or controller.non_speech(text.strip()):
+                return
+            async with AsyncSessionFactory() as db:
+                if await interrupt.direct(db, turn, text.strip(), wav):
+                    self._last_question = ''
+                    return
+            # If the decision already crossed the effect boundary, serialize as a new turn.
+            async with live.task_lock:
+                if live.session_id != interrupt.work_id or live.phase in {'ended', 'closing'}:
+                    return
         await self.coordinator.accept_transcript(live, str(turn.id), text, wav=wav, turn=turn)
         if live.turn is turn:
             self._last_question = ''

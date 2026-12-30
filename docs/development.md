@@ -225,6 +225,46 @@ VAD, WebRTC playback, real task admission and ongoing audio conversation; it can
 establish end-to-end voice latency or tool correctness. The live adapter offers
 voice functions, not the agent's tool catalog.
 
+### Synthetic audio conversations
+
+Use `./scripts/eval.sh voice-dialogue --help` on a running, disposable worktree
+stack with a single active administrator. Configure the instance's local voice
+stack with `Whisper-Large-v3-Turbo`, `qwen4-35b-a3b`, `pocket-tts` and voice
+`juergen`. The caller uses `jane`. Use local IP-based API URLs. The optional
+goal-driven caller uses `nemochonk-nano-95b-a7b-preview` with the goal and the
+dialogue it heard, not the test oracle or internal tool results.
+
+```bash
+./scripts/eval.sh voice-dialogue prepare
+# Set INPUTS to the printed voice-inputs-... directory name.
+./scripts/eval.sh voice-dialogue --inputs "$INPUTS" recent interrupt music orientation speech
+./scripts/eval.sh voice-dialogue --caller-url "$NEMO_URL" nemo patient impatient
+# Paid: only with an approved test budget and an enabled OpenAI Realtime model.
+./scripts/eval.sh voice-dialogue --openai --confirm-provider-charges --max-calls 2 --inputs "$INPUTS" recent interrupt
+```
+
+`prepare` stores fixed synthetic stimuli and hashes under the backend container's
+temporary directory. Reuse that set on both transports before and after a change.
+Prepare a fresh set for newly added sentences. Compare `read` and `again` to
+check two different requests to replay the same reading; score each separately.
+Do not use real recordings. Run serially. Each case creates a disposable synthetic
+owner with seeded chats and removes its data on exit. It drives the coordinator
+in a separate process, not the browser: paced PCM frames or a WebRTC audio peer
+(an isolated `uv` dependency overlay). The actual speech providers and navigation
+run; work admission is intercepted with synthetic task results. No home devices,
+real work or administrator sessions are part of the task fixtures. Monitor the
+total number of paid attempts across invocations; the cap is per invocation,
+not an account spending limit. Paid cases have a 75-second test deadline before
+teardown. Use the existing provider credential, never put a key on the command line.
+
+Compare JSON lines for input, transcription, response phases, playback and
+persisted session selection. `firstAudioMs` measures received audio, including
+acknowledgements. `contentStartMs` is a server-side timing hint for a possible
+answer, not proof of useful speech. Review the transcribed output for omissions
+and recognition errors. `direct` checks opening in one turn; `clarify` allows a
+second utterance if asked. `ok` covers the named checks only, not pronunciation,
+all semantics, hardware playback or the correctness of a real agent's work.
+
 For voice acceptance, prepare the worktree database with `./scripts/dev.sh db upgrade head`
 and run `./scripts/dev.sh test backend --voice-db`. These tests use simulated
 providers. Repeat the following on an isolated test account with each configured

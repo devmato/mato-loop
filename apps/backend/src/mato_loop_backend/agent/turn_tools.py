@@ -125,6 +125,12 @@ def select_turn_tools(
     covered_records: list[Message] | None = None,
     noninteractive: NoninteractiveRun | None = None,
 ) -> TurnTools:
+    if voice := getattr(run, '_voice', None):
+        names = frozenset(voice.snapshot.tools) if not tool_budget_exhausted else frozenset()
+        return TurnTools(
+            integration_settings, None, None, voice.schemas, set(names), len(names),
+            estimate_tokens(voice.schemas, model.characters_per_token), (), names, None, None, None, set(),
+        )
     if noninteractive is not None:
         integration_settings = integration_settings.model_copy(update={"instances": [
             item for item in integration_settings.instances
