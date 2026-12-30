@@ -106,7 +106,7 @@ async def test_logo_round_trip_and_reset(client):
     assert (await client.delete("/api/appearance/logo")).json()["customLogo"] is False
 
 
-async def test_custom_theme_create_edit_and_stylesheet(client):
+async def test_custom_theme_create_and_edit(client):
     client, app, settings = client
     app.dependency_overrides[require_user] = lambda: SimpleNamespace(is_admin=True)
     payload = {
@@ -120,16 +120,13 @@ async def test_custom_theme_create_edit_and_stylesheet(client):
     company = next(theme for theme in created.json()["themes"] if theme["id"] == "company")
     assert company["custom"] is True
     assert company["light"]["primary"] == "#112233"
-    stylesheet = await client.get("/api/appearance/themes/company/theme.css")
-    assert stylesheet.status_code == 200
-    assert "--q-primary: #112233;" in stylesheet.text
-    assert "--q-primary: #ddeeff;" in stylesheet.text
 
     payload["name"] = "Company updated"
     updated = await client.put("/api/appearance/themes/custom/company", json=payload)
     assert updated.status_code == 200
     assert settings.custom_themes[0].name == "Company updated"
-    await client.put("/api/appearance/themes", json={"defaultThemeId": "company"})
+    selected = await client.put("/api/appearance/themes", json={"defaultThemeId": "company"})
+    assert selected.json()["stylesheetUrl"] is None
     conflict = await client.delete("/api/appearance/themes/custom/company")
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "appearance.themeInUse"
