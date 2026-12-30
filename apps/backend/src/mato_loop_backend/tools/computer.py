@@ -165,17 +165,17 @@ async def _select_execution_agent(
         revision, generation = await computer_switch_binding(context.db, owner_id, arguments.agent_id)
         # A slow filesystem probe must not block message submission or session edits.
         run = await _workspace_run(context, for_update=False)
-        source = (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
+        source = (run.execution_agent_id, run.current_directory_snapshot)
         target_key = str(arguments.agent_id)
         remembered_directory = (context.session.computer_directories or {}).get(target_key)
         directory, _, _ = await resolve_computer_switch(
-            context.db, context.session.user_id, arguments.agent_id, *source,
+            context.db, context.session.user_id, arguments.agent_id, run.current_directory_snapshot,
             remembered_directory=remembered_directory,
         )
         run = await _workspace_run(context)
     except SessionServiceError as exc:
         return ToolResult.error(exc.code, field=exc.field)
-    if (source != (run.execution_agent_id, run.current_directory_snapshot, context.session.coding_workspace)
+    if (source != (run.execution_agent_id, run.current_directory_snapshot)
             or remembered_directory != (context.session.computer_directories or {}).get(target_key)):
         return ToolResult.error("approval.targetChanged")
     agent = await owned_computer(context.db, owner_id, arguments.agent_id, lock="share")
@@ -247,7 +247,7 @@ async def _change_directory(
         context.session.current_directory = result.path
     client.current_directory = result.path
     await context.db.flush()
-    return ToolResult.json({"currentDirectory": result.path})
+    return ToolResult.json({"currentDirectory": result.path}, metadata={"executionAgentChanged": True})
 
 
 def _standalone_search(command: str, inspection: ShellInspectResult | None) -> bool:

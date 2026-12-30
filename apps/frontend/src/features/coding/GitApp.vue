@@ -16,17 +16,17 @@
         <q-tab name="commits" label="Commits" />
       </q-tabs>
       <q-btn flat dense no-caps icon="refresh" label="Aktualisieren" :loading="refreshing"
-        :disable="saving || commands.managing || refreshingWorkspace || loading || gitState?.loading || (!online && !commands.workspaceUnavailable)"
+        :disable="saving || commands.managing || loading || gitState?.loading || (!online && !commands.workspaceUnavailable)"
         @click="refreshFromButton" />
     </div>
     <q-separator />
     <q-banner v-if="commands.workspaceUnavailable" dense rounded class="app-surface-tonal q-ma-md" role="status">Der bisherige Worktree wurde entfernt. Der aktuelle Arbeitsbereich ist noch nicht bekannt. Aktualisiere die Ansicht, um ihn vom Server zu laden.</q-banner>
     <q-banner v-else-if="!online && !waitingForSession" dense rounded class="app-surface-tonal q-ma-md" role="status">Der Computer ist nicht verbunden oder bietet keinen Git-Zugriff.</q-banner>
     <q-banner v-if="error" dense rounded class="app-surface-tonal q-ma-md" role="alert">{{ apiErrorMessage(error) }}</q-banner>
-    <q-banner v-if="worktreeRecovery" dense rounded class="app-surface-tonal q-ma-md" role="status">
-      {{ worktreeRecovery.commit ? 'Der bisherige Worktree fehlt. Du kannst versuchen, ihn aus dem gespeicherten Git-Stand neu anzulegen.' : 'Der bisherige Git-Stand konnte nicht ermittelt werden.' }}
+    <q-banner v-if="context?.recoveryAvailable != null" dense rounded class="app-surface-tonal q-ma-md" role="status">
+      {{ context.recoveryAvailable ? 'Der bisherige Worktree fehlt. Du kannst versuchen, ihn aus dem gespeicherten Git-Stand neu anzulegen.' : 'Der bisherige Git-Stand konnte nicht ermittelt werden.' }}
       Einen Worktree vom aktuellen Zielbranch kannst du unter „Repository › Arbeitsbereich“ erstellen.
-      <template v-if="worktreeRecovery.commit" #action><q-btn flat dense no-caps label="Worktree neu anlegen" :disable="busy || !online" @click="retryWorktreeRecovery" /></template>
+      <template v-if="context.recoveryAvailable" #action><q-btn flat dense no-caps label="Worktree neu anlegen" :disable="busy || !online" @click="retryWorktreeRecovery" /></template>
     </q-banner>
     <q-tab-panels v-if="!commands.workspaceUnavailable" v-model="changes.view" keep-alive class="col bg-transparent">
       <q-tab-panel name="changes" class="q-pa-none">
@@ -65,7 +65,7 @@
             <section aria-labelledby="git-actions-title">
               <h2 id="git-actions-title" class="text-subtitle2 q-mt-none q-mb-sm">Aktionen</h2>
               <q-card flat bordered class="app-surface overflow-hidden">
-                <GitActionList :disabled="saving || waitingForSession || (missingRepository && (!online || loading || Boolean(error)))" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="configuredRemote" @refresh="refreshCommands" />
+                <GitActionList :disabled="saving || waitingForSession || (missingRepository && (!online || loading || Boolean(error)))" :missing-repository="missingRepository" :target-branch="targetBranch" :remote="repository?.configuredRemote" @refresh="refreshCommands" />
               </q-card>
             </section>
             <section v-if="project || repository?.repository" aria-labelledby="git-settings-title">
@@ -136,7 +136,6 @@ const noRepositoryMessage = computed(() => {
 const project = computed(() => projects.items.find(item => item.id === (chat.current?.projectId || chat.sessionsProjectId)))
 const visible = computed(() => controlCenter.open && controlCenter.activeContentId === 'git')
 const online = computed(() => gitControlCenterAvailable(context.value, agents))
-const worktreeRecovery = computed(() => chat.current?.codingWorkspace?.worktreeRecovery)
 const changesAvailable = computed(() => online.value && !commands.workspaceUnavailable && Boolean(chat.current?.id)
   && agents.byId(context.value?.preferredExecutionAgentId)?.operations?.includes('git.changes'))
 const overviewContext = computed(() => changesAvailable.value ? gitContext(chat.current) : null)
@@ -147,27 +146,18 @@ const fileFilter = ref('')
 const filteredFiles = computed(() => (gitState.value?.files || []).filter(file => file.path.toLocaleLowerCase().includes((fileFilter.value || '').toLocaleLowerCase())))
 const { refresh: refreshCommands } = useCommandCatalog(visible)
 const saving = ref(false), remoteOpen = ref(false), projectOpen = ref(false)
-const refreshing = ref(false), refreshingWorkspace = ref(false)
+const refreshing = ref(false)
 const remoteName = ref('origin'), remoteUrl = ref('')
-const remoteScope = ref(null)
 const scopeKey = computed(() => JSON.stringify([context.value?.preferredExecutionAgentId, context.value?.currentDirectory,
   chat.current?.projectId || chat.sessionsProjectId]))
-const binding = computed(() => chat.current?.codingWorkspace || {})
 const { repository, loading, error, refresh: refreshRepository } = useRepositoryProbe(
   () => context.value?.preferredExecutionAgentId,
-  () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible
+  () => commands.workspaceUnavailable ? null : context.value?.currentDirectory, visible,
+  () => ({ session_id: chat.current?.id, project_id: project.value?.id })
 )
 const missingRepository = computed(() => Boolean(repository.value && !repository.value.repository))
-const boundContext = computed(() => binding.value.executionAgentId === context.value?.preferredExecutionAgentId
-  && (Boolean(repository.value?.commonDirectory && repository.value.commonDirectory === binding.value.commonDirectory)
-    || [binding.value.repository, binding.value.path].includes(repository.value?.repository)))
-const projectDefaults = computed(() => project.value?.defaultExecutionAgentId === context.value?.preferredExecutionAgentId
-  && (project.value?.defaultCurrentDirectory === (repository.value?.repository || context.value?.currentDirectory)
-    || repository.value?.worktrees?.some(item => item.path === project.value.defaultCurrentDirectory))
-  ? project.value : null)
-const configuredRemote = computed(() => (boundContext.value && binding.value.remote) || projectDefaults.value?.gitRemote)
-const remote = computed(() => configuredRemote.value || repository.value?.defaultRemote || null)
-const targetBranch = computed(() => (boundContext.value ? binding.value.targetBranch : null) || projectDefaults.value?.gitTargetBranch || repository.value?.defaultBranch)
+const remote = computed(() => repository.value?.defaultRemote)
+const targetBranch = computed(() => repository.value?.targetBranch)
 const activeRun = computed(() => Boolean(chat.running || chat.runId || chat.current?.activeRun))
 const reviewVersion = ref(0)
 const historyContext = computed(() => online.value && !commands.workspaceUnavailable
@@ -202,18 +192,16 @@ async function retryWorktreeRecovery() {
 async function refreshFromButton() {
   if (refreshing.value || commands.managing) return
   refreshing.value = true
-  try { await refresh() } finally { refreshing.value = false }
+  try {
+    if (commands.workspaceUnavailable) await commands.refreshWorkspace()
+    await refresh()
+  } finally { refreshing.value = false }
 }
 
 async function refresh() {
-  if (commands.workspaceUnavailable) {
-    if (refreshingWorkspace.value || commands.managing) return
-    refreshingWorkspace.value = true
-    try { await commands.refreshWorkspace() } finally { refreshingWorkspace.value = false }
-    if (commands.workspaceUnavailable) return
-  }
+  if (commands.workspaceUnavailable) return
   changes.setOverviewContext(overviewContext.value)
-  await Promise.all([refreshRepository({ worktreeDetails: changes.view === 'repository' }), refreshCommands(), changes.refresh(changes.overview)])
+  await Promise.all([refreshRepository({ worktreeDetails: changes.view === 'repository' }), changes.refresh(changes.overview)])
   reviewVersion.value += 1
 }
 function refreshAfterRemoval(action, { directory, name }) {
@@ -229,57 +217,55 @@ watch([visible, () => gitContextKey(overviewContext.value), () => chat.running],
   if (!shown) return
   const changed = key !== gitContextKey(changes.overview)
   changes.setOverviewContext(overviewContext.value)
-  if (changed) fileFilter.value = ''
   const runEnded = wasShown && wasRunning && !running
   const lastUserMessage = runEnded ? chat.current?.messages?.findLast(message => message.role === 'user') : null
-  const gitCommandEnded = lastUserMessage?.commandPrompt && /^\s*\/git-/iu.test(lastUserMessage.content || '')
-  if (gitCommandEnded) {
-    await refresh()
-    return
-  }
+  if (lastUserMessage?.commandPrompt && /^\s*\/git[-_]/iu.test(lastUserMessage.content)) return refresh()
   if (runEnded) reviewVersion.value += 1
   if (!changesAvailable.value || (!runEnded && !changed && wasShown)) return
   const state = changes.overview
   await changes.refresh(state)
-  if (state !== changes.overview || gitContextKey(state) !== gitContextKey(overviewContext.value) || !visible.value) return
+  if (state !== gitState.value || !visible.value || loading.value) return
   if ((state.loaded && !state.error && state.repository !== repository.value?.repository && repository.value)
-    || (binding.value.path && ['file.pathNotFound', 'file.directoryNotFound'].includes(state.error?.response?.data?.error?.code))) {
-    if (!loading.value) await refreshRepository()
+    || ['file.pathNotFound', 'file.directoryNotFound'].includes(state.error?.response?.data?.error?.code)) {
+    await refreshRepository()
   }
 }, { immediate: true })
-watch(() => chat.current?.id, (id, previous) => {
-  if (previous && id !== previous) { remoteOpen.value = false; projectOpen.value = false; fileFilter.value = '' }
-})
-watch(scopeKey, () => { remoteOpen.value = false; projectOpen.value = false })
+watch([() => chat.current?.id, scopeKey], () => {
+  remoteOpen.value = false
+  projectOpen.value = false
+  fileFilter.value = ''
+}, { flush: 'sync' })
+watch(() => [project.value?.gitRemote, project.value?.gitTargetBranch, project.value?.defaultExecutionAgentId,
+  project.value?.defaultCurrentDirectory].join('\0'), () => { if (visible.value && !saving.value) void refreshRepository() })
 
 function selectRemote(name) { remoteUrl.value = repository.value?.remoteUrls?.[name] || '' }
 function openRemote() {
-  remoteScope.value = scopeKey.value
-  remoteName.value = remote.value || repository.value?.defaultRemote || 'origin'
+  remoteName.value = remote.value || 'origin'
   selectRemote(remoteName.value)
   remoteOpen.value = true
 }
 async function saveRemote() {
   const name = remoteName.value?.trim(), url = remoteUrl.value.trim()
-  if (!name || busy.value || !repository.value || remoteScope.value !== scopeKey.value) return
+  if (!remoteOpen.value || !name || busy.value || !repository.value) return
   const info = repository.value
   const scope = scopeKey.value
   saving.value = true
   try {
     const exists = info.remotes.includes(name)
     if (exists && (!url || url === info.remoteUrls?.[name])) {
-      if (chat.current) {
-        await commands.updateTarget({ remote: name })
-      } else if (projectDefaults.value) {
-        const item = projectDefaults.value
+      if (!chat.current && info.projectCheckout) {
+        const item = project.value
         await projects.update(item.id, item.name, item.instructions, { gitRemote: name })
       } else {
-        if (context.value.workspaceMode === 'worktree') await chat.updateActive({ workspace_mode: 'local' })
-        if (chat.current || scopeKey.value !== scope) return
-        const session = await chat.createEmptySession(controlCenter)
-        if (!session || chat.current?.id !== session.id || scopeKey.value !== scope) return
-        await commands.updateTarget({ remote: name })
+        if (!chat.current) {
+          if (context.value.workspaceMode === 'worktree') await chat.updateActive({ workspace_mode: 'local' })
+          if (chat.current || scopeKey.value !== scope) return
+          const session = await chat.createEmptySession(controlCenter)
+          if (!session || chat.current?.id !== session.id || scopeKey.value !== scope) return
+        }
+        if (!await commands.updateTarget({ remote: name })) return
       }
+      await refreshRepository()
       $q.notify({ type: 'positive', message: 'Git-Ziel gespeichert.' })
     } else {
       if (!url) return

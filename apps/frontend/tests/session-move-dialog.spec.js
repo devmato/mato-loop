@@ -20,7 +20,7 @@ it('shows an opt-out for defaults and creates a project in the same dialog', asy
   app = createApp(SessionDialogs)
   app.provide('sessionActions', {
     renameDialogOpen: ref(false), moveDialogOpen: ref(true), moveProjectId: projectId, movingSession: moving,
-    moveSourceSession: ref({ projectId: 'source', workspaceMode: 'worktree' }),
+    moveSourceSession: ref({ projectId: 'source' }),
     projectOptions: ref([target, { label: 'Ohne Projekt', value: null }]), moveSession: move
   })
   app.use(Quasar, {
@@ -36,7 +36,7 @@ it('shows an opt-out for defaults and creates a project in the same dialog', asy
   moving.value = false
   await vi.waitFor(() => expect(dialog.querySelector('[type="submit"]').disabled).toBe(false))
   expect(checkbox().getAttribute('aria-checked')).toBe('true')
-  expect(dialog.textContent).toContain('Der bisherige Worktree wird nicht verändert.')
+  expect(dialog.textContent).toContain('Die Session wechselt in einen Worktree des Zielprojekts.')
   checkbox().click()
   submit()
   await vi.waitFor(() => expect(move).toHaveBeenLastCalledWith({ applyProjectDefaults: false }))

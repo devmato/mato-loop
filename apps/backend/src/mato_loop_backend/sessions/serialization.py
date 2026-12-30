@@ -281,6 +281,13 @@ def _public_prepared_reply(item: Message) -> dict[str, Any] | None:
     return reply.model_dump(mode="json")
 
 
+def worktree_recovery_available(session: ChatSession) -> bool | None:
+    recovery = (session.coding_workspace or {}).get("worktreeRecovery")
+    if recovery and (recovery.get("agentId"), recovery.get("repository")) == (str(session.preferred_execution_agent_id), session.current_directory):
+        return bool(recovery.get("commit"))
+    return None
+
+
 def session_payload(
     item: ChatSession,
     control_center: dict[str, Any],
@@ -335,8 +342,8 @@ def session_payload(
             else None
         ),
         "currentDirectory": item.current_directory,
-        "workspaceMode": item.workspace_mode or "local",
-        "codingWorkspace": item.coding_workspace,
+        "worktreeWarning": bool((item.coding_workspace or {}).get("warningCode")),
+        "recoveryAvailable": worktree_recovery_available(item),
         "workspaceContext": workspace_context
         or {
             "executionAgentId": (

@@ -1225,10 +1225,6 @@ class AgentRuntime:
             if notice is None:
                 cls._user_cancelled_runs.add(run.id)
                 raise asyncio.CancelledError
-            if (frozen := cls._session_settings.get(run.id)) is not None:
-                cls._session_settings[run.id] = frozen.model_copy(update={
-                    "workspace_mode": session.workspace_mode, "coding_workspace": session.coding_workspace,
-                })
             session, profile = await load_prerequisites(refresh=True)
         agent = await db.get(ExecutionAgent, run.execution_agent_id) if run.execution_agent_id is not None else None
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
@@ -1288,10 +1284,6 @@ class AgentRuntime:
             if directory is None:
                 assert allow_fallback and input_message is not None
                 notice = await recover_project_directory(db, run, session, input_message, agent, client)
-                if (frozen := cls._session_settings.get(run.id)) is not None:
-                    cls._session_settings[run.id] = frozen.model_copy(update={
-                        "workspace_mode": "local", "coding_workspace": None,
-                    })
             elif directory.path != path:
                 # Session paths are canonical. Never follow a replacement symlink.
                 raise AgentRunError("session.workspaceChanged")

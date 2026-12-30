@@ -519,7 +519,7 @@ async def create_chat(coordinator, db, live, request: CreateRequest, operation_i
 
 
 def _work_binding(chat):
-    return message_queue.handoff_binding(chat), message_queue.workspace_binding(chat), chat.trust_level, chat.workspace_mode
+    return message_queue.handoff_binding(chat), message_queue.workspace_binding(chat), chat.trust_level
 
 
 async def chat_target(db, live, tool, text, project, title):

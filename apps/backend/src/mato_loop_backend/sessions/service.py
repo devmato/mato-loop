@@ -48,7 +48,7 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.execution.client import _absolute_path
-from mato_loop_backend.execution.paths import is_absolute_path, within
+from mato_loop_backend.execution.paths import within
 from mato_loop_backend.execution.provisioning import (
     enabled,
     ensure_awake,
@@ -414,18 +414,9 @@ async def computer_switch_binding(db: AsyncSession, user_id: UUID, target_id: UU
 
 
 async def resolve_computer_switch(
-    db: AsyncSession, user_id: UUID, target_id: UUID, source_id: UUID | None,
-    current_directory: str | None, coding_workspace: dict[str, Any] | None,
+    db: AsyncSession, user_id: UUID, target_id: UUID, current_directory: str | None,
     *, remembered_directory: str | None = None,
 ) -> tuple[str | None, str | None, bool]:
-    binding = coding_workspace or {}
-    worktree_path = binding.get("path")
-    if binding.get("mode") == "worktree" and is_absolute_path(worktree_path):
-        if binding.get("executionAgentId") == str(target_id):
-            current_directory = worktree_path
-        elif (binding.get("executionAgentId") == str(source_id) and is_absolute_path(current_directory)
-              and within(current_directory, worktree_path)):
-            current_directory = None
     for candidate in dict.fromkeys((remembered_directory, current_directory)):
         if candidate is None:
             continue
@@ -1538,7 +1529,7 @@ async def list_sessions(
     if status_only:
         # Home's move dialog checks unsaved files and worktree changes before switching projects.
         workspace = (
-            ChatSession.preferred_execution_agent_id, ChatSession.current_directory, ChatSession.workspace_mode,
+            ChatSession.preferred_execution_agent_id, ChatSession.current_directory,
         ) if home else ()
         statement = statement.options(load_only(
             ChatSession.id, ChatSession.project_id, ChatSession.archived_at, ChatSession.title,
@@ -1590,7 +1581,7 @@ async def list_sessions(
                 agent_id = item.preferred_execution_agent_id
                 payload.update(
                     preferredExecutionAgentId=str(agent_id) if agent_id else None,
-                    currentDirectory=item.current_directory, workspaceMode=item.workspace_mode or "local",
+                    currentDirectory=item.current_directory,
                 )
         else:
             payload = await session_serializer(
@@ -1625,7 +1616,7 @@ async def prepare_new_session(
     start_implementation: bool = False,
     handoff_private: bool = False,
     lock_profile: bool = False,
-) -> tuple[ChatSession, AiSettings, str | None]:
+) -> tuple[ChatSession, AiSettings, str | None, str]:
     from mato_loop_backend.providers.settings_service import retired_model
     from mato_loop_backend.sessions.commands import command_profile_id
     from mato_loop_backend.sessions.templates import (
@@ -1693,10 +1684,9 @@ async def prepare_new_session(
         memory_mode=payload.memory_mode.value if "memory_mode" in fields else template.memory_mode,
         web_search_policy=payload.web_search_policy.value,
         preferred_execution_agent_id=agent_id,
-        workspace_mode=workspace_mode,
         control_center=payload.control_center.model_dump(mode="json"),
     )
-    return item, ai, requested_directory
+    return item, ai, requested_directory, workspace_mode
 
 
 def resolve_new_handoff_model(
@@ -1761,15 +1751,6 @@ def _worktree_failure_reason(session: ChatSession, exc: SessionServiceError) -> 
     }.get(exc.code, "Die Vorbereitung ist fehlgeschlagen. Weitere Details sind nicht verfügbar.")
 
 
-def _local_project_binding(session: ChatSession, project: Project | None) -> dict | None:
-    path = session.current_directory
-    agent_id = session.preferred_execution_agent_id
-    if not project or not path or project.default_current_directory != path or project.default_execution_agent_id != agent_id:
-        return None
-    return {"mode": "local", "repository": path, "path": path, "targetBranch": project.git_target_branch,
-            "executionAgentId": str(agent_id)}
-
-
 async def resolve_initial_worktree(db: AsyncSession, run: AgentRun, session: ChatSession) -> Message | None:
     from mato_loop_backend.agent.questions import request_host_choice
     from mato_loop_backend.sessions.coding import persist_worktree_warning, select_session_workspace
@@ -1815,7 +1796,7 @@ async def resolve_initial_worktree(db: AsyncSession, run: AgentRun, session: Cha
                 if not path or path != directory:
                     raise AgentRunError("session.workspaceChanged")
                 session.current_directory = path
-                session.coding_workspace = _local_project_binding(session, project)
+                session.coding_workspace = None
         except SessionServiceError as exc:
             pending = {**pending, "reason": _worktree_failure_reason(session, exc)}
             session.coding_workspace = {"pendingWorktree": pending}
@@ -1897,18 +1878,18 @@ async def create_session(
             if existing.project_id != payload.project_id:
                 raise SessionServiceError(409, "http.conflict")
             return {"session": await session_serializer(db, existing, last_message_at=None)}
-    item, ai, requested_directory = await prepare_new_session(
+    item, ai, requested_directory, workspace_mode = await prepare_new_session(
         db, user.id, payload, project, command=command, creation_id=creation_id, title=title,
         start_implementation=start_implementation, handoff_private=handoff_private, lock_profile=True,
     )
     if expected_handoff_start is not None:
         binding, _ = resolve_new_handoff_model(ai, item, private=handoff_private, source_model_id=handoff_source_model_id)
-        if (item.agent_profile_id, binding, item.preferred_execution_agent_id, requested_directory, item.workspace_mode) != expected_handoff_start:
+        if (item.agent_profile_id, binding, item.preferred_execution_agent_id, requested_directory, workspace_mode) != expected_handoff_start:
             raise SessionServiceError(409, "session.queueContextChanged")
     ai = apply_session_ai(ai, item)
     ordinary_first_turn = (
         bool(content) and not attachments and command is None and project is None
-        and item.workspace_mode == "local" and item.preferred_execution_agent_id is None
+        and workspace_mode == "local" and item.preferred_execution_agent_id is None
         and payload.active_file is None and message_source is None and handoff_source_id is None
         and not handoff_private and expected_handoff_start is None
     )
@@ -1920,18 +1901,14 @@ async def create_session(
         db, user.id, agent_id, requested_directory, defer_unavailable=content is not None,
     )
     item.current_directory = current_directory
-    if item.workspace_mode == "worktree":
-        from mato_loop_backend.sessions.coding import (
-            prepare_initial_worktree,
-            select_session_workspace,
-        )
+    if workspace_mode == "worktree":
+        from mato_loop_backend.sessions.coding import select_session_workspace
 
         create_worktree = payload.workspace_path is None
         try:
-            if create_worktree:
-                directory_policy = await prepare_initial_worktree(db, item, project)
-            else:
-                directory_policy = await select_session_workspace(db, item, project, payload.workspace_path)
+            if create_worktree and project and current_directory != project.default_current_directory:
+                raise SessionServiceError(409, "git.projectWorkspaceRequired")
+            directory_policy = await select_session_workspace(db, item, project, payload.workspace_path, create=create_worktree)
             current_directory = item.current_directory
         except SessionServiceError as exc:
             if command is not None or not create_worktree:
@@ -1941,9 +1918,6 @@ async def create_session(
                 "directory": current_directory, "reason": _worktree_failure_reason(item, exc),
             }}
             item.current_directory = current_directory = None
-            item.workspace_mode = "local"
-    if item.workspace_mode == "local" and not item.coding_workspace and project:
-        item.coding_workspace = _local_project_binding(item, project)
     try:
         db.add(item)
         await db.flush()
@@ -2367,7 +2341,6 @@ async def recover_project_directory(
         raise AgentRunError("session.workspaceChanged")
 
     current.current_directory = run.current_directory_snapshot = target
-    current.workspace_mode = "local"
     current.coding_workspace = None
     await rebind_chat_entries(db, current, previous)
     metadata = (message.provider_data or {}).get("_matoloop", {})
@@ -2419,10 +2392,8 @@ async def send_message(
     after_run_id = getattr(payload, "after_run_id", None)
     if after_run_id is not None and not getattr(payload, "enqueue", False):
         raise SessionServiceError(422, "validation.invalid", field="after_run_id")
-    expected_worktree_path = getattr(payload, "expected_worktree_path", None)
-    if expected_worktree_path is not None and (
-        item.workspace_mode != "worktree" or (item.coding_workspace or {}).get("path") != expected_worktree_path
-    ):
+    expected = getattr(payload, "expected_workspace", None)
+    if expected is not None and expected != (item.preferred_execution_agent_id, item.current_directory):
         raise SessionServiceError(409, "session.queueContextChanged")
     if getattr(payload, "enqueue", False):
         from mato_loop_backend.sessions.message_queue import enqueue, schedule_delivery
@@ -2542,8 +2513,7 @@ async def update_session(
         source = await owned_session_query(db, session_id, user.id)
         if source is None:
             raise SessionServiceError(404, "session.notFound")
-        source_binding = (source.preferred_execution_agent_id, source.current_directory, source.workspace_mode,
-                          source.project_id, source.coding_workspace)
+        source_binding = (source.preferred_execution_agent_id, source.current_directory, source.project_id)
         if target_id != source.preferred_execution_agent_id:
             target_binding = await computer_switch_binding(db, user.id, target_id)
             if "current_directory" in fields:
@@ -2553,7 +2523,7 @@ async def update_session(
             else:
                 remembered_directory = (source.computer_directories or {}).get(str(target_id))
                 directory, directory_policy, restored_directory = await resolve_computer_switch(
-                    db, user.id, target_id, source_binding[0], source_binding[1], source_binding[4],
+                    db, user.id, target_id, source.current_directory,
                     remembered_directory=remembered_directory,
                 )
                 resolved_switch = directory, directory_policy
@@ -2570,8 +2540,7 @@ async def update_session(
     if item is None:
         raise SessionServiceError(404, "session.notFound")
     if source_binding is not None and source_binding != (
-        item.preferred_execution_agent_id, item.current_directory, item.workspace_mode, item.project_id,
-        item.coding_workspace,
+        item.preferred_execution_agent_id, item.current_directory, item.project_id,
     ):
         raise SessionServiceError(409, "session.workspaceChanged")
     if (resolved_switch is not None and "current_directory" not in fields
@@ -2843,13 +2812,8 @@ async def update_session(
             item.computer_directories = remember_computer_directory(
                 item.computer_directories, item.preferred_execution_agent_id, previous_directory,
             )
-        # Selecting where tools run does not reassign the session's Git checkout.
         item.preferred_execution_agent_id = agent_id
-        if switch_workspace:
-            item.workspace_mode = "local"
-            item.coding_workspace = _local_project_binding(item, target_project)
-        elif (item.coding_workspace or {}).get("pendingWorktree") and (selected_new_agent or item.current_directory):
-            # An explicit workspace change supersedes the pending choice, never reuse the old path on another computer.
+        if switch_workspace or ((selected_new_agent or item.current_directory) and (item.coding_workspace or {}).get("pendingWorktree")):
             item.coding_workspace = None
         # A remembered path is not consent to recreate a navigation grant.
         if not restored_directory:
@@ -3040,7 +3004,7 @@ async def session_delete_impact(
         "automationCount": len(linked),
         "requiredAutomationCount": len(linked),
         "automationImpact": automation_impact_token(linked),
-        "hasWorktree": bool(scheduled) or (item.coding_workspace or {}).get("mode") == "worktree",
+        "hasWorktree": bool(scheduled),
         "worktree": {"path": scheduled["path"], "scheduled": True,
                      "removalError": {"code": "git.worktreeChanged"}} if scheduled else None,
         "fileReferenceCount": await _external_file_reference_count_for_roots(
@@ -3054,6 +3018,7 @@ async def session_delete_impact(
                 return impact
             info = await session_worktree(db, item, check_removal=True)
             if info is not None:
+                impact["hasWorktree"] = True
                 affected = await sessions_in_worktree(db, user_id, item.preferred_execution_agent_id, info.repository)
                 error = info.removal_error if info.removal_checked else {"code": "executionAgent.updateRequired"}
                 registered_at = await worktree_registration(db, item, info)

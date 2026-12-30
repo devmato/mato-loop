@@ -30,7 +30,7 @@
     <q-card class="integration-dialog app-surface column">
       <q-card-section class="row items-center no-wrap q-gutter-x-sm">
         <div class="col text-h6">{{ picker === 'workspace' ? 'Arbeitsbereich' : 'Branches' }}</div>
-        <q-btn v-if="picker === 'workspace'" flat dense round icon="add" aria-label="Worktree erstellen" :disable="busy || !canCreate" @click="selectWorkspace(null, true)" />
+        <q-btn v-if="picker === 'workspace'" flat dense round icon="add" aria-label="Worktree erstellen" :disable="busy || !canCreate" @click="run('select', { create: true })" />
         <q-btn v-else flat dense round icon="add" aria-label="Branch erstellen" :disable="actions.messageDisabled || !chat.current" @click="promptBranch(false)" />
         <q-btn flat dense round icon="close" aria-label="Schließen" v-close-popup />
       </q-card-section>
@@ -68,7 +68,7 @@
                     <q-list dense>
                       <q-item v-close-popup clickable :aria-label="`Arbeitsbereich ${item.path} aktivieren`"
                         :disable="busy || item.path === repository?.repository || (!item.main && (item.locked || !worktreesEnabled))"
-                        @click="selectWorkspace(item.path)">
+                        @click="run('select', { directory: item.path })">
                         <q-item-section side><q-icon name="play_arrow" /></q-item-section>
                         <q-item-section>Aktivieren</q-item-section>
                       </q-item>
@@ -108,7 +108,7 @@
                       <q-item-section>Umbenennen</q-item-section>
                     </q-item>
                     <q-item v-else v-close-popup clickable class="text-negative" :aria-label="`Branch ${name} löschen`"
-                      :disable="actions.messageDisabled || name === targetBranch || name === currentBranch || worktrees.some(item => item.branch === name)" @click="removeBranch(name)">
+                      :disable="!canDeleteBranch(name)" @click="removeBranch(name)">
                       <q-item-section side><q-icon name="delete_outline" /></q-item-section>
                       <q-item-section>Löschen</q-item-section>
                     </q-item>
@@ -160,7 +160,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useRouter } from 'vue-router'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
@@ -181,8 +181,8 @@ const chat = useChatStore(), agents = useExecutionAgentStore(), actions = useGit
 const context = computed(() => chat.activeContext)
 const picker = ref(null), selected = ref(null), search = ref('')
 const targetOpen = ref(false), targetDraft = ref(null)
-const available = computed(() => props.project && agents.byId(context.value.preferredExecutionAgentId)?.connected
-  && agents.byId(context.value.preferredExecutionAgentId)?.operations?.includes('git.branch'))
+const agent = computed(() => agents.byId(context.value.preferredExecutionAgentId))
+const available = computed(() => props.project && agent.value?.connected && agent.value.operations?.includes('git.branch'))
 const busy = computed(() => actions.busy || props.loading)
 const disabled = computed(() => !available.value || !chat.current)
 const worktrees = computed(() => props.repository?.worktrees || [])
@@ -190,10 +190,9 @@ const workspaceOptions = computed(() => [...worktrees.value]
   .sort((a, b) => Number(b.path === props.repository?.repository) - Number(a.path === props.repository?.repository)
     || Number(Boolean(b.main)) - Number(Boolean(a.main))))
 const worktreesEnabled = computed(() => Boolean(context.value.sessionProfile?.worktreesEnabled))
-const canCreate = computed(() => worktreesEnabled.value && props.project?.defaultExecutionAgentId === context.value.preferredExecutionAgentId
-  && worktrees.value.some(item => item.path === props.project.defaultCurrentDirectory))
+const canCreate = computed(() => worktreesEnabled.value && Boolean(props.repository?.projectCheckout))
 const currentWorktree = computed(() => worktrees.value.find(item => item.path === props.repository?.repository))
-const currentBranch = computed(() => currentWorktree.value ? currentWorktree.value.branch : props.repository?.branch)
+const currentBranch = computed(() => props.repository?.branch)
 const pendingRemoval = computed(() => actions.pendingRemoval?.sessionId === chat.current?.id
   && actions.pendingRemoval?.agentId === context.value.preferredExecutionAgentId
   && actions.pendingRemoval?.currentDirectory === context.value.currentDirectory
@@ -222,7 +221,16 @@ const rows = computed(() => [
   { label: 'Zielbranch', icon: 'arrow_forward', value: props.targetBranch || 'Nicht eingerichtet', disabled: disabled.value || busy.value, edit: () => { targetDraft.value = props.targetBranch; targetOpen.value = true } },
   { label: 'Remote', icon: 'cloud_queue', value: props.remote || 'Nicht eingerichtet', disabled: props.remoteDisabled, edit: () => emit('edit-remote') }
 ])
-watch(() => chat.current?.id, () => { picker.value = null; targetOpen.value = false })
+let workspaceRevision = 0, branchPrompt
+function closeDialogs() {
+  workspaceRevision++
+  picker.value = null
+  targetOpen.value = false
+  branchPrompt?.hide()
+}
+watch([() => chat.current?.id, () => context.value.preferredExecutionAgentId, () => context.value.currentDirectory,
+  () => props.repository?.repository], closeDialogs, { flush: 'sync' })
+onScopeDispose(closeDialogs)
 
 function openPicker(kind) {
   selected.value = kind === 'workspace' ? props.repository?.repository : currentBranch.value
@@ -231,77 +239,76 @@ function openPicker(kind) {
   if (kind === 'workspace') emit('inspect-worktrees')
 }
 async function openSession(session) {
+  const revision = workspaceRevision
   const failure = await router.push({ name: 'chat', query: { session: session.id, ...(session.projectId ? { project: session.projectId } : {}) } })
-  if (!failure) picker.value = null
+  if (!failure && revision === workspaceRevision) picker.value = null
 }
 
 async function copyPath() {
   try { await copyToClipboard(context.value.currentDirectory); $q.notify({ type: 'positive', message: 'Pfad kopiert.' }) }
   catch { $q.notify({ type: 'negative', message: 'Der Pfad konnte nicht kopiert werden.' }) }
 }
-async function run(action, values = {}) {
+async function run(action, values, revision = workspaceRevision) {
+  if (!picker.value || revision !== workspaceRevision) return
+  const sessionId = chat.current?.id, repository = props.repository?.repository
+  const activeRemoval = action === 'remove' && values.directory === repository
   try {
-    if (await actions.workspaceAction(action, values, props.repository?.repository)) {
-      emit('changed')
-      return true
+    if (!await actions.workspaceAction(action, values, repository) || chat.current?.id !== sessionId) return
+    if (revision !== workspaceRevision) {
+      if (activeRemoval || action === 'select') emit('changed')
+      return
     }
-  } catch { /* Central API toast. */ }
-  return false
-}
-async function selectWorkspace(path, create = false) {
-  if (await run('select', { directory: path, create })) picker.value = null
-}
-function removalContext() {
-  return JSON.stringify([chat.current?.id, context.value.preferredExecutionAgentId, context.value.currentDirectory, props.repository?.repository])
-}
-async function remove(action, values, location, sessionId, active = false) {
-  try {
-    if (!await actions.workspaceAction(action, values, props.repository?.repository) || chat.current?.id !== sessionId) return
-    if (location === removalContext()) {
+    if (activeRemoval || action === 'select' || action === 'branch-switch') picker.value = null
+    if (action === 'remove' || action === 'branch-delete') {
       if (selected.value === (values.directory || values.name)) selected.value = null
       emit('removed', action, values)
-    } else if (active) emit('changed')
-    if (active) picker.value = null
+    } else emit('changed')
   } catch { /* Central API toast. */ }
 }
 async function removeWorktree(path) {
   const canRemove = () => available.value && !actions.messageDisabled && worktrees.value.some(item => item.path === path && !item.main && !item.locked)
   if (!canRemove()) return
-  const location = removalContext(), sessionId = chat.current?.id
-  const active = props.repository?.repository === path
+  const revision = workspaceRevision
   const sessions = worktrees.value.find(item => item.path === path)?.sessions || []
-  const impact = sessions.length ? ` ${sessions.length} Session${sessions.length === 1 ? '' : 's'} wechseln zu Lokal: ${sessions.map(item => item.title || 'Ohne Titel').join(', ')}.` : ''
+  const impact = sessions.length ? ` ${sessions.length} Session${sessions.length === 1 ? '' : 's'} wechseln zu Lokal: ${sessions.map(sessionTitle).join(', ')}.` : ''
   const message = `Worktree „${path}“ entfernen? Nicht committete Änderungen sowie zusätzliche und ignorierte Dateien wie .env werden unwiderruflich gelöscht. Commits, die durch keinen Branch gesichert sind, können danach verloren gehen. Vorhandene Branches und Sessions bleiben erhalten.${impact}`
   if (!await confirm(message, 'Worktree entfernen', { okLabel: 'Entfernen' })) return
-  if (location !== removalContext() || !canRemove()) return
-  await remove('remove', { directory: path, force: true }, location, sessionId, active)
+  if (canRemove()) await run('remove', { directory: path, force: true }, revision)
 }
 async function selectBranch(name) {
   if (name === currentBranch.value) return
+  const revision = workspaceRevision
   if (!currentBranch.value && !await confirm(`Zu Branch „${name}“ wechseln? Commits des losgelösten Stands, die durch keinen Branch gesichert sind, können danach verloren gehen. Sichere sie bei Bedarf zuerst mit „Branch erstellen“.`, 'Losgelösten Stand verlassen', { okLabel: 'Wechseln' })) return
-  if (await run('branch-switch', { name })) picker.value = null
+  await run('branch-switch', { name }, revision)
+}
+function canDeleteBranch(name) {
+  return available.value && !actions.messageDisabled && name !== props.targetBranch && name !== currentBranch.value
+    && !worktrees.value.some(item => item.branch === name)
 }
 async function removeBranch(name) {
   const target = props.targetBranch
-  const canRemove = () => available.value && !actions.messageDisabled && props.targetBranch === target && name !== target && name !== currentBranch.value
-    && props.repository?.localBranches?.includes(name) && !worktrees.value.some(item => item.branch === name)
+  const canRemove = () => canDeleteBranch(name) && props.targetBranch === target && props.repository?.localBranches?.includes(name)
   if (!canRemove()) return
-  const location = removalContext(), sessionId = chat.current?.id
+  const revision = workspaceRevision
   if (await confirm(`Lokalen Branch „${name}“ löschen? Der Branch muss vollständig im Zielbranch enthalten sein.`, 'Branch löschen', { okLabel: 'Löschen' })
-    && location === removalContext() && canRemove()) await remove('branch-delete', { name, target_branch: target }, location, sessionId)
+    && canRemove()) await run('branch-delete', { name, target_branch: target }, revision)
 }
 function promptBranch(rename) {
-  $q.dialog({
+  const revision = workspaceRevision, branch = currentBranch.value
+  branchPrompt = $q.dialog({
     title: rename ? 'Branch umbenennen' : 'Branch erstellen', transitionDuration: 0,
     message: rename ? 'Worktree-Name und Pfad bleiben gleich. Veröffentlichte Branches werden hier nicht umbenannt.' : 'Legt einen Branch vom aktuellen Stand an. Kein Branchwechsel oder Commit.',
-    prompt: { model: rename ? currentBranch.value : '', label: 'Branchname', maxlength: 300, outlined: true, dense: true, isValid: value => Boolean(value.trim()) },
+    prompt: { model: rename ? branch : '', label: 'Branchname', maxlength: 300, outlined: true, dense: true, isValid: value => Boolean(value.trim()) },
     cancel: { label: 'Abbrechen', flat: true, noCaps: true }, ok: { label: 'Speichern', color: 'primary', noCaps: true }
-  }).onOk(name => run(rename ? 'branch-rename' : 'branch-create', { name: name.trim() }))
+  }).onOk(name => {
+    if (branch === currentBranch.value) run(rename ? 'branch-rename' : 'branch-create', { name: name.trim() }, revision)
+  }).onDismiss(() => { branchPrompt = null })
 }
 async function setTarget(target) {
-  if (busy.value) return
+  if (!targetOpen.value || busy.value) return
+  const revision = workspaceRevision
   try {
-    await actions.setTarget(target)
+    if (!await actions.updateTarget({ target_branch: target }) || revision !== workspaceRevision) return
     emit('changed')
     targetOpen.value = false
     $q.notify({ type: 'positive', message: 'Zielbranch gespeichert.' })

@@ -17,12 +17,9 @@ The submitted invocation remains visible; internal workflow instructions are pro
 Skill discovery, package installation and executable plugin hooks are
 outside this first extension contract.
 
-`POST /commands/catalog` accepts an owned session ID or explicit browser-draft
-context. Stored sessions use their server-side workspace; draft discovery does not
-create storage or prepare a worktree. Providers return relevant command names and
-controlled German reasons for unavailable commands. Responses contain menu metadata,
-not execution handlers or model instructions. Preparation rechecks actual state on
-submission, and normal agent permissions remain authoritative.
+`POST /commands/catalog` takes an optional owned session ID and returns menu
+metadata, not execution handlers or model instructions. Discovery does not probe Git.
+Submission checks live state and normal agent permissions.
 
 The composer palette opens as a bounded, scrollable overlay above the composer.
 Choosing a suggestion by click, Enter or Tab inserts `/name `, retaining existing argument
@@ -55,23 +52,23 @@ not fetch and never replaces an explicitly saved target with a discovered defaul
 
 Session templates contain no Git configuration. Before session creation, the **Arbeitsbereich**
 field above the composer offers **Lokal**, **Neuer Worktree**, and registered project worktrees.
-New project sessions can override the project default before creation. Worktrees
-require the configured project computer and repository. Without a workspace the
+New project sessions can override the project default before creation. Creating a
+worktree requires the configured project computer and repository. Without a workspace the
 field shows **Nicht verfügbar**; a selected offline computer does not change an
-existing selection. A worktree is an ordinary session working directory, not a session
-lock or ownership relation. Sessions can change computer or directory through normal
-settings and tools, including leaving a missing worktree. The Git app offers registered
-worktrees as directory choices. Switching preserves the conversation and leaves all files
-in their original directory. In a session with an assigned worktree, Git shortcuts
-require that checkout on its owning computer rather than picking a different repository.
+existing selection.
+
+Git resolves the checkout from the current directory on the selected computer,
+including subdirectories. Switching leaves uncommitted changes in the previous checkout.
+
+Branch actions and explicit selection require a registered checkout, not a visible main worktree.
 Template worktree support gates creation and selection, not later template changes,
 directory changes or session deletion.
 Existing-session management follows the session's computer and Git inventory, even
 after project defaults change. **Lokal** is Git's main checkout; new creation still
 uses the configured project computer and repository. Initial creation rejects a
 different selected directory instead of silently replacing it. If automatic creation
-fails on normal session start, the session keeps the regular working directory and
-the web app shows a warning. Explicit Git operations keep their usual validation.
+fails on normal session start, the run waits for an [explicit decision](questions.md)
+before working in the proposed directory. Explicit Git operations keep their usual validation.
 The Git app displays the workspace path with a copy action. Opening it in a browser
 draft does not create a session or prepare a worktree.
 
@@ -119,15 +116,12 @@ Hooks and checkout filters are disabled during automatic preparation.
 Linked metadata descendants and alternate object stores are rejected rather than
 following them beyond the authorized metadata directory.
 
-The session persists its original repository, remote, target and selected worktree path.
-Git is the source of truth for inventory and the current branch; no shared target registry
-or database migration is needed. Target overrides remain session-scoped and apply only
-to the matching computer and repository; entering another repository ignores the old
-target. Git commands resolve worktree membership from Git, including when the current
-directory is a subdirectory or the conversation was forked. Stored workspace modes
-do not block ordinary session operations.
-Repeated preparation
-recovers only a completed matching worktree and does not reset existing work.
+The Git app and commands share one target resolver. The last manual selection and
+the creation base each require a matching computer and private Git directory.
+Neither selects a directory. Project defaults apply only to the project repository
+and its worktrees on that computer. Git mutations check the requested computer and directory.
+
+Repeated preparation recovers only a completed matching worktree and does not reset existing work.
 The Agent keeps a private preparation record with the repository metadata identity,
 target and base commit. A process-shared lock and the filesystem mutation lock protect preparation.
 New worktrees use an independent creation identity in the existing preparation record;
@@ -228,8 +222,8 @@ selection and ingress semantics.
 | `/git-pr` | Commit task changes if needed, incorporate the fetched remote target in the source worktree, review, check, normally push to the selected publication branch and create or update the PR. Never update the local target or merge the PR. |
 | `/git-sync` | Fetch and fast-forward the clean original project checkout without switching branches or discarding work. |
 
-`git-finish` and `git-merge` pass the effective `fetchBeforeActions` preference and
-the frozen `baseCommit` to the agent through the existing command context. The agent,
+`git-finish` and `git-merge` pass the effective `fetchBeforeActions` preference and,
+when available, the matching `baseCommit` to the agent through the existing command context. The agent,
 not another host merge engine, performs permitted fetching, integration, conflict
 resolution and verification. A failed/denied fetch or divergent remote target keeps
 the existing local workflow with a reported fallback, never bypassing permissions.
@@ -260,16 +254,11 @@ branch must differ from the target. Detached HEAD is valid for review, commit, F
 Merge and PR. PR preserves the current branch or detached HEAD, rebases own unpublished
 commits onto the fetched target only when needed and publishes the reviewed commit with an explicit remote-branch refspec. The selected
 remote publication branch is passed explicitly as the PR source; no local branch is created or switched,
-so the saved branch binding remains valid on retry. If a suitable worktree
-is missing, the agent asks the user to select a
-suitable worktree in the Git app rather than creating or switching one implicitly.
+so retries can verify the original branch. If a required worktree is missing,
+the agent asks for a selection rather than moving changes.
 Review also works in a local repository; sync needs a remote and target.
-Git actions keep the session directory unchanged. Use `git -C` for Git operations in the target
-checkout, or a directory change scoped to one shell call if needed. Do not use `change_directory`.
-Shortened prompts apply to newly prepared actions; retained command messages keep their saved text.
-MatoLoop owns worktree creation/selection/removal and owner/path/target binding safeguards,
-not a second Git workflow. Missing Git prerequisites do not reject command admission;
-access, repository identity and retry checks on the selected remote name and branch remain enforced.
+Directory and branch changes must stay within the requested task. Recheck Git after a switch.
+Missing Git prerequisites do not reject command admission; access and retry checks still apply.
 An unavailable selected computer can still pause queue admission through the normal error path.
 
 `/git-push` inspects the current Git state. If a separate worktree's current HEAD is contained in the
@@ -348,8 +337,9 @@ messaging commands never create an unrelated empty session. Web submission can
 start a new session using its explicit draft configuration. Existing command source,
 run-ID deduplication, channel pairing, questions, approvals and outbox delivery apply.
 A busy session does not silently queue a messaging publication command for later.
-Coding commands are rejected as in-run continuations. Retry revalidates the saved
-executor, directory and command context before dispatching a new run.
+Coding commands are rejected as in-run continuations. Queued Git commands and retries
+revalidate the saved computer, directory and Git context before dispatch. A change of
+workspace does not retarget an existing request, even within the same checkout.
 Saved command names with underscores remain readable for retries and workspace
 admission; new preparations and retries store canonical hyphenated names.
 Opening or selecting in the web palette never starts an agent or creates a session.

@@ -204,33 +204,16 @@ describe('chat message queue', () => {
     expect(global.URL.revokeObjectURL).not.toHaveBeenCalled()
   })
 
-  it('does not publish a migrated queue after switching accounts', async () => {
+  it.each(['/git-check', '/git-build Task'])('keeps untargeted Git requests recoverable: %s', async content => {
     const chat = useChatStore()
-    await saveChatOutboxEntry({ id: 'legacy', ownerUserId: 'user-1', sessionId: null,
-      content: '/git-build Private task', attachments: [], queuedAt: new Date().toISOString() })
-    let finishSave
-    const save = vi.spyOn(outboxStorage, 'saveChatOutboxEntries')
-      .mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve }))
-    try {
-      const loading = chat.loadQueuedMessages()
-      await vi.waitFor(() => expect(finishSave).toBeTypeOf('function'))
-      chat.setDraftOwner('user-2')
-      await chat.outboxLoadPromise
-      finishSave()
-      await loading
-      expect(Object.values(chat.queuedMessages).flat()).toEqual([])
-    } finally { save.mockRestore() }
-  })
-
-  it('creates migrated follow-ups with clean delivery state', async () => {
-    const chat = useChatStore()
+    activeSession(chat)
     await saveChatOutboxEntry({ id: 'legacy', ownerUserId: 'user-1', sessionId: 'session-1',
-      content: '/git-build Task', attachments: [], queuedAt: new Date().toISOString(),
-      paused: true, sentMessageId: 'accepted-message' })
+      content, attachments: [], queuedAt: new Date().toISOString() })
     await chat.loadQueuedMessages()
-    chat.cancelQueueDrain()
-    const finish = (await loadChatOutbox('user-1')).find((entry) => entry.afterRunId === 'legacy')
-    expect([finish.paused, finish.sentMessageId]).toEqual([false, undefined])
+    await chat.drainOutbox()
+    await chat.resumeQueuedSend()
+    await chat.drainOutbox()
+    expect([api.post.mock.calls.length, chat.activeQueuedMessages[0].paused]).toEqual([0, true])
   })
 
   it('preserves a new-chat draft when a Git shortcut creates the session', async () => {
@@ -617,14 +600,14 @@ describe('chat message queue', () => {
       .toEqual([1, true, false])
   })
 
-  it('does not pin ordinary messages to a worktree when handing them to the server queue', async () => {
+  it.each(['Nachricht', '/git-check'])('pins only Git commands to the selected computer and directory: %s', async text => {
     const chat = useChatStore()
     activeSession(chat)
-    Object.assign(chat.current, { workspaceMode: 'worktree', codingWorkspace: { path: '/worktree' } })
+    Object.assign(chat.current, { preferredExecutionAgentId: 'agent', currentDirectory: '/new/src' })
     api.post.mockResolvedValue({ data: { queued: true } })
-    await chat.send('Nachricht')
+    await chat.send(text)
     await chat.drainOutbox()
-    expect(api.post.mock.calls[0][1]).not.toHaveProperty('expected_worktree_path')
+    expect(api.post.mock.calls[0][1].expected_workspace).toEqual(text === '/git-check' ? ['agent', '/new/src'] : undefined)
   })
 
   it('saves a direct message before adding it to the active run, ahead of queued messages', async () => {

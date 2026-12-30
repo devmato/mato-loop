@@ -9,6 +9,7 @@ import { Notify } from 'quasar'
 import { useWorkspaceStore } from 'stores/workspace'
 
 const inWorktree = (path, directory) => Boolean(directory && (path === directory || path?.startsWith(`${directory}/`)))
+const expectedWorkspace = session => [session.preferredExecutionAgentId, session.currentDirectory]
 
 const gitNotices = {
   'branch-create': { pending: 'Branch wird erstellt …', success: 'Branch erstellt.' },
@@ -16,17 +17,6 @@ const gitNotices = {
   'branch-switch': { pending: 'Branch wird gewechselt …', success: 'Branch gewechselt.' },
   'branch-delete': { pending: 'Branch wird gelöscht …', success: 'Branch gelöscht.' },
   remove: { pending: 'Worktree wird entfernt …', success: 'Worktree entfernt.' }
-}
-
-export function gitFinishEntry(entry) {
-  return {
-    id: randomUuid(), ownerUserId: entry.ownerUserId, sessionId: entry.sessionId, projectId: entry.projectId,
-    content: '/git-finish', attachments: [], activeFile: null, options: entry.options, controlCenter: entry.controlCenter,
-    agentProfileId: entry.agentProfileId || entry.options?.agentProfileId || null,
-    ...(entry.expectedWorktreePath ? { expectedWorktreePath: entry.expectedWorktreePath } : {}),
-    afterRunId: entry.id, sourceType: 'followup', paused: false,
-    queuedAt: new Date(Date.parse(entry.queuedAt) + 1).toISOString()
-  }
 }
 
 export const useGitActionStore = defineStore('git-actions', {
@@ -57,7 +47,9 @@ export const useGitActionStore = defineStore('git-actions', {
     },
     async workspaceAction(action, values = {}, repository = null) {
       const chat = useChatStore(), session = chat.current
-      if (!session || this.messageDisabled || (!['branch-create', 'branch-delete', 'remove'].includes(action) && this.busy)) return false
+      const removing = action === 'remove' || action === 'branch-delete'
+      if (!session || (removing || action === 'branch-create' ? this.messageDisabled : this.busy)) return false
+      const payload = { ...values, expected_workspace: expectedWorkspace(session) }
       const workspace = useWorkspaceStore()
       if ((action === 'select' && workspace.hasDirtyEditors)
         || (['branch-switch', 'remove'].includes(action) && workspace.hasDirtyFiles(
@@ -70,7 +62,7 @@ export const useGitActionStore = defineStore('git-actions', {
       try {
         if (action === 'select') {
           const select = () => api.put(`/coding/sessions/${session.id}/workspace`, {
-            ...values, ...(values.create && !values.restore ? { worktree_id: randomUuid() } : {})
+            ...payload, ...(values.create && !values.restore ? { worktree_id: randomUuid() } : {})
           })
           const notice = values.restore && values.create
             ? { pending: 'Worktree wird wiederhergestellt …', success: 'Worktree wiederhergestellt.' }
@@ -83,26 +75,15 @@ export const useGitActionStore = defineStore('git-actions', {
             Object.assign(chat.current, data)
             useControlCenterStore().syncSession(chat.current)
           }
-          if (data.codingWorkspace?.warningCode) await chat.refreshSession(session.id)
+          if (data.worktreeWarning) await chat.refreshSession(session.id)
         } else {
-          const mutate = () => api.post(`/coding/sessions/${session.id}/git`, { action, directory: session.currentDirectory, ...values })
-          if (action === 'remove' || action === 'branch-delete') {
-            this.pendingRemoval = {
-              action, sessionId: session.id, agentId: session.preferredExecutionAgentId,
-              currentDirectory: session.currentDirectory, repository, target: values.directory || values.name
-            }
-            const losesWorkspace = action === 'remove' && inWorktree(session.currentDirectory, values.directory)
-            await withRemovalNotice(mutate, gitNotices[action])
-            if (losesWorkspace) {
-              this.removedWorkspaces[session.id] = { agentId: this.pendingRemoval.agentId, directory: values.directory }
-            }
-            // A failed refresh does not undo a committed Git removal.
-            await this.refreshWorkspace(session.id)
-          } else {
-            if (Object.hasOwn(gitNotices, action)) await withRemovalNotice(mutate, gitNotices[action])
-            else await mutate()
-            await chat.refreshSession(session.id)
+          const [agentId, currentDirectory] = payload.expected_workspace
+          if (removing) this.pendingRemoval = { action, sessionId: session.id, agentId, currentDirectory, repository, target: values.directory || values.name }
+          await withRemovalNotice(() => api.post(`/coding/sessions/${session.id}/git`, { action, ...payload }), gitNotices[action])
+          if (action === 'remove' && inWorktree(currentDirectory, values.directory)) {
+            this.removedWorkspaces[session.id] = { agentId, directory: values.directory }
           }
+          if (removing) await this.refreshWorkspace(session.id)
         }
         return true
       } finally {
@@ -110,12 +91,19 @@ export const useGitActionStore = defineStore('git-actions', {
         this.managing = false
       }
     },
-    async setTarget(targetBranch) {
+    async updateTarget(values) {
       const chat = useChatStore()
-      if (!chat.current || this.busy) return
+      if (!chat.current || this.busy) return null
+      const session = chat.current
       chat.sessionSettingsPending += 1
       try {
-        await this.updateTarget({ target_branch: targetBranch })
+        const { data } = await api.put(`/coding/sessions/${session.id}/target`, { ...values, expected_workspace: expectedWorkspace(session) })
+        if (data.projectId && values.remote) {
+          const projects = useProjectStore()
+          projects.revision++
+          projects.items = projects.items.map(item => item.id === data.projectId ? { ...item, gitRemote: values.remote } : item)
+        }
+        return session.id
       } finally { chat.sessionSettingsPending -= 1 }
     },
     async run(name, argumentsList = []) {
@@ -138,20 +126,6 @@ export const useGitActionStore = defineStore('git-actions', {
         preserveDraft: true, activeFile: null
       })
       return sessionId || result?.sessionId || null
-    },
-    async updateTarget(values) {
-      const chat = useChatStore()
-      if (!chat.current) return null
-      const id = chat.current.id
-      const { data } = await api.put(`/coding/sessions/${id}/target`, values)
-      if (chat.current?.id === id) chat.current.codingWorkspace = data.codingWorkspace
-      chat.updateCachedSession(id, session => ({ ...session, codingWorkspace: data.codingWorkspace }))
-      if (data.projectId && values.remote !== undefined) {
-        const projects = useProjectStore()
-        projects.revision += 1
-        projects.items = projects.items.map(project => project.id === data.projectId ? { ...project, gitRemote: values.remote } : project)
-      }
-      return id
     }
   }
 })

@@ -131,8 +131,8 @@ it('does not replace a new context catalog with a late previous response', async
   let resolvePrevious
   api.post.mockImplementationOnce(() => new Promise(resolve => { resolvePrevious = resolve }))
     .mockResolvedValueOnce({ data: { items: [{ name: 'current-task' }] } })
-  const previous = commands.load({ session_id: 'previous' })
-  await commands.load({ session_id: 'current' })
+  const previous = commands.load('previous')
+  await commands.load('current')
   resolvePrevious({ data: { items: [{ name: 'previous-task' }] } })
   await previous
   expect(commands.items.map(command => command.name)).toEqual(['current-task'])
@@ -333,7 +333,7 @@ it('keeps the selected Git view and only refreshes changes after a run in the sa
   expect(root.textContent).toContain('Arbeitsbereich der Session wird geladen')
   expect(api.post).not.toHaveBeenCalledWith('/coding/repository', expect.objectContaining({ current_directory: '/draft' }), expect.anything())
   chat.current = { id: 'session', preferredExecutionAgentId: 'agent', currentDirectory: '/repo' }
-  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/repository', expect.objectContaining({ current_directory: '/repo' }), expect.anything()))
+  await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/repository', expect.objectContaining({ session_id: 'session', current_directory: '/repo' }), expect.anything()))
   const count = (method, route) => method.mock.calls.filter(([url]) => url === route).length
   const probes = count(api.post, '/coding/repository'), changes = count(api.get, '/workspace/git-changes')
   chat.running = true
@@ -347,6 +347,10 @@ it('keeps the selected Git view and only refreshes changes after a run in the sa
   await vi.waitFor(() => expect(root.textContent).toContain('Kein Git-Repository in /outside auf Testcomputer.'))
   await vi.waitFor(() => expect(count(api.post, '/coding/repository')).toBe(probes + 1))
   expect(git.view).toBe('changes')
+  useExecutionAgentStore().items[0].connected = false
+  chat.current = { ...chat.current, currentDirectory: '/repo', recoveryAvailable: true }
+  await nextTick()
+  expect([...root.querySelectorAll('button')].find(button => button.textContent.includes('Worktree neu anlegen'))?.disabled).toBe(true)
 })
 
 it('adds Git once per new project draft without opening it or creating a session', async () => {
@@ -524,7 +528,7 @@ it.each([[false, true], [true, true], [false, false]])('rechecks worktree availa
   Object.assign(chat.drafts.newSession.options, { preferredExecutionAgentId: 'agent', currentDirectory: '/repo', sessionProfile: { worktreesEnabled: enabled } })
   useProjectStore().items = [{ id: 'project', defaultExecutionAgentId: 'agent', defaultCurrentDirectory: '/repo' }]
   useExecutionAgentStore().items = [{ id: 'agent', connected: true, operations: ['git.repository', 'git.worktree'] }]
-  const info = { repository: '/repo', remotes: [], defaultRemote: null, defaultBranch: 'main', targetHasCommit: false }
+  const info = { repository: '/repo', remotes: [], defaultRemote: null, targetBranch: 'main', targetHasCommit: false }
   const probeError = { response: { status: 403, data: { error: { code: 'permission.denied' } } } }
   let fail = initialError
   api.post.mockImplementation(async () => {
@@ -553,28 +557,12 @@ it.each([[false, true], [true, true], [false, false]])('rechecks worktree availa
   await vi.waitFor(() => expect(chat.activeContext.workspaceMode).toBe('worktree'))
 })
 
-it('keeps the standalone workspace information read-only for existing sessions even offline', async () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const chat = useChatStore()
-  chat.outboxLoaded = true
-  root = document.createElement('div')
-  document.body.append(root)
-  app = createApp({ render: () => h(WorkspaceField, { session: chat.activeContext }) })
-  app.use(pinia).use(Quasar, quasarOptions).mount(root)
-  expect(root.textContent).toContain('Nicht verfügbar')
-  chat.current = { id: 'current', preferredExecutionAgentId: 'agent', currentDirectory: '/repo', workspaceMode: 'worktree' }
-  useExecutionAgentStore().items = [{ id: 'agent', connected: false }]
-  await nextTick()
-  expect([root.textContent.includes('Worktree'), root.querySelector('[role="combobox"]')]).toEqual([true, null])
-})
-
 it('groups existing worktrees below local and new without repeating their type', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   useProjectStore().items = [{ id: 'project', defaultExecutionAgentId: 'agent', defaultCurrentDirectory: '/repo' }]
   useExecutionAgentStore().items = [{ id: 'agent', connected: true, operations: ['git.repository', 'git.worktree'] }]
-  api.post.mockResolvedValue({ data: { repository: '/repo', defaultBranch: 'main', worktrees: [
+  api.post.mockResolvedValue({ data: { repository: '/repo', targetBranch: 'main', worktrees: [
     { path: '/existing', branch: 'task' }, { path: '/repo', branch: 'main' }, { path: '/other', branch: 'feature' }
   ] } })
   root = document.createElement('div')
@@ -602,9 +590,10 @@ it('keeps the selected workspace unchanged after a failed switch', async () => {
   setActivePinia(createPinia())
   const chat = useChatStore()
   chat.outboxLoaded = true
-  chat.current = { id: 'session', currentDirectory: '/original' }
+  chat.current = { id: 'session', preferredExecutionAgentId: 'agent', currentDirectory: '/original' }
   api.put.mockRejectedValueOnce(new Error('blocked'))
   await expect(useGitActionStore().workspaceAction('select', { directory: '/existing' })).rejects.toThrow('blocked')
+  expect(api.put).toHaveBeenCalledWith('/coding/sessions/session/workspace', { directory: '/existing', expected_workspace: ['agent', '/original'] })
   expect(chat.current.currentDirectory).toBe('/original')
 })
 
@@ -658,7 +647,7 @@ it('creates a branch from the workspace panel using the standard prompt', async 
   await nextTick()
   ;[...document.querySelectorAll('.q-dialog button')].find(button => button.textContent === 'Speichern').click()
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/sessions/session/git', {
-    action: 'branch-create', directory: '/repo', name: 'task'
+    action: 'branch-create', name: 'task', expected_workspace: ['agent', '/repo']
   }))
 })
 
@@ -722,13 +711,16 @@ it('lists the current workspace first and only activates a workspace through its
   document.querySelector('[aria-label="Aktionen für Worktree first"]').click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Arbeitsbereich /worktrees/first aktivieren"]')).not.toBeNull())
   document.querySelector('[aria-label="Arbeitsbereich /worktrees/first aktivieren"]').click()
-  await vi.waitFor(() => expect([parentPath, rowActions, select.mock.calls]).toEqual(['/worktrees/', 0, [['select', { directory: '/worktrees/first', create: false }, '/worktrees/selected']]]))
+  await vi.waitFor(() => expect([parentPath, rowActions, select.mock.calls]).toEqual(['/worktrees/', 0, [['select', { directory: '/worktrees/first' }, '/worktrees/selected']]]))
 })
 
-it.each([false, true])('asks before leaving a detached HEAD and respects the decision (%s)', async accepted => {
-  const confirm = vi.fn().mockResolvedValue(accepted)
+it.each([[false, false], [true, false], [true, true]])('leaves a detached HEAD only with current approval (accepted: %s, workspace changed: %s)', async (accepted, changed) => {
+  const confirm = vi.fn(async () => {
+    if (changed) chat.current.currentDirectory = '/other'
+    return accepted
+  })
   vi.mocked(useConfirm).mockReturnValueOnce({ confirm })
-  mountPanel({ repository: { repository: '/repo', branch: null, localBranches: ['task'] } })
+  const chat = mountPanel({ repository: { repository: '/repo', branch: null, localBranches: ['task'] } })
   const select = vi.spyOn(useGitActionStore(), 'workspaceAction').mockResolvedValue(true)
   root.querySelector('[aria-label="Branch bearbeiten"]').click()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Branch task markieren"]')).not.toBeNull())
@@ -740,15 +732,15 @@ it.each([false, true])('asks before leaving a detached HEAD and respects the dec
     'Losgelösten Stand verlassen', { okLabel: 'Wechseln' }
   ))
   await nextTick()
-  expect(select.mock.calls).toEqual(accepted ? [['branch-switch', { name: 'task' }, '/repo']] : [])
+  expect(select.mock.calls).toEqual(accepted && !changed ? [['branch-switch', { name: 'task' }, '/repo']] : [])
 })
 
 it('edits the target separately from branch switching', async () => {
-  const chat = mountPanel({
+  mountPanel({
     repository: { repository: '/repo', branch: 'main', localBranches: ['main', 'develop'] }, targetBranch: 'main'
   })
   useProjectStore().items = [{ id: 'project', gitRemote: 'origin' }]
-  api.put.mockResolvedValue({ data: { codingWorkspace: { targetBranch: 'develop' }, projectId: 'project' } })
+  api.put.mockResolvedValue({ data: { projectId: null } })
   root.querySelector('[aria-label="Zielbranch bearbeiten"]').click()
   await vi.waitFor(() => expect(document.querySelector('.q-dialog [role="combobox"]')).not.toBeNull())
   document.querySelector('.q-dialog [role="combobox"]').click()
@@ -756,9 +748,12 @@ it('edits the target separately from branch switching', async () => {
   ;[...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('develop')).click()
   await nextTick()
   document.querySelector('.q-dialog form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-  await vi.waitFor(() => expect([api.put.mock.calls, chat.current.codingWorkspace, useProjectStore().items[0].gitRemote]).toEqual([
-    [['/coding/sessions/session/target', { target_branch: 'develop' }]], { targetBranch: 'develop' }, 'origin'
+  await vi.waitFor(() => expect([api.put.mock.calls, useProjectStore().items[0].gitRemote]).toEqual([
+    [['/coding/sessions/session/target', { target_branch: 'develop', expected_workspace: ['agent', '/repo'] }]], 'origin'
   ]))
+  api.put.mockResolvedValue({ data: { projectId: 'project' } })
+  await useGitActionStore().updateTarget({ remote: 'upstream' })
+  expect(useProjectStore().items[0].gitRemote).toBe('upstream')
 })
 
 it('hides a pending inactive worktree and restores it if removal fails', async () => {
@@ -775,7 +770,7 @@ it('hides a pending inactive worktree and restores it if removal fails', async (
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Worktree task entfernen"]')).not.toBeNull())
   document.querySelector('[aria-label="Worktree task entfernen"]').click()
   await vi.waitFor(() => expect(api.post).toHaveBeenCalledWith('/coding/sessions/session/git', {
-    action: 'remove', directory: '/worktrees/task', force: true
+    action: 'remove', directory: '/worktrees/task', force: true, expected_workspace: ['agent', '/repo']
   }))
   expect(document.querySelector('[aria-label="Arbeitsbereich /worktrees/task markieren"]')).toBeNull()
   rejectDelete(new Error('failed'))

@@ -295,10 +295,13 @@ class ContinueRunRequest(_MessageInput):
     message_id: UUID
 
 
+ExpectedWorkspace = tuple[UUID | None, Annotated[str, Field(min_length=1, max_length=4096)] | None]
+
+
 class SendMessageRequest(_MessageInput):
     enqueue: StrictBool = False
     after_run_id: UUID | None = None
-    expected_worktree_path: str | None = Field(default=None, min_length=1, max_length=4096)
+    expected_workspace: ExpectedWorkspace | None = None
     run_id: UUID | None = None
 
 

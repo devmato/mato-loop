@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution.client import ExecutionClientError, ExecutionResult
-from mato_loop_backend.models import Project, UserAccount
+from mato_loop_backend.group_access import require_group_permission
+from mato_loop_backend.models import ChatSession, Project, UserAccount
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.coding import (
     RepositoryResult,
@@ -23,15 +24,16 @@ from mato_loop_backend.sessions.coding import (
     validate_git_branch,
     validate_git_remote,
 )
-from mato_loop_backend.sessions.service import (
-    SessionServiceError,
-    get_owned_session,
-)
+from mato_loop_backend.sessions.contracts import ExpectedWorkspace
+from mato_loop_backend.sessions.serialization import worktree_recovery_available
+from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
 
 router = APIRouter(prefix="/coding", dependencies=[Depends(require_user)])
 
 
 class RepositoryRequest(BaseModel):
+    session_id: UUID | None = None
+    project_id: UUID | None = None
     execution_agent_id: UUID
     current_directory: str = Field(min_length=1, max_length=4096)
     target_branch: str | None = Field(default=None, max_length=300)
@@ -47,13 +49,33 @@ async def repository(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> RepositoryResult:
     try:
-        return await inspect_repository(db, user.id, payload.execution_agent_id, payload.current_directory,
+        if payload.session_id:
+            session = await get_owned_session(db, payload.session_id, user.id)
+            if not session:
+                raise SessionServiceError(404, "session.notFound")
+            if (session.preferred_execution_agent_id, session.current_directory) != (payload.execution_agent_id, payload.current_directory):
+                raise SessionServiceError(409, "session.workspaceChanged")
+        else:
+            if payload.project_id:
+                await require_group_permission(db, user.id, "projects")
+            session = ChatSession(user_id=user.id, project_id=payload.project_id, preferred_execution_agent_id=payload.execution_agent_id)
+        info = await inspect_repository(db, user.id, payload.execution_agent_id, payload.current_directory,
                                         payload.target_branch, worktree_details=payload.worktree_details)
+        await resolve_git_target(db, session, info)
+        return info
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc
 
 
-class GitTargetRequest(BaseModel):
+class GitMutation(BaseModel):
+    expected_workspace: ExpectedWorkspace
+
+    def check_workspace(self, session):
+        if self.expected_workspace != (session.preferred_execution_agent_id, session.current_directory):
+            raise SessionServiceError(409, "session.workspaceChanged")
+
+
+class GitTargetRequest(GitMutation):
     remote: str | None = Field(default=None, min_length=1, max_length=200)
     target_branch: str | None = Field(default=None, min_length=1, max_length=300)
 
@@ -82,38 +104,29 @@ async def set_target(
 ) -> dict:
     try:
         session = await git_session(db, user, session_id)
+        payload.check_workspace(session)
         info = await inspect_repository(db, user.id, session.preferred_execution_agent_id, session.current_directory)
         if info.repository is None:
             raise SessionServiceError(409, "git.notRepository")
         if payload.remote is not None and payload.remote not in info.remotes:
             raise SessionServiceError(409, "git.remoteRequired")
-        binding = dict(resolve_git_target(session, None, info)[0])
-        if session.coding_workspace and not binding:
-            raise SessionServiceError(409, "git.worktreeChanged")
-        if binding.get("commonDirectory") and binding["commonDirectory"] != info.common_directory:
-            raise SessionServiceError(409, "git.worktreeChanged")
-        project = await db.scalar(select(Project).where(Project.id == session.project_id, Project.user_id == user.id)) if session.project_id else None
-        configured = (project is not None and project.default_execution_agent_id == session.preferred_execution_agent_id
-                      and (project.default_current_directory == info.repository
-                           or any(item.path == project.default_current_directory for item in info.worktrees)))
-        if configured and payload.remote is not None:
+        if not info.git_directory:
+            raise SessionServiceError(409, "executionAgent.updateRequired")
+        project, previous = await resolve_git_target(db, session, info)
+        if project and payload.remote:
             project.git_remote = payload.remote
-        if not binding:
-            binding = {"path": info.repository, "repository": info.repository,
-                       "executionAgentId": str(session.preferred_execution_agent_id)}
-        if payload.remote is not None:
-            binding["remote"] = payload.remote
-        binding.pop("remoteIdentity", None)
-        binding.update(targetBranch=payload.target_branch or binding.get("targetBranch") or (project.git_target_branch if configured else None) or info.default_branch,
-                       commonDirectory=info.common_directory)
-        session.coding_workspace = binding
+        session.coding_workspace = {**(session.coding_workspace or {}), "selection": {
+            "executionAgentId": str(session.preferred_execution_agent_id), "gitDirectory": info.git_directory,
+            "remote": payload.remote or previous.get("remote"),
+            "targetBranch": payload.target_branch or previous.get("targetBranch"),
+        }}
         await db.commit()
-        return {"codingWorkspace": binding, "projectId": str(project.id) if configured else None}
+        return {"projectId": str(project.id) if project and payload.remote else None}
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc
 
 
-class GitActionRequest(BaseModel):
+class GitActionRequest(GitMutation):
     action: Literal["remove", "branch-create", "branch-switch", "branch-rename", "branch-delete"]
     directory: str | None = Field(default=None, max_length=4096)
     name: str | None = Field(default=None, min_length=1, max_length=300)
@@ -138,21 +151,18 @@ async def git_action(session_id: UUID, payload: GitActionRequest,
     user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)]):
     try:
         session, _ = await workspace_session(db, user, session_id)
-        if payload.action != "remove" and payload.directory != session.current_directory:
-            raise SessionServiceError(409, "git.worktreeChanged")
+        payload.check_workspace(session)
         info = await inspect_repository(db, user.id, session.preferred_execution_agent_id, session.current_directory)
         if payload.action == "remove":
             await remove_worktree(db, session, info, payload.directory, force=payload.force)
         else:
-            root = next((item.path for item in info.worktrees if item.main), None)
-            directory = info.repository
-            if not root or not directory or not any(item.path == directory for item in info.worktrees):
+            if not any(item.path == info.repository for item in info.worktrees):
                 raise SessionServiceError(409, "git.worktreeChanged")
             client = await coding_client(db, user.id, session.preferred_execution_agent_id)
             if not payload.name:
                 raise SessionServiceError(422, "validation.required", field="name")
             await client.request("git.branch", {
-                "path": directory, "action": payload.action.removeprefix("branch-"),
+                "path": info.repository, "action": payload.action.removeprefix("branch-"),
                 "name": payload.name, "targetBranch": payload.target_branch,
             }, ExecutionResult)
         await db.commit()
@@ -163,7 +173,7 @@ async def git_action(session_id: UUID, payload: GitActionRequest,
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc
 
 
-class SessionWorkspaceRequest(BaseModel):
+class SessionWorkspaceRequest(GitMutation):
     directory: str | None = Field(default=None, max_length=4096)
     create: bool = False
     worktree_id: UUID | None = None
@@ -175,12 +185,13 @@ async def switch_workspace(session_id: UUID, payload: SessionWorkspaceRequest,
     user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)]):
     try:
         session, project = await workspace_session(db, user, session_id)
+        payload.check_workspace(session)
         policy = await select_session_workspace(db, session, project, payload.directory, create=payload.create,
                                                 worktree_id=payload.worktree_id, restore=payload.restore)
-        await persist_worktree_warning(db, session)
+        warning = await persist_worktree_warning(db, session) if payload.create else None
         await grant_session_workspace(db, session, policy)
         await db.commit()
-        return {"currentDirectory": session.current_directory, "workspaceMode": session.workspace_mode,
-                "codingWorkspace": session.coding_workspace}
+        return {"currentDirectory": session.current_directory, "worktreeWarning": warning is not None,
+                "recoveryAvailable": worktree_recovery_available(session)}
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc

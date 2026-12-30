@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -19,10 +19,6 @@ class CommandCatalogRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: UUID | None = None
-    project_id: UUID | None = None
-    execution_agent_id: UUID | None = None
-    current_directory: str | None = Field(default=None, max_length=4096)
-    workspace_mode: Literal["local", "worktree"] = "local"
 
 
 class CommandItem(BaseModel):
@@ -51,9 +47,7 @@ async def catalog(payload: CommandCatalogRequest, user: Annotated[UserAccount, D
             if session is None:
                 raise SessionServiceError(404, "session.notFound")
         else:
-            session = ChatSession(user_id=user.id, project_id=payload.project_id,
-                                  preferred_execution_agent_id=payload.execution_agent_id,
-                                  current_directory=payload.current_directory, workspace_mode=payload.workspace_mode)
+            session = ChatSession(user_id=user.id)
         return {"items": await command_catalog(db, session)}
     except SessionServiceError as exc:
         raise ApiError(exc.status_code, exc.code, field=exc.field, params=exc.params) from exc

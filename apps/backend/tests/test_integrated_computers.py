@@ -92,7 +92,7 @@ async def test_reset_keeps_bindings_but_retires_access_and_only_the_target_paths
         chat = ChatSession(user_id=user.id, preferred_execution_agent_id=agent.id, current_directory="/old",
                            coding_workspace={"executionAgentId": str(other.id), "path": "/keep"})
         switched = ChatSession(user_id=user.id, preferred_execution_agent_id=other.id, current_directory="/keep",
-                               coding_workspace={"executionAgentId": key}, workspace_mode="worktree",
+                               coding_workspace={"executionAgentId": key, "path": "/old"},
                                computer_directories={key: "/old", str(other.id): "/keep"})
         db.add_all([project, chat, switched])
         await db.flush()

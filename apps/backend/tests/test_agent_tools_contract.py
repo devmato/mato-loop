@@ -528,8 +528,6 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
     call = ToolCall("select", "select_execution_agent", {"agent_id": str(first.id)})
     context.tool_call = call
     context.session.session_type = "chat"
-    binding = {"mode": "local", "executionAgentId": str(uuid4()), "repository": "/repo", "path": "/repo"}
-    context.session.coding_workspace = binding
     context.session.control_center = {"terminal_auto_attach": True, "tabs": [{"app_id": "terminal"}]}
     context.db.scalar.return_value = first
     run = AgentRun(id=context.run_id, session_id=context.session.id, current_directory_snapshot="/srv/new")
@@ -543,7 +541,6 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
             if kwargs.get("with_for_update"):
                 AgentRuntime._session_settings[run.id] = RunSessionSettings(
                     session_profile={}, memory_mode="disabled", web_search_policy="available",
-                    coding_workspace=binding,
                 )
 
         context.db.refresh.side_effect = saved_while_waiting
@@ -559,7 +556,6 @@ async def test_execution_agent_tools_list_and_switch_with_scoped_approval(monkey
 
     assert switched.metadata["executionAgentChanged"] is True
     assert context.session.preferred_execution_agent_id == first.id
-    assert context.session.coding_workspace == binding
     assert context.session.control_center == {"tabs": [{"app_id": "terminal"}], **({"terminal_auto_attach": True} if saved_settings else {})}
     if saved_settings:
         assert not inspect(context.session).attrs.current_directory.history.has_changes()
@@ -619,16 +615,20 @@ async def test_integrated_switch_only_wakes_after_approval_and_binds_new_generat
 
 @pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("name", ["change_directory", "select_execution_agent"])
-async def test_workspace_tools_allow_changes_while_another_session_uses_the_destination(monkeypatch, tmp_path, name):
+async def test_git_check_follows_workspace_tools_even_with_a_legacy_worktree(monkeypatch, tmp_path, name):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.agent.session_settings import RunSessionSettings
     from mato_loop_backend.execution import DirectoryResult
+    from mato_loop_backend.sessions.coding import RepositoryResult
+    from mato_loop_backend.sessions.commands import parse_command, prepare_command
 
     agent_id, selected_id = uuid4(), uuid4()
     call = ToolCall("move", name, {"path": "/reserved"} if name == "change_directory" else {"agent_id": str(selected_id)})
     context = _context(tmp_path, call)
     context.session.session_type = "chat"
-    context.session.workspace_mode = "worktree" if name == "change_directory" else "local"
+    context.session.workspace_mode = "worktree"
+    context.session.coding_workspace = {"mode": "worktree", "executionAgentId": str(agent_id), "path": "/worktree",
+                                        "commonDirectory": "/repo/.git", "targetBranch": "stale", "remote": "old"}
     context.execution_client = SimpleNamespace(agent_id=agent_id, current_directory="/worktree",
                                                request=AsyncMock(return_value=DirectoryResult(path="/reserved")))
     run = AgentRun(id=context.run_id, execution_agent_id=agent_id, current_directory_snapshot="/worktree")
@@ -637,7 +637,6 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     context.db.execute.side_effect = [None, [("/reserved", {"_matoloop": {"codingCommand": {"name": "git-sync"}}}, None, uuid4(), "Other task", "running")]]
     monkeypatch.setattr(AgentRuntime, "_session_settings", {run.id: RunSessionSettings(
         session_profile={}, memory_mode="disabled", web_search_policy="available",
-        coding_workspace={"executionAgentId": str(agent_id), "path": "/worktree", "commonDirectory": "/project/.git"},
     )})
     monkeypatch.setattr(mock_tools_access, "allow", AsyncMock(return_value=True))
     monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve"}))
@@ -648,31 +647,36 @@ async def test_workspace_tools_allow_changes_while_another_session_uses_the_dest
     ).execute(call, context)
 
     assert json.loads(result.content)["currentDirectory"] == "/reserved"
+    probe = AsyncMock(return_value=RepositoryResult(repository="/reserved", commonDirectory="/repo/.git",
+        gitDirectory="/repo/.git/worktrees/reserved", branch="feature/task", remotes=[], defaultRemote=None, defaultBranch="main"))
+    monkeypatch.setattr("mato_loop_backend.sessions.git_commands.inspect_repository", probe)
+    git = (await prepare_command(context.db, context.session, parse_command("/git-check")))["context"]
+    probe.assert_awaited_once_with(context.db, context.session.user_id, agent_id if name == "change_directory" else selected_id, "/reserved")
+    assert (git["repository"], git["branch"], git["targetBranch"], git["remote"]) == ("/reserved", "feature/task", "main", None)
 
 
 @pytest.mark.usefixtures("mock_db_settings")
 @pytest.mark.parametrize("frozen_settings", [False, True])
-async def test_execution_agent_switch_leaves_and_restores_worktree_subdirectory(monkeypatch, tmp_path, frozen_settings):
+async def test_execution_agent_switch_probes_current_directory_and_restores_remembered_path(monkeypatch, tmp_path, frozen_settings):
     from mato_loop_backend.agent.runtime import AgentRuntime
     from mato_loop_backend.agent.session_settings import RunSessionSettings
-    from mato_loop_backend.execution import DirectoryResult, ExecutionClient
+    from mato_loop_backend.execution import DirectoryResult, ExecutionClient, ExecutionClientError
 
     agent_id, previous = uuid4(), uuid4()
     call = ToolCall("switch", "select_execution_agent", {"agent_id": str(agent_id)})
     context = _context(tmp_path, call)
     context.session.session_type = "chat"
-    context.session.workspace_mode = "worktree"
     context.session.preferred_execution_agent_id = previous
-    binding = {"mode": "worktree", "executionAgentId": str(previous), "path": "/worktree"}
-    context.session.coding_workspace = binding
     run = AgentRun(id=context.run_id, execution_agent_id=previous, current_directory_snapshot="/worktree/src")
     if frozen_settings:
         monkeypatch.setattr(AgentRuntime, "_session_settings", {run.id: RunSessionSettings(
-            session_profile={}, memory_mode="disabled", web_search_policy="available", coding_workspace=binding,
+            session_profile={}, memory_mode="disabled", web_search_policy="available",
         )})
     context.db.get.return_value = run
     context.db.scalar.return_value = ExecutionAgent(id=agent_id, user_id=context.session.user_id, home_directory="/home/user", home_filesystem_policy="auto")
-    resolve = AsyncMock(side_effect=[DirectoryResult(path="/home/user"), DirectoryResult(path="/worktree/src")])
+    resolve = AsyncMock(side_effect=[
+        ExecutionClientError("file.pathNotFound"), DirectoryResult(path="/home/user"), DirectoryResult(path="/worktree/src"),
+    ])
     monkeypatch.setattr(ExecutionClient, "request", resolve)
     monkeypatch.setattr(mock_tools_access, "allow", AsyncMock(return_value=True))
     monkeypatch.setattr(mock_tools_computer.execution_agent_connections, "snapshot", lambda _id: frozenset({"filesystem.resolve"}))
@@ -682,8 +686,8 @@ async def test_execution_agent_switch_leaves_and_restores_worktree_subdirectory(
     back = ToolCall("back", "select_execution_agent", {"agent_id": str(previous)})
     context.db.scalar.return_value = ExecutionAgent(id=previous, user_id=context.session.user_id, external_filesystem_policy="ask")
     result = await tool_registry.execute(back, context)
-    assert (run.execution_agent_id, json.loads(result.content)["currentDirectory"], context.session.coding_workspace) == (previous, "/worktree/src", binding)
-    assert [call.args[1] for call in resolve.await_args_list] == [{"path": "/home/user"}, {"path": "/worktree/src"}]
+    assert (run.execution_agent_id, json.loads(result.content)["currentDirectory"]) == (previous, "/worktree/src")
+    assert [call.args[1]["path"] for call in resolve.await_args_list] == ["/worktree/src", "/home/user", "/worktree/src"]
 
 
 @pytest.mark.usefixtures("mock_db_settings")

@@ -53,10 +53,10 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
     revision = source_files.working_revision("note.txt")
     source_files.write_file("session", "note.txt", "updated", mode="replace", expected_sha256=revision.sha256)
     now = datetime.now(UTC)
+    agent_id = uuid4()
     source = ChatSession(id=session_id, user_id=user_id, project_id=project_id, title="Source",
                          trust_level="private", private_integration_data_used=True,
-                         preferred_execution_agent_id=uuid4(), current_directory="/worktree",
-                         workspace_mode="worktree", coding_workspace={"mode": "worktree"})
+                         preferred_execution_agent_id=agent_id, current_directory="/worktree", coding_workspace={"path": "/old"})
     first, second, direct, result = sorted(uuid4() for _ in range(4))
     run_id = str(uuid4())
     messages = [
@@ -125,7 +125,7 @@ async def test_fork_copies_conversation_and_files_and_handles_transaction_failur
         copied_messages[1].provider_data["_matoloop"]["fileActions"],
         copied_attachment.file_root_id, copied_attachment.message_id, (target_files / "note.txt").read_text(), original_file.read_text(),
         [item["content"] for item in projection if item["role"] == "tool"], copied_fallback.content,
-    ) == ("Kopie: Source", "pending", project_id, "/worktree", {"mode": "worktree"}, "private", False, copied_messages[0].id,
+    ) == ("Kopie: Source", "pending", project_id, "/worktree", None, "private", False, copied_messages[0].id,
           f"Facts\nKeep {session_id} unchanged.\n## Source message IDs\n{copied_messages[0].id}\n", True,
            messages[0].content, messages[1].tool_calls,
           [{"root": "session", "rootIdentity": str(target.id), "filename": "note.txt", "path": "note.txt"}],

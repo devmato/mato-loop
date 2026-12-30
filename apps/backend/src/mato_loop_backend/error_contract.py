@@ -37,7 +37,6 @@ _MESSAGES = {
     "git.fetchFailed": "The current target branch could not be fetched from the remote.",
     "git.worktreeFailed": "The session worktree could not be prepared. Inspect existing state before retrying.",
     "git.worktreeChanged": "The workspace no longer matches the selected repository or computer.",
-    "git.worktreeOnOtherComputer": "Switch back to the computer that hosts the assigned Git worktree before using this command.",
     "session.queueContextChanged": "The destination settings no longer match the settings saved with this request.",
     "session.handoffPrivateTarget": "This handoff was not approved for a public session. Request a new handoff.",
     "session.queuePredecessorFailed": "The preceding request did not complete successfully.",

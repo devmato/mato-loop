@@ -46,7 +46,7 @@ Klicke auf einen Commit, um seine Datei-Diffs zu sehen. Bei Merge-Commits ist de
 
 ## Einen getrennten Worktree starten
 
-Worktrees stehen für Projekt-Sessions mit konfiguriertem Computer, Repository und einer Vorlage mit **Worktrees verwenden** zur Verfügung. **Coding** aktiviert die Option standardmäßig.
+Um einen Worktree in MatoLoop anzulegen, brauchst du ein Projekt mit konfiguriertem Computer und Repository sowie eine Vorlage mit **Worktrees verwenden**. **Coding** aktiviert die Option standardmäßig.
 
 1. Wähle vor dem Sessionstart unter **Arbeitsbereich** **Neuer Worktree**.
 2. Prüfe den lokalen Zielbranch. Er muss einen Commit besitzen.
@@ -71,13 +71,17 @@ Du und der Agent können in diesem Worktree normal arbeiten und committen. Für 
 
 ## Arbeitsbereich oder Branch wechseln
 
+Wechselst du oder der Agent etwa in den Unterordner `src` eines anderen Worktrees, prüft `/git-review` diesen Worktree. Uncommittete Änderungen bleiben in der bisherigen Arbeitskopie.
+
+Die Session merkt sich die letzte manuelle Zielauswahl für die jeweilige Arbeitskopie. Wählst du im Projekt-Repository auf dem Projektcomputer einen Remote, wird er auch zur Projektvorgabe. Der Zielbranch bleibt eine eigene Auswahl der Session.
+
 Unter **Git > Repository** findest du unterhalb der **Aktionen** die **Einstellungen**. Dort öffnen die Bearbeiten-Symbole die Dialoge für Arbeitsbereich, Branches und Remote. Die Arbeitsbereich- und Branchlisten kannst du auch während eines Auftrags durchsuchen und schließen. Markiere einen Arbeitsbereich und wähle **⋮ > Aktivieren**; bei Branches übernimmt **Wechseln** die Auswahl. Ein Wechsel verschiebt keine Dateien und kopiert keine Freigaben. Beende laufende Aufträge vor dem Wechsel. Speichere vor einem Branchwechsel die Editoränderungen im betroffenen Arbeitsbereich; ein neuer Branch ohne Checkout benötigt das nicht. Vor dem Wechsel des Session-Arbeitsbereichs müssen weiterhin alle Editorentwürfe gesichert sein.
 
-Neben dem Arbeitsbereichsnamen stehen die Titel der zugeordneten Sessions. Klicke einen Titel an, um die Session zu öffnen, ohne den Arbeitsbereich zu wechseln. **Arbeitsbereich suchen** findet auch vollständige Titel, die in der Zeile gekürzt angezeigt werden. Die Zuordnung reserviert keinen Worktree.
+Neben dem Arbeitsbereichsnamen stehen die Titel der Sessions, deren Arbeitsordner dort oder in einem Unterordner liegt. Klicke einen Titel an, um die Session zu öffnen, ohne den Arbeitsbereich zu wechseln. **Arbeitsbereich suchen** findet auch vollständige Titel, die in der Zeile gekürzt angezeigt werden. Keine Session reserviert einen Worktree.
 
 **Geändert** kennzeichnet uncommittete Änderungen einschließlich neuer, nicht ignorierter Dateien. Prüfe bei Bedarf mit **Aktualisieren**; nicht prüfbar bedeutet nicht sauber.
 
-Ein Branchwechsel betrifft alle Sessions dieses Arbeitsbereichs. Belegte Branches können nicht nochmals ausgecheckt werden. Bei Blockern wird nichts automatisch committet, gestasht oder verworfen. Den Zielbranch änderst du separat; er ist eine Sessionvorgabe, nicht der aktuell ausgecheckte Branch.
+Ein Branchwechsel betrifft alle Sessions dieses Arbeitsbereichs. Belegte Branches können nicht nochmals ausgecheckt werden. Bei Blockern wird nichts automatisch committet, gestasht oder verworfen.
 
 Beim Wechsel von einem losgelösten Stand warnt die Git-App vor dem möglichen Verlust von Commits, die durch keinen Branch gesichert sind. Du kannst trotzdem bestätigen und wechseln. Möchtest du die Commits behalten, integriere sie vorher oder sichere sie mit **Branch erstellen** am aktuellen Stand.
 
@@ -165,7 +169,7 @@ Bei **Mergen & pushen** prüft der Agent vor dem Push den aktuellen Stand des Re
 
 Der Auftrag ergänzt nur fehlende oder veraltete Review- und Check-Ergebnisse, behebt notwendige Befunde sicher innerhalb der Aufgabe und prüft betroffene Bereiche erneut. Gültige Vorarbeiten verwendet er wie die Einzelaktionen weiter. Erst ohne notwendige Korrekturen, fehlgeschlagene Checks oder fehlende Entscheidungen darf er Aufgabenänderungen committen. Auf dem konfigurierten Zielbranch braucht der lokale Abschluss keinen zusätzlichen Merge. Andernfalls folgt die getrennte Worktree-Integration per Rebase nur bei Bedarf und Fast-forward ins ursprüngliche Checkout. Neue Merge-Commits entstehen nicht. Fragen und reine Analysen berechtigen nicht zu diesen Git-Schritten.
 
-Die Buttons reihen normale Befehlsnachrichten ein, auch während einer laufenden Antwort. Dein Entwurf bleibt erhalten. Wenn du einen eingereihten Auftrag doch nicht starten willst, entferne ihn aus der [Nachrichtenqueue](chat-und-sessions.md#wahrend-einer-antwort-eingreifen). Berechtigungen und Prüfungen des Git-Zustands gelten weiterhin.
+Die Buttons reihen normale Befehlsnachrichten ein, auch während einer laufenden Antwort. Dein Entwurf bleibt erhalten. Vor dem Start eines eingereihten Git-Auftrags oder einer Wiederholung prüft MatoLoop erneut Computer, Arbeitsordner und Git-Zustand. Möchtest du den Auftrag nach einem Wechsel im neuen Ordner ausführen, entferne den wartenden Auftrag aus der [Nachrichtenqueue](chat-und-sessions.md#wahrend-einer-antwort-eingreifen) und sende ihn neu.
 
 Beim lokalen Merge, auch vor dem Push mit `/git-publish`, löst der Agent klare Konflikte im eigenen Worktree ohne Rückfrage. Er behebt Integrationsfehler und führt die betroffenen Prüfungen erneut aus. Bleibt die Absicht unklar oder ist keine sichere Lösung möglich, erklärt er das Problem und fragt mit Optionen und Empfehlung nach. Relevante Sessions desselben Projekts darf er dafür gezielt lesen; gespeicherte Memories und projektfremde Unterhaltungen bleiben an einen ausdrücklichen Abrufauftrag gebunden. Ungespeicherte Editoränderungen musst du vorher sichern. Ohne eigenen Auftrag gibt es keinen Push, Pull Request oder Worktree-Abbau. Die Prüfungen sind Agentenarbeit, kein unabhängiger Nachweis der Fehlerfreiheit.
 
@@ -185,7 +189,7 @@ Merge-Warteschlange, automatische Erkennung externer Agenten oder garantierte Sp
 Schreibzugriffe. Nach einem Backend-Neustart werden unterbrochene Läufe als fehlgeschlagen gemeldet;
 prüfe vor einem neuen Versuch den tatsächlichen Git-Zustand.
 
-**Pull (Fast-forward)** holt den Remote-Zielbranch ins ursprüngliche Projektverzeichnis. Es übernimmt keine Änderungen aus dem Session-Worktree und stoppt bei lokalen Änderungen oder wenn kein Fast-forward möglich ist.
+**Pull (Fast-forward)** aktualisiert den Zielbranch im Hauptarbeitsordner des Repositorys. Der Vorgang stoppt bei lokalen Änderungen oder wenn kein Fast-forward möglich ist.
 
 Sessions reservieren weder Arbeitsbereiche noch gemeinsame Git-Metadaten. Eine andere laufende oder wartende Session blockiert deshalb keine neuen Chats oder Git-Aufträge. Der Agent muss konkrete Konflikte anhand des aktuellen Zustands erkennen und behandeln. Parallele Änderungen im selben Arbeitsbereich können sich trotzdem beeinflussen; nutze für unabhängige Aufgaben getrennte Worktrees.
 

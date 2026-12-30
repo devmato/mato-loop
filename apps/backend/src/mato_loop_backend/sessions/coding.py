@@ -31,7 +31,7 @@ WORKSPACE_ERROR_MESSAGES = {
     "git.notRepository": "Im Arbeitsverzeichnis der Session wurde kein Git-Repository erkannt.",
     "git.configurationRequired": "Prüfe die Git-Konfiguration: Worktrees benötigen einen Zielbranch, Veröffentlichung und Synchronisierung zusätzlich einen Remote.",
     "git.localBranchRequired": "Der lokale Zielbranch fehlt oder enthält noch keinen Commit. Prüfe den Zielbranch und erstelle bei Bedarf zuerst einen Commit.",
-    "git.worktreeChanged": "Der Worktree passt nicht mehr zur gespeicherten Session-Zuordnung.",
+    "git.worktreeChanged": "Der Git-Arbeitsbereich hat sich seit der letzten Prüfung geändert.",
 }
 
 _WORKTREE_ADJECTIVES = (
@@ -114,6 +114,9 @@ class RepositoryResult(ExecutionResult):
     remotes: list[str] = Field(max_length=100)
     default_remote: str | None = Field(max_length=200)
     default_branch: str | None = Field(max_length=300)
+    configured_remote: str | None = None
+    target_branch: str | None = None
+    project_checkout: str | None = None
     branch: str | None = Field(max_length=300)
     local_branches: list[str] = Field(default_factory=list, max_length=1000)
     local_branches_truncated: bool = False
@@ -151,22 +154,29 @@ class WorktreeRemovedResult(ExecutionResult):
     head_commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
-def resolve_git_target(
-    session: ChatSession, project: Project | None, info: RepositoryResult,
-) -> tuple[dict, str | None, str | None]:
-    binding = session.coding_workspace or {}
-    if (binding.get("executionAgentId") != str(session.preferred_execution_agent_id)
-            or (info.repository not in {binding.get("repository"), binding.get("path")}
-                and not (info.common_directory and info.common_directory == binding.get("commonDirectory")))):
-        binding = {}
-    configured = (project and project.default_execution_agent_id == session.preferred_execution_agent_id
-                   and (project.default_current_directory == info.repository
-                        or any(item.path == project.default_current_directory for item in info.worktrees)))
-    return (
-        binding,
-        binding.get("remote") or (project.git_remote if configured else None),
-        binding.get("targetBranch") or (project.git_target_branch if configured else None) or info.default_branch,
-    )
+def checkout_settings(session: ChatSession, info: RepositoryResult) -> dict:
+    # Only Git identifies the checkout. Creation facts and the last override expire independently.
+    if not info.repository or not info.git_directory:
+        return {}
+    state = session.coding_workspace or {}
+    return {key: data[key] for data in (state, state.get("selection", {}))
+            if data.get("executionAgentId") == str(session.preferred_execution_agent_id)
+            and data.get("gitDirectory") == info.git_directory
+            for key in ("baseCommit", "targetBranch", "remote") if data.get(key)}
+
+
+async def resolve_git_target(db, session: ChatSession, info: RepositoryResult):
+    project = await db.scalar(select(Project).where(Project.id == session.project_id, Project.user_id == session.user_id)) if session.project_id else None
+    saved = checkout_settings(session, info)
+    if project and (project.default_execution_agent_id != session.preferred_execution_agent_id or not info.repository
+                    or (project.default_current_directory != info.repository
+                        and not any(w.path == project.default_current_directory for w in info.worktrees))):
+        project = None
+    info.project_checkout = project and project.default_current_directory
+    info.configured_remote = saved.get("remote") or (project and project.git_remote)
+    info.default_remote = info.configured_remote or info.default_remote
+    info.target_branch = saved.get("targetBranch") or (project and project.git_target_branch) or info.default_branch
+    return project, saved
 
 
 def effective_git_fetch(project: Project | None) -> bool:
@@ -183,17 +193,17 @@ async def persist_worktree_warning(db: AsyncSession, session: ChatSession) -> Me
         "git.remoteRequired": "Es ist kein verwendbares Remote konfiguriert.",
     }
     explanation = explanations.get(binding.get("warningCode"))
-    if not explanation or binding.get("mode") != "worktree":
+    if not explanation:
         return
-    message_id = uuid5(session.id, f"worktree-warning:{binding.get('executionAgentId')}:{binding.get('path')}")
+    message_id = uuid5(session.id, f"worktree-warning:{session.preferred_execution_agent_id}:{session.current_directory}")
     if await db.scalar(select(Message.id).where(Message.id == message_id)) is not None:
         return
     message = Message(
         id=message_id, session_id=session.id, role="assistant", attachments=[],
         content=f"Hinweis zum Worktree: {explanation} Der Worktree wurde trotzdem mit dem festgelegten Basis-Commit erstellt. Der lokale Zielbranch wurde nicht verändert.",
         provider_data={"_matoloop": {"origin": "host", "worktreeWarning": {
-            "code": binding["warningCode"], "path": binding["path"],
-            "executionAgentId": binding["executionAgentId"], "baseCommit": binding.get("baseCommit"),
+            "code": binding["warningCode"], "path": session.current_directory,
+            "executionAgentId": str(session.preferred_execution_agent_id), "baseCommit": binding.get("baseCommit"),
         }}},
     )
     db.add(message)
@@ -271,14 +281,6 @@ async def inspect_repository(db, user_id, agent_id, directory, target_branch=Non
     return result
 
 
-async def prepare_initial_worktree(db, session, project):
-    from mato_loop_backend.sessions.service import SessionServiceError
-
-    if project is not None and session.current_directory != project.default_current_directory:
-        raise SessionServiceError(409, "git.projectWorkspaceRequired")
-    return await select_session_workspace(db, session, project, create=True)
-
-
 async def select_session_workspace(db, session, project, directory=None, *, create=False, worktree_id=None,
                                    restore=False, preparing_run_id: UUID | None = None):
     from mato_loop_backend.sessions.service import (
@@ -304,16 +306,17 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
     original = await inspect_repository(db, session.user_id, agent_id,
         project.default_current_directory if create else session.current_directory, **({"project": project} if create else {}))
     root = project.default_current_directory if create else next((item.path for item in original.worktrees if item.main), None)
-    if not root or (create and original.repository != root):
+    if not original.repository or (create and original.repository != root) or not (root or directory):
         raise SessionServiceError(409, "git.repositoryRootRequired")
     if recovery and (root != recovery["repository"] or original.common_directory != recovery["commonDirectory"]):
         raise SessionServiceError(409, "git.worktreeChanged")
     directory = directory or root
     if (create or directory != root) and not (session.session_profile or {}).get("worktrees_enabled", False):
         raise SessionServiceError(409, "sessionTemplate.worktreesDisabled")
-    previous, remote, target = resolve_git_target(session, project, original)
     if create:
-        remote = remote or original.default_remote
+        settings = recovery or checkout_settings(session, original)
+        target = settings.get("targetBranch") or project.git_target_branch or original.default_branch
+        remote = settings.get("remote") or project.git_remote or original.default_remote
         if not target or not original.worktree_root or not original.project_worktree_directory:
             raise SessionServiceError(409, "git.configurationRequired")
         if original.project_worktree_directory.rsplit("/", 1)[0] != original.worktree_root:
@@ -343,7 +346,6 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
                 or (recovery and created.base_commit != recovery["commit"])):
             raise SessionServiceError(502, "executionAgent.protocolError")
         directory = created.path
-        info = original
     else:
         if directory != root and not any(item.path == directory for item in original.worktrees):
             raise SessionServiceError(409, "git.worktreeChanged")
@@ -354,16 +356,15 @@ async def select_session_workspace(db, session, project, directory=None, *, crea
     if normalized != directory:
         raise SessionServiceError(409, "git.worktreeChanged")
     session.current_directory = directory
-    session.workspace_mode = "local" if directory == root else "worktree"
-    session.coding_workspace = {
-        "mode": session.workspace_mode, "executionAgentId": str(agent_id), "repository": root,
-        "path": directory, "targetBranch": target, "remote": previous.get("remote"), "commonDirectory": info.common_directory,
-        **({"baseCommit": recovery.get("baseCommit") if recovery else created.base_commit,
-            "warningCode": created.warning_code} if create else {
-            key: previous[key] for key in ("baseCommit", "warningCode")
-            if previous.get("path") == directory and key in previous
-        }),
-    }
+    if create:
+        session.coding_workspace = {
+            "executionAgentId": str(agent_id), "gitDirectory": created.git_directory,
+            "targetBranch": target, "remote": settings.get("remote"),
+            "baseCommit": recovery.get("baseCommit") if recovery else created.base_commit,
+            "warningCode": created.warning_code,
+        }
+    elif (session.coding_workspace or {}).get("pendingWorktree"):
+        session.coding_workspace = None
     return directory_policy
 
 
@@ -498,15 +499,6 @@ async def require_worktree_idle(db, session, directory):
         raise SessionServiceError(409, "git.worktreeInUse")
 
 
-def bind_main_checkout(session, root, common_directory):
-    session.coding_workspace = {**{key: value for key, value in (session.coding_workspace or {}).items()
-                                  if key not in {"baseCommit", "warningCode"}}, "mode": "local",
-        "executionAgentId": str(session.preferred_execution_agent_id),
-        "repository": root, "path": root, "commonDirectory": common_directory}
-    session.current_directory = root
-    session.workspace_mode = "local"
-
-
 async def remove_worktree(db, session, info: RepositoryResult, directory, *, force=False, expected_impact=None,
                           check_registration=False, recoverable=False):
     from mato_loop_backend.sessions.service import (
@@ -560,12 +552,14 @@ async def remove_worktree(db, session, info: RepositoryResult, directory, *, for
         if check_registration and exc.code == "tool.invalidArguments" and exc.field == "expectedRegistration":
             raise SessionServiceError(409, "executionAgent.updateRequired") from exc
         raise SessionServiceError(409, exc.code, params=exc.params) from exc
-    previous_base = (session.coding_workspace or {}).get("baseCommit") if recoverable else None
+    previous = checkout_settings(session, info) if recoverable else {}
     for item in affected:
-        bind_main_checkout(item, root, info.common_directory)
+        item.current_directory = root
+        item.coding_workspace = None
     if recoverable:
-        session.coding_workspace = {**(session.coding_workspace or {}), "worktreeRecovery": {
+        session.coding_workspace = {"worktreeRecovery": {
             "id": str(uuid5(session.id, f"trash-worktree:{directory}:{registered_at}")),
             "agentId": str(session.preferred_execution_agent_id), "repository": root,
-            "commonDirectory": info.common_directory, "commit": removed.head_commit, "baseCommit": previous_base,
+            "commonDirectory": info.common_directory, "commit": removed.head_commit,
+            **previous,
         }}

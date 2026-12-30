@@ -1551,16 +1551,12 @@ def test_host_context_stays_out_of_the_system_prompt():
     (service_module._chat_body, "messages", "chat_completions"),
     (service_module._responses_body, "input", "responses"),
 ])
-@pytest.mark.parametrize("has_assignment", [False, True])
-async def test_live_workspace_and_language_changes_preserve_serialized_prefix(serialize, history_key, api_type, has_assignment):
+async def test_live_workspace_and_language_changes_preserve_serialized_prefix(serialize, history_key, api_type):
     session = _session()
     agent_id, other_id = uuid4(), uuid4()
     model = _model(context_window_tokens=32_000)
     provider = LlmProviderConfig(id=model.provider_id, name="Test", adapter_type="openai-compatible",
                                  config={"api_type": api_type})
-    session.coding_workspace = ({"mode": "worktree", "executionAgentId": str(agent_id),
-                                 "path": "/work/assigned", "repository": "/work/main"}
-                                if has_assignment else None)
     records = [_message(session.id, "user", "Inspect the checkout.")]
     records[0].provider_data = {"_matoloop": {"runtimeContext": {
         "replaySafe": True,
@@ -1572,17 +1568,16 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
     retained = None
     previous_profile_name = None
     previous = None
-    for selected_id, cwd, in_worktree, language, persona, profile_name, rules in (
-        (agent_id, "/work/assigned/src", True, "fr", "Kurz.", "Ada", "Rule A"),
-        (agent_id, "/work/assigned-other", False, "de", "Kurz.", "Bea", "Rule B"),
-        (other_id, "/work/assigned/src", False, None, "Ausführlich.", None, "Rule B"),
-        (agent_id, "/work/assigned/src", True, None, "Ausführlich.", None, "Rule B"),
+    for selected_id, cwd, language, persona, profile_name, rules in (
+        (agent_id, "/work/assigned/src", "fr", "Kurz.", "Ada", "Rule A"),
+        (agent_id, "/work/assigned-other", "de", "Kurz.", "Bea", "Rule B"),
+        (other_id, "/work/assigned/src", None, "Ausführlich.", None, "Rule B"),
+        (agent_id, "/work/assigned/src", None, "Ausführlich.", None, "Rule B"),
     ):
         session.current_directory = cwd
         live = computer_runtime_prompt(session.id, execution_agent_id=selected_id,
                                        execution_agent_name="Mac" if selected_id == agent_id else "Linux",
-                                       execution_agent_connected=True, current_directory=cwd,
-                                       coding_workspace=session.coding_workspace)
+                                       execution_agent_connected=True, current_directory=cwd)
         host_context = {"computer": live}
         system = render_system_prompt(session, offered_tool_names=frozenset({"read"}), tool_context_parts=[],
                                       host_context=host_context, response_language=language,
@@ -1625,8 +1620,7 @@ async def test_live_workspace_and_language_changes_preserve_serialized_prefix(se
             "/work/main" in str(history),
             "Git workspace context:" in str(history),
             f'"currentDirectory": "{cwd}"' in tail,
-            '"workspaceKind": "worktree"' in tail,
-        ) == (not has_assignment, False, True, has_assignment and in_worktree)
+        ) == (False, False, True)
         answer = _message(session.id, "assistant", "Continuing.")
         records.extend([answer, _message(session.id, "user", "Continue.")])
 

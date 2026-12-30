@@ -38,6 +38,8 @@ Beim Backendstart laufen Datenmigrationen automatisch. `develop` und `latest` si
 
 ### Weboberfläche neu laden
 
+Bleibt ein alter Git-Auftrag nach dem Update als **Nicht gesendet** stehen, hole ihn zurück, prüfe Computer und Arbeitsordner und sende ihn neu. MatoLoop führt ihn nicht automatisch in einer anderen Arbeitskopie aus.
+
 Beim Verbinden und nach einem Serverneustart erfahren Browser, installierte Web-App und Desktop-App, welche Version für sie vorgesehen ist. Hat sich das Ziel geändert, prüfen sie es direkt, ohne auf den nächsten regelmäßigen Check zu warten. Ein reines Backend-Update erfordert kein Neuladen und kein Desktop-Update.
 
 Browser und Web-App prüfen zusätzlich bei der Rückkehr ins Fenster und stündlich bei sichtbarem Fenster. Die Meldung erscheint, sobald die neue Weboberfläche bereitsteht.

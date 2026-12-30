@@ -160,16 +160,17 @@ async def request_reset(db: AsyncSession, agent: ExecutionAgent) -> bool:
         return False
 
     owner, key = agent.user_id, str(agent.id)
-    # A checkout can belong to a different computer than the one currently selected.
+    # Git settings may belong to a different computer than the one currently selected.
     selected = ChatSession.preferred_execution_agent_id == agent.id
     binding = ChatSession.coding_workspace
     sessions = update(ChatSession).where(ChatSession.user_id == owner)
     await db.execute(sessions.where(selected, ChatSession.current_directory.is_not(None)).values(current_directory=None))
     await db.execute(sessions.where(
         (binding["executionAgentId"].astext == key)
+        | (binding["selection"]["executionAgentId"].astext == key)
         | (binding["worktreeRecovery"]["agentId"].astext == key)
         | (selected & binding["pendingWorktree"].is_not(None))
-    ).values(coding_workspace=None, workspace_mode="local"))
+    ).values(coding_workspace=None))
     await db.execute(sessions.where(
         ChatSession.trash_worktree_removal["agentId"].astext == key,
     ).values(trash_worktree_removal=None))

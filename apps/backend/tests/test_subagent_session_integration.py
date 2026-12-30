@@ -49,6 +49,7 @@ from mato_loop_backend.models import (
     VoiceConnection,
     VoiceDelegation,
 )
+from mato_loop_backend.models.account import UserGroup
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions import cleanup
 from mato_loop_backend.settings import SettingsStore, UserPreferences
@@ -80,6 +81,11 @@ async def tree(request, tmp_path, monkeypatch):
             async with AsyncSession(connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
                 user = UserAccount(username=f"subagent-{uuid4().hex}", password_hash="test")
                 foreign = UserAccount(username=f"subagent-{uuid4().hex}", password_hash="test")
+                user.group_id = foreign.group_id = str(uuid4())
+                db.add(UserGroup(id=user.group_id, name=user.username, permissions={
+                    "projects": True, "automations": True, "personalComputers": True, "profiles": None, "providers": None,
+                }))
+                await db.flush()
                 db.add_all([user, foreign])
                 await db.flush()
                 parent = None
@@ -475,7 +481,7 @@ async def test_message_queue_pauses_unsafe_followups_without_losing_the_entry(tr
     db = tree.db
     session, predecessor, _ = tree.records[0]
     request_id = uuid4()
-    payload = {"content": "Follow up"}
+    payload = {"content": "/git-check" if blocker == "workspace" else "Follow up"}
     if blocker == "handoff_project":
         payload.update(_source="sessionHandoff", _handoff_target=message_queue.handoff_binding(session))
     await message_queue.enqueue(db, session, request_id, payload, after_run_id=None if blocker == "handoff_project" else predecessor.id)
@@ -1251,13 +1257,16 @@ async def test_trash_removes_worktree_immediately_and_restores_session(trash_tre
     item.project_id = project.id
     item.preferred_execution_agent_id = agent.id
     item.current_directory = "/worktree"
-    item.workspace_mode = "worktree"
-    item.coding_workspace = {"baseCommit": "b" * 40}
+    item.coding_workspace = {
+        "executionAgentId": str(agent.id), "baseCommit": "b" * 40,
+        "gitDirectory": "/repo/.git/worktrees/old",
+    }
     item.session_profile = {"worktrees_enabled": True}
     session_id = item.id
     await db.commit()
 
-    info = coding.RepositoryResult(repository="/worktree", commonDirectory="/repo/.git", remotes=[],
+    info = coding.RepositoryResult(repository="/worktree", commonDirectory="/repo/.git",
+        gitDirectory="/repo/.git/worktrees/old", remotes=[],
         defaultRemote=None, defaultBranch="main", branch=None, worktrees=[
             {"path": "/repo", "main": True, "branch": "main", "locked": False},
             {"path": "/worktree", "main": False, "branch": None, "locked": False},
@@ -1282,7 +1291,7 @@ async def test_trash_removes_worktree_immediately_and_restores_session(trash_tre
     execution = AsyncMock(side_effect=request)
     monkeypatch.setattr(coding, "coding_client", AsyncMock(return_value=SimpleNamespace(request=execution)))
     monkeypatch.setattr(coding, "inspect_repository", AsyncMock(return_value=info.model_copy(update={
-        "repository": "/repo", "worktree_root": "/managed", "project_worktree_directory": "/managed/project",
+        "repository": "/repo", "git_directory": "/repo/.git", "worktree_root": "/managed", "project_worktree_directory": "/managed/project",
     })))
     response = await client.delete(f"/api/sessions/{session_id}", params={"permanent": False, "worktreeImpact": token})
     assert execution.await_args.args[0] == "git.worktree.remove"
@@ -1298,9 +1307,12 @@ async def test_trash_removes_worktree_immediately_and_restores_session(trash_tre
     assert response.status_code == 200
     assert response.json() == {"worktreeRestored": outcome == "restored"}
     assert item.delete_at is None
-    assert item.workspace_mode == ("worktree" if outcome == "restored" else "local")
     if outcome == "restored":
+        assert item.current_directory == execution.await_args.args[1]["destinations"][0]
         assert item.coding_workspace["baseCommit"] == "b" * 40
+    else:
+        assert item.current_directory == "/repo"
+        assert item.coding_workspace["worktreeRecovery"]["baseCommit"] == "b" * 40
 
 
 async def test_trash_pauses_automations_and_restore_skips_missed_schedules(trash_tree, client):

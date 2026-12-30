@@ -1,4 +1,3 @@
-from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
@@ -16,8 +15,6 @@ class RunSessionSettings(BaseModel):
     reasoning_effort: str | None = None
     memory_mode: MemoryMode
     web_search_policy: WebSearchPolicy
-    workspace_mode: str | None = None
-    coding_workspace: dict[str, Any] | None = None
     computer_directories: dict[str, str] | None = None
 
 
@@ -28,8 +25,6 @@ def apply_run_session_settings(session: ChatSession, run: AgentRun) -> bool:
     if settings is None:
         return False
     values = settings.model_dump()
-    if settings.workspace_mode is None:
-        values.pop("workspace_mode")
     values["session_profile"] = settings.session_profile.model_dump(mode="json")
     # Durable context is live state, not a frozen run configuration.
     if "context_state" in (session.session_profile or {}):

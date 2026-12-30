@@ -387,8 +387,8 @@ async def test_queue_rechecks_selection_and_removal_before_start(one_connection,
             assert entry.paused and entry.error_code == "session.queueContextChanged"
 
 
-@pytest.mark.parametrize("mode,available", [("local", True), ("worktree", True), ("worktree", False)])
-async def test_missing_project_directory_keeps_submission_and_reports_in_chat(one_connection, monkeypatch, mode, available):
+@pytest.mark.parametrize("available", [True, False])
+async def test_missing_project_directory_keeps_submission_and_reports_in_chat(one_connection, monkeypatch, available):
     from mato_loop_backend.models import Project, QueuedMessage
     from mato_loop_backend.sessions import message_queue, service
 
@@ -406,10 +406,6 @@ async def test_missing_project_directory_keeps_submission_and_reports_in_chat(on
         session.title_generation_status = "completed"
         session.preferred_execution_agent_id = agent_id
         session.current_directory = "/missing"
-        session.workspace_mode = mode
-        if mode == "worktree":
-            session.coding_workspace = {"mode": mode, "path": "/missing", "repository": "/original",
-                                        "commonDirectory": "/original/.git", "executionAgentId": str(agent_id)}
 
     async def resolve(_agent_id, operation, arguments, **_kwargs):
         assert operation == "filesystem.resolve"

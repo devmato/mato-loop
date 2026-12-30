@@ -3,14 +3,14 @@ import { api } from 'src/boot/axios'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import { agentAvailable, canWake } from 'src/features/computers/display'
 
-export function useRepositoryProbe(agentId, directory, enabled = true, targetBranch = null) {
+export function useRepositoryProbe(agentId, directory, enabled = true, options = null) {
   const agents = useExecutionAgentStore()
   const repository = ref(null)
   const loading = ref(false)
   const error = ref(null)
   let version = 0
   let timer
-  const key = computed(() => JSON.stringify([agentId, directory, targetBranch].map(toValue)))
+  const key = computed(() => JSON.stringify([agentId, directory, options].map(toValue)))
   const available = computed(() => {
     if (!toValue(enabled) || !toValue(directory)) return false
     const agent = agents.byId(toValue(agentId))
@@ -30,7 +30,7 @@ export function useRepositoryProbe(agentId, directory, enabled = true, targetBra
     loading.value = true
     try {
       const { data } = await api.post('/coding/repository', {
-        execution_agent_id: toValue(agentId), current_directory: toValue(directory), target_branch: toValue(targetBranch) || null,
+        execution_agent_id: toValue(agentId), current_directory: toValue(directory), ...toValue(options),
         ...(worktreeDetails ? { worktree_details: true } : {})
       }, { suppressErrorToast: true })
       if (!isCurrent()) return

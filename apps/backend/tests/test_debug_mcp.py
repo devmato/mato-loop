@@ -425,7 +425,8 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 *recent, row = home.json()["items"]
                 assert [item["title"] for item in recent] == [f"Recent {i}" for i in range(7, 1, -1)]
                 assert row["id"] == str(own.id) and row["hasUnreadMessages"] and "activityAt" in row
-                assert {"preferredExecutionAgentId", "currentDirectory", "workspaceMode"} <= row.keys()
+                assert {"preferredExecutionAgentId", "currentDirectory"} <= row.keys()
+                assert "workspaceMode" not in row
                 assert "sessionProfile" not in row
                 home_id = home.headers["X-Request-ID"]
                 sample = {"kind": "sessionOpen", "durationMs": 77, "correlationId": request_id, "variant": "cold"}

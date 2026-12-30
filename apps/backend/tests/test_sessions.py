@@ -784,7 +784,7 @@ async def test_move_adopts_destination_workspace_only_if_requested(monkeypatch, 
     user = _user()
     session = ChatSession(
         id=uuid4(), user_id=user.id, title="Move", project_id=uuid4(),
-        session_profile={"worktrees_enabled": True}, current_directory="/old", workspace_mode="worktree",
+        session_profile={"worktrees_enabled": True}, current_directory="/old",
     )
     template = SessionTemplate(name="Destination template", agent_ids=[PLAN_PROFILE_ID],
                                start_agent_id=PLAN_PROFILE_ID, worktrees_enabled=True, memory_mode="disabled")
@@ -830,7 +830,6 @@ async def test_move_adopts_destination_workspace_only_if_requested(monkeypatch, 
         await update_session(session.id, request, user, db)
         assert session.project_id == project.id
         assert session.current_directory == {"off": "/old", "local": "/target", "worktree": "/target-worktree"}[mode]
-        assert session.workspace_mode == ("local" if mode == "local" else "worktree")
         if mode != "off":
             assert session.session_profile["template_id"] == str(template.id)
             assert session.memory_mode == "disabled"
@@ -1031,14 +1030,14 @@ async def test_session_is_created_with_first_message_and_run(
          session.agent_profile_id, trust, None),
     ] if read_policy == "auto" and external_policy != "disabled" and not other_computer else [])
     assert session.agent_profile_id == (BUILD_PROFILE_ID if content == "/git-init" else GENERAL_PROFILE_ID if general_template else PLAN_PROFILE_ID)
-    assert session.workspace_mode == "local"
     assert session.model_config_id is None
     assert session.reasoning_effort == "low"
     assert session.user_id == user.id
     assert session.memory_mode == ("full" if general_template else "on_demand")
     assert session.web_search_policy == "available"
     assert session.preferred_execution_agent_id == selected_computer
-    assert session.current_directory == "/srv/project"
+    assert session.current_directory == result["session"]["currentDirectory"] == "/srv/project"
+    assert "workspaceMode" not in result["session"]
     assert session.session_profile["template_id"] == str(DEFAULT_TEMPLATE_ID if general_template else CODING_TEMPLATE_ID)
     assert session.control_center == {
         "tabs": [
@@ -1140,9 +1139,7 @@ async def test_initial_worktree_persists_warning_before_run(monkeypatch):
 
     async def select_workspace(db, session, *_args, **_kwargs):
         session.current_directory = "/worktree"
-        session.coding_workspace = {"mode": "worktree", "path": "/worktree",
-                                    "executionAgentId": str(session.preferred_execution_agent_id),
-                                    "baseCommit": "a" * 40, "warningCode": "git.fetchFailed"}
+        session.coding_workspace = {"baseCommit": "a" * 40, "warningCode": "git.fetchFailed"}
         return "auto"
 
     monkeypatch.setattr("mato_loop_backend.sessions.coding.select_session_workspace", select_workspace)
@@ -1233,7 +1230,7 @@ async def test_initial_worktree_failure_waits_for_host_choice(monkeypatch, caplo
     if code == "git.worktreeFailed":
         assert f"computer={agent.id} step=read_tree exit=128 reason=index_locked" in caplog.text
     assert result["session"]["currentDirectory"] is None
-    assert result["session"]["codingWorkspace"]["pendingWorktree"]["directory"] == path
+    assert next(item for item in added if isinstance(item, ChatSession)).coding_workspace["pendingWorktree"]["directory"] == path
     if content:
         run = next(item for item in added if isinstance(item, AgentRun))
         assert (run.status, run.current_directory_snapshot) == ("queued", None)
@@ -1281,8 +1278,7 @@ async def test_worktree_decision_before_execution(monkeypatch, answer):
         if retry == 1:
             raise SessionServiceError(409, "executionAgent.unavailable")
         item.current_directory = "/tree"
-        item.workspace_mode = "worktree"
-        item.coding_workspace = {"mode": "worktree", "path": "/tree"}
+        item.coding_workspace = None
         return "auto"
 
     outbox = []
@@ -3146,7 +3142,7 @@ async def test_session_delete_impact_discovers_the_worktree_without_waiting_for_
     from mato_loop_backend.sessions.service import SessionServiceError, session_delete_impact
 
     session = ChatSession(id=uuid4(), user_id=uuid4(), project_id=uuid4(),
-        preferred_execution_agent_id=uuid4(), current_directory="/worktree/src", workspace_mode="local")
+        preferred_execution_agent_id=uuid4(), current_directory="/worktree/src")
     other = ChatSession(id=uuid4(), title="Other work", current_directory="/worktree")
     child = ChatSession(id=uuid4(), parent_session_id=session.id, current_directory="/worktree")
     grandchild = ChatSession(id=uuid4(), parent_session_id=child.id, current_directory="/worktree")
@@ -3194,7 +3190,7 @@ async def test_session_delete_trashes_commits_and_purges_tree(
     session_id = uuid4()
     user = _user()
     session = ChatSession(id=session_id, user_id=user.id, title="Test", preferred_execution_agent_id=uuid4(),
-        current_directory="/missing/worktree", workspace_mode="worktree")
+        current_directory="/missing/worktree")
     sessions = SessionStorage(tmp_path / "sessions")
     session_path = sessions.provision(session_id, user_id=user.id)
     (session_path / "files" / "notiz.txt").write_text("Inhalt", encoding="utf-8")
@@ -3253,9 +3249,14 @@ async def test_session_delete_trashes_commits_and_purges_tree(
             "agentId": str(session.preferred_execution_agent_id), "impact": token}
         token = None
     if worktree == "trash":
+        session.coding_workspace = {
+            "executionAgentId": str(session.preferred_execution_agent_id), "baseCommit": "b" * 40,
+            "gitDirectory": "/project/.git/worktrees/replaced",
+        }
         await delete_session(session_id, user, db, worktree_impact=token, permanent=False)
         assert (session.delete_at is not None, client.request.await_count, session_path.exists(), db.delete.await_count) == (True, 1, True, 0)
-        assert session.coding_workspace["worktreeRecovery"]["commit"] == "a" * 40
+        recovery = session.coding_workspace["worktreeRecovery"]
+        assert recovery["commit"] == "a" * 40 and "baseCommit" not in recovery
         return
 
     await delete_session(session_id, user, db, worktree_impact=token, permanent=True,
@@ -3756,14 +3757,19 @@ async def test_template_switch_replaces_session_overrides(monkeypatch) -> None:
     model = ModelConfig(provider_id=provider.id, model_id="chat")
     ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, kind, **_: ai if kind is AiProviderSettings else kind()))
-    session = ChatSession(id=uuid4(), user_id=user.id, title="Test", model_config_id=uuid4(), reasoning_effort="high", memory_mode="disabled", session_profile={"agent_models": {str(uuid4()): {"model_id": str(uuid4())}}}, web_search_policy="disabled", workspace_mode="worktree")
+    session = ChatSession(
+        id=uuid4(), user_id=user.id, title="Test", model_config_id=uuid4(), reasoning_effort="high",
+        memory_mode="disabled", session_profile={"agent_models": {str(uuid4()): {"model_id": str(uuid4())}}},
+        web_search_policy="disabled", preferred_execution_agent_id=uuid4(), current_directory="/worktree",
+    )
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [session.id, session, False, None]
+    db.scalar.side_effect = [session.id, session, False, None, None]
     db.scalars.return_value = MagicMock(all=lambda: [])
 
     result = await update_session(session.id, SessionUpdateRequest(session_template_id=DEFAULT_TEMPLATE_ID), user, db)
 
     template = SessionTemplatesSettings().templates[0]
+    assert result["currentDirectory"] == "/worktree"
     assert {key: result[key] for key in ("sessionProfile", "agentProfileId", "modelId", "reasoningEffort", "memoryMode", "webSearchPolicy")} == {
         "sessionProfile": template.snapshot().model_dump(mode="json", by_alias=True),
         "agentProfileId": str(template.start_agent_id), "modelId": None,
@@ -4081,8 +4087,8 @@ async def test_todo_collapse_state_round_trips_and_survives_layout_updates() -> 
 
 
 @pytest.mark.parametrize("concurrent_directory_change", [False, True])
-@pytest.mark.parametrize("workspace_mode", ["local", "worktree"])
-async def test_changing_computer_preserves_terminal_preference(monkeypatch, concurrent_directory_change, workspace_mode) -> None:
+@pytest.mark.parametrize("explicit_directory", [None, "/other"])
+async def test_changing_computer_preserves_terminal_preference(monkeypatch, concurrent_directory_change, explicit_directory) -> None:
     from mato_loop_backend.execution import (
         DirectoryResult,
         ExecutionClient,
@@ -4093,13 +4099,10 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
 
     user = _user()
     original_agent = uuid4()
-    original_directory = "/project/src" if workspace_mode == "worktree" else "/project"
-    binding = {"mode": workspace_mode, "executionAgentId": str(original_agent),
-               "repository": "/repo", "path": "/project" if workspace_mode == "worktree" else "/repo"}
+    original_directory = "/project/src"
     session = ChatSession(
         id=uuid4(), user_id=user.id, title="Test", memory_mode="disabled",
         preferred_execution_agent_id=original_agent, current_directory=original_directory,
-        workspace_mode=workspace_mode, coding_workspace=binding,
         control_center={"terminal_auto_attach": True, "tabs": [{"app_id": "terminal", "pinned": False}],
                         "active_app_id": "terminal"},
     )
@@ -4114,7 +4117,7 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
     monkeypatch.setattr(execution_agent_connections, "generation", lambda _: 1)
 
-    expected_path = "/home" if workspace_mode == "worktree" else "/other"
+    expected_path = explicit_directory or original_directory
 
     async def resolve(client, operation, arguments, _model):
         path = original_directory if client.agent_id == original.id else expected_path
@@ -4128,7 +4131,7 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     monkeypatch.setattr(ExecutionClient, "request", resolve)
     request = SessionUpdateRequest(
         preferred_execution_agent_id=target.id,
-        **({"current_directory": expected_path} if workspace_mode == "local" else {}),
+        **({"current_directory": explicit_directory} if explicit_directory else {}),
     )
     if concurrent_directory_change:
         with pytest.raises(ApiError, match="session.workspaceChanged"):
@@ -4143,7 +4146,6 @@ async def test_changing_computer_preserves_terminal_preference(monkeypatch, conc
     result = await update_session(session.id, SessionUpdateRequest(preferred_execution_agent_id=original.id), user, db)
     assert (result["preferredExecutionAgentId"], result["currentDirectory"]) == (str(original.id), original_directory)
     add_directory_grant.assert_awaited_once()  # The initial switch only, not the automatic restore.
-    assert (session.workspace_mode, session.coding_workspace) == (workspace_mode, binding)
     assert session.control_center["terminal_auto_attach"] is True
     assert session.control_center["tabs"][0]["app_id"] == "terminal"
 

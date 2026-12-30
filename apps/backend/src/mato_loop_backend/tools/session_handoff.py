@@ -259,13 +259,13 @@ async def _apply_handoff(arguments, context, run):
     run_id = uuid5(operation_id, "initial-run") if starts_run else None
     payload = SessionCreateRequest(project_id=project_id, content=brief if starts_run else None, run_id=run_id)
     if session_id is None and starts_run:
-        target, ai, directory = await service.prepare_new_session(
+        target, ai, directory, workspace_mode = await service.prepare_new_session(
             db, user_id, payload, project, start_implementation=start_implementation, handoff_private=private,
         )
         target_model, model_name = service.resolve_new_handoff_model(
             ai, target, private=private, source_model_id=source_model_id,
         )
-        start_binding = (target.agent_profile_id, target_model, target.preferred_execution_agent_id, directory, target.workspace_mode)
+        start_binding = (target.agent_profile_id, target_model, target.preferred_execution_agent_id, directory, workspace_mode)
     mode_label = {
         "create": "Nur anlegen", "note": "Nur ablegen", "start": "Dort weiterarbeiten", "implement": "Umsetzung starten",
     }[arguments.mode]
@@ -283,7 +283,7 @@ async def _apply_handoff(arguments, context, run):
             authority.append("Abweichende Tool-Rechte des öffentlichen Modells")
         if target.preferred_execution_agent_id and (
             target.preferred_execution_agent_id != run.execution_agent_id or directory != run.current_directory_snapshot
-            or (session_id is None and target.workspace_mode == "worktree")
+            or (session_id is None and workspace_mode == "worktree")
         ):
             authority.append(f"Anderer Arbeitsbereich: {target.preferred_execution_agent_id} · {directory or 'ohne Ordner'}")
         if grant_binding:

@@ -3,8 +3,8 @@
     :model-value="available ? session.workspaceMode === 'worktree' ? session.workspacePath || 'new' : 'local' : null"
     :options="options"
     :display-value="!available ? 'Nicht verfügbar' : undefined"
-    :readonly="Boolean(session.id) || !available"
-    :hide-dropdown-icon="Boolean(session.id) || !available"
+    :readonly="!available"
+    :hide-dropdown-icon="!available"
     :disable="disabled"
     label="Arbeitsbereich" aria-label="Arbeitsbereich"
     borderless dense stack-label emit-value map-options hide-bottom-space
@@ -33,17 +33,17 @@ const props = defineProps({
 })
 const emit = defineEmits(['update'])
 const agents = useExecutionAgentStore(), projects = useProjectStore(), controlCenter = useControlCenterStore()
-const available = computed(() => Boolean(props.session.preferredExecutionAgentId && props.session.currentDirectory))
-const project = computed(() => !props.session.id && props.projectId ? projects.items.find(item => item.id === props.projectId
+const available = computed(() => !props.session.id && Boolean(props.session.preferredExecutionAgentId && props.session.currentDirectory))
+const project = computed(() => available.value && props.projectId ? projects.items.find(item => item.id === props.projectId
   && item.defaultExecutionAgentId === props.session.preferredExecutionAgentId
   && item.defaultCurrentDirectory === props.session.currentDirectory) : null)
 const { repository, loading, error, refresh } = useRepositoryProbe(
   () => props.session.preferredExecutionAgentId, () => props.session.currentDirectory,
-  () => !props.session.id && available.value && Boolean(project.value),
-  () => project.value?.gitTargetBranch
+  () => Boolean(project.value),
+  () => ({ project_id: props.projectId, target_branch: project.value?.gitTargetBranch })
 )
 watch([repository, () => controlCenter.gitAutoAdded], ([info]) => {
-  if (props.session.id || !project.value) return
+  if (!project.value) return
   void controlCenter.autoAddGit(info?.repository).catch(() => {})
 })
 const computer = computed(() => agents.byId(props.session.preferredExecutionAgentId))
@@ -51,7 +51,7 @@ function select(value) {
   emit('update', { workspace_mode: value === 'local' ? 'local' : 'worktree', workspace_path: ['local', 'new'].includes(value) ? null : value })
 }
 const options = computed(() => {
-  const target = project.value?.gitTargetBranch || repository.value?.defaultBranch
+  const target = repository.value?.targetBranch
   const reason = !props.session.sessionProfile?.worktreesEnabled ? apiErrorMessage({ error: { code: 'sessionTemplate.worktreesDisabled' } })
     : !project.value ? 'Projekt mit passendem Computer und Repository erforderlich.'
     : canWake(computer.value) ? agentStatusLabel(computer.value)

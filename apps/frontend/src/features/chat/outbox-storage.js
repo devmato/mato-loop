@@ -58,6 +58,8 @@ export async function loadChatOutbox(ownerUserId) {
       // shortcut: queues are small; add an owner index if this scan becomes measurable.
       done(request.result
         .filter((entry) => entry.ownerUserId === ownerUserId)
+        .map(entry => !entry.sentMessageId && (entry.gitFinish || entry.afterRunId || /^\/git-build(?:\s|$)/iu.test(entry.content))
+          ? { ...entry, paused: true, needsResend: true, deliveryError: 'Alter Git-Auftrag. Bitte zurückholen und neu senden.' } : entry)
         .sort(compareChatOutboxEntries))
     }
   })

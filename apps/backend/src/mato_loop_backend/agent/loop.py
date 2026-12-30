@@ -633,7 +633,6 @@ async def execute_loop_body(
             temporary_files_enabled=None,
             separate_selection=separate_selection,
             current_directory=run.current_directory_snapshot,
-            coding_workspace=chat_session.coding_workspace if not delegated else None,
         )
         inactive_workflow_tools = {s["name"] for s in schemas} - offered_tool_names
         disabled_hint = ("Currently unavailable; do not call: " + ", ".join(sorted(inactive_workflow_tools))

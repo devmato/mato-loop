@@ -68,7 +68,7 @@ def handoff(monkeypatch):
 
     monkeypatch.setattr(handoff_tools, "AsyncSessionFactory", destination_db)
     monkeypatch.setattr(service, "prepare_new_session", AsyncMock(return_value=(
-        ChatSession(agent_profile_id=BUILD_PROFILE_ID), AiSettings(), None,
+        ChatSession(agent_profile_id=BUILD_PROFILE_ID), AiSettings(), None, "local",
     )))
     monkeypatch.setattr(service, "resolve_new_handoff_model", Mock(return_value=(
         [str(uuid4()), str(uuid4()), "local", "private"], "Local",

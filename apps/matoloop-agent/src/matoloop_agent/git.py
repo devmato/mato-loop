@@ -814,9 +814,8 @@ async def worktrees(filesystem: FilesystemAdapter, directory: str) -> list[dict]
             continue
         path = _text(fields[b"worktree"])
         try:
-            resolved = filesystem.resolve_directory(path)["path"]
-            if resolved != path:
-                raise AgentError("git.worktreeChanged", "The worktree path changed")
+            if filesystem.resolve_directory(path)["path"] != path:
+                continue
         except AgentError:
             continue
         items.append(
@@ -1152,8 +1151,7 @@ async def _prepare_worktree(config, filesystem, arguments, state_directory) -> d
         **({"restoreCommit": arguments.restore_commit} if arguments.restore_commit else {}),
     }
     if state is not None and (
-        not isinstance(state, dict)
-        or state.get("restoreCommit") != arguments.restore_commit
+        state.get("restoreCommit") != arguments.restore_commit
         or any(state.get(key) != value for key, value in binding.items())
     ):
         raise AgentError("git.worktreeChanged", "Preparation inputs changed")

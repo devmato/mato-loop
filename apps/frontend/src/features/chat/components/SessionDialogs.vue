@@ -129,13 +129,10 @@ const changes = computed(() => {
   if (project.defaultSessionTemplateId) details.push('Die Session-Vorlage des Zielprojekts wird angewendet.')
   if (project.gitWorkspaceMode === 'worktree') details.push('Die Session wechselt in einen Worktree des Zielprojekts.')
   else if (project.defaultExecutionAgentId && (session.preferredExecutionAgentId !== project.defaultExecutionAgentId
-    || session.currentDirectory !== project.defaultCurrentDirectory || session.workspaceMode === 'worktree')) {
+    || session.currentDirectory !== project.defaultCurrentDirectory)) {
     details.push(project.defaultCurrentDirectory
       ? `Neues Arbeitsverzeichnis: ${project.defaultCurrentDirectory}.`
       : 'Die Session wechselt zum Arbeitsbereich des Zielprojekts.')
-  }
-  if (session.workspaceMode === 'worktree' && (project.defaultExecutionAgentId || project.gitWorkspaceMode === 'worktree')) {
-    details.push('Der bisherige Worktree wird nicht verändert.')
   }
   return details
 })

@@ -934,7 +934,7 @@ For a changed function call, look up the preceding exchange's `tool.completed` b
 
 The same timeline reports `run.started.queueMs` from run creation to admission; `model.timing` reports context preparation, provider duration, the first observed text, reasoning or tool-call signal, and time from the previous tool result's persistence to the next model phase. `tool.completed` reports dispatch and persistence separately. `tool.approvalWait` is a correlated wait within tool processing; timings for parallel calls can overlap and should not be added as wall time. These server-side measurements contain no prompt or result text and do not measure browser rendering.
 
-Project context omits the project default computer and directory when the session has an assigned worktree. Project defaults do not select the active workspace or grant access.
+Project defaults in the model context do not select the active workspace or grant access.
 
 An admission rejection, such as a selected computer being offline, does not establish a model-turn anchor. A later request reuses the last prepared turn's anchor only if freshly computed content still matches. For large, recent requests with comparable options and tools, a provider reporting less than half the estimated reusable input produces a server-log warning. With debug recording enabled, inspect `model.completed.cache` in Debug MCP. The bounded, process-local comparison fingerprints the serialized request. It reports the preceding run and model round when known, the first differing section or history position, and available tool result IDs, names, character counts and projection details. For identifiable host updates, `firstDifference.previous.contextSource` or `firstDifference.current.contextSource` names the observation, not its text. Reasoning configuration changes appear as `configuration_update`. A low-cache warning with `prefixChanged: false` means the compared prefix was preserved, not that the provider's reason is known. Missing cache counters alone do not trigger a warning.
 
@@ -970,7 +970,7 @@ The task contract gives explicit user decisions precedence over recommendations 
 
 Plan, Build and Interactive require a source check before answering questions about a specific implementation or work artifact. This guidance lives in the profile reminder for the current turn; stored reminders and tool availability are unchanged.
 
-The selected computer and `currentDirectory` define the default work location. `workspaceKind: "worktree"` means the current directory is within the assigned worktree on its bound computer. This hint comes from the stored assignment; it does not inspect Git, verify the checkout or grant access. Explicit Git commands still resolve and validate their own context. The Git Control Center keeps the project worktree inventory; ordinary chat does not collect it.
+The selected computer and `currentDirectory` define the work location. [Git shortcuts](commands.md#ownership-and-configuration) resolve the checkout through Git; ordinary chat does not collect the worktree inventory.
 
 Computer and directory changes append live updates rather than rewriting retained turns. Applicable repository instructions and source authorization still take precedence. [Serialized request tests](../apps/backend/tests/test_context_manager_contract.py) cover Chat Completions and Responses.
 

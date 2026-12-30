@@ -190,7 +190,7 @@ export function useSidebarSessions({
           }
         })
       }
-      if (applyProjectDefaults && moved.codingWorkspace?.warningCode) void chat.refreshSession(sessionId).catch(() => {})
+      if (applyProjectDefaults && moved.worktreeWarning) void chat.refreshSession(sessionId).catch(() => {})
     } catch {
       // The central API interceptor displays the error; the dialog remains open.
     } finally {

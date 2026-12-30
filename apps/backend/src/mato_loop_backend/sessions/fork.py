@@ -140,7 +140,6 @@ async def _fork_session(
         **{key: deepcopy(getattr(source, key)) for key in (
             "model_config_id", "session_profile", "agent_profile_id", "reasoning_effort", "memory_mode",
             "trust_level", "web_search_policy", "preferred_execution_agent_id", "current_directory",
-            "workspace_mode", "coding_workspace",
         )},
     )
     history = sorted([*messages, *summaries], key=lambda item: (item.created_at, item.id))

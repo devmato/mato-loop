@@ -14,6 +14,7 @@ import { equalJson, reuseList } from 'src/utils/api-snapshot'
 
 const queueRefreshScopes = new WeakMap()
 const directSubmissions = new WeakMap()
+const isGitCommand = text => /^\s*\/git[-_]/iu.test(text)
 
 function directRequests(store) {
   return directSubmissions.get(store.$state) || new Map()
@@ -71,8 +72,10 @@ export const outboxActions = {
       const version = this.outboxLoadVersion
       const key = this.activeQueueKey
       const draft = this.drafts.newSession
+      const workspace = sessionId && isGitCommand(content) && [this.current.preferredExecutionAgentId, this.current.currentDirectory]
       const stillTargeted = () => this.draftOwnerUserId === ownerUserId && this.outboxLoadVersion === version
         && this.current?.id === sessionId && this.activeQueueKey === key
+        && (!workspace || (this.current.preferredExecutionAgentId === workspace[0] && this.current.currentDirectory === workspace[1]))
         && (sessionId || this.drafts.newSession === draft) && (!canSubmit || canSubmit()) && !blocked()
       this.outboxSaving = true
       let entry
@@ -135,8 +138,8 @@ export const outboxActions = {
           sanitizedSessionOptions(this.drafts.newSession.options)
         )),
         agentProfileId: sessionId ? this.activeAgentProfileId || null : null,
-        ...(/^\/git-/iu.test(text) && this.current?.workspaceMode === 'worktree' && this.current.codingWorkspace?.path
-          ? { expectedWorktreePath: this.current.codingWorkspace.path } : {}),
+        ...(sessionId && isGitCommand(text)
+          ? { expectedWorkspace: [this.current.preferredExecutionAgentId ?? null, this.current.currentDirectory ?? null] } : {}),
         controlCenter: sessionId ? null : controlCenterRequestState(useControlCenterStore()),
         activeFile: activeFile === undefined ? useOneDriveStore().activeFileSnapshot(sessionId) || useWorkspaceStore().activeFileSnapshot(
           this.activeContext?.preferredExecutionAgentId
@@ -361,6 +364,7 @@ export const outboxActions = {
     async resumeQueuedSend(key = this.activeQueueKey) {
       if (!key || this.queueUndoId || queueRefreshScope(this).settling.has(key)) return
       const entry = this.queuedMessages[key]?.[0]
+      if (entry?.needsResend) return notifyError({}, entry.deliveryError)
       if (entry?.paused) {
         if (entry.serverQueued) {
           await api.patch(`/sessions/${entry.sessionId}/queue/${entry.id}`, { paused: false })
@@ -568,6 +572,11 @@ export const outboxActions = {
         let result
         if (entry.sentMessageId) {
           result = { created: false, sessionId: entry.sessionId }
+        } else if (entry.sessionId && !entry.expectedWorkspace && isGitCommand(entry.content)) {
+          entry.paused = entry.needsResend = true
+          entry.deliveryError = apiErrorMessage({ code: 'session.queueContextChanged' })
+          this.queuedSendPausedSessions[entry.sessionId] = true
+          return null
         } else if (!entry.sessionId) {
           result = await this.startSession(entry.content, entry.attachments, {
             options: entry.options,
@@ -612,9 +621,7 @@ export const outboxActions = {
             content: entry.content,
             run_id: entry.id,
             enqueue: true,
-            ...(entry.expectedWorktreePath && /^\/git-/iu.test(entry.content)
-              ? { expected_worktree_path: entry.expectedWorktreePath } : {}),
-            ...(entry.afterRunId ? { after_run_id: entry.afterRunId } : {}),
+            expected_workspace: entry.expectedWorkspace,
             ...(entry.agentProfileId ? { agent_profile_id: entry.agentProfileId } : {}),
             ...(entry.activeFile ? { active_file: entry.activeFile } : {})
           }
@@ -837,6 +844,7 @@ export const outboxActions = {
           const queue = this.queuedMessages[key]
           for (const entry of queue) {
             entry.sessionId = session.id
+            if (isGitCommand(entry.content)) entry.expectedWorkspace ??= [session.preferredExecutionAgentId, session.currentDirectory]
             if (entry.id !== runId) await saveChatOutboxEntry(toRaw(entry))
           }
           this.queuedMessages[session.id] = [...(this.queuedMessages[session.id] || []), ...queue].sort(compareChatOutboxEntries)

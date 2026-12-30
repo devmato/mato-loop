@@ -296,45 +296,40 @@ async def test_switch_uses_new_session_start_directory_when_source_path_is_missi
     request = AsyncMock(side_effect=[ExecutionClientError("file.pathNotFound"), DirectoryResult(path="/home/user")])
     monkeypatch.setattr(ExecutionClient, "request", request)
 
-    result = await resolve_computer_switch(db, agent.user_id, agent.id, uuid4(), "/project", None)
+    result = await resolve_computer_switch(db, agent.user_id, agent.id, "/project")
 
     assert result == (("/home/user", "auto", False) if home_policy == "auto" else (None, None, False))
 
 
-@pytest.mark.parametrize("worktree", [False, True])
-async def test_switch_round_trip_keeps_local_path_or_remembers_worktree_subdirectory(monkeypatch, worktree):
-    first = _agent()
-    second = _agent(first.user_id)
+async def test_switch_prefers_remembered_directory_over_current_directory(monkeypatch):
+    agent = _agent()
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [second, first]
+    db.scalar.return_value = agent
     path = "/home/user/repo/src"
-    binding = {"mode": "worktree", "executionAgentId": str(first.id), "path": "/home/user/repo"} if worktree else None
-    start = "/home/user" if worktree else path
-    request = AsyncMock(side_effect=[DirectoryResult(path=start), DirectoryResult(path=path)])
+    directories = remember_computer_directory(None, agent.id, path)
+    request = AsyncMock(return_value=DirectoryResult(path=path))
     monkeypatch.setattr(ExecutionClient, "request", request)
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
 
-    away, _, _ = await resolve_computer_switch(db, first.user_id, second.id, first.id, path, binding)
-    directories = remember_computer_directory(None, first.id, path)
-    back, _, restored = await resolve_computer_switch(
-        db, first.user_id, first.id, second.id, away, binding, remembered_directory=directories[str(first.id)],
-    )
-    assert (away, back, restored, request.await_args_list[0].args[1]["path"]) == (start, path, True, start)
+    assert await resolve_computer_switch(
+        db, agent.user_id, agent.id, "/other", remembered_directory=directories[str(agent.id)],
+    ) == (path, "auto", True)
+    request.assert_awaited_once_with("filesystem.resolve", {"path": path}, DirectoryResult)
 
 
 @pytest.mark.parametrize("remembered_result", [ExecutionClientError("file.pathNotFound"), DirectoryResult(path="/old")])
-async def test_switch_uses_worktree_if_remembered_directory_is_missing_or_denied(monkeypatch, remembered_result):
+async def test_switch_uses_current_directory_if_remembered_directory_is_missing_or_denied(monkeypatch, remembered_result):
     agent = _agent(external_filesystem_policy="deny")
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
     monkeypatch.setattr(execution_agent_connections, "snapshot", lambda _: frozenset({"filesystem.resolve"}))
     request = AsyncMock(side_effect=[remembered_result, DirectoryResult(path="/home/user/worktree")])
     monkeypatch.setattr(ExecutionClient, "request", request)
-    binding = {"mode": "worktree", "executionAgentId": str(agent.id), "path": "/home/user/worktree"}
 
     assert await resolve_computer_switch(
-        db, agent.user_id, agent.id, uuid4(), "/other", binding, remembered_directory="/old",
+        db, agent.user_id, agent.id, "/home/user/worktree", remembered_directory="/old",
     ) == ("/home/user/worktree", "auto", False)
+    assert [call.args[1]["path"] for call in request.await_args_list] == ["/old", "/home/user/worktree"]
 
 
 @pytest.mark.parametrize("zone_policy", ["auto", "ask"])
@@ -431,7 +426,6 @@ async def test_executor_preferences_can_change_without_moving_the_active_run(mon
         session_profile={},
         preferred_execution_agent_id=agent.id,
         current_directory="/home/user",
-        workspace_mode="worktree",
     )
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = session

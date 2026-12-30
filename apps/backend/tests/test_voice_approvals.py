@@ -32,7 +32,7 @@ async def _handoff(monkeypatch, brief="Plane den nächsten Schritt.", *, public=
     context = SimpleNamespace(session=source, db=AsyncMock(), tool_call=call)
     if mode == "implement":
         target.agent_profile_id = uuid4()
-        monkeypatch.setattr(sessions, "prepare_new_session", AsyncMock(return_value=(target, None, None)))
+        monkeypatch.setattr(sessions, "prepare_new_session", AsyncMock(return_value=(target, None, None, "local")))
         monkeypatch.setattr(sessions, "resolve_new_handoff_model", Mock(return_value=(["private"], "Lokal")))
     monkeypatch.setattr(session_handoff, "_existing_target", AsyncMock(return_value=target))
     monkeypatch.setattr(session_handoff, "_target_model", AsyncMock(return_value=(["private"], "Lokal")))
