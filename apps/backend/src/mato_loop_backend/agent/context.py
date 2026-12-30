@@ -712,6 +712,31 @@ class RebuildTurn(Exception):
 
 class ContextManager:
     @staticmethod
+    async def voice_turn(voice, *, settings, prepare, guidance, repair):
+        """Replay confirmed playback and this decision's tool pairs, never generated speech drafts."""
+        from mato_loop_backend.providers.adapters import supports_native_media
+        from mato_loop_backend.providers.base import ProviderMediaInput
+        from mato_loop_backend.voice.controller import CONVERSE
+
+        model, provider = voice.model, voice.provider
+        current = {'role': 'user', 'content': voice.snapshot.text}
+        if voice.wav and supports_native_media(provider, model, 'audio'):
+            current['_voice_audio'] = ProviderMediaInput(1, voice.wav, 'audio/wav', 'audio')
+        exchanges = voice.snapshot.exchanges
+        if guidance and exchanges and exchanges[-1]['role'] == 'tool':
+            exchanges.append(runtime_context_message(guidance))
+        messages = [{'role': 'system', 'content': CONVERSE}, current, *exchanges]
+        if repair:
+            messages.append(runtime_context_message(repair))
+        candidate = await prepare(messages)
+        budget, _ = input_limits(model, settings)
+        if candidate.input_tokens > budget:
+            raise ContextError('agent.contextWindowExceeded')
+        return ContextProjection(messages, candidate.input_tokens, budget,
+                                 reserved_output_tokens=candidate.reserved_output_tokens,
+                                 input_token_source=candidate.count_source)
+
+    @staticmethod
     def expire_discoveries(records):
         # Preserve delivered text. Only expire the older live offers, never the latest search.
         discoveries = [item for item in records if item.role == "tool"

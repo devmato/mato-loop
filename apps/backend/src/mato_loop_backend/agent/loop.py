@@ -175,6 +175,13 @@ async def execute_loop_body(
     if chat_session is None:
         raise AgentRunError("session.notFound")
     noninteractive = noninteractive_policy(run)
+    voice = getattr(run, '_voice', None)
+    if voice is not None:
+        if (noninteractive or chat_session.session_type != 'ephemeral' or chat_session.user_id != voice.live.user_id
+                or chat_session.id != voice.session_id or run.parent_run_id or run.model_config_id != voice.model.id):
+            raise AgentRunError('session.queueContextChanged')
+    elif chat_session.session_type == 'ephemeral' and not noninteractive:
+        raise AgentRunError('session.runInactive')
     apply_run_session_settings(chat_session, run)
     diagnostics_active = getattr(run, "_diagnostics_active", False) is True
     delegated = chat_session.parent_session_id is not None
@@ -189,7 +196,7 @@ async def execute_loop_body(
     await cls._ensure_user_active(db, chat_session.user_id)
     ai_settings = await load_effective_ai(db, chat_session.user_id)
     response_language = await preferred_language(db, chat_session.user_id) if not delegated else None
-    skills = await SkillService.list(db, chat_session.user_id) if noninteractive is None else []
+    skills = await SkillService.list(db, chat_session.user_id) if not (noninteractive or voice) else []
     skill_state = RunSkillState.from_skills(skills)
     agent_profile_id = run.agent_profile_id or chat_session.agent_profile_id
     from mato_loop_backend.settings.effective import session_agent_allowed
@@ -289,7 +296,7 @@ async def execute_loop_body(
             b"matoloop:privacy-session:v1\0" + chat_session.user_id.bytes + chat_session.id.bytes
         ) if run_pseudonymization_enabled else secrets.token_bytes(32)
     )
-    pseudonymization_cache = ProtectionCache() if noninteractive else shared_protection_cache()
+    pseudonymization_cache = ProtectionCache() if noninteractive or voice else shared_protection_cache()
     session_read_cursors: dict[UUID, UUID | None] = {}
     result_sources: dict[UUID, ResultSource] = {}
     repository_read_cache: RepositoryReadCache = {}
@@ -444,7 +451,7 @@ async def execute_loop_body(
         memory_state = memory_policy.effective_memory(
             chat_session, memory_settings, current_provider if current_model_matches else None, current_model,
         )
-        if delegated:
+        if delegated or voice:
             memory_state = memory_policy.EffectiveMemory(False, False, False)
         history_started = time.monotonic()
         history_cpu = time.thread_time()
@@ -464,6 +471,8 @@ async def execute_loop_body(
             "historyRecordCount": len(canonical_records) + history.omitted_count,
         }
         current_user = history.current_user
+        if voice:
+            await voice.prepare(db, current_user)
         if current_user is not None and current_user.id != provider_turn_message_id:
             provider_turn_state = ProviderTurnState()
             repository_read_cache.clear()
@@ -704,7 +713,7 @@ async def execute_loop_body(
             "provider": round_provider,
             "model": model,
             "tools": schemas,
-            "tool_choice": "none" if noninteractive and (tool_execution_stopped or not schemas) else "auto",
+            "tool_choice": "none" if (noninteractive or voice) and (tool_execution_stopped or not schemas) else "auto",
             "timeout": noninteractive.timeout if noninteractive else runtime_settings.request_timeout_seconds,
             "target_trust_level": model_trust_level,
             "pseudonymization_enabled": run_pseudonymization_enabled,
@@ -798,7 +807,7 @@ async def execute_loop_body(
                                      await AutomationService.session_definitions(db, chat_session) if show_automations else []),
                 repository_context_loader=repository_context_loader,
                 available_secret_references=(await available_secret_references(db, chat_session, one_time_secrets)
-                                             if not noninteractive else {}),
+                                             if not (noninteractive or voice) else {}),
                 preview_cache=preview_cache,
                 force_checkpoint=force_checkpoint,
                 turn_metadata=turn_metadata,
@@ -815,7 +824,7 @@ async def execute_loop_body(
         force_checkpoint = False
 
         hold_response = (
-            tool_execution_stopped
+            voice is not None or tool_execution_stopped
             or memory_write_pending
             or openscad_render_pending
         )
@@ -1091,6 +1100,16 @@ async def execute_loop_body(
             continue
         rejected_final_response = tool_execution_stopped and simulated_tool_call
         privacy_repair_used = False
+        if voice:
+            # Only the connection may interpret speech tools or confirm playback. No
+            # generic tool execution, persisted assistant draft, or work permissions.
+            cls._cancellable_runs.discard(run.id)
+            if rejected_batch_code or rejected_dispatches or rejected_final_response:
+                raise AgentRunError(rejected_batch_code or 'tool.invalidArguments')
+            if not await voice.dispatch(result):
+                return
+            cls._cancellable_runs.add(run.id)
+            continue
         if privacy_repair_notice_pending:
             visible_response.warnings.append(_PRIVACY_TOOL_REPAIR_NOTICE)
             privacy_repair_notice_pending = False

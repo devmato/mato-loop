@@ -92,19 +92,29 @@ async def phrase(db, live, facts):
     """An exact consent scope is itself the question, never a draft for rewriting."""
     data = facts.copy()
     labels = data.pop('labels', [])
+    if data['event'] == 'not_confirmed':
+        return 'Ich habe die Aktion nicht ausgeführt.'
     if scope := data.get('scope'):
         words = ' '.join(filter(None, (data.get('explanation'), scope))) + ('.' if labels else '?')
+    elif data['event'] == 'choose' and data.get('suggestion'):
+        # A single navigation candidate is a label, not a choice between two destinations.
+        kind = 'das Projekt' if data['kind'] == 'project' else 'den Chat'
+        words, labels = f'Meinst du {kind} „{labels[0]}“?', []
     elif data['event'] == 'options' and labels and 'total' in data:
         # A numbered selection binds to these labels in this order, not a model paraphrase.
         words = f"{len(labels)} von {data['total']}." if len(labels) < data['total'] else ''
     else:
         if labels:
             data['choiceCount'] = len(labels)
-        if 'question' in data:
+        if data['event'] == 'choose' and labels:
+            style = (controller.SPEAKING_STYLE + ' Ask only which item of the supplied kind the caller wants. '
+                     'The host reads the choices immediately after your question. Do not list or describe them.')
+        elif 'question' in data:
             style = 'Ask the supplied question verbatim. Include the exact chat name if provided.'
         else:
-            style = controller.SPEAKING_STYLE + ' Briefly report only the verified outcome without a greeting.'
-        if labels:
+            data['event'] = {'opened': 'switched to an existing chat', 'created': 'created and opened a chat'}.get(data['event'], data['event'])
+            style = controller.SPEAKING_STYLE + ' Report only this result in one short sentence. Never describe fields or data.'
+        if labels and data['event'] != 'choose':
             style += ' Numbered labels follow automatically. Ask for a choice only for choose or question.'
         words = await dialogue(db, live, style + ' Return only spoken words.', wording=True, facts=data)
         if not words:
@@ -112,7 +122,13 @@ async def phrase(db, live, facts):
         if 'question' in data and (data['question'] not in words or data.get('chat', '') not in words):
             raise WordingError('wording_question_mismatch')
     if labels:
-        words += (' ' if words else '') + ' '.join(f'{i}: {label}' for i, label in enumerate(labels, 1))
+        if live.internal and data['event'] in {'choose', 'options'}:
+            # Spoken ordinals for PCM menus; keep labels and consent prompts exact.
+            numbers = 'eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf'.split()
+            options = '. '.join(f'Nummer {numbers[i]}: {label}' for i, label in enumerate(labels))
+        else:
+            options = ' '.join(f'{i}: {label}' for i, label in enumerate(labels, 1))
+        words += (' ' if words else '') + options
     if scope and len(words.encode('utf-16-le')) > 1600:
         raise WordingError('wording_scope_limit')
     if not controller.safe_pair((words, '')):
@@ -155,10 +171,13 @@ async def orientation(db: AsyncSession, session: ChatSession, run: AgentRun | No
         data['interruptedQuestion'] = live.native.interrupted
     elif reading:
         data['interruptedSpeech'] = True
+        data['playback'] = 'paused' if reading is live.paused_reading else 'interrupted'
         if reading.dialogue and any(pair is reading.dialogue for pair in live.history):
             data['interruptedQuestion'] = context.clean(reading.dialogue.user, 350)
         if reading.origin in {'task_result', 'conversation'}:
             data['confirmedSpeech'] = context.clean(reading.heard, 350)
+    else:
+        data['playback'] = 'repeatable' if live.last_spoken[0] else 'nothing_to_repeat'
     if pending := await delegation.next_result(db, live):
         if not (live.reading and live.reading.started and live.reading.message_id == pending.result_message_id):
             turn = live.run_turns.get(pending.run_id)

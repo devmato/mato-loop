@@ -1094,6 +1094,12 @@ class ProviderService:
                 messages, modalities=modalities, evicted=evicted, active_run_id=str(run_id) if run_id else None,
                 max_items=max_items, cpu_owner=cpu_owner,
             )
+            # A live microphone segment is part of the sealed turn, never a stored attachment.
+            if len(messages) > 1 and isinstance(audio := messages[1].get('_voice_audio'), ProviderMediaInput):
+                if selected_media or messages[1]['role'] != 'user' or audio.modality != 'audio' or audio.message_index != 1:
+                    raise RuntimeError('Invalid voice projection')
+                messages = [messages[0], {k: v for k, v in messages[1].items() if k != '_voice_audio'}, *messages[2:]]
+                media_inputs = [audio]
         provider_messages, media = await _provider_projection(
             messages,
             modalities=modalities,

@@ -43,9 +43,9 @@ async def test_short_reply_uses_only_recent_context_and_configured_target(target
     }
     assert request["tool_choice"] == "auto"
     assert {tool['name']: set(tool['parameters']['properties']) for tool in request['tools']} == {
-        'session_send': {'target', 'title', 'project', 'cue', 'relation', 'verbatim'},
+        'session_send': {'target', 'title', 'project', 'cue', 'relation', 'verbatim', 'turns'},
         'session_read': {'target', 'title', 'project', 'view', 'number'},
-        'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create', 'standalone', 'start_work', 'profile'},
+        'session_switch': {'target', 'title', 'project', 'number', 'project_number', 'create', 'standalone', 'start_work', 'profile', 'turns'},
         'preferences': {'action', 'value', 'number', 'effort'},
         'sessions': {'view', 'title', 'project', 'project_number'}, 'notifications': {'action'},
         'respond': {'action', 'reply', 'target', 'title', 'project', 'waiting'},
@@ -135,6 +135,10 @@ async def test_project_echo_requires_one_bound_project(target):
     ({'projects': ['A', 'B', 'C', 'D', 'E', 'F', 'MatoLoop', 'H', 'I', 'J']}, {'project': 'MatoLoop'},
      controller.Switch(target='current', project_number=7)),
     ({'chatList': ['Budget', 'MatoLoop']}, {'title': 'MatoLoop'}, controller.Switch(target='current', number=2)),
+    ({'projects': ['Garten'], 'chatList': ['Budget', 'MatoLoop']}, {'project': 'Garten', 'title': 'MatoLoop'},
+     controller.Switch(target='current', number=2)),
+    ({'projects': ['Garten'], 'chatList': ['MatoLoop']}, {'project': 'Haus', 'title': 'MatoLoop'},
+     controller.Rejected(reason='unbound_chat')),
     ({'chatList': ['MatoLoop', 'Matoloop']}, {'title': 'MatoLoop'}, controller.Rejected(reason='unbound_chat')),
 ])
 async def test_navigation_binds_only_unique_list_labels_across_transcription_variants(target, context, label, expected):
@@ -199,7 +203,11 @@ def test_fresh_call_id_cannot_repeat_an_effect_or_start_work_twice():
     assert snapshot.output(queued, outcome('queued', trusted=True))
     assert isinstance(propose('4', 'session_send', target='current'), controller.Rejected)
     assert isinstance(propose('5', 'session_switch', target='current', create=True, start_work=True), controller.Rejected)
-    assert isinstance(propose('6', 'session_read', target='current'), controller.Read)
+    read = propose('6', 'session_read', target='current')
+    assert isinstance(read, controller.Read) and snapshot.output(read, outcome('status', chat='Extern'))
+    assert isinstance(propose('7', 'preferences', action='profile', value='Plan'), controller.Rejected)
+    assert isinstance(propose('8', 'session_read', target='current', view='result'), controller.Rejected)
+    assert isinstance(propose('9', 'preferences', action='settings'), controller.Preferences)
 
 
 async def test_invalid_call_cannot_authorize_a_second_action(target):

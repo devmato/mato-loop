@@ -218,7 +218,7 @@ class AgentRuntime:
                     raise AgentRunError("agent.emptyResponse")
                 return result.content.strip(), run._noninteractive_incomplete
         finally:
-            cleanup = asyncio.create_task(cls._purge_noninteractive(db, user_id, session_id))
+            cleanup = asyncio.create_task(cls.purge_ephemeral(db, user_id, session_id))
             try:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
@@ -228,7 +228,7 @@ class AgentRuntime:
                 run_events.discard(run_id)
 
     @staticmethod
-    async def _purge_noninteractive(db: AsyncSession, user_id: UUID, session_id: UUID) -> None:
+    async def purge_ephemeral(db: AsyncSession, user_id: UUID, session_id: UUID) -> None:
         try:
             await db.rollback()
             await db.execute(delete(ChatSession).where(
@@ -251,6 +251,23 @@ class AgentRuntime:
         active = await db.scalar(statement)
         if active is False or active is None:
             raise AgentRunError("auth.accountDisabled")
+
+    @classmethod
+    async def run_voice(cls, db: AsyncSession, run: AgentRun, voice) -> None:
+        """The connection owns this task and its lifetime, not the work scheduler."""
+        task = asyncio.current_task()
+        if task is None or run.id in cls._tasks:
+            raise AgentRunError('session.runAlreadyActive')
+        run_id = run.id
+        run._voice = voice
+        cls._tasks[run_id] = task
+        cls._cancellable_runs.add(run_id)
+        try:
+            await cls._execute_loop(db, run)
+        finally:
+            cls._tasks.pop(run_id, None)
+            cls._forget_execution(run_id)
+            run_events.discard(run_id)
 
     @classmethod
     def _schedule_run(cls, run: AgentRun, *, accepted: asyncio.Event | None = None) -> asyncio.Task[None]:
@@ -1654,22 +1671,26 @@ class AgentRuntime:
             from mato_loop_backend.agent import session_execution
 
             session_execution.release(run_id)
-            cls._cancellable_runs.discard(run_id)
-            cls._session_settings.pop(run_id, None)
-            cls._user_cancelled_runs.discard(run_id)
-            cls._redirected_runs.discard(run_id)
-            cls._interrupted_runs.discard(run_id)
-            cls._continuations.pop(run_id, None)
-            cls._pending_continuations.discard(run_id)
-            cls._voice_continuations.discard(run_id)
-            cls._continuation_wakeups.pop(run_id, None)
-            cls._instruction_waits.pop(run_id, None)
-            cls._provider_active_runs.discard(run_id)
-            cls._tool_active_runs.discard(run_id)
+            cls._forget_execution(run_id)
             if session_id is not None:
                 from mato_loop_backend.sessions.message_queue import schedule_delivery
 
                 schedule_delivery(session_id)
+
+    @classmethod
+    def _forget_execution(cls, run_id: UUID) -> None:
+        cls._cancellable_runs.discard(run_id)
+        cls._session_settings.pop(run_id, None)
+        cls._user_cancelled_runs.discard(run_id)
+        cls._redirected_runs.discard(run_id)
+        cls._interrupted_runs.discard(run_id)
+        cls._continuations.pop(run_id, None)
+        cls._pending_continuations.discard(run_id)
+        cls._voice_continuations.discard(run_id)
+        cls._continuation_wakeups.pop(run_id, None)
+        cls._instruction_waits.pop(run_id, None)
+        cls._provider_active_runs.discard(run_id)
+        cls._tool_active_runs.discard(run_id)
 
     @classmethod
     async def _execute_loop(

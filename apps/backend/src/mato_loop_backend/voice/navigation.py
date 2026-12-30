@@ -291,7 +291,9 @@ async def read(db, live, target, ref, tool):
         return outcome('no_result', chat=name)
     answer = await notice_content(db, live, replace(ref, message_id=result))
     if answer and tool.view == 'summary' and answer != controller._UNSPEAKABLE:
-        return Reply(answer, 'notification', result, summarize=True)
+        answer = Reply(answer, 'notification', result, summarize=True)
+    if isinstance(answer, Reply) and target.id != live.session_id:
+        answer.sources = (ref,)
     return answer or outcome('result_requires_chat')
 
 
@@ -312,7 +314,7 @@ def menu_prompt(live, refs, tool, text):
     question = QuestionItem(id='navigation', header='Auswahl', question=kind, type='single_choice',
                             allow_custom=False, options=[{'label': label} for label in labels])
     live.question = questions.Menu([question], refs, tool, text)
-    return outcome('choose', kind=kind, labels=labels)
+    return live.question.prompt()
 
 
 def selection(live, turn):
@@ -324,7 +326,7 @@ def selection(live, turn):
         case questions.Turn(action='answer', question=1, custom='', options=[n]) if 1 <= n <= len(q.options):
             choice = listed(menu.choices, n)  # A single suggestion has an extra cancel option.
         case _:
-            return outcome('choose', kind=q.question, labels=[o.label for o in q.options])
+            return menu.prompt()
     live.question = None
     return (menu.tool, menu.text, choice) if choice else outcome('cancelled')
 
@@ -375,6 +377,8 @@ async def project_target(db, live, tool, text, selected=None, *, fallback='') ->
         return 'Das Projekt hat sich geändert. Bitte nenne es erneut.'
     if len(exact) > 1:
         return outcome('ambiguous_project', name=name, requiresUi=True)
+    if not selected and isinstance(tool, (controller.Switch, controller.Sessions)) and tool._suggest_project:
+        return menu_prompt(live, exact, tool, text) if exact else outcome('need_project_name')
     creating = isinstance(tool, controller.Switch) and tool.create
     if not exact and (name or creating) and not live.question:
         if name and not rows:
@@ -527,7 +531,7 @@ async def chat_target(db, live, tool, text, project, title):
         await live.trace_lookup_result('sessions', matches=[r.title for r in recent])
         return outcome('recent', recentSessions=list(recent.values()))
     items = await controls.find_sessions(db, live.user_id, title, project_id=project_id, exclude=None if project else live.session_id)
-    if title and not items and not project and isinstance(tool, controller.Switch):
+    if title and not items and not project and isinstance(tool, controller.Switch) and not tool._suggest_chat:
         # A bare name prefers a matching chat, then an exact project, then suggestions.
         project = await project_target(db, live, tool, text, fallback=title)
         if isinstance(project, str):
@@ -541,7 +545,8 @@ async def chat_target(db, live, tool, text, project, title):
     kind = 'listed' if listing else 'addressed'
     refs = tuple(SessionNotice(None, kind, context.clean(item.title, 80), item.id, None) for item in items)
     # Reverse substring and similarity hits are suggestions, never authorized destinations.
-    suggestion = bool(title and refs and title.casefold() not in items[0].title.casefold())
+    suggestion = (isinstance(tool, controller.Switch) and tool._suggest_chat
+                  or bool(title and refs and title.casefold() not in items[0].title.casefold()))
     await live.trace_lookup_result('sessions', matches=[r.title for r in refs], suggestion=suggestion)
     if listing:
         live.references = refs

@@ -174,6 +174,16 @@ async def build_turn_context(
         preparation["requestPreparationReuseCount" if prepared_request is previous else "requestPreparationCount"] += 1
         return prepared_request
 
+    if voice := getattr(run, '_voice', None):
+        request_options.update(provider=voice.provider, model=voice.model, reasoning_effort=voice.effort,
+                               timeout=max(.01, voice.snapshot.deadline - time.monotonic()))
+        projection = await ContextManager.voice_turn(
+            voice, settings=settings, prepare=prepare, guidance=round_context, repair=(host_context or {}).get('model repair'),
+        )
+        await ContextManager.seal_chat(db, projection, prepared_request, voice.usage, records=[], run_id=run_id,
+                                       safety_reserve_tokens=settings.safety_reserve_tokens, max_output_tokens=1024)
+        return projection, 0, 0
+
     async def count_request(prepared, *, optional=False) -> int | None:
         nonlocal token_ratio
         fingerprint = await prepared.token_fingerprint() if counts.counts else None
