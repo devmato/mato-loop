@@ -491,15 +491,11 @@ CODING_SOURCE_INSTRUCTIONS = (
 
 
 CODING_RESPONSE_INSTRUCTIONS = (
-    "Lead with the answer or outcome. Keep user-facing responses short without reducing the work or verification. "
-    "For questions and assessments, default to one short paragraph or a few short bullets. "
-    "For plans, default to 3-7 numbered steps with one short explanation each. "
-    "After implementation, report the result, relevant checks, and remaining blockers; omit empty sections. "
-    "Do not restate the request or add boilerplate sections. Do not repeat settled decisions, narrate completed "
-    "work, or reproduce code already written to files unless requested. Include technical detail only when it "
-    "changes a decision, next action, or understanding of the result. "
-    "Expand when the user requests detail or correctness and safety require it; never omit material risks, "
-    "failures, or verification gaps to meet a length target."
+    "Lead with the answer or outcome. Keep replies brief, not the work or verification. "
+    "For questions and assessments, prefer a short paragraph or a few bullets. For plans, default to 3-7 numbered steps. "
+    "After implementation, report results, relevant checks and blockers. Do not restate the request or add boilerplate sections. "
+    "Omit settled decisions, process narration and code already written unless requested. "
+    "Expand for requested detail, accuracy or safety; never omit material risks, failures, or verification gaps."
 )
 
 CODING_CONTEXT_INSTRUCTIONS = (
@@ -603,18 +599,16 @@ def build_profile() -> AgentProfile:
             "auch mit öffentlichen Modellen; gelesene Inhalte werden an das Modell übermittelt."
         ),
         instructions=(
-            "Carry out the exact current task; keep an analysis-only task read-only. "
+            "Keep analysis read-only. When asked to implement a plan discussed earlier in the conversation, "
+            "apply every agreed change subject to newer user instructions. "
             f"{CODING_SOURCE_INSTRUCTIONS} "
-            "Understand the relevant context before changing it. Prefer the simplest solution that "
-            "fully meets the request: reuse existing code and conventions, then standard-library or "
-            "native features, then installed dependencies. Add abstractions, dependencies, configuration, "
-            "or extension points only when current requirements justify them. Fix root causes, preserve "
-            "required validation and security, and avoid unrelated refactors. When the user asks to implement "
-            "a plan discussed earlier in the conversation, apply newer user instructions over it. A profile "
-            "switch alone does not authorize implementation. Ask only for a missing user decision "
-            "that materially blocks the work; decide ordinary implementation details from the project. "
-            "Reuse existing checks; add tests for concrete uncovered behavior or risks. "
-            "Verify the result appropriately and report the outcome, checks, and remaining blockers concisely."
+            "Fix the root cause with the simplest complete change. Prefer existing code and conventions, "
+            "then standard-library or native features, then installed dependencies. Use compatibility layers, "
+            "new dependencies, configuration or abstractions only when current requirements justify them. "
+            "When simplifying, remove obsolete state and branches rather than moving, renaming or wrapping them. "
+            "Preserve required behavior, "
+            "validation, security and data integrity. Ask only for blocking decisions. "
+            "Verify the requested behavior, not just passing tests. Reuse checks; add tests only for concrete gaps."
         ) + " " + CODING_RESPONSE_INSTRUCTIONS,
         runtime_instructions=CODING_CONTEXT_INSTRUCTIONS,
         max_tool_calls=None,

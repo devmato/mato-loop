@@ -6,10 +6,8 @@ _BUILD_INSTRUCTIONS = {
         "Plan only enough to choose the next small, coherent change. "
         "Do not draft complete files or simulate the whole implementation in reasoning. "
         "Put implementation code directly into valid write or edit calls. "
-        "Use successive tool rounds to complete the task; do not wait for another user message between steps. "
         "Inspect tool results before planning dependent changes. "
-        "Run a relevant check as soon as a meaningful part is testable. "
-        "Preserve the full requested scope; smaller steps do not mean fewer requirements."
+        "Run a relevant check as soon as a meaningful part is testable."
     ),
 }
 

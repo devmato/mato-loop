@@ -3041,6 +3041,8 @@ def test_general_system_prompt_requires_supported_factual_claims() -> None:
 
     assert "Never invent facts or present uncertain inferences as facts" in prompt
     assert "current, exact, or high-impact claims" in prompt
+    assert "compare each requested outcome with the actual result" in prompt
+    assert "profile changes alone do not authorize actions" in prompt
     assert "verify changes with suitable checks" in prompt
     assert "briefly state uncertainty" not in prompt and "State gaps." not in prompt
 
@@ -3061,8 +3063,8 @@ def test_builtin_plan_instructions_are_not_duplicated_by_host_prompt() -> None:
 
     assert offered.count(plan.instructions) == 1
     assert unavailable.count(plan.instructions) == 1
-    assert "Use todo_write on request or for complex work" in offered
-    assert "not by call count" in offered
+    assert "Use todo_write on request or when tracking separate outcomes helps the user" in offered
+    assert "Batch brief updates with independent calls" in offered
     assert "Complete items only after work and checks; leave blockers open" in offered
     assert "Use todo_write on request" not in unavailable
 

@@ -208,9 +208,9 @@ def test_builtin_agent_profile_defaults() -> None:
     assert "do not call any tool" not in plan.instructions
     assert "continue only permitted analysis and planning" in plan.runtime_instructions
     assert default.runtime_instructions == ""
-    assert "keep an analysis-only task read-only" in build.instructions
+    assert "Keep analysis read-only" in build.instructions
     assert "plan discussed earlier in the conversation" in build.instructions
-    assert "profile switch alone does not authorize implementation" in build.instructions
+    assert "remove obsolete state and branches" in build.instructions
     assert "plan.md" not in plan.instructions
     assert "plan.md" not in build.instructions
 

@@ -1122,7 +1122,7 @@ async def _transfer_path(
 READ = ToolDefinition(
             "read",
             "Read text/directories (offset/limit), documents (pdf_pages for visuals), images, audio or video, "
-            "not URLs. Elevated: computer UTF-8 only.",
+            "not URLs. Prefer one contiguous read over many small slices. Elevated: computer UTF-8 only.",
             ReadArguments,
             _read,
             tool_type="shared",
@@ -1293,7 +1293,7 @@ MOVE_PATH = ToolDefinition(
 
 APPLY_PATCH = ToolDefinition(
             "apply_patch",
-            "Apply one bounded patch to computer files in the current directory. Paths may be relative "
+            "Patch one or more computer files in the current directory. Paths may be relative "
             "or absolute. Pass patchText using LF text enclosed by *** Begin Patch and "
             "*** End Patch. File headers are *** Add File: path (all lines prefixed +), "
             "*** Delete File: path (no body), or *** Update File: path. An update may include "
@@ -1303,11 +1303,12 @@ APPLY_PATCH = ToolDefinition(
             "Separate hunks with @@; the first @@ is optional. @@ exact-line searches after that "
             "unique line. Exact matches take precedence. If none exist, the locator ignores "
             "surrounding spaces and tabs, and context ignores trailing spaces and tabs. "
-            "Matches must be unique; hunks follow source order. Prefer small patches. "
+            "Matches must be unique; hunks follow source order. "
             "Context-only hunks are allowed, but an update must change text or move the file. "
             "*** End of File anchors the last hunk at the file end. A hunk containing only + lines "
             "appends to the file, including an empty file; use context for other insertions. "
-            "Example:\n*** Begin Patch\n*** Update File: app.py\n@@\n-old()\n+new()\n*** End Patch\n"
+            "Example:\n*** Begin Patch\n*** Update File: app.py\n@@\n-old()\n+new()\n"
+            "*** Update File: test.py\n@@\n-assert old()\n+assert new()\n*** End Patch\n"
             "On file.patchIncomplete, reread affected source and destination paths before retrying; "
             "earlier changes may remain.",
             ApplyPatchArguments,

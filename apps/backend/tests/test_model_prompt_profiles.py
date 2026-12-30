@@ -55,7 +55,7 @@ def test_prompt_scope_and_model_switch(profile, delegated, expected):
 def test_coding_profiles_share_batching_guidance(profile):
     prompt = agent_profile_runtime_instructions(profile)
     assert "batch independent read, glob, and grep calls" in prompt
-    assert "group coherent changes to the same file into one patch" in prompt
+    assert "group related changes across files into one patch" in prompt
 
 
 @pytest.mark.parametrize("profile", [plan_profile(), build_profile(), interactive_profile()])

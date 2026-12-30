@@ -765,7 +765,9 @@ Core profiles have protected IDs and names and cannot be deleted. Administrators
 
 Custom profiles inherit one effective core base, not another custom profile. Sparse absence inherits; explicit null/false/empty values replace where valid. Global disablement remains binding. Personal profiles require `personalProfiles` and access to their base. Without `toolRules`, the profile inherits tool permissions instead of applying personal overrides. Integration permissions remain on connections.
 
-Plan asks for recognized file, shell and session-file writes/deletes, but its instructions still forbid implementation. Its analysis temp directory is not permission to change a project. Build implements only an actual user request, not merely a profile switch or approval. Sysadmin inspects state and requests authorization for changes. All three automatically allow ordinary computer reads, even for public models. Plan/Build ask for file access outside the workspace; Sysadmin allows that area. Shell is workspace-independent.
+Across profiles, the host prompt asks the model to compare each requested outcome with the actual result, finish missing authorized work and disclose blockers or verification gaps. Advice, plans and reviews are deliverables in their own right. This guidance adds no review call or permissions.
+
+Plan asks for recognized file, shell and session-file writes/deletes, but its instructions still forbid implementation. Its analysis temp directory is not permission to change a project. Build implements only an actual user request, not merely a profile switch or approval. It checks the agreed behavior even when tests pass; simplification removes obsolete state and branches rather than relocating them. Sysadmin inspects state and requests authorization for changes. All three automatically allow ordinary computer reads, even for public models. Plan/Build ask for file access outside the workspace; Sysadmin allows that area. Shell is workspace-independent.
 
 Interactive uses Build's tool availability, access defaults and implementation guidance, but its prompt defaults to analysis and discussion. Only an explicit implementation request authorizes task-scoped changes and necessary verification; agreeing with a proposal does not. It completes that task across tool rounds, pauses when the user returns to discussion, and returns to analysis after completion. These are model instructions, including for delegation, not a host state machine or a technical write lock. Existing tool authorization remains independent. Interactive requires the same computer/directory prerequisites as Build and inherits the shared coding response/context guidance and conditional model-family implementation instructions.
 
@@ -966,7 +968,9 @@ New turns emit the profile reminder on the first retained use and when its effec
 
 The implementation owners are `agent/prompts.py` (system parts/reminders), `agent/projection.py` and `agent/context.py` (turns, checkpoints, fitting), `agent/turn_context.py` (optional context/preparation), and `providers/base.py` (image selection).
 
-The task contract gives explicit user decisions precedence over recommendations and default precautions, not required approvals or hard limits. The shell guidance allows storing credentials only at the requested destination on explicit request, without exposing their values. These wording changes invalidate the affected system prefix once; tool schemas and permissions are unchanged.
+The task contract gives explicit user decisions precedence over recommendations and default precautions, not required approvals or hard limits. The shell guidance allows storing credentials only at the requested destination on explicit request, without exposing their values.
+
+Checklists are optional unless requested. When useful, batch status updates with independent calls. Prefer contiguous reads and group related edits across files. Changing tool descriptions invalidates the affected cache prefix without changing permissions or limits.
 
 Plan, Build and Interactive require a source check before answering questions about a specific implementation or work artifact. This guidance lives in the profile reminder for the current turn; stored reminders and tool availability are unchanged.
 
