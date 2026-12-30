@@ -9,7 +9,7 @@
     <q-card-section class="model-runtime-grid q-px-none q-pb-none">
       <div class="model-runtime-context-field">
         <AppSelect
-          v-model="form.contextWindowMode"
+          v-model="contextWindowSelection"
           outlined emit-value map-options
           label="Kontextlimit"
           :options="contextWindowOptions"
@@ -23,7 +23,7 @@
           step="1"
           label="Kontextfenster (Tokens)"
           :hint="contextWindowHint"
-          :readonly="form.contextWindowMode !== 'custom'"
+          :readonly="contextWindowSelection !== 'custom'"
           lazy-rules
           :rules="[positiveIntegerRule, value => Number(value) >= 2 || 'Das Kontextfenster muss mindestens 2 Tokens umfassen.',
             value => Number(value) <= (form.discoveredContextWindowTokens ?? 10000000) || 'Das Kontextfenster überschreitet das Maximum.']"
@@ -160,7 +160,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import ModelPrivacyFields from './ModelPrivacyFields.vue'
 import { effectiveContextWindow, reasoningEffortLabel, REASONING_EFFORT_OPTIONS } from './model-runtime'
 
@@ -205,18 +205,46 @@ const contextWindowOptions = computed(() => {
   const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value
   const options = []
   if (recommended != null && (maximum == null || recommended < maximum)) {
-    options.push({ label: 'Standard', value: 'recommended' })
+    const label = maximum == null ? 'Standard' : `Standard (${recommended.toLocaleString('de-DE')})`
+    options.push({ label, value: 'recommended' })
   }
   if (maximum != null) {
     // The backend uses maximum mode when both provider values are equal.
-    options.push({ label: recommended === maximum ? 'Standard' : 'Maximal', value: 'maximum' })
+    const label = recommended === maximum ? 'Standard' : 'Maximal'
+    options.push({ label: `${label} (${maximum.toLocaleString('de-DE')})`, value: 'maximum' })
+    for (const size of [512, 256, 128, 64, 32, 16, 8, 4]) {
+      const tokens = size * 1024
+      if (tokens >= maximum || tokens === recommended) continue
+      options.push({ label: `${size}K (${tokens.toLocaleString('de-DE')})`, value: tokens })
+    }
   }
   options.push({ label: 'Eigener Wert', value: 'custom' })
   return options
 })
+// Presets are stored as custom limits. Keep manual entry editable even at an exact preset value.
+const editingCustomWindow = ref(false)
+const contextWindowSelection = computed({
+  get() {
+    const { contextWindowMode: mode, contextWindowTokens: tokens } = form.value
+    if (mode !== 'custom' || editingCustomWindow.value) return mode
+    return contextWindowOptions.value.some(option => option.value === tokens) ? tokens : 'custom'
+  },
+  set(value) {
+    editingCustomWindow.value = value === 'custom'
+    if (typeof value === 'number') {
+      form.value.contextWindowTokens = value
+      form.value.contextWindowMode = 'custom'
+    } else {
+      form.value.contextWindowMode = value
+    }
+  }
+})
 const contextWindowTokens = computed({
   get: () => effectiveContextWindow(form.value),
-  set: (value) => { form.value.contextWindowTokens = value }
+  set(value) {
+    editingCustomWindow.value = true
+    form.value.contextWindowTokens = value
+  }
 })
 const contextWindowHint = computed(() => form.value.discoveredContextWindowTokens == null
   ? 'Der Provider meldet kein maximales Kontextfenster.'

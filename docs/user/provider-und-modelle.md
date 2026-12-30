@@ -232,7 +232,9 @@ Bei OpenAI-kompatiblen Chatmodellen und Lemonade haben gültige **Reasoning-Stuf
 
 Sobald der Provider Stufen meldet, bleiben die Ersatzwerte gespeichert, aber inaktiv. Entfallen die gemeldeten Stufen wieder, greifen zuerst deine Ersatzwerte, dann das integrierte Modellprofil. Entferne alle Ersatzwerte, um wieder nur die automatische Erkennung und das Modellprofil zu nutzen.
 
-Unter **Kontextlimit** siehst du das verwendete Fenster und, falls bekannt, das Maximum des Providers. **Standard** übernimmt den vom Provider gemeldeten Standardwert, **Maximal** das gemeldete Maximum. MatoLoop zeigt nur verfügbare Optionen. Sind Standardwert und Maximum gleich, erscheint nur **Standard** neben **Eigener Wert**. Mit **Eigener Wert** kannst du das Fenster selbst einstellen; ein bekanntes Maximum kannst du nicht überschreiten. Meldet der Provider keinen Wert, ist bei neu erkannten Modellen **128.000 Tokens** der Startwert. Ein separates Eingabelimit des Providers gilt weiterhin.
+Unter **Kontextlimit** übernimmt **Standard** den vom Provider gemeldeten Standardwert und **Maximal** das gemeldete Maximum. Sind beide gleich, erscheint dafür nur **Standard**. Bei bekanntem Maximum kannst du auch eine feste Größe von **4K** bis **512K** wählen, zum Beispiel **128K (131.072)**. MatoLoop zeigt nur passende Größen und lässt doppelte Werte weg.
+
+Mit **Eigener Wert** kannst du das Fenster frei einstellen, ohne ein bekanntes Maximum zu überschreiten. Meldet der Provider keinen Wert, ist bei neu erkannten Modellen **128.000 Tokens** der Startwert. Ein separates Eingabelimit des Providers gilt weiterhin.
 
 Meldet ein OpenAI-kompatibler Provider wie DeepSeek das Kontextfenster über `context_window`, erkennt MatoLoop es bei der Synchronisierung als Maximum. Steht dein Modell danach noch auf **Eigener Wert** mit **128.000 Tokens**, wähle unter **Kontextlimit** die Option **Maximal** und speichere, wenn du das volle Fenster nutzen möchtest.
 

@@ -25,11 +25,12 @@ it('keeps pseudonymization active with private models when the trust selector is
 })
 
 it.each([
-  [2048, 4096, ['Standard', 'Maximal', 'Eigener Wert']],
-  [null, 4096, ['Maximal', 'Eigener Wert']],
+  [2048, 4096, ['Standard (2.048)', 'Maximal (4.096)', 'Eigener Wert']],
+  [8192, 20000, ['Standard (8.192)', 'Maximal (20.000)', '16K (16.384)', '4K (4.096)', 'Eigener Wert']],
+  [null, 4096, ['Maximal (4.096)', 'Eigener Wert']],
   [2048, null, ['Standard', 'Eigener Wert']],
   [null, null, ['Eigener Wert']],
-  [4096, 4096, ['Standard', 'Eigener Wert']]
+  [4096, 4096, ['Standard (4.096)', 'Eigener Wert']]
 ])('offers only distinct provider windows (%s, %s)', async (recommended, maximum, expected) => {
   const form = reactive(modelRuntimeForm({
     recommendedContextWindowTokens: recommended,
@@ -52,7 +53,7 @@ it.each([
 })
 
 it('toggles Auto, validates manual ceilings independently and never edits them on context changes', async () => {
-  const form = reactive(modelRuntimeForm({ discoveredContextWindowTokens: 4096, recommendedContextWindowTokens: 2048 }))
+  const form = reactive(modelRuntimeForm({ discoveredContextWindowTokens: 8192, recommendedContextWindowTokens: 2048 }))
   let qform
   root = document.createElement('div')
   document.body.append(root)
@@ -70,19 +71,29 @@ it('toggles Auto, validates manual ceilings independently and never edits them o
   await nextTick()
   expect(form.maxOutputTokens).toBe(128000)
   form.maxOutputTokens = 64000
-  root.querySelector('.model-runtime-context-field .q-select input').click()
-  const option = () => [...document.querySelectorAll('[role="option"] .q-item__label')]
-    .find((item) => item.textContent === 'Standard')
-  await vi.waitUntil(option)
-  option().click()
+  const input = root.querySelector('.model-runtime-context-field input[type="number"]')
+  input.value = '4096'
+  input.dispatchEvent(new Event('input'))
   await nextTick()
+  expect(input.readOnly).toBe(false)
+  async function selectWindow(label) {
+    root.querySelector('.model-runtime-context-field .q-select input').click()
+    const option = await vi.waitUntil(() => [...document.querySelectorAll('[role="option"] .q-item__label')]
+      .find((item) => item.textContent === label))
+    option.click()
+    await vi.waitUntil(() => !option.isConnected)
+  }
+  await selectWindow('Standard (2.048)')
   expect(form.contextWindowMode).toBe('recommended')
-  expect(root.querySelector('.model-runtime-context-field input[type="number"]').value).toBe('2048')
-  form.contextWindowMode = 'maximum'
-  await nextTick()
-  expect(root.querySelector('.model-runtime-context-field input[type="number"]').value).toBe('4096')
+  expect(input.value).toBe('2048')
+  await selectWindow('Maximal (8.192)')
+  expect(input.value).toBe('8192')
   expect(form.maxOutputTokens).toBe(64000)
   expect(await qform.validate()).toBe(true)
+  await selectWindow('4K (4.096)')
+  expect(input.value).toBe('4096')
+  expect(input.readOnly).toBe(true)
+  expect(modelRuntimePayload(form)).toMatchObject({ context_window_mode: 'custom', context_window_tokens: 4096 })
   form.maxOutputTokens = 0
   await nextTick()
   expect(await qform.validate()).toBe(false)
@@ -96,7 +107,8 @@ it('toggles Auto, validates manual ceilings independently and never edits them o
   toggle.click()
   await nextTick()
   expect(form.maxOutputTokens).toBe(8192)
-  form.contextWindowMode = 'custom'
+  await selectWindow('Eigener Wert')
+  expect(input.readOnly).toBe(false)
   form.contextWindowTokens = 1
   form.maxOutputTokens = null
   await nextTick()
