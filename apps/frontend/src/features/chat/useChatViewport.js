@@ -1,6 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { positionedSessionCandidate, reportOpen } from 'src/utils/performance-diagnostics'
 import { mergeMessages } from './model'
+import { watchSessionProgress } from './session-load'
 import {
   chatBottomDistance,
   chatReadingAnchor,
@@ -81,6 +82,26 @@ export function useChatViewport({
     && routeSessionId.value === request.routeId
   const isCurrent = request => operation === request && matchesView(request)
 
+  // The request guard hands off to the viewport only after data is available.
+  // A hidden tab cannot complete a requestAnimationFrame layout.
+  const foreground = ref(!document.hidden)
+  function visibilityChanged() { foreground.value = !document.hidden }
+  const positioning = computed(() => active.value && foreground.value && !positionLoadFailed.value
+    && !chat.loading && !chat.sessionVerifying && !chat.sessionHistoryBridging && !chat.loadError
+    && chat.current?.id === routeSessionId.value && (transcriptPreparing.value || Boolean(revealMessageId.value)))
+  watch([positioning, routeSessionId, routeMessageId, () => revealMessageId.value && historyCursor.value],
+    ([pending, id, message], _, onCleanup) => {
+      if (!pending || !id || !tabs) return
+      const finish = watchSessionProgress(id, 'position', () => {
+        cancelLayout()
+        positionLoadFailed.value = true
+      })
+      onCleanup(() => {
+        const cancelled = disposed || id !== routeSessionId.value || message !== routeMessageId.value || !active.value
+        finish(cancelled ? 'cancelled' : positionLoadFailed.value || chat.loadError ? 'failed' : 'recovered')
+      })
+    }, { immediate: true, flush: 'post' })
+
   function cancelLayout() {
     clearTimeout(highlightTimer)
     highlightedMessageId.value = null
@@ -104,9 +125,10 @@ export function useChatViewport({
   }
 
   async function loadUntil(findIndex, request) {
+    request.controller ??= new AbortController()
     while (isCurrent(request) && chat.current?.nextMessageCursor && findIndex() < 0) {
       const cursor = chat.current.nextMessageCursor
-      await chat.loadOlderMessages(request.sessionId)
+      await chat.loadOlderMessages(request.sessionId, undefined, request.controller.signal)
       if (chat.current?.nextMessageCursor === cursor) break
     }
   }
@@ -213,12 +235,7 @@ export function useChatViewport({
     let findTarget, searchedMessage
     try {
       if (messageId) {
-        try {
-          findTarget = await resolveMessageLink(messageId, request)
-        } catch {
-          if (isCurrent(request)) positionLoadFailed.value = true
-          return
-        }
+        findTarget = await resolveMessageLink(messageId, request)
         if (!isCurrent(request) || !findTarget) return
         searchedMessage = displayMessages.value[findTarget()]
         if (searchedMessage) {
@@ -259,6 +276,8 @@ export function useChatViewport({
       if (revealMessageId.value === messageId) revealMessageId.value = null
       if (!followingBottom.value) readingAnchor = captureAnchor() || readingAnchor
       reportVisiblePosition(request, searchedMessage, element)
+    } catch {
+      if (isCurrent(request)) positionLoadFailed.value = true
     } finally {
       if (isCurrent(request)) {
         operation = null
@@ -554,6 +573,7 @@ export function useChatViewport({
     touchend: handleTouchEnd, touchcancel: handleTouchEnd, wheel: event => scrollGesture(chatScrollWheel(event), event)
   }
   onMounted(() => {
+    document.addEventListener('visibilitychange', visibilityChanged)
     target = scrollArea.value?.getScrollTarget?.() || null
     scrollTarget.value = target
     if (target?.clientHeight > 0) historyOffset.value = target.clientHeight
@@ -571,6 +591,7 @@ export function useChatViewport({
     scheduleTranscriptLayout()
   })
   onBeforeUnmount(() => {
+    document.removeEventListener('visibilitychange', visibilityChanged)
     savePosition()
     disposed = true
     if (diagnosticsFrame != null) window.cancelAnimationFrame(diagnosticsFrame)

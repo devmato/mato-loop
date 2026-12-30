@@ -59,19 +59,21 @@ it('reconciles from the confirmed page, never from a locally mutated or invalida
     .toEqual([[undefined, 'a', 'b', 'b', undefined], ['saved', 'reply'], []])
 })
 
-it('restores older cached pages if verification fails after showing the compact tail', async () => {
+it.each(['offline', 'timeout'])('restores older cached pages if verification fails: %s', async reason => {
   vi.useFakeTimers()
   setActivePinia(createPinia())
   const chat = useChatStore()
   chat.draftOwnerUserId = 'owner'
   const saved = { id: 'tab', messages: [{ id: 'last', role: 'user' }], contextSummaries: [], historyCursor: 'a' }
-  api.get.mockResolvedValueOnce({ data: saved }).mockRejectedValueOnce(new Error('offline'))
+  api.get.mockResolvedValueOnce({ data: saved }).mockImplementationOnce(() =>
+    reason === 'offline' ? Promise.reject(new Error('offline')) : new Promise(() => {}))
   await chat.loadSession('tab')
   chat.current.messages.unshift({ id: 'older', role: 'user' })
   chat.cacheSessionWindow(chat.current)
   await chat.loadSession(null)
   const opening = chat.loadSession('tab')
   const preview = chat.current.messages.map(row => row.id)
+  if (reason === 'timeout') await vi.advanceTimersByTimeAsync(10000)
   await opening
   expect([preview, chat.cachedTranscript, chat.current.messages.map(row => row.id)])
     .toEqual([['last'], true, ['older', 'last']])

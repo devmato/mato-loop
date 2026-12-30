@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { awaitSessionPage } from '../src/features/chat/session-load'
 import {
   configurePerformanceDiagnostics, finishDiagnosticsRequest, finishRenderTiming, noteSessionTranscriptAvailable,
   noteHomeClick, positionedSessionCandidate, reportOpen, startDiagnosticsRequest, startOpen, startRenderTiming
@@ -71,6 +72,23 @@ it.each([false, true])('links Home click to its request even when the cached lis
     expect.objectContaining({ kind: 'homeOpen', actionId: opening.actionId, variant: cached ? 'warm' : 'cold', durationMs: cached ? 20 : 100 }),
     expect.objectContaining({ kind: 'request', actionId: opening.actionId, correlationId, variant: 'home', durationMs: 80 })
   ]))
+})
+
+it('links a silent transport to the HTTP trace before a response and flushes before reload', async () => {
+  configurePerformanceDiagnostics('admin', send)
+  const action = startOpen({ sessionId, warm: false })
+  const config = { method: 'get', baseURL: '/api', url: `/sessions/${sessionId}`, params: { firstView: true } }
+  const pending = awaitSessionPage(sessionId, 'request', new AbortController(), () => {
+    startDiagnosticsRequest(config)
+    return new Promise(() => {})
+  }).catch(error => error.name)
+  await vi.advanceTimersByTimeAsync(5001)
+  const early = send.mock.calls.length
+  await vi.advanceTimersByTimeAsync(5000)
+  const events = send.mock.calls.flatMap(([batch]) => batch)
+  expect([early, await pending, config.headers['X-Session-Open-Id'], events]).toEqual([1, 'TimeoutError', action.actionId,
+    ['slow', 'timeout'].map((outcome, i) => ({ kind: 'sessionLoad', phase: 'request', variant: 'cold', outcome,
+      sessionId, actionId: action.actionId, requestCount: 1, durationMs: (i + 1) * 5000, ageMs: 1 }))])
 })
 
 it('records a session open without an action ID when secure randomness is unavailable', async () => {

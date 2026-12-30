@@ -583,6 +583,54 @@ describe('voice attachment composer', () => {
     expect(skeleton.isConnected).toBe(false)
   })
 
+  it('ends a stalled open and ignores its late response after a manual retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    chat.drafts.sessionMessages['session-1'] = 'Keep draft'
+    let release, signal
+    mocks.api.get.mockImplementation(async (url, config) => {
+      if (url !== '/sessions/session-1') return { data: [] }
+      if (!signal) {
+        signal = config.signal
+        return new Promise(resolve => { release = resolve })
+      }
+      return { data: { id: 'session-1', title: 'Retry', messages: [] } }
+    })
+    showPage.value = true
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(10000)
+    const failed = [signal.aborted, chat.loading, chat.sessionLoadPromise, root.textContent.includes('zu lange gedauert')]
+    await click('Erneut versuchen')
+    await chat.sessionLoadPromise
+    release({ data: { id: 'session-1', title: 'Late', messages: [] } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect([failed, chat.current?.title, chat.activeDraft]).toEqual([[true, false, null, true], 'Retry', 'Keep draft'])
+  })
+
+  it.each(['window', 'messages'])('retries a hung /%s jump without fetching the session again', async endpoint => {
+    const id = '550e8400-e29b-41d4-a716-446655440003'
+    await router.push(`/?session=session-1&message=${id}`)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let signal, loads = 0
+    mocks.api.get.mockImplementation(async (url, config) => {
+      if (url === '/sessions/session-1') {
+        loads++
+        return { data: { id: 'session-1', messages: [{ id: 'latest', role: 'user' }], nextMessageCursor: 'latest' } }
+      }
+      if (endpoint === 'messages' && url.endsWith('/window')) return { data: { requiresPaging: true } }
+      if (!url.endsWith(`/${endpoint}`)) return { data: [] }
+      if (signal) return { data: { items: [{ id, role: 'user', content: 'Target' }], newerCursor: id } }
+      signal = config.signal
+      return new Promise(() => {})
+    })
+    showPage.value = true
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(10100)
+    await click('Erneut versuchen')
+    await vi.advanceTimersByTimeAsync(100)
+    expect([signal.aborted, loads, root.querySelector('.chat-transcript:not(.invisible) .chat-message--search-target')?.dataset.messageId])
+      .toEqual([true, 1, id])
+  })
+
   it('reconciles a failed cached transcript from its retry button', async () => {
     const message = { id: 'cached', role: 'user', content: 'Cached', createdAt: '2026-01-01T00:00:00Z' }
     const target = document.createElement('div')

@@ -12,6 +12,7 @@ import { noteSessionTranscriptAvailable } from 'src/utils/performance-diagnostic
 import { errorDescriptor } from 'src/utils/api-errors'
 import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, mergeMessages, sessionStateAfterMutation } from 'src/features/chat/model'
 import { useSessionTabsStore } from './session-tabs-store'
+import { awaitSessionPage, waitForPage } from './session-load'
 import { modelSwitchPolicy } from './session-model'
 import { useConfirm } from 'src/composables/confirm'
 import { useProviderStore } from 'src/features/providers/store'
@@ -526,13 +527,17 @@ export const sessionsActions = {
       if (!id) {
         return
       }
-      const stillSelected = () => !controller.signal.aborted && this.selectedSessionId === id
+      // A timeout belongs to the current load and must take the normal error
+      // path. A superseded or revoked load must not change anything.
+      const stillSelected = () => (!controller.signal.aborted || controller.signal.reason?.name === 'TimeoutError')
+        && this.sessionRequestController === controller && this.selectedSessionId === id
         && this.sessionLoadVersion === loadVersion
       const request = (async () => {
         try {
-          const firstView = cursor => api.get(`/sessions/${id}`, {
-            signal: controller.signal, params: { historyPreview: true, firstView: true, ...(cursor && { historyCursor: cursor }) }
-          })
+          const firstView = cursor => awaitSessionPage(id, warm ? 'verification' : 'request', controller,
+            () => api.get(`/sessions/${id}`, {
+              signal: controller.signal, params: { historyPreview: true, firstView: true, ...(cursor && { historyCursor: cursor }) }
+            }))
           let { data: session } = await firstView(base?.cursor)
           if (!stillSelected()) return
           if (session?.historyBase && (historyRevision !== this.sessionHistoryRevision || this.sessionHistorySyncInterrupted)) {
@@ -615,9 +620,9 @@ export const sessionsActions = {
             seenCursors.add(cursor)
             let data
             try {
-              ({ data } = await api.get(`/sessions/${id}/messages`, {
+              ({ data } = await awaitSessionPage(id, 'history', controller, () => api.get(`/sessions/${id}/messages`, {
                 signal: controller.signal, params: { cursor, pageSize: SESSION_PAGE_SIZE }, suppressErrorToast: true
-              }))
+              })))
             } catch (error) {
               if (sessionAccessFailed(error)) throw error
               historyFailed = true
@@ -885,7 +890,7 @@ export const sessionsActions = {
         && session.messages.length + session.contextSummaries.length <= SESSION_CACHE_LIMIT) this.cacheSessionWindow(session)
       return true
     },
-    async loadOlderMessages(id = this.current?.id, pageSize = SESSION_PAGE_SIZE) {
+    async loadOlderMessages(id = this.current?.id, pageSize = SESSION_PAGE_SIZE, signal) {
       if (this.loading || this.transcriptUnverified) return []
       const session = this.current
       const cursor = session?.id === id ? session.nextMessageCursor : null
@@ -894,8 +899,8 @@ export const sessionsActions = {
       this.olderMessagesLoading = true
       this.olderMessagesLoadFailed = false
       const request = (async () => {
-        const data = await this.fetchMessagePage(id, cursor, pageSize)
-        if (this.olderMessagesPromise !== request || this.current?.id !== id || this.current.nextMessageCursor !== cursor) return []
+        const data = await this.fetchMessagePage(id, cursor, pageSize, signal)
+        if (signal?.aborted || this.olderMessagesPromise !== request || this.current?.id !== id || this.current.nextMessageCursor !== cursor) return []
         const existingIds = new Set((this.current.messages || []).map((message) => message.id))
         const added = (data.items || []).filter((message) => !existingIds.has(message.id))
         const existingSummaryIds = new Set(
@@ -914,9 +919,9 @@ export const sessionsActions = {
       })()
       this.olderMessagesPromise = markRaw(request)
       try {
-        return await request
+        return await waitForPage(request, signal)
       } catch (error) {
-        if (this.olderMessagesPromise === request) this.olderMessagesLoadFailed = true
+        if (!signal?.aborted && this.olderMessagesPromise === request) this.olderMessagesLoadFailed = true
         throw error
       } finally {
         if (this.olderMessagesPromise === request) {

@@ -28,11 +28,11 @@
     </q-banner>
     <div v-if="!routeSubagentId && chat.cachedTranscript && chat.current?.id === routeSessionId" class="text-body2 app-muted q-px-md" role="status">
       Gespeicherter Verlauf · noch nicht abgeglichen
-      <q-btn flat dense no-caps color="primary" label="Verlauf abgleichen" :disable="chat.sessionVerifying" @click="loadRouteSession" />
+      <q-btn flat dense no-caps color="primary" label="Verlauf abgleichen" :disable="chat.sessionVerifying" @click="retryOpen" />
     </div>
     <div v-if="!routeSubagentId && positionLoadFailed" class="text-body2 app-muted q-px-md" role="status">
       Die gewünschte Stelle im Verlauf konnte nicht geladen werden.
-      <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryPositionLoad" />
+      <q-btn flat dense no-caps color="primary" label="Erneut versuchen" @click="retryOpen(true)" />
     </div>
     <ChatTranscript
       ref="transcriptView"
@@ -68,7 +68,7 @@
             color="primary"
             icon="refresh"
             label="Erneut versuchen"
-            @click="loadRouteSession"
+            @click="retryOpen"
           />
         </div>
 
@@ -427,14 +427,15 @@ const liveWorkHistory = computed(() => ({
 }))
 // Register before navigation starts loading, so synchronous cache adoption and requests are included.
 const auth = useAuthStore()
+const retryAttempt = ref(0)
 watch(() => auth.performanceDiagnosticsEnabled, (enabled, wasEnabled, onCleanup) => {
   if (!enabled) return
   const stopNavigation = watch([
-    () => route.query.session, () => route.query.message, () => route.query.subagent
-  ], ([session, message, subagent], [previousSession, previousMessage], onNavigate) => {
+    () => route.query.session, () => route.query.message, () => route.query.subagent, retryAttempt
+  ], ([session, message, subagent, attempt], [previousSession, previousMessage, , previousAttempt], onNavigate) => {
     if (typeof session !== 'string' || typeof subagent === 'string') return
     const deepLink = typeof message === 'string' && Boolean(message)
-    if (session === previousSession && (!deepLink || message === previousMessage)) return
+    if (attempt === previousAttempt && session === previousSession && (!deepLink || message === previousMessage)) return
     const action = startOpen({ sessionId: session, deepLink, warm: chat.current?.id === session })
     if (action) onNavigate(() => cancelOpen(action))
   }, { immediate: wasEnabled === undefined, flush: 'sync' })
@@ -697,7 +698,11 @@ const showActivityChips = computed(() => {
 const showScrollToBottom = computed(() => showTranscript.value && transcriptView.value?.showScrollToBottom)
 const followingBottom = computed(() => transcriptView.value?.followingBottom ?? true)
 const positionLoadFailed = computed(() => transcriptView.value?.positionLoadFailed)
-const retryPositionLoad = () => transcriptView.value?.retryPositionLoad()
+function retryOpen(positionOnly = false) {
+  retryAttempt.value++
+  if (positionOnly === true) transcriptView.value?.retryPositionLoad()
+  else return loadRouteSession()
+}
 const enableFollowMode = () => transcriptView.value?.enableFollowMode()
 const transcriptMessageProps = message => ({
   subagents: childrenByMessage.value.get(message.id) || emptyItems,
@@ -718,7 +723,8 @@ watch(() => transcriptView.value && !transcriptView.value.transcriptPreparing &&
   && !chat.loadError && !chat.transcriptUnverified && chat.current?.id === routeSessionId.value ? routeSessionId.value : null,
 id => { chat.liveTranscriptSessionId = id }, { immediate: true, flush: 'post' })
 const sessionLoadErrorMessage = computed(() => (
-  apiErrorMessage(chat.loadError, 'Die Session konnte nicht geladen werden.')
+  chat.loadError?.name === 'TimeoutError' ? 'Das Laden der Session hat zu lange gedauert.'
+    : apiErrorMessage(chat.loadError, 'Die Session konnte nicht geladen werden.')
 ))
 const desktopControlCenterOpen = computed(() => controlCenter.open && $q.screen.gt.sm)
 const { maximized: controlCenterMaximized, showNavigation: showControlCenterNavigation, openNavigation } = inject(

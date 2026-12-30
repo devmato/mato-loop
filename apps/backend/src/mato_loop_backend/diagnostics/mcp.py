@@ -832,6 +832,7 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
         """List recent owned diagnostics. Filter by correlation ID or time range.
 
         Route filters HTTP timings by exact router template, without the API prefix (e.g. /sessions/{session_id}).
+        Use action_id to match frontend events and sampled first-view HTTP requests for one session open.
         Match voice.decision, voice.lookup and voice.tts_input by turnId and fetch details with get_diagnostic_event.
         Tool name and errors-only filters find tool events or recorded failures.
         """
@@ -868,7 +869,8 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 statement = statement.where(DiagnosticEvent.payload["version"].astext == version)
             if action_id is not None:
                 statement = statement.where(
-                    DiagnosticEvent.component == "frontend", DiagnosticEvent.payload["actionId"].astext == str(action_id),
+                    DiagnosticEvent.component.in_(("frontend", "http")),
+                    DiagnosticEvent.payload["actionId"].astext == str(action_id),
                 )
             if min_duration_ms is not None:
                 duration = DiagnosticEvent.payload["durationMs"]
@@ -882,7 +884,12 @@ def create_debug_mcp() -> tuple[FastMCP, Any]:
                 )
             if errors_only:
                 statement = statement.where(
-                    DiagnosticEvent.event_type.endswith(".failed") | DiagnosticEvent.payload["errorCode"].astext.is_not(None)
+                    DiagnosticEvent.event_type.endswith(".failed")
+                    | DiagnosticEvent.payload["errorCode"].astext.is_not(None)
+                    | (
+                        (DiagnosticEvent.event_type == "frontend.sessionLoad")
+                        & DiagnosticEvent.payload["outcome"].astext.in_(("timeout", "failed"))
+                    )
                 )
             events = (await db.execute(
                 statement.order_by(DiagnosticEvent.created_at.desc(), DiagnosticEvent.id.desc()).limit(limit)

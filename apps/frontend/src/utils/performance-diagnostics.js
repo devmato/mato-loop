@@ -89,8 +89,9 @@ function sample(kind, startedAt) {
   return true
 }
 
-function enqueue(kind, duration, endedAt, { sessionId, actionId, correlationId, variant, requestCount } = {}) {
-  if (!recording || document.visibilityState !== 'visible' || queue.length >= QUEUE_LIMIT
+function enqueue(kind, duration, endedAt, { sessionId, actionId, correlationId, variant, requestCount, phase, outcome } = {}) {
+  const urgent = kind === 'sessionLoad' && ['slow', 'timeout', 'failed'].includes(outcome)
+  if (!recording || document.visibilityState !== 'visible' || (!urgent && queue.length >= QUEUE_LIMIT)
     || !Number.isFinite(duration) || duration < 0 || duration > OPEN_DEADLINE) return
   const event = { kind, durationMs: Math.round(duration) }
   if (isUuid(sessionId)) event.sessionId = sessionId
@@ -98,13 +99,25 @@ function enqueue(kind, duration, endedAt, { sessionId, actionId, correlationId, 
   if (isUuid(correlationId)) event.correlationId = correlationId
   if (variant) event.variant = variant
   if (requestCount !== undefined) event.requestCount = requestCount
+  if (kind === 'sessionLoad') Object.assign(event, { phase, outcome })
   if (/^[0-9a-f]{40}$/.test(WEB_REVISION)) event.frontVersion = WEB_REVISION
-  queue.push({ event, endedAt })
-  if (timer == null) timer = setTimeout(flush, FLUSH_INTERVAL)
+  if (urgent) {
+    // Send before a reload can discard the batch. Never overlap uploads.
+    if (queue.length >= QUEUE_LIMIT) queue.pop()
+    queue.unshift({ event, endedAt })
+    if (timer !== 'sending') {
+      clearTimeout(timer)
+      timer = setTimeout(flush, 0)
+    }
+  } else {
+    queue.push({ event, endedAt })
+    if (timer == null) timer = setTimeout(flush, FLUSH_INTERVAL)
+  }
 }
 
 async function flush() {
   if (!recording || document.visibilityState !== 'visible') return stop()
+  timer = 'sending'
   const { signal } = recording
   const sentAt = now()
   const events = queue.splice(0, BATCH_SIZE)
@@ -121,7 +134,7 @@ async function flush() {
     }
   }
   // Keep the timer reserved during upload; a stopped recording cannot reschedule it.
-  if (!signal.aborted) timer = queue.length ? setTimeout(flush, FLUSH_INTERVAL) : null
+  if (!signal.aborted) timer = queue.length ? setTimeout(flush, queue[0].event.phase ? 0 : FLUSH_INTERVAL) : null
 }
 
 function actionId() {
@@ -163,6 +176,21 @@ export function noteSessionTranscriptAvailable(sessionId) {
   if (open && open.sessionId === sessionId && !open.firstViewStarted) open.warm = true
 }
 
+export function sessionLoadReporter(sessionId, phase) {
+  if (!recording || !sessionId || open?.sessionId !== sessionId) return
+  const action = open
+  const { signal } = recording
+  const startedAt = now()
+  let slow = false
+  return outcome => {
+    if (signal.aborted || (outcome === 'recovered' && !slow)) return
+    const endedAt = now()
+    const variant = action.deepLink ? 'deepLink' : action.warm ? 'warm' : 'cold'
+    enqueue('sessionLoad', endedAt - startedAt, endedAt, { ...action, variant, phase, outcome })
+    slow = outcome === 'slow'
+  }
+}
+
 export function positionedSessionCandidate(sessionId, deepLink) {
   return open && open.sessionId === sessionId && open.deepLink === deepLink && !open.completed
     && now() - open.startedAt <= OPEN_DEADLINE ? open : null
@@ -195,10 +223,16 @@ function requestVariant(config) {
 export function startDiagnosticsRequest(config) {
   if (!open || config.baseURL !== '/api') return config
   const variant = requestVariant(config)
-  if (!variant || (open.completed && variant !== 'metadata')) return config
+  if (!variant || (open.completed && variant !== 'metadata' && variant !== 'firstView')) return config
   const startedAt = now()
   if (startedAt - open.startedAt > OPEN_DEADLINE) return config
-  if (variant === 'firstView') open.firstViewStarted = true
+  if (variant === 'firstView') {
+    open.firstViewStarted = true
+    if (open.actionId) {
+      config.headers ??= {}
+      config.headers['X-Session-Open-Id'] = open.actionId
+    }
+  }
   if (!open.completed) open.requestCount = Math.min(100, open.requestCount + 1)
   requestTimings.set(config, { action: open, signal: recording.signal, startedAt, variant })
   return config

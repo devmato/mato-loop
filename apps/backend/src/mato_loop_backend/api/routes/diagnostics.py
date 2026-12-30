@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
@@ -21,10 +21,9 @@ _batches: Counter[UUID] = Counter()
 _batch_count = 0
 
 
-class FrontendSample(BaseModel):
+class FrontendSampleFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: FrontendKind
     duration_ms: float = Field(alias="durationMs", ge=0, le=120_000, strict=True)
     age_ms: float = Field(0, alias="ageMs", ge=0, le=120_000, strict=True)
     session_id: UUID | None = Field(None, alias="sessionId")
@@ -38,11 +37,24 @@ class FrontendSample(BaseModel):
     )
 
 
+class FrontendSample(FrontendSampleFields):
+    kind: FrontendKind
+
+
+class SessionLoadSample(FrontendSampleFields):
+    # Lifecycle events are not latency samples for get_performance_summary.
+    kind: Literal["sessionLoad"]
+    phase: Literal["request", "verification", "history", "position"]
+    outcome: Literal["slow", "timeout", "failed", "cancelled", "recovered"]
+
+
 class FrontendSamples(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     owner_id: UUID = Field(alias="ownerId")
-    events: list[FrontendSample] = Field(min_length=1, max_length=20)
+    events: list[Annotated[FrontendSample | SessionLoadSample, Field(discriminator="kind")]] = Field(
+        min_length=1, max_length=20,
+    )
 
 
 def _reserve_batch(user_id: UUID) -> bool:

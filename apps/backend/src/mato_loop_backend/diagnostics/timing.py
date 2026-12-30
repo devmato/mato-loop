@@ -246,6 +246,18 @@ class TimedJSONResponse(JSONResponse):
             return super().render(content)
 
 
+def _session_open_fields(request: Request, route: str, variant: str) -> dict[str, str]:
+    if request.method != "GET" or route != "/sessions/{session_id}" or variant != "firstView":
+        return {}
+    values = request.headers.getlist("X-Session-Open-Id")
+    if len(values) != 1:
+        return {}
+    try:
+        return {"actionId": str(UUID(values[0]))}
+    except ValueError:
+        return {}
+
+
 class TimedRoute(APIRoute):
     """Measure the API handler through response construction, not streaming."""
 
@@ -284,6 +296,7 @@ class TimedRoute(APIRoute):
                         "dbStatementCount": timing.sql_count,
                         "serializationMs": round(timing.serialization_s * 1000, 3),
                         "phasesMs": {name: round(seconds * 1000, 3) for name, seconds in timing.phases_s.items()},
+                        **_session_open_fields(request, self.path_format, diagnostic.variant),
                         **timing.counters,
                     },
                 )

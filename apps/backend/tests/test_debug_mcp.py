@@ -295,6 +295,11 @@ async def test_debug_mcp_loads_owner_model_defaults(monkeypatch) -> None:
     (False, True, {}, 403),
     (True, False, {}, 403),
     (True, True, {"content": "fixture"}, 422),
+    (True, True, {"kind": "sessionLoad", "phase": "request"}, 422),
+    (True, True, {"kind": "sessionLoad", "outcome": "timeout"}, 422),
+    (True, True, {"kind": "sessionLoad", "phase": "unknown", "outcome": "failed"}, 422),
+    (True, True, {"kind": "sessionLoad", "phase": "history", "outcome": "unknown"}, 422),
+    (True, True, {"kind": "sessionOpen", "phase": "request", "outcome": "timeout"}, 422),
 ])
 async def test_frontend_diagnostics_rejects_disabled_wrong_owner_or_unlisted_data(enabled, same_owner, extra, status) -> None:
     user = UserAccount(id=uuid4(), is_admin=True, debug_token_hash="set" if enabled else None)
@@ -399,13 +404,23 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 headers={"Authorization": "Bearer first-secret"},
             ) as client:
                 started = datetime.now(UTC)
+                action_id = str(uuid4())
+                first_view = {"historyPreview": "true", "firstView": "true"}
                 response = await client.get(
-                    f"/api/sessions/{own.id}", params={"historyPreview": "true", "firstView": "true"},
+                    f"/api/sessions/{own.id}", params=first_view, headers={"X-Session-Open-Id": action_id},
                 )
                 response.raise_for_status()
                 await stop_diagnostic_writer()
                 request_id = response.headers["X-Request-ID"]
-                home = await client.post("/api/sessions/home?view=status", json={"retainedIds": [str(foreign.id)]})
+                assert request_id != action_id
+                invalid = await client.get(
+                    f"/api/sessions/{own.id}", params=first_view, headers={"X-Session-Open-Id": "not-a-uuid"},
+                )
+                invalid.raise_for_status()
+                home = await client.post(
+                    "/api/sessions/home?view=status", json={"retainedIds": [str(foreign.id)]},
+                    headers={"X-Session-Open-Id": action_id},
+                )
                 home.raise_for_status()
                 *recent, row = home.json()["items"]
                 assert [item["title"] for item in recent] == [f"Recent {i}" for i in range(7, 1, -1)]
@@ -414,11 +429,15 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                 assert "sessionProfile" not in row
                 home_id = home.headers["X-Request-ID"]
                 sample = {"kind": "sessionOpen", "durationMs": 77, "correlationId": request_id, "variant": "cold"}
+                load = {"kind": "sessionLoad", "durationMs": 5000, "actionId": action_id, "phase": "request"}
                 assert (await client.post("/api/diagnostics/frontend", json={
                     "ownerId": str(first.id),
                     "events": [
                         {**sample, "sessionId": str(own.id)},
                         {**sample, "sessionId": str(foreign.id), "durationMs": 90},
+                        {**load, "sessionId": str(foreign.id), "outcome": "failed"},
+                        *({**load, "sessionId": str(own.id), "outcome": outcome}
+                          for outcome in ("slow", "timeout", "failed", "cancelled", "recovered")),
                         {"kind": "homeOpen", "durationMs": 82, "correlationId": home_id, "variant": "mountCold"},
                         {"kind": "request", "durationMs": 75, "correlationId": home_id, "variant": "home"},
                     ],
@@ -461,6 +480,20 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                         assert trace["frontend.homeOpen"]["durationMs"] == 82 and trace["frontend.request"]["durationMs"] == 75
                         assert trace["http.request"]["route"] == "/sessions/home"
                         assert trace["http.request"]["homeSessionCount"] == 7
+                        assert "actionId" not in trace["http.request"]
+                        unlinked = await mcp_session.call_tool("get_diagnostics", {
+                            "correlation_id": invalid.headers["X-Request-ID"],
+                        })
+                        assert "actionId" not in unlinked.structuredContent["items"][0]["payload"]
+                        linked = await mcp_session.call_tool("get_diagnostics", {"action_id": action_id})
+                        events = linked.structuredContent["items"]
+                        assert {event["payload"]["actionId"] for event in events} == {action_id}
+                        assert sorted(event["type"] for event in events) == ["frontend.sessionLoad"] * 5 + ["http.request"]
+                        errors = await mcp_session.call_tool("get_diagnostics", {"action_id": action_id, "errors_only": True})
+                        assert sorted(
+                            (event["payload"]["phase"], event["payload"]["outcome"])
+                            for event in errors.structuredContent["items"]
+                        ) == [("request", "failed"), ("request", "timeout")]
                         result = await mcp_session.call_tool("list_sessions", {"limit": 100})
                         timing = await mcp_session.call_tool("get_diagnostics", {
                             "event_type": "http.request", "session_id": str(own.id),
@@ -471,6 +504,10 @@ async def test_debug_mcp_postgres_isolates_two_admins(request) -> None:
                             "component": "frontend", "action": "sessionOpen",
                         })
                         assert [(row["count"], row["median"]) for row in frontend.structuredContent["items"]] == [(1, 77)]
+                        samples = await mcp_session.call_tool("get_performance_summary", {
+                            "component": "frontend", "session_id": str(own.id),
+                        })
+                        assert samples.structuredContent["items"] == frontend.structuredContent["items"]
                         expired = await mcp_session.call_tool("get_performance_summary", {
                             "until": (started - timedelta(days=15)).isoformat(),
                         })
