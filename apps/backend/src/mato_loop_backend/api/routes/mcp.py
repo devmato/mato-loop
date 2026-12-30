@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -581,6 +581,7 @@ async def start_mcp_oauth(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     user: Annotated[UserAccount, Depends(require_user)],
     scope: SettingsApiScope = "instance",
+    external: bool = False,
 ):
     try:
         if not _mcp_enabled(await SettingsStore.load(db, IntegrationSettings)):
@@ -682,6 +683,7 @@ async def start_mcp_oauth(
             payload.integration_id,
             revision,
             bootstrap=delegated and target_delegated and user.is_admin,
+            external_browser=external,
         )
         # Do not retain a database transaction while waiting for a browser login.
         metadata_url = None if payload.oauth.client_id else await managed_metadata_url(db, redirect_uri)
@@ -705,14 +707,33 @@ async def mcp_oauth_callback(
     error: str | None = Query(default=None, max_length=256),
 ):
     try:
-        attempt_id = oauth_logins.receive_callback(state, code, error)
-        target = "/settings/mcp?oauthAttempt=" + attempt_id
+        attempt = oauth_logins.receive_callback(state, code, error)
+        # Clear the provider query from the address bar. Only legacy clients resume in settings.
+        target = "/api/mcp/oauth/return" if attempt.external_browser else "/settings/mcp?oauthAttempt=" + attempt.id
     except McpClientError:
-        target = "/settings/mcp?oauthError=mcp.oauthExpired"
+        target = "/api/mcp/oauth/return?expired=true"
     return RedirectResponse(
         target,
         status_code=303,
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@callback_router.get("/oauth/return")
+async def mcp_oauth_return(expired: bool = False):
+    message = (
+        "Diese Anmeldung ist abgelaufen. Starte die Anmeldung in MatoLoop erneut."
+        if expired else "Kehre zu MatoLoop zurück. Du kannst diesen Tab schließen."
+    )
+    return HTMLResponse(
+        '<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        "<title>MCP-Anmeldung</title><p>" + message + "</p></html>",
+        status_code=400 if expired else 200,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+        },
     )
 
 

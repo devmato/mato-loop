@@ -68,10 +68,7 @@
               <AppSelect dense v-model="oauth.token_endpoint_auth_method" outlined label="Client-Authentifizierung" emit-value map-options :options="clientMethods" :disable="locked" />
               <q-input dense v-if="oauth.token_endpoint_auth_method !== 'none'" v-model="clientSecret" outlined type="password" autocomplete="new-password" label="Client-Secret" :hint="server?.hasClientSecret ? 'Leer lassen, um das gespeicherte Secret bei unveränderten Client-Einstellungen zu verwenden.' : undefined" persistent-hint maxlength="10000" :disable="locked" />
             </template>
-            <q-banner v-if="servers.oauthAttempt" rounded class="app-surface-tonal" role="status">
-              Die Anmeldung ist vorbereitet. Öffne den Anbieter, um die Verbindung abzuschließen.
-            </q-banner>
-            <q-btn v-else-if="server?.oauth" outline no-caps color="primary" :label="server.authStatus === 'authorized' ? 'Erneut anmelden' : 'Verbinden'" :loading="saving && !disconnecting" :disable="disconnecting" @click="connectOAuth" />
+            <q-btn v-if="server?.oauth && !attempt" outline no-caps color="primary" :label="server.authStatus === 'authorized' ? 'Erneut anmelden' : 'Verbinden'" :loading="saving && !disconnecting" :disable="disconnecting" @click="connectOAuth" />
             <q-btn v-if="server?.oauth" flat no-caps color="negative" label="Anmeldung entfernen" :loading="disconnecting" :disable="locked" @click="disconnectOAuth" />
           </template>
           </template>
@@ -81,7 +78,7 @@
         <q-card-actions class="q-pa-md">
           <q-btn flat no-caps label="Abbrechen" @click="close" />
           <q-space />
-          <q-btn v-if="prepared" unelevated no-caps color="primary" label="Anmeldung öffnen" :href="servers.oauthAttempt.authorizationUrl" />
+          <McpOAuthLogin v-if="attempt" :attempt="attempt" @finished="close" @failed="attempt = null" />
           <q-btn v-else unelevated no-caps color="primary" type="submit" :label="needsOAuth ? 'Verbinden' : server ? 'Änderungen speichern' : 'MCP-Server hinzufügen'" :loading="saving && !disconnecting" :disable="disconnecting" />
         </q-card-actions>
       </q-form>
@@ -91,12 +88,13 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useMcpServerStore } from 'stores/mcp-servers'
 import { useConfirm } from 'src/composables/confirm'
 import McpStdioFields from './McpStdioFields.vue'
+import McpOAuthLogin from './McpOAuthLogin.vue'
 import { stdioForm, stdioPayload } from './stdio-config'
 
 defineOptions({ name: 'McpServerDialog' })
@@ -109,11 +107,13 @@ const emit = defineEmits(['update:modelValue'])
 const $q = useQuasar()
 const servers = useMcpServerStore()
 const { confirm } = useConfirm()
-const prepared = computed(() => Boolean(servers.oauthAttempt))
+const attempt = ref(null)
+const controller = new AbortController()
+onBeforeUnmount(() => controller.abort())
 const formRef = ref(null)
 const saving = ref(false)
 const disconnecting = ref(false)
-const locked = computed(() => saving.value || prepared.value)
+const locked = computed(() => saving.value || Boolean(attempt.value))
 const form = reactive({ name: '', endpoint: '', bearerToken: '', removeBearerToken: false, enabled: true })
 const transport = ref('http')
 const localForm = ref(stdioForm())
@@ -177,16 +177,12 @@ function assignForm() {
 }
 
 function close() {
-  if (!saving.value) {
-    void cancelOAuth()
+  if (!saving.value && props.modelValue) {
+    attempt.value = null
     clientSecret.value = ''
     localForm.value.secrets = []
     emit('update:modelValue', false)
   }
-}
-
-async function cancelOAuth() {
-  try { await servers.cancelOAuth() } catch { /* A cancelled or expired attempt needs no toast. */ }
 }
 
 async function disconnectOAuth() {
@@ -205,19 +201,20 @@ async function disconnectOAuth() {
 }
 
 async function connectOAuth() {
-  if (!await formRef.value?.validate()) return
+  if (!await formRef.value?.validate() || locked.value) return
   saving.value = true
   try {
-    await servers.startOAuth({
+    attempt.value = await servers.startOAuth({
       name: form.name, endpoint: form.endpoint, enabled: form.enabled, oauth: oauthConfig(),
       ...(props.server ? { integrationId: props.server.id } : {}),
       ...(registeredClient.value && oauth.token_endpoint_auth_method !== 'none' && clientSecret.value ? { clientSecret: clientSecret.value } : {})
-    })
+    }, controller.signal)
     clientSecret.value = ''
   } catch { /* The central API interceptor displays the error. */ } finally { saving.value = false }
 }
 
 async function save() {
+  if (locked.value) return
   if (needsOAuth.value) return connectOAuth()
   if (!await formRef.value?.validate()) return
   saving.value = true

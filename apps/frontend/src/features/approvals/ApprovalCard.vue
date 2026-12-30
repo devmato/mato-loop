@@ -115,7 +115,7 @@
               icon="open_in_new"
               label="Session öffnen"
               :to="{ name: 'chat', query: { session: approval.resourceScope } }"
-              target="_blank"
+              :target="nativeClient ? undefined : '_blank'"
               rel="noopener"
               class="q-mt-sm"
             />
@@ -305,6 +305,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import { device } from 'src/mobile/client'
 import { computed, ref, watch } from 'vue'
 import ToolPresentation from 'src/features/chat/components/ToolPresentation.vue'
 import { useConfirm } from 'src/composables/confirm'
@@ -326,6 +327,7 @@ import { useWorkspaceStore } from 'stores/workspace'
 import { useSkillStore } from 'stores/skills'
 
 defineOptions({ name: 'ApprovalCard' })
+const nativeClient = Boolean(device || globalThis.matoDesktop)
 
 const props = defineProps({
   approval: { type: Object, required: true },

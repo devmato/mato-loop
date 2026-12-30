@@ -64,6 +64,19 @@ async function fill(label, value) {
   await nextTick()
 }
 
+it('polls only when the external MCP login link is clicked', async () => {
+  const authorizationUrl = 'https://idp.example.test/authorize'
+  api.post.mockResolvedValueOnce({ data: { id: 'attempt', expiresIn: 300, authorizationUrl } })
+  await mount(Dialog, { name: 'Test', endpoint: 'https://example.test/mcp', oauth: {}, enabled: true })
+  button('Verbinden').click()
+  const link = await vi.waitUntil(() => document.querySelector(`a[href="${authorizationUrl}"][target="_blank"]`))
+  const polls = () => api.get.mock.calls.filter(([url]) => url === '/mcp/oauth/attempts/attempt').length
+  const before = polls()
+  link.click()
+  link.click()
+  expect([before, polls()]).toEqual([0, 1])
+})
+
 it('creates a local server without HTTP fields and rejects non-string arguments', async () => {
   await mount(Dialog)
   page.transport = 'stdio'

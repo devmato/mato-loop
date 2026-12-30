@@ -99,20 +99,18 @@ describe('MCP server store', () => {
     expect(api.post).toHaveBeenCalledWith('/mcp/servers/local/sessions/chat-1/close', { processId: 'process-1' }, { params: { scope: 'personal' } })
   })
 
-  it('completes OAuth only after discovery is ready and reloads effective state', async () => {
-    api.post.mockResolvedValueOnce({ data: { id: 'attempt', authorizationUrl: 'https://idp.example.test/authorize' } })
-    api.get.mockResolvedValueOnce({ data: { status: 'ready' } }).mockResolvedValueOnce({ data: list })
+  it('completes external OAuth in the initiating session after discovery is ready', async () => {
+    api.post.mockResolvedValueOnce({ data: { id: 'attempt', expiresIn: 300, authorizationUrl: 'https://idp.example.test/authorize' } })
+    api.get.mockResolvedValueOnce({ data: { status: 'ready' } })
     api.post.mockResolvedValueOnce({ data: { ...list.servers[0], authStatus: 'authorized' } })
     const store = useMcpServerStore()
     store.selectScope('personal')
     const payload = { name: 'MCP', endpoint: 'https://mcp.example.test', oauth: {} }
-    await store.startOAuth(payload)
-    const server = await store.completeOAuth('attempt')
-    expect(api.post).toHaveBeenCalledWith('/mcp/oauth/attempts', payload, { params: { scope: 'personal' } })
+    const attempt = await store.startOAuth(payload)
+    const server = await store.completeOAuth(attempt.id)
+    expect(api.post).toHaveBeenCalledWith('/mcp/oauth/attempts', payload, { params: { scope: 'personal', external: true }, signal: undefined })
     expect(api.post).toHaveBeenCalledWith('/mcp/oauth/attempts/attempt/finish', null, { signal: undefined })
     expect(server.authStatus).toBe('authorized')
-    expect(store.oauthAttempt).toBeNull()
-    expect(store.visibleServers).toEqual(list.servers)
   })
 
   it('does not finish an OAuth connection after a failed login', async () => {
@@ -121,6 +119,5 @@ describe('MCP server store', () => {
     await expect(store.completeOAuth('attempt')).rejects.toBeDefined()
     expect(api.post).not.toHaveBeenCalled()
     expect(store.visibleServers).toEqual([])
-    expect(store.oauthFinishing).toBe(false)
   })
 })

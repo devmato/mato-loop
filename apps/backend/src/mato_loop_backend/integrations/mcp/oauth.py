@@ -186,6 +186,7 @@ class LoginAttempt:
     integration_id: UUID | None
     revision: dict[str, Any] | None
     bootstrap: bool = False
+    external_browser: bool = False
     id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     created_at: float = field(default_factory=time.monotonic)
     authorization_url: str | None = None
@@ -296,7 +297,7 @@ class OAuthLoginManager:
             attempt.callback.set_exception(McpClientError(attempt.error_code))
         else:
             attempt.callback.set_result((code, state))
-        return attempt.id
+        return attempt
 
     def cancel(self, key):
         attempt = self.attempts.pop(key, None)

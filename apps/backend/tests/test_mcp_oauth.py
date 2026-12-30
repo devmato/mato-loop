@@ -388,15 +388,18 @@ async def test_login_binding_and_single_use(login, failure):
     await manager.shutdown()
 
 
-async def test_public_callback_cannot_persist(login):
+@pytest.mark.parametrize("external", [False, True])
+async def test_public_callback_cannot_persist(login, external):
     manager, attempt, _request, _user, db = login
+    attempt.external_browser = external
     app = FastAPI()
     app.include_router(routes.callback_router, prefix="/api")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app), base_url="https://matoloop.example.test"
     ) as client:
         response = await client.get(oauth.CALLBACK_PATH, params={"state": "state", "code": "code"})
-    assert response.status_code == 303 and "code=" not in response.headers["location"]
+    target = "/api/mcp/oauth/return" if external else f"/settings/mcp?oauthAttempt={attempt.id}"
+    assert response.status_code == 303 and response.headers["location"] == target
     db.commit.assert_not_awaited()
     await manager.shutdown()
 

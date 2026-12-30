@@ -4,7 +4,7 @@ const { app, BrowserWindow, Menu, Tray, Notification, ipcMain, nativeImage, sess
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { originOf, sameOrigin, sessionReference, instancePartition } = require('./server.cjs')
+const { originOf, sameOrigin, sessionReference, instancePartition, linkTarget } = require('./server.cjs')
 const notifications = require('./notifications.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { checkUpdates, scheduleUpdate, download, verifyInstaller } = require('./updates.cjs')
@@ -57,6 +57,12 @@ function closeBanners() {
   noticeGeneration++
   for (const n of notices.values()) n.close()
   notices.clear()
+}
+
+function closePreviews() {
+  for (const child of window.getChildWindows()) {
+    if (child.webContents.session === window.webContents.session) child.destroy()
+  }
 }
 
 function clearNotices() {
@@ -162,17 +168,18 @@ function open(origin, error = false) {
   })
   contents.on('will-redirect', navigate)
   contents.setWindowOpenHandler(({ url }) => {
-    if (origin && /^https?:\/\//i.test(url)) {
-      dialog.showMessageBox(win, { message: 'Link im Standardbrowser öffnen?', detail: url.slice(0, 500),
-        buttons: ['Abbrechen', 'Öffnen'], defaultId: 0, cancelId: 0 }).then(({ response }) => {
-        if (response === 1 && window === win) shell.openExternal(new URL(url).href).catch(() => {})
+    if (origin && window === win && allowed(contents.getURL())) {
+      openLink(win, origin, url).catch(() => {
+        if (window === win && !win.isDestroyed()) dialog.showMessageBox(win, {
+          type: 'error', message: 'Der Link konnte nicht geöffnet werden.'
+        })
       })
     }
     return { action: 'deny' }
   })
   contents.on('did-start-navigation', (_event, _url, inPlace, main) => {
     if (main && !inPlace && win === window) {
-      browser?.hide(); clearNotices(); authenticated = false
+      browser?.hide(); clearNotices(); closePreviews(); authenticated = false
       if (mac) updateMenu(origin)
     }
   })
@@ -188,6 +195,37 @@ function open(origin, error = false) {
     if (origin) open(null, true)
     else app.exit(1)
   })
+}
+
+async function openLink(win, origin, url) {
+  const target = linkTarget(url, origin)
+  if (!target) throw Error('Unsupported link')
+  if (target === 'browser' || target === 'mail') {
+    const { response } = await dialog.showMessageBox(win, {
+      message: target === 'mail' ? 'Link im E-Mail-Programm öffnen?' : 'Link im Standardbrowser öffnen?',
+      detail: url.split(/[?#]/)[0].slice(0, 500), buttons: ['Abbrechen', 'Öffnen'], defaultId: 0, cancelId: 0
+    })
+    if (response === 1 && win === window && !win.isDestroyed()) await shell.openExternal(new URL(url).href)
+    return
+  }
+  // Keep authenticated previews in the instance partition, never in the OS browser.
+  if (!authenticated || !bundled) throw Error('Preview unavailable')
+  const preview = new BrowserWindow({ parent: win, show: false, width: 960, height: 760,
+    webPreferences: { session: win.webContents.session, sandbox: true, contextIsolation: true,
+      nodeIntegration: false, javascript: target === 'print', plugins: target === 'pdf', navigateOnDragDrop: false } })
+  preview.removeMenu()
+  preview.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  preview.webContents.on('will-navigate', event => event.preventDefault())
+  preview.webContents.on('will-redirect', event => event.preventDefault())
+  try {
+    const href = target === 'pdf' ? `${origin}/pdf-preview.html?src=${encodeURIComponent(url)}` : url
+    await preview.loadURL(href)
+    if (!preview.isDestroyed()) preview.show()
+  } catch (error) {
+    if (preview.isDestroyed()) return
+    preview.destroy()
+    throw error
+  }
 }
 
 async function signInExternally(win, origin, target) {
@@ -360,6 +398,7 @@ ipcMain.on('identity', (event, active, clientId) => {
   if (authenticated) event.sender.send('presence-suspended', isSuspended())
   if (!authenticated) {
     clearNotices()
+    closePreviews()
     browser?.close()
     browser = desktopBrowser(window, server)
   } else if (!prompted) {

@@ -2,7 +2,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { sameOrigin } = require('./server.cjs')
+const { sameOrigin, linkTarget } = require('./server.cjs')
 
 const api = /^\/api(?:\/|$)/
 const assets = /^\/(?:assets|themes|icons)\/|\.[^/]+$/
@@ -75,6 +75,14 @@ function frontend(origin, root, fetch) {
       const { pathname } = new URL(request.url)
       if (pathname.startsWith('/api/')) return await forward(request, fetch)
       if (request.method !== 'GET') return Response.error()
+      if (pathname === '/pdf-preview.html') {
+        const src = new URL(request.url).searchParams.get('src')
+        if (linkTarget(src, origin) !== 'pdf') return Response.error()
+        return new Response(`<!doctype html><title>PDF</title><body style="margin:0"><embed type="application/pdf" src="${src}" style="display:block;width:100vw;height:100vh">`, { headers: {
+          'Content-Type': types['.html'], 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+          'Content-Security-Policy': "default-src 'none'; object-src blob:; style-src 'unsafe-inline'; frame-ancestors 'none'"
+        } })
+      }
       if (pathname === '/html-preview.html') return new Response(previewPage, { headers: {
         'Content-Type': types['.html'], 'Content-Security-Policy': previewPolicy,
         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'

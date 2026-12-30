@@ -40,4 +40,26 @@ function sessionReference(url, server) {
   return { id, link: link.href }
 }
 
-module.exports = { originOf, sameOrigin, sessionReference, instancePartition }
+function linkTarget(value, origin) {
+  let url
+  try { url = new URL(value) } catch { return null }
+  if (url.username || url.password) return null
+  if (url.protocol === 'mailto:') {
+    // Never pass arbitrary mail client options or headers to the OS.
+    if (!/^[\w.+][\w.+-]*@[\w.-]+$/.test(url.pathname) || url.host || url.hash ||
+        [...url.searchParams.keys()].some(key => !['subject', 'body'].includes(key.toLowerCase())) ||
+        /%00|%0[ad]/i.test(url.search)) return null
+    return 'mail'
+  }
+  const blobPrefix = `blob:${origin}/`
+  if (value.startsWith(blobPrefix) && uuid.test(value.slice(blobPrefix.length))) return 'pdf'
+  if (!['https:', 'http:'].includes(url.protocol)) return null
+  if (sameOrigin(value, origin)) {
+    if (url.pathname === '/print/markdown') return 'print'
+    if (/^\/api\/workspace\/files\/(?:revisions\/[\w-]+\/)?content$/.test(url.pathname) ||
+        /^\/api\/sessions\/[\da-f-]+\/(?:messages|queue)\/[\da-f-]+\/attachments\/[\da-f-]+$/i.test(url.pathname)) return 'image'
+  }
+  return 'browser'
+}
+
+module.exports = { originOf, sameOrigin, sessionReference, instancePartition, linkTarget }

@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { originOf, sameOrigin, instancePartition } = require('./server.cjs')
+const { originOf, sameOrigin, instancePartition, linkTarget } = require('./server.cjs')
 const { frontend, shellPage, instanceSocket } = require('./frontend.cjs')
 const { checkUpdates, scheduleUpdate, updateOffer, verifyInstaller } = require('./updates.cjs')
 const { desktopSetup, useSetupProfile } = require('./setup.cjs')
@@ -16,6 +16,20 @@ test('only explicit HTTPS instances can use the native bridge', () => {
     'https://example.org/path', 'https://example.org/?token=test']) assert.equal(originOf(value), null)
   for (const value of ['https://example.org', 'https://example.org.invalid:8443', `blob:${origin}/id`]) {
     assert(!sameOrigin(value, origin))
+  }
+})
+
+test('only instance previews stay local and external links use approved protocols', () => {
+  const origin = 'https://test.invalid'
+  const id = 'a15d5245-e837-465e-9346-5f362cb03e24'
+  assert.equal(linkTarget(`${origin}/api/workspace/files/content?path=image.png`, origin), 'image')
+  assert.equal(linkTarget(`${origin}/print/markdown?path=file.md`, origin), 'print')
+  assert.equal(linkTarget(`blob:${origin}/${id}`, origin), 'pdf')
+  assert.equal(linkTarget('https://idp.invalid/authorize', origin), 'browser')
+  assert.equal(linkTarget('mailto:demo@example.test', origin), 'mail')
+  for (const link of [`blob:https://other.invalid/${id}`, `blob:${origin}/${id}"`,
+    'mailto:demo@example.test?attach=file', 'javascript:alert(1)', 'file:///tmp/file']) {
+    assert.equal(linkTarget(link, origin), null)
   }
 })
 

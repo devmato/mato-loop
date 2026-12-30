@@ -17,8 +17,6 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     loaded: false,
     loadFailed: false,
     scope: 'instance',
-    oauthAttempt: null,
-    oauthFinishing: false,
     loadVersion: 0,
     serverRevision: 0
   }),
@@ -106,39 +104,22 @@ export const useMcpServerStore = defineStore('mcp-servers', {
       }
       return data
     },
-    async startOAuth(payload) {
-      const { data } = await api.post('/mcp/oauth/attempts', payload, branchConfig(this.scope))
-      this.oauthAttempt = data
+    async startOAuth(payload, signal) {
+      const { data } = await api.post('/mcp/oauth/attempts', payload, { params: { scope: this.scope, external: true }, signal })
       return data
     },
-    async cancelOAuth() {
-      const attempt = this.oauthAttempt
-      if (!attempt) return
-      try {
-        await api.delete(`/mcp/oauth/attempts/${attempt.id}`, { suppressErrorToast: true })
-      } finally {
-        if (this.oauthAttempt?.id === attempt.id) this.oauthAttempt = null
-      }
+    async cancelOAuth(id) {
+      await api.delete(`/mcp/oauth/attempts/${id}`, { suppressErrorToast: true })
     },
     async completeOAuth(id, signal) {
-      this.oauthFinishing = true
-      try {
-        // Only this settings interaction polls; no global timer or event channel.
-        for (let poll = 0; poll < 300; poll++) {
+      // The server expires the attempt from preparation, not from the click.
+      while (!signal?.aborted) {
+        const { data } = await api.get(`/mcp/oauth/attempts/${id}`, { signal })
+        if (data.status === 'ready') {
           signal?.throwIfAborted()
-          const { data } = await api.get(`/mcp/oauth/attempts/${id}`, { signal })
-          if (data.status === 'ready') {
-            const result = (await api.post(`/mcp/oauth/attempts/${id}/finish`, null, { signal })).data
-            this.oauthAttempt = null
-            await this.fetchVisibleServers()
-            return result
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1000))
+          return (await api.post(`/mcp/oauth/attempts/${id}/finish`, null, { signal })).data
         }
-        await api.delete(`/mcp/oauth/attempts/${id}`)
-        throw { code: 'mcp.oauthExpired' }
-      } finally {
-        this.oauthFinishing = false
+        await new Promise((resolve) => setTimeout(resolve, 2000))
       }
     },
     async disconnectOAuth(server) {

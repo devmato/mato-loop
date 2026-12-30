@@ -20,7 +20,7 @@ const ALLOWED_ATTR = [
   'accent', 'accentunder', 'alt', 'aria-hidden', 'aria-label', 'aria-live', 'checked',
   'class', 'columnalign', 'columnlines', 'columnspacing', 'd', 'data-markdown-code', 'data-markdown-image',
   'data-markdown-file', 'data-markdown-mermaid',
-  'decoding', 'disabled', 'display', 'displaystyle', 'encoding', 'fence', 'height', 'hidden',
+  'decoding', 'disabled', 'display', 'displaystyle', 'download', 'encoding', 'fence', 'height', 'hidden',
   'href', 'loading', 'lspace', 'mathbackground', 'mathcolor', 'mathvariant', 'maxsize',
   'minsize', 'movablelimits', 'preserveaspectratio', 'referrerpolicy', 'rel', 'role',
   'rowlines', 'rowspacing', 'scriptlevel', 'separator', 'src', 'stretchy', 'style',
@@ -320,9 +320,11 @@ function configureRenderRules() {
           : 'chat-markdown__link'
       )
       if (researchSource?.title) token.attrSet('title', researchSource.title)
-      if (href.startsWith('http://') || href.startsWith('https://')) {
+      if (href.startsWith('http://') || href.startsWith('https://') || (href.startsWith('mailto:') && globalThis.matoDesktop)) {
         token.attrSet('target', '_blank')
         token.attrSet('rel', 'noopener noreferrer')
+      } else if (safeFileDownloadUrl(href)) {
+        token.attrSet('download', '')
       }
     } else {
       token.attrSet('class', 'chat-markdown__link chat-markdown__link--invalid')

@@ -390,8 +390,9 @@ Mit einem aktuellen MatoLoop Agent bleibt der Prozess auch in Pausen erhalten. F
 ### Mit OAuth anmelden
 
 1. Prüfe die öffentliche Adresse unter **Administration > Allgemein > Grundeinstellungen**; sie muss den Ursprung ohne Pfad enthalten.
-2. Wähle **Anmeldung öffnen** und bestätige beim Anbieter.
-3. Beende die Anmeldung in MatoLoop.
+2. Wähle **Verbinden** oder bei einem freigegebenen Server **Mit Konto verbinden**. Lass die MCP-Einstellungen geöffnet.
+3. Wähle **Anmeldung öffnen** und bestätige die Anmeldung beim Anbieter im Browser.
+4. Kehre zur ursprünglichen App oder zum ursprünglichen Tab zurück. MatoLoop schließt die Anmeldung automatisch ab.
 
 Bei einer privaten Instanz kann das MatoLoop Relay die öffentlichen Client-Metadaten für Anbieter mit URL-basierter Client-ID bereitstellen. Dein Browser muss MatoLoop für die Rückleitung erreichen; die Instanz selbst muss dafür nicht öffentlich sein. Der Anbieter muss die Kombination aus öffentlicher Client-ID und deiner Rückleitungsadresse akzeptieren. Ausdrücklich eingetragene Client-IDs haben Vorrang.
 

@@ -357,7 +357,7 @@ describe('assistant markdown rendering', () => {
     const invalidLink = links.querySelector('.chat-markdown__link--invalid')
     expect(externalLink?.getAttribute('target')).toBe('_blank')
     expect(externalLink?.getAttribute('rel')).toBe('noopener noreferrer')
-    expect(downloadLink).not.toBeNull()
+    expect(downloadLink?.hasAttribute('download')).toBe(true)
     expect(downloadLink?.hasAttribute('target')).toBe(false)
     expect(invalidLink?.hasAttribute('href')).toBe(false)
 

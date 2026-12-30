@@ -263,7 +263,11 @@ enum WebDestination: Equatable {
     private func openExternal(_ url: URL) {
         guard ["https", "http", "mailto", "tel"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil else { return }
-        UIApplication.shared.open(url)
+        UIApplication.shared.open(url) { [weak self] opened in
+            if !opened {
+                self?.showError(title: "Link nicht geöffnet", message: "Der Link konnte nicht geöffnet werden.")
+            }
+        }
     }
 }
 
@@ -300,8 +304,12 @@ extension WebClient: WKDownloadDelegate, UIDocumentPickerDelegate, UIAdaptivePre
     }
 
     private func showDownloadError() {
+        showError(title: "Download fehlgeschlagen", message: "Die Datei konnte nicht heruntergeladen werden. Versuch es erneut.")
+    }
+
+    private func showError(title: String, message: String) {
         guard let presenter = downloadPresenter, !(presenter is UIAlertController) else { return }
-        let alert = UIAlertController(title: "Download fehlgeschlagen", message: "Die Datei konnte nicht heruntergeladen werden. Versuch es erneut.", preferredStyle: .alert)
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         presenter.present(alert, animated: true)
     }
