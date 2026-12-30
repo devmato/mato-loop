@@ -43,7 +43,7 @@ from mato_loop_backend.agent.repository_instructions import (
     RepositoryReadCache,
     repository_rules,
 )
-from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse
+from mato_loop_backend.agent.run_contracts import AgentRunError, _VisibleResponse, ensure_run_access
 from mato_loop_backend.agent.run_support import (
     _OPENSCAD_FENCE_PATTERN,
     _OUTPUT_LIMIT_REASONS,
@@ -86,7 +86,9 @@ from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.diagnostics.service import schedule_diagnostic_event
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections
+from mato_loop_backend.execution.provisioning import group_allows_computer
 from mato_loop_backend.files.service import RootFileService
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.media.attachments import AttachmentService
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.message_content import canonical_assistant_content
@@ -182,6 +184,7 @@ async def execute_loop_body(
             raise AgentRunError('session.queueContextChanged')
     elif chat_session.session_type == 'ephemeral' and not noninteractive:
         raise AgentRunError('session.runInactive')
+    await ensure_run_access(db, chat_session, run.automation_origin)
     apply_run_session_settings(chat_session, run)
     diagnostics_active = getattr(run, "_diagnostics_active", False) is True
     delegated = chat_session.parent_session_id is not None
@@ -390,6 +393,7 @@ async def execute_loop_body(
             modelRequest=model_requests + 1,
         )
         await db.refresh(chat_session)
+        await ensure_run_access(db, chat_session, run.automation_origin)
         apply_run_session_settings(chat_session, run)
         selected_execution_agent = (
             await db.get(ExecutionAgent, run.execution_agent_id, populate_existing=True)
@@ -400,6 +404,8 @@ async def execute_loop_body(
             or selected_execution_agent.revoked_at is not None
         ):
             selected_execution_agent = None
+        elif not await group_allows_computer(db, selected_execution_agent):
+            raise AgentRunError("executionAgent.disabled")
         ai_settings = apply_session_ai(
             await load_effective_ai(db, chat_session.user_id),
             chat_session, agent_profile_id,
@@ -438,6 +444,8 @@ async def execute_loop_body(
         )
         web_fetch_enabled = webfetch_available(tool_settings)
         virtual_id = virtual_model_id(input_metadata)
+        if model.id in ai_settings._restricted_model_ids:
+            raise AgentRunError("session.modelUnavailable")
         current_model = virtual_target(ai_settings, virtual_id, agent_run_support._model_for_id(ai_settings, model.id))
         current_provider = agent_run_support._provider_for_model(ai_settings, current_model) if current_model else None
         current_model_matches = (current_provider is not None and current_model is not None
@@ -451,7 +459,7 @@ async def execute_loop_body(
         memory_state = memory_policy.effective_memory(
             chat_session, memory_settings, current_provider if current_model_matches else None, current_model,
         )
-        if delegated or voice:
+        if delegated or voice or not (await group_access(db, chat_session.user_id)).memory:
             memory_state = memory_policy.EffectiveMemory(False, False, False)
         history_started = time.monotonic()
         history_cpu = time.thread_time()

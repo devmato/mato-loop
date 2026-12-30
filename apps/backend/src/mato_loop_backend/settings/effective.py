@@ -19,7 +19,6 @@ from mato_loop_backend.settings.models import (
     AiSettings,
     EffectiveAgentIdentity,
     GeneralSettings,
-    InstanceSkillsSettings,
     IntegrationAdapterAvailability,
     IntegrationInstance,
     IntegrationPermissions,
@@ -43,6 +42,7 @@ from mato_loop_backend.settings.session_profiles import ChatModelOverride, Sessi
 from mato_loop_backend.settings.store import SettingsStore
 
 if TYPE_CHECKING:
+    from mato_loop_backend.group_access import GroupAccess
     from mato_loop_backend.models import ChatSession
 
 def _session_choices(settings: AiSettings, session: ChatSession, configuration: SessionProfileSnapshot, agent_id: UUID):
@@ -52,7 +52,9 @@ def _session_choices(settings: AiSettings, session: ChatSession, configuration: 
     profile_override = settings.profile_models.get(agent_id) or ChatModelOverride()
     choices = (override, ChatModelOverride(model_id=session.model_config_id, reasoning_effort=session.reasoning_effort),
                profile_override, ChatModelOverride(model_id=settings.default_model_id, reasoning_effort=settings.reasoning_effort))
-    valid = [index for index, choice in enumerate(choices) if choice.model_id is None or not retired_model(settings, choice.model_id)]
+    # A revoked session choice is not a retired model: do not silently reroute the chat.
+    valid = [index for index, choice in enumerate(choices) if choice.model_id is None
+             or choice.model_id in settings._restricted_model_ids or not retired_model(settings, choice.model_id)]
     selected = next((index for index in valid if choices[index].model_id is not None), None)
     return choices, valid, selected
 
@@ -87,7 +89,9 @@ def apply_session_ai(
     effective.default_model_id = choices[selected].model_id if selected is not None else None
     model, provider = _chat_destination(settings, effective.default_model_id)
     target = effective_model_trust(provider, model) if model and provider else None
-    effective._model_selection_error = None
+    effective._model_selection_error = (
+        "session.modelSelectionRequired" if effective.default_model_id in settings._restricted_model_ids else None
+    )
     if selected is not None and target == TrustLevel.PUBLIC:
         private = session.trust_level == TrustLevel.PRIVATE
         # A default or a fallback after retirement is not an explicit session choice.
@@ -132,21 +136,19 @@ _INTEGRATION_TOOL_FIELDS = (
 )
 
 
-async def personal_settings_allowed(db: AsyncSession, user_id: UUID, enabled: bool) -> bool:
-    if enabled:
-        return True
+async def is_admin_account(db: AsyncSession, user_id: UUID) -> bool:
     user = await db.get(UserAccount, user_id, populate_existing=True)
     return user is not None and getattr(user, "is_admin", False) is True
 
 
-async def default_agent_profile_id(db: AsyncSession) -> UUID:
-    settings = await SettingsStore.load_optional(db, AgentProfilesSettings) or AgentProfilesSettings()
-    return settings.default_profile_id
+async def default_agent_profile_id(db: AsyncSession, user_id: UUID) -> UUID:
+    return (await load_effective_agent_profiles(db, user_id, include_integrations=False)).default_profile_id
 
 
-async def personal_skills_allowed(db: AsyncSession, user_id: UUID, *, for_update: bool = False) -> bool:
-    settings = await SettingsStore.load_optional(db, InstanceSkillsSettings, for_update=for_update)
-    return await personal_settings_allowed(db, user_id, settings.personal_skills_enabled if settings is not None else True)
+async def personal_skills_allowed(db: AsyncSession, user_id: UUID) -> bool:
+    from mato_loop_backend.group_access import group_access
+
+    return (await group_access(db, user_id)).skills
 
 
 def resolve_agent_persona(
@@ -159,7 +161,7 @@ def resolve_agent_persona(
     if agent_profile is not None:
         if agent_profile.owner_id is None:
             selected = instance.profile_personas.get(agent_profile.id, selected)
-    if instance.personal_personas_enabled and personal is not None:
+    if personal is not None:
         own = {persona.id: persona for persona in personal.personas}
         available = {**catalog, **own}
         if agent_profile is not None:
@@ -178,27 +180,24 @@ async def load_effective_agent_identity(
     *,
     for_update: bool = False,
 ) -> EffectiveAgentIdentity:
+    from mato_loop_backend.group_access import group_access
+
     instance = await SettingsStore.load(
         db, AgentIdentitySettings, for_update=for_update
     )
-    instance = instance.model_copy(deep=True)
-    instance.personal_personas_enabled = await personal_settings_allowed(db, user_id, instance.personal_personas_enabled)
+    allowed = (await group_access(db, user_id)).personas
     personal = await SettingsStore.load_optional(
         db, UserAgentIdentitySettings, user_id=user_id, for_update=for_update
-    )
+    ) if allowed else None
     display_name = instance.display_name
-    if (
-        instance.personal_personas_enabled
-        and personal is not None
-        and personal.display_name is not None
-    ):
+    if personal is not None and personal.display_name is not None:
         display_name = personal.display_name
 
     return EffectiveAgentIdentity(
         display_name=display_name,
         persona=resolve_agent_persona(instance, personal, agent_profile),
-        personal_display_name_enabled=instance.personal_personas_enabled,
-        persona_editable=instance.personal_personas_enabled and agent_profile is not None,
+        personal_display_name_enabled=allowed,
+        persona_editable=allowed and agent_profile is not None,
     )
 
 
@@ -213,20 +212,29 @@ async def initialize_subagent_default(db: AsyncSession) -> None:
 
 
 async def load_effective_ai(db: AsyncSession, user_id: UUID, *, include_personal: bool = True) -> AiSettings:
-    from mato_loop_backend.providers.settings_service import without_retired_defaults
+    from mato_loop_backend.group_access import group_access
+    from mato_loop_backend.providers.settings_service import (
+        permitted_inventory,
+        without_retired_defaults,
+    )
 
-    inventory = await SettingsStore.load(db, AiProviderSettings)
+    access = await group_access(db, user_id)
+    shared = await SettingsStore.load(db, AiProviderSettings)
+    inventory = permitted_inventory(shared, access)
     defaults = await SettingsStore.load_optional(db, ModelDefaultsSettings) or ModelDefaultsSettings()
     defaults = without_retired_defaults(inventory, defaults)
     instance = AiSettings.model_validate({**inventory.model_dump(include=set(AiProviderSettings.model_fields)),
                                          **defaults.model_dump(include=set(ModelDefaults.model_fields), exclude_none=True)})
     personal_defaults = None
-    if include_personal and await personal_settings_allowed(db, user_id, defaults.personal_settings_enabled):
+    if include_personal and access.modelDefaults:
         personal_defaults = await SettingsStore.load_optional(db, UserModelDefaultsSettings, user_id=user_id)
     personal = await SettingsStore.load_optional(db, UserAiSettings, user_id=user_id) if include_personal else None
     for provider in instance.providers:
         provider.owner_id = None
-    if personal is not None and await personal_settings_allowed(db, user_id, instance.personal_providers_enabled):
+    instance._restricted_model_ids = {m.id for m in shared.models} - {m.id for m in inventory.models}
+    if personal is not None and not access.allows("personalProviders"):
+        instance._restricted_model_ids.update(m.id for m in personal.models)
+    elif personal is not None:
         personal = personal.model_copy(deep=True)
         personal_provider_ids = {provider.id for provider in personal.providers}
         for provider in personal.providers:
@@ -309,17 +317,16 @@ def apply_personal_permission_rules(
 async def load_effective_integrations(
     db: AsyncSession, user_id: UUID
 ) -> IntegrationSettings:
+    from mato_loop_backend.group_access import group_access
     from mato_loop_backend.integrations.registry import integration_adapter
 
+    access = await group_access(db, user_id)
     instance = (await SettingsStore.load(db, IntegrationSettings)).model_copy(deep=True)
+    instance.instances = [item for item in instance.instances if access.permits("integrations", item.id)]
     personal = await SettingsStore.load_optional(
         db, UserIntegrationSettings, user_id=user_id
     )
-    personal_rules = personal.shared_permissions if personal is not None else {}
-    if personal_rules and not await personal_settings_allowed(
-        db, user_id, (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled
-    ):
-        personal_rules = {}
+    personal_rules = personal.shared_permissions if personal is not None and access.allows("toolRules") else {}
     for item in instance.instances:
         if not supports_personal_permission_rules(item):
             item.owner_id = None
@@ -345,8 +352,11 @@ async def load_effective_integrations(
     if personal is None:
         personal_instances = []
     else:
-        personal_instances = personal.model_copy(deep=True).instances
-    admin_personal = await personal_settings_allowed(db, user_id, False) if any(
+        personal_instances = [
+            item for item in personal.model_copy(deep=True).instances
+            if access.personal_adapter_allowed(item.adapter_type)
+        ]
+    admin_personal = await is_admin_account(db, user_id) if any(
         instance.availability_for(item.adapter_type) == IntegrationAdapterAvailability.INSTANCE_ONLY
         for item in personal_instances
     ) else False
@@ -366,6 +376,9 @@ async def load_effective_integrations(
         ):
             continue
         item.owner_id = user_id
+        if not access.allows("toolRules"):
+            item.permissions = IntegrationPermissions()
+            item.profile_permissions = {}
         instance.instances.append(item)
 
     agent_ids = {
@@ -374,17 +387,10 @@ async def load_effective_integrations(
         if item.execution_agent_id is not None
     }
     if agent_ids:
-        owned_agent_ids = set(
-            (
-                await db.scalars(
-                    select(ExecutionAgent.id).where(
-                        ExecutionAgent.id.in_(agent_ids),
-                        ExecutionAgent.user_id == user_id,
-                        ExecutionAgent.revoked_at.is_(None),
-                    )
-                )
-            ).all()
-        )
+        from mato_loop_backend.group_access import integration_agents
+
+        query = integration_agents(user_id, access).with_only_columns(ExecutionAgent.id)
+        owned_agent_ids = set((await db.scalars(query.where(ExecutionAgent.id.in_(agent_ids)))).all())
         instance.instances = [
             item
             for item in instance.instances
@@ -449,18 +455,38 @@ def filter_agent_profile_integrations(
     return effective
 
 
-async def load_effective_tools(
-    db: AsyncSession, user_id: UUID, trust_level: TrustLevel = TrustLevel.PUBLIC
-) -> ToolSettings:
-    from mato_loop_backend.tools.catalog import tool_registry
-
-    instance = (await SettingsStore.load(db, ToolSettings)).model_copy(deep=True)
-    if not await personal_skills_allowed(db, user_id):
-        instance.tool_availability.update(dict.fromkeys(("save_skill", "edit_skill"), False))
+def apply_group_tool_limits(instance: ToolSettings, access: GroupAccess) -> None:
+    instance._personal_rules_allowed = access.toolRules
+    for key, names in (
+        ("variables", ("variable_read", "variable_write")),
+        ("memory", ("memory_browse", "memory_retrieve", "memory_write")),
+        ("projects", ("project_create",)),
+        ("skills", ("save_skill", "edit_skill")),
+        ("automations", ("list_automations", "get_automation", "create_automation", "edit_automation", "run_automation", "delete_automation")),
+    ):
+        if not access.allows(key):
+            instance.tool_availability.update(dict.fromkeys(names, False))
+    if not (access.personalComputers or access.integratedComputer):
+        instance.tool_availability.update(dict.fromkeys(("list_execution_agents", "select_execution_agent"), False))
+    if not access.allows("web"):
+        instance.tool_availability.update(dict.fromkeys(("web_search", "webfetch", "download_file", "fetch_transcript"), False))
+        for branch in (instance.private_permissions, instance.public_permissions):
+            branch.policies.update(dict.fromkeys(("network.search", "network.fetch"), ToolExecutionPolicy.DISABLED))
     if not instance.tool_availability.get("browser", True):
         from mato_loop_backend.integrations.browser.adapter import BROWSER_TOOL_ACTIONS
 
         instance.tool_availability.update(dict.fromkeys(BROWSER_TOOL_ACTIONS, False))
+
+
+async def load_effective_tools(
+    db: AsyncSession, user_id: UUID, trust_level: TrustLevel = TrustLevel.PUBLIC
+) -> ToolSettings:
+    from mato_loop_backend.group_access import group_access
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    access = await group_access(db, user_id)
+    instance = (await SettingsStore.load(db, ToolSettings)).model_copy(deep=True)
+    apply_group_tool_limits(instance, access)
     personal = await SettingsStore.load_optional(db, UserToolSettings, user_id=user_id)
     if personal is not None:
         shared_labels = instance.resource_labels
@@ -544,15 +570,17 @@ async def load_effective_agent_profiles(
     include_personal: bool = True,
     include_integrations: bool = True,
 ) -> EffectiveAgentProfiles:
+    from mato_loop_backend.group_access import group_access
     from mato_loop_backend.settings.models import apply_profile_overrides
 
+    access = await group_access(db, user_id)
     instance = await SettingsStore.load_optional(
         db, AgentProfilesSettings, for_update=for_update
     ) or AgentProfilesSettings()
     shipped = shipped_profiles()
     personal = (
         await SettingsStore.load_optional(db, UserAgentProfilesSettings, user_id=user_id, for_update=for_update)
-        if include_personal and await personal_settings_allowed(db, user_id, instance.personal_agents_enabled) else None
+        if include_personal and access.personalProfiles else None
     )
     for overrides in (instance.builtin_access_overrides, instance.builtin_profile_overrides):
         shipped = [apply_profile_overrides(p, overrides[p.id]) if p.id in overrides else p for p in shipped]
@@ -560,26 +588,28 @@ async def load_effective_agent_profiles(
     for profile in shipped:
         profile.enabled = instance.builtin_enabled.get(profile.id, True)
     effective = EffectiveAgentProfiles(
-        personal_agents_enabled=instance.personal_agents_enabled,
+        personal_agents_enabled=access.personalProfiles,
         max_subagents=instance.max_subagents,
         default_profile_id=instance.default_profile_id,
         profiles=[
-            *shipped,
+            *(profile for profile in shipped if access.permits("profiles", profile.id)),
             *(
                 resolve_agent_profile(profile, bases[profile.base_profile_id], None)
                 for profile in instance.profiles
-                if profile.base_profile_id in bases
+                if profile.base_profile_id in bases and access.permits("profiles", profile.id)
             ),
         ],
     )
     if personal is not None:
         effective.profiles.extend(
-            resolve_agent_profile(profile, bases[profile.base_profile_id], user_id)
+            resolve_agent_profile(profile, bases[profile.base_profile_id], user_id, include_permissions=access.allows("toolRules"))
             for profile in personal.profiles
-            if profile.base_profile_id in bases
+            if profile.base_profile_id in bases and access.permits("profiles", profile.base_profile_id)
         )
     if include_integrations:
         effective.profiles.extend(await _load_integration_profiles(db, user_id))
+    if not access.permits("profiles", effective.default_profile_id):
+        effective.default_profile_id = next((p.id for p in effective.profiles if p.enabled), effective.default_profile_id)
     return effective
 
 
@@ -612,30 +642,29 @@ async def load_agent_profile_tools(
     *,
     integrations: IntegrationSettings | None = None,
 ) -> tuple[ToolSettings, AgentProfile]:
-    from mato_loop_backend.tools.catalog import tool_registry
-
     tools = await load_effective_tools(db, user_id, trust_level)
     profile = await load_agent_profile(db, user_id, profile_id)
-    permission_profile = profile
-    if profile.owner_id is not None and profile.integration_id is None and not await personal_settings_allowed(db, user_id, tools.personal_settings_enabled):
-        permission_profile = next(item for item in shipped_profiles() if item.id == profile.base_profile_id)
-        instance_profiles = await SettingsStore.load(db, AgentProfilesSettings)
-        from mato_loop_backend.settings.models import apply_profile_overrides
-
-        if permission_profile.id in instance_profiles.builtin_access_overrides:
-            permission_profile = apply_profile_overrides(permission_profile, instance_profiles.builtin_access_overrides[permission_profile.id])
-    if permission_profile._shell_prefixes_configured or permission_profile.shell_prefixes.read or permission_profile.shell_prefixes.write:
-        tools.shell_prefixes = permission_profile.shell_prefixes
-    for name, available in permission_profile.tool_availability.items():
-        tools.tool_availability[name] = tools.tool_availability.get(name, True) and available
-    tools._agent_permissions = AgentProfilePermissions(policies={
-        key: value for key, value in getattr(permission_profile, f"{trust_level.value}_permissions").policies.items()
-        if key in tool_registry.actions_by_capability
-    })
-    tools._agent_profile = profile
-    tools._temporary_files_enabled = profile.temporary_files_enabled
+    apply_profile_tools(tools, profile)
     apply_integration_permissions(
         tools, integrations if integrations is not None else await load_effective_integrations(db, user_id), profile.id,
         base_profile_id=profile.base_profile_id,
     )
     return tools, profile
+
+
+def apply_profile_tools(tools: ToolSettings, profile: AgentProfile) -> None:
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    if profile._shell_prefixes_configured or profile.shell_prefixes.read or profile.shell_prefixes.write:
+        tools.shell_prefixes = profile.shell_prefixes
+    for name, available in profile.tool_availability.items():
+        tools.tool_availability[name] = tools.tool_availability.get(name, True) and available
+    tools._agent_permissions = AgentProfilePermissions(policies={
+        key: value for key, value in getattr(profile, f"{tools.trust_level.value}_permissions").policies.items()
+        if key in tool_registry.actions_by_capability
+    })
+    for tool, capability in (("web_search", "network.search"), ("webfetch", "network.fetch")):
+        if not tools.tool_availability.get(tool, True):
+            tools._agent_permissions.policies[capability] = ToolExecutionPolicy.DISABLED
+    tools._agent_profile = profile
+    tools._temporary_files_enabled = profile.temporary_files_enabled

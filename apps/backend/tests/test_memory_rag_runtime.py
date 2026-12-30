@@ -25,6 +25,7 @@ from mato_loop_backend.agent.runtime_memory import (
 from mato_loop_backend.agent.session_settings import RunSessionSettings
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.events import run_events
+from mato_loop_backend.group_access import NO_ACCESS
 from mato_loop_backend.memory.embeddings import EmbeddingError, embedding_client
 from mato_loop_backend.memory.episode_retrieval import (
     EpisodeExcerptMessage,
@@ -80,8 +81,10 @@ from mato_loop_backend.tools.registry import EffectiveToolSet
 pytestmark = pytest.mark.usefixtures("mock_db_settings", "skill_library")
 
 
-@pytest.mark.parametrize("compacted", [False, True])
-async def test_saved_memory_context_respects_checkpoint_without_reading_sources(compacted):
+@pytest.mark.parametrize(("compacted", "revoked"), [(False, False), (True, False), (False, True)])
+async def test_saved_memory_context_respects_checkpoint_without_reading_sources(monkeypatch, compacted, revoked):
+    if revoked:
+        monkeypatch.setattr("mato_loop_backend.agent.memory_context.group_access", AsyncMock(return_value=NO_ACCESS))
     session = ChatSession(id=uuid4(), user_id=uuid4(), project_id=uuid4())
     user = Message(id=uuid4(), session_id=session.id, role="user", content="Earlier request", provider_data={
         "_matoloop": {"memoryContext": {
@@ -95,12 +98,14 @@ async def test_saved_memory_context_respects_checkpoint_without_reading_sources(
         covered_through_message_id=user.id, content=CHECKPOINT_HEADER + "{}\nSummary",
     ) if compacted else None
     options = dict(model=ModelConfig(provider_id=uuid4(), model_id="test"), trust_level=TrustLevel.PUBLIC,
-                   memory_state=EffectiveMemory(False, False, False), settings=MemorySettings(),
+                   memory_state=EffectiveMemory(True, True, True) if revoked else EffectiveMemory(False, False, False),
+                   settings=MemorySettings(),
                    runtime_settings=AgentRuntimeSettings(), excluded_content_hashes=frozenset(),
                    embedding_enabled=lambda: False)
     followup = Message(id=uuid4(), session_id=session.id, role="user", content="Current request")
     turn = await prepare_memory_context(db, session, await ContextManager.history(db, session.id, [user, followup]), **options)
     assert turn.historical_contexts == ({} if compacted else {user.id: "Private reference"})
+    assert turn.candidates == [(None, 0, 0)]
     current = await prepare_memory_context(db, session, await ContextManager.history(db, session.id, [user]), **options)
     assert current.current_snapshot.content == "Private reference"
     db.execute.assert_not_awaited()

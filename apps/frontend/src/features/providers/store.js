@@ -15,18 +15,10 @@ function assignProviderPayload(store, payload) {
   store.modelDefaults = payload.modelDefaults || {}
   store.availableProviders = payload.availableProviders ?? payload.providers
   store.availableModels = payload.availableModels ?? payload.models
-  if ('personalProvidersEnabled' in payload) {
-    store.personalProvidersEnabled = payload.personalProvidersEnabled === true
-  }
 }
 
 function scopeConfig(scope, config = {}) {
   return { ...config, params: { ...(config.params || {}), scope } }
-}
-
-function assignPersonalPolicy(store, policy) {
-  store.personalProvidersEnabled = policy?.personalProvidersEnabled === true
-  store.personalPolicyLoaded = true
 }
 
 function effectiveModelOptions(state, capability = 'chat', requiresTools = false, directOnly = false) {
@@ -117,8 +109,6 @@ export const useProviderStore = defineStore('providers', {
     availableProviders: null,
     availableModels: null,
     scope: 'instance',
-    personalProvidersEnabled: false,
-    personalPolicyLoaded: false,
     accountQuotas: {},
     loading: false,
     loadVersion: 0,
@@ -173,16 +163,6 @@ export const useProviderStore = defineStore('providers', {
       if (providerId) delete this.accountQuotas[providerId]
       else this.accountQuotas = {}
     },
-    async fetchPersonalPolicy() {
-      try {
-        const { data } = await api.get('/providers/personal-policy')
-        assignPersonalPolicy(this, data)
-        return data
-      } catch (error) {
-        this.personalPolicyLoaded = false
-        throw error
-      }
-    },
     selectScope(scope) {
       const next = scope === 'personal' ? 'personal' : 'instance'
       if (next === this.scope) return
@@ -198,21 +178,14 @@ export const useProviderStore = defineStore('providers', {
       this.loading = true
       this.lastLoadComplete = false
       try {
-        const policy = scope === 'personal'
-          ? (await api.get('/providers/personal-policy')).data
-          : null
-        if (this.loadVersion !== loadVersion || this.scope !== scope) return
-        if (policy) assignPersonalPolicy(this, policy)
-        if (scope === 'personal' && !this.personalProvidersEnabled && !useAuthStore().isAdmin) {
+        if (scope === 'personal' && useAuthStore().groupPermissions.personalProviders === false) {
           assignProviderPayload(this, { providers: [], models: [] })
-          assignPersonalPolicy(this, policy)
           this.lastLoadComplete = true
           return
         }
         const { data } = await api.get('/providers', scopeConfig(scope))
         if (this.loadVersion !== loadVersion || this.scope !== scope) return
         assignProviderPayload(this, data)
-        if (policy) assignPersonalPolicy(this, policy)
         this.lastLoadComplete = true
       } finally {
         if (this.loadVersion === loadVersion && this.scope === scope) this.loading = false
@@ -261,11 +234,6 @@ export const useProviderStore = defineStore('providers', {
       await mutateAndRefresh(this, () => api.patch(
         `/providers/configuration/${id}/policy`, payload, scopeConfig(this.scope)
       ))
-    },
-    async setPersonalProvidersEnabled(enabled) {
-      await api.patch('/providers/personal-enabled', { enabled }, scopeConfig('instance'))
-      this.personalProvidersEnabled = enabled
-      this.personalPolicyLoaded = true
     },
     async syncModels(id, scope = this.scope, { suppressErrorToast = false } = {}) {
       return (await mutateAndRefresh(this, () => api.post(`/providers/configuration/${id}/models/sync`, null,

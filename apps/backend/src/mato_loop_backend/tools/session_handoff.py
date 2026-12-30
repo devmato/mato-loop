@@ -6,8 +6,10 @@ from uuid import UUID, uuid5
 from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
+from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.models import AgentRun, Message, Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
 from mato_loop_backend.permissions.resolution import tool_execution_policy
@@ -147,7 +149,7 @@ def _public_destination_expands_access(settings: ToolSettings, integrations: Int
     public = settings.model_copy().select_trust(TrustLevel.PUBLIC)
     if profile := settings._agent_profile:
         # A personal profile may be using its base profile's permissions instead.
-        if profile.owner_id and not profile.integration_id and not settings.personal_settings_enabled:
+        if profile.owner_id and not profile.integration_id and not settings._personal_rules_allowed:
             return True
         # Connection and resource overrides are already merged into both trust branches.
         public._agent_permissions = AgentProfilePermissions(policies=profile.public_permissions.policies)
@@ -193,7 +195,7 @@ async def _handoff(arguments: SessionHandoffArguments, context: ToolContext) -> 
     try:
         run = await require_management_run(context)
         return await _apply_handoff(arguments, context, run)
-    except service.SessionServiceError as exc:
+    except (ApiError, service.SessionServiceError) as exc:
         return ToolResult.error(exc.code, field=exc.field, params=exc.params)
 
 
@@ -233,6 +235,7 @@ async def _apply_handoff(arguments, context, run):
 
     project_name = "Ohne Projekt"
     if arguments.project is not None or project_id is not None:
+        await require_group_permission(db, user_id, "projects")
         if arguments.project is None:
             match = Project.id == project_id
         else:

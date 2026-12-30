@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes import execution_agents as execution_agents_route
 from mato_loop_backend.api.routes.execution_agents import (
@@ -167,16 +168,28 @@ async def test_create_returns_hash_only_pending_pairing_envelope(values, expecte
     db.commit.assert_awaited_once()
 
 
-async def test_personal_computer_policy_blocks_creation_and_pending_pairing(general_settings) -> None:
-    general_settings.personal_computers_allowed = False
+@pytest.fixture(params=["instance", "group"])
+def personal_computers_disabled(general_settings, monkeypatch, request):
+    user = _user()
+    if request.param == "instance":
+        general_settings.personal_computers_allowed = False
+    else:
+        access = group_access.GroupAccess(integratedComputer=True)
+        monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
+    return user
+
+
+async def test_personal_computer_policy_blocks_creation_and_pending_pairing(personal_computers_disabled) -> None:
+    user = personal_computers_disabled
     agent = _agent(
+        user_id=user.id,
         registration_token_hash=hash_token("pending"),
         registration_expires_at=datetime.now(UTC) + timedelta(minutes=5),
     )
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = agent
     with pytest.raises(ApiError, match="executionAgent.disabled"):
-        await create_execution_agent(ExecutionAgentRequest(), _user(), db, Response())
+        await create_execution_agent(ExecutionAgentRequest(), user, db, Response())
     with pytest.raises(ApiError, match="executionAgent.pairingTokenInvalid"):
         await pair_execution_agent(
             PairExecutionAgentRequest(protocolVersion=2, agentId=agent.id, accessKeyHash="a" * 64),
@@ -604,7 +617,7 @@ async def test_ws_upgrade_is_persistent_and_rejects_downgrade(monkeypatch) -> No
 async def test_ws_rechecks_policy_after_authentication(monkeypatch, general_settings) -> None:
     agent = _agent(token_hash=hash_token("access-key"))
     db = AsyncMock(spec=AsyncSession)
-    db.scalar.side_effect = [agent.id, agent]
+    db.scalar.return_value = agent
     monkeypatch.setattr(execution_agents_route, "AsyncSessionFactory", lambda: nullcontext(db))
     authentication = await execution_agents_route._authenticate("access-key")
     assert str(ExecutionAgent.integrated.is_(False)) in str(db.scalar.await_args.args[0])
@@ -722,10 +735,9 @@ async def test_computer_list_includes_backend_reference_without_requiring_a_targ
     )
 
 
-async def test_only_enabled_computers_are_visible_or_selectable(general_settings, preferences) -> None:
-    general_settings.personal_computers_allowed = False
+async def test_only_enabled_computers_are_visible_or_selectable(general_settings, preferences, personal_computers_disabled) -> None:
     general_settings.integrated_computer_enabled = True
-    user = _user()
+    user = personal_computers_disabled
     hidden = _agent(user_id=user.id)
     visible = _agent(user_id=user.id, integrated=True)
     preferences.default_execution_agent_id = hidden.id

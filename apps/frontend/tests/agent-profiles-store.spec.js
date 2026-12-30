@@ -27,7 +27,7 @@ describe('agent profiles store', () => {
     )
   })
 
-  it('loads selectable agents and the personal-agent gate', async () => {
+  it('loads selectable agents and effective personal profile access', async () => {
     const agents = [
       { id: 'global-1', name: 'Recherche', scope: 'global' },
       { id: 'personal-1', name: 'Mein Agent', scope: 'personal' }
@@ -104,19 +104,4 @@ describe('agent profiles store', () => {
     expect(api.post).toHaveBeenLastCalledWith('/agent-profiles', payload, { params: { scope: 'personal' } })
     expect(store.agents[0].scope).toBe('personal')
   })
-
-  it('restores personal agents when the instance gate is enabled', async () => {
-    const personal = { id: 'personal-1', name: 'Mein Agent', scope: 'personal' }
-    api.patch.mockResolvedValue({
-      data: { personalAgentsEnabled: true, effectiveAgents: [personal] }
-    })
-    const store = useAgentProfileStore()
-    store.personalAgentsEnabled = false
-
-    await store.setPersonalAgentsEnabled(true)
-
-    expect(store.personalAgentsEnabled).toBe(true)
-    expect(store.agents).toEqual([personal])
-  })
-
 })

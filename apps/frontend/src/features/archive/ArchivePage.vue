@@ -6,8 +6,8 @@
     </div>
     <q-spinner v-else-if="!loadState.loaded" color="primary" size="24px" :aria-label="isTrash ? 'Papierkorb wird geladen' : 'Archiv wird geladen'" />
     <template v-else>
-      <h2 class="text-subtitle2 app-muted q-mb-sm">Projekte</h2>
-      <q-list v-if="projectItems.length" class="archive-list app-surface q-pa-xs q-mb-lg">
+      <h2 v-if="projects.allowed" class="text-subtitle2 app-muted q-mb-sm">Projekte</h2>
+      <q-list v-if="projects.allowed && projectItems.length" class="archive-list app-surface q-pa-xs q-mb-lg">
         <q-expansion-item v-for="project in projectItems" :key="project.id" :duration="0" switch-toggle-side dense header-class="sidebar-row rounded-borders q-px-sm q-py-xs" @show="loadSessions(project.id)">
           <template #header>
             <q-item-section avatar class="archive-icon"><q-icon name="folder_open" size="20px" /></q-item-section>
@@ -38,7 +38,7 @@
           </div>
         </q-expansion-item>
       </q-list>
-      <p v-else class="app-muted">{{ isTrash ? 'Keine gelöschten Projekte.' : 'Keine archivierten Projekte.' }}</p>
+      <p v-else-if="projects.allowed" class="app-muted">{{ isTrash ? 'Keine gelöschten Projekte.' : 'Keine archivierten Projekte.' }}</p>
       <h2 class="text-subtitle2 app-muted q-mb-sm">{{ isTrash ? 'Einzeln gelöschte Sessions' : 'Einzeln archivierte Sessions' }}</h2>
       <q-list v-if="sessionItems.length" class="archive-list app-surface q-pa-xs">
         <q-item v-for="session in sessionItems" :key="session.id" :clickable="!isTrash" @click="!isTrash && openSession(session)" class="sidebar-row rounded-borders q-px-sm q-py-xs">

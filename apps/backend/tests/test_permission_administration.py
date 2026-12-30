@@ -94,13 +94,13 @@ async def test_native_provider_uses_tool_configuration_not_profile_integration_d
         await update_integration_permissions(instance.id, IntegrationPermissions(available=False), user, db, "instance", BUILD_PROFILE_ID)
 
 
-async def test_personal_integration_profile_permissions_are_independent_of_global_tools(monkeypatch):
+async def test_personal_integration_profile_permissions_are_independent_of_global_tools(monkeypatch, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(personalProfiles=False)
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=False)
     own = IntegrationInstance(name="Own", integration_type="calendar", adapter_type="caldav", config={"base_url": "https://calendar.example.com", "username": "owner"})
     shared = IntegrationInstance(name="Shared", integration_type="calendar", adapter_type="caldav", config={"base_url": "https://calendar.example.com", "username": "shared"})
     documents = {
         (AgentProfilesSettings, None): AgentProfilesSettings(
-            personal_agents_enabled=False,
             builtin_access_overrides={GENERAL_PROFILE_ID: AgentProfileAccessOverrides(
                 publicPermissions={"policies": {"calendar.write": "disabled"}}
             )},
@@ -348,7 +348,7 @@ async def test_profile_integration_default_preserves_tool_overrides(monkeypatch,
                                  overrides={"publicPermissions": {"policies": {"shell.write": "auto"}}})
     documents = {
         (IntegrationSettings, None): IntegrationSettings(instances=[integration]),
-        (ToolSettings, None): ToolSettings(personal_settings_enabled=True),
+        (ToolSettings, None): ToolSettings(),
         (UserAgentProfilesSettings, user.id): UserAgentProfilesSettings(profiles=[profile]),
         (AgentProfilesSettings, None): AgentProfilesSettings(profiles=[profile]),
     }
@@ -382,9 +382,10 @@ async def test_profile_content_cannot_bypass_tool_permission_gate(overrides):
         ))
 
 
-async def test_personal_tool_permission_gate_precedes_profile_lookup(monkeypatch):
+async def test_personal_tool_permission_gate_precedes_profile_lookup(monkeypatch, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(toolRules=False)
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=False)
-    db = settings_db(monkeypatch, {(ToolSettings, None): ToolSettings(personal_settings_enabled=False)})
+    db = settings_db(monkeypatch, {})
     with pytest.raises(ApiError, match="tools.personalDisabled"):
         await update_profile_tool_permissions(uuid4(), ProfileToolPermissionsRequest(), user, db, "personal")
 
@@ -396,15 +397,16 @@ async def test_personal_tool_permission_gate_precedes_profile_lookup(monkeypatch
     (True, False, {"read": True}, True, True),
     (True, True, {"read": False}, False, True),
 ])
-async def test_profile_tool_availability_inherits_and_respects_global_caps(monkeypatch, global_enabled, base_enabled, own, gate, expected):
+async def test_profile_tool_availability_inherits_and_respects_global_caps(monkeypatch, global_enabled, base_enabled, own, gate, expected, default_group_for_unit_doubles):
     from mato_loop_backend.tools.catalog import tool_registry
 
+    default_group_for_unit_doubles(toolRules=gate)
     user = UserAccount(id=uuid4(), is_admin=False)
     profile = CustomAgentProfile(name="Own", description="", base_profile_id=GENERAL_PROFILE_ID, overrides={"toolAvailability": own})
     db = settings_db(monkeypatch, {
         (AgentProfilesSettings, None): AgentProfilesSettings(builtin_access_overrides={GENERAL_PROFILE_ID: AgentProfileAccessOverrides(tool_availability={"read": base_enabled})}),
         (UserAgentProfilesSettings, user.id): UserAgentProfilesSettings(profiles=[profile]),
-        (ToolSettings, None): ToolSettings(personal_settings_enabled=gate, tool_availability={"read": global_enabled}),
+        (ToolSettings, None): ToolSettings(tool_availability={"read": global_enabled}),
     })
     db.get.return_value = user
     tools, _ = await load_agent_profile_tools(db, user.id, profile.id, TrustLevel.PRIVATE)
@@ -429,13 +431,14 @@ async def test_profile_settings_survive_rule_updates_and_can_be_removed(monkeypa
 
 
 @pytest.mark.parametrize(("admin", "expected"), [(False, "ask"), (True, "auto")])
-async def test_disabled_personal_tool_gate_uses_base_rules_except_for_admins(monkeypatch, admin, expected):
+async def test_disabled_personal_tool_gate_uses_base_rules_except_for_admins(monkeypatch, admin, expected, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(toolRules=admin)
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=admin)
     profile = CustomAgentProfile(name="Own", description="", base_profile_id=GENERAL_PROFILE_ID,
                                  overrides={"publicPermissions": {"policies": {"shell.write": "auto"}}, "temporaryFilesEnabled": True})
     db = settings_db(monkeypatch, {
         (UserAgentProfilesSettings, user.id): UserAgentProfilesSettings(profiles=[profile]),
-        (ToolSettings, None): ToolSettings(personal_settings_enabled=False),
+        (ToolSettings, None): ToolSettings(),
     })
     db.get.return_value = user
     tools, _ = await load_agent_profile_tools(db, user.id, profile.id, TrustLevel.PUBLIC)
@@ -452,13 +455,14 @@ async def test_tool_permission_display_uses_the_same_profile_inheritance_as_runt
     assert next(action["policy"] for action in actions if action["capability"] == "session.files.read") == "auto"
 
 
-async def test_provided_integration_profiles_work_when_personal_tool_overrides_are_disabled(monkeypatch):
+async def test_provided_integration_profiles_work_when_personal_tool_overrides_are_disabled(monkeypatch, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(personalProfiles=False, toolRules=False)
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=False)
     integration = IntegrationInstance(name="Support", integration_type="support", adapter_type="tbs-desk",
                                       config={"base_url": "https://desk.example", "username": "agent"})
     db = settings_db(monkeypatch, {
-        (AgentProfilesSettings, None): AgentProfilesSettings(personal_agents_enabled=False),
-        (ToolSettings, None): ToolSettings(personal_settings_enabled=False),
+        (AgentProfilesSettings, None): AgentProfilesSettings(),
+        (ToolSettings, None): ToolSettings(),
         (UserIntegrationSettings, user.id): UserIntegrationSettings(instances=[integration]),
     })
     db.get.return_value = user

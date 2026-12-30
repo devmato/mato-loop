@@ -135,7 +135,7 @@
                   label="Automatische Agent-Updates" :options="autoUpdateOptions"
                 />
                 <AppSelect
-                  v-if="(agent?.platform || installationPlatform) !== 'darwin'"
+                  v-if="variables.allowed && (agent?.platform || installationPlatform) !== 'darwin'"
                   v-model="sudoCredentialId" dense outlined emit-value map-options stack-label
                   label="sudo-Passwort" :options="sudoOptions" :loading="variables.loading"
                   :disable="blocked || variables.loading || variables.loadFailed"

@@ -14,12 +14,8 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.models import ApprovalRequest, ChatSession, UserAccount
 from mato_loop_backend.security import require_user
-from mato_loop_backend.settings import (
-    DEFAULT_SKILLS,
-    InstanceSkillsSettings,
-    SettingsStore,
-    SkillDefinition,
-)
+from mato_loop_backend.settings import DEFAULT_SKILLS, SkillDefinition
+from mato_loop_backend.settings.effective import personal_skills_allowed
 from mato_loop_backend.skill_packages import (
     MAX_FILE_BYTES,
     MAX_PACKAGE_BYTES,
@@ -92,7 +88,7 @@ class SkillEnabledRequest(BaseModel):
     enabled: bool
 
 
-class SkillSettingsRequest(BaseModel):
+class SkillSettingsResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     personal_skills_enabled: StrictBool = Field(alias="personalSkillsEnabled")
@@ -137,27 +133,12 @@ async def list_skills(
     ])
 
 
-@router.get("/settings", response_model=SkillSettingsRequest)
+@router.get("/settings", response_model=SkillSettingsResponse)
 async def get_skill_settings(
-    _user: Annotated[UserAccount, Depends(require_user)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> SkillSettingsRequest:
-    settings = await SettingsStore.load(db, InstanceSkillsSettings)
-    return SkillSettingsRequest(personal_skills_enabled=settings.personal_skills_enabled)
-
-
-@router.put("/settings", response_model=SkillSettingsRequest)
-async def update_skill_settings(
-    payload: SkillSettingsRequest,
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> SkillSettingsRequest:
-    _require_scope(user, "instance")
-    settings = await SettingsStore.load(db, InstanceSkillsSettings, for_update=True)
-    settings.personal_skills_enabled = payload.personal_skills_enabled
-    await SettingsStore.save(db, settings)
-    await db.commit()
-    return payload
+) -> SkillSettingsResponse:
+    return SkillSettingsResponse(personal_skills_enabled=await personal_skills_allowed(db, user.id))
 
 
 @router.post("/import", response_model=SkillCatalogItem, status_code=status.HTTP_201_CREATED)

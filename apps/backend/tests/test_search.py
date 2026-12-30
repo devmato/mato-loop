@@ -83,7 +83,8 @@ async def test_global_search_combines_owned_projects_titles_and_message_hits(
         anchor_only=True,
     )
     for call in db.execute.await_args_list:
-        assert owner_id in call.args[0].compile().params.values()
+        params = call.args[0].compile().params.values()
+        assert owner_id in params and "projects" in params
 
 
 async def test_global_search_deduplicates_title_matches_and_reports_lexical_fallback(

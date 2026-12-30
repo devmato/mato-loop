@@ -35,9 +35,11 @@ from mato_loop_backend.settings.models import (
 )
 
 
-def test_personal_settings_models_and_instance_flags_have_safe_defaults() -> None:
-    assert AiSettings().personal_providers_enabled is False
-    assert ToolSettings().personal_settings_enabled is False
+def test_personal_settings_models_and_group_flags_have_safe_defaults() -> None:
+    from mato_loop_backend.group_access import GroupAccess
+
+    assert not GroupAccess().personalProviders
+    assert not GroupAccess().toolRules
     assert AiSettings().title_vision_fallback_enabled is True
     assert "title_vision_fallback_enabled" not in UserAiSettings.model_fields
     integrations = IntegrationSettings(adapter_availability={"caldav": "full"})
@@ -100,7 +102,6 @@ async def test_effective_ai_combines_provider_inventory_without_personal_default
         provider_id=personal_provider.id, model_id="disabled", enabled=False
     )
     instance = AiSettings(
-        personal_providers_enabled=True,
         providers=[instance_provider],
         models=[instance_model],
         default_model_id=instance_model.id,
@@ -226,7 +227,7 @@ async def test_effective_integrations_ignores_legacy_personal_microsoft365(
 
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_effective_integrations_applies_personal_rules_below_admin_disabled(
-    monkeypatch, enabled,
+    monkeypatch, enabled, default_group_for_unit_doubles,
 ) -> None:
     shared = IntegrationInstance(
         name="Shared Microsoft 365",
@@ -238,7 +239,8 @@ async def test_effective_integrations_applies_personal_rules_below_admin_disable
     personal = UserIntegrationSettings(shared_permissions={shared.id: {
         "private_permissions": {"policies": {"mail.drafts": "auto", "mail.send": "auto"}},
     }})
-    documents = {IntegrationSettings: IntegrationSettings(instances=[shared]), ToolSettings: ToolSettings(personal_settings_enabled=enabled)}
+    default_group_for_unit_doubles(toolRules=enabled)
+    documents = {IntegrationSettings: IntegrationSettings(instances=[shared])}
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, model, **_kw: documents[model]))
     monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(return_value=personal))
     monkeypatch.setattr(
@@ -370,11 +372,11 @@ async def test_effective_tools_uses_personal_snapshot_with_instance_web_access_l
 
 
 async def test_effective_tools_keeps_personal_integration_defaults_when_tool_snapshot_is_off(
-    monkeypatch,
+    monkeypatch, default_group_for_unit_doubles,
 ) -> None:
+    default_group_for_unit_doubles(toolRules=False)
     integration_id = uuid4()
     instance = ToolSettings(
-        personal_settings_enabled=False,
         public_permissions={
             "policies": {"filesystem.delete": "ask"},
             "integrationPolicies": {str(integration_id): {"mail.read": "ask"}},

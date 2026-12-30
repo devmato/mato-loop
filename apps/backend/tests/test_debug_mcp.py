@@ -62,7 +62,7 @@ async def test_debug_token_verifier_binds_active_admin(monkeypatch) -> None:
     sql = str(statement)
     assert "user_accounts.debug_token_hash" in sql
     assert "user_accounts.is_active IS true" in sql
-    assert "user_accounts.is_admin IS true" in sql
+    assert "user_accounts.group_id =" in sql and "admin" in statement.params.values()
     assert hash_token("secret") in statement.params.values()
 
 

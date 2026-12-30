@@ -1,18 +1,20 @@
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.settings_service import (
     DEFAULT_MODEL_FIELDS,
     model_reference_available,
     without_retired_defaults,
 )
-from mato_loop_backend.security import require_admin, require_user
+from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.sessions.templates import validate_chat_model
 from mato_loop_backend.settings import (
@@ -30,11 +32,6 @@ from mato_loop_backend.settings.session_profiles import ChatModelOverride
 router = APIRouter(prefix="/model-defaults", dependencies=[Depends(require_user)])
 
 
-class EnabledRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
-
-
 @router.get("")
 async def get_defaults(user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)], scope: Literal["instance", "personal"] = "personal"):
     if scope == "instance" and not user.is_admin:
@@ -47,7 +44,7 @@ async def get_defaults(user: Annotated[UserAccount, Depends(require_user)], db: 
     fields = set(ModelDefaults.model_fields)
     profiles = await load_effective_agent_profiles(db, user.id, include_personal=scope == "personal", include_integrations=scope == "personal")
     return {
-        "personalSettingsEnabled": instance.personal_settings_enabled,
+        "personalSettingsEnabled": (await group_access(db, user.id)).allows("modelDefaults"),
         "configured": configured.model_dump(mode="json", by_alias=True, include=fields),
         "inherited": inherited.model_dump(mode="json", by_alias=True, include=fields),
         "effective": effective.model_dump(mode="json", by_alias=True, include=fields),
@@ -55,21 +52,54 @@ async def get_defaults(user: Annotated[UserAccount, Depends(require_user)], db: 
     }
 
 
+def _keep_restricted_defaults(payload: ModelDefaults, stored: ModelDefaults, restricted: set[UUID]) -> ModelDefaults:
+    # GET hides these choices. Restore them only after validating the submitted choices.
+    paired = {
+        "default_model_id": "reasoning_effort",
+        "dreaming_model_id": "dreaming_reasoning_effort",
+        "subagent_model_id": "subagent_inheritance",
+    }
+    result = payload.model_copy(deep=True)
+    for field in DEFAULT_MODEL_FIELDS:
+        if getattr(stored, field) not in restricted or getattr(payload, field) is not None:
+            continue
+        companion = paired.get(field)
+        if companion and getattr(payload, companion) is not None:
+            continue
+        setattr(result, field, getattr(stored, field))
+        if companion:
+            setattr(result, companion, getattr(stored, companion))
+    for key, choice in stored.profile_models.items():
+        if choice.model_id in restricted:
+            result.profile_models.setdefault(key, choice)
+    for key, voice in stored.speech_generation_voices.items():
+        if key in restricted:
+            result.speech_generation_voices.setdefault(key, voice)
+    try:
+        # Merging two valid voice maps can exceed the document limit.
+        return ModelDefaults.model_validate(result.model_dump())
+    except ValidationError as exc:
+        raise ApiError(422, "validation.invalid", field="speechGenerationVoices") from exc
+
+
 @router.put("")
 async def save_defaults(payload: ModelDefaults, user: Annotated[UserAccount, Depends(require_user)], db: Annotated[AsyncSession, Depends(get_db_session)], scope: Literal["instance", "personal"] = "personal"):
     if scope == "instance" and not user.is_admin:
         raise ApiError(403, "auth.adminRequired")
-    instance = await SettingsStore.load(db, ModelDefaultsSettings, for_update=True)
-    if scope == "personal" and not instance.personal_settings_enabled and not user.is_admin:
+    if scope == "personal" and not (await group_access(db, user.id)).allows("modelDefaults"):
         raise ApiError(409, "modelDefaults.personalDisabled")
+    instance = await SettingsStore.load(db, ModelDefaultsSettings, for_update=True)
     ai = await load_effective_ai(db, user.id, include_personal=scope == "personal")
     configured = instance if scope == "instance" else await SettingsStore.load(db, UserModelDefaultsSettings, user_id=user.id, for_update=True)
     for field, (alias, _) in DEFAULT_MODEL_FIELDS.items():
         value = getattr(payload, field)
         if value is not None and not model_reference_available(ai, field, value):
             raise ApiError(422, "provider.modelCapabilityUnavailable", field=alias)
+    restricted = ai._restricted_model_ids if scope == "personal" else set()
     voices = payload.speech_generation_voices if "speech_generation_voices" in payload.model_fields_set else configured.speech_generation_voices
     for model_id, voice in voices.items():
+        if "speech_generation_voices" not in payload.model_fields_set and model_id in restricted:
+            continue
         speech_model = next((model for model in ai.models if model.id == model_id), None)
         if speech_model is None or not model_reference_available(ai, "speech_generation_model_id", model_id):
             raise ApiError(422, "provider.modelCapabilityUnavailable", field="speechGenerationVoices")
@@ -101,19 +131,11 @@ async def save_defaults(payload: ModelDefaults, user: Annotated[UserAccount, Dep
         raise ApiError(exc.status_code, exc.code, field="dreamingReasoningEffort") from exc
     if scope == "instance" and payload.subagent_model_id is None and "subagent_inheritance" not in payload.model_fields_set:
         payload.subagent_inheritance = instance.subagent_inheritance or "session"
+    merged = _keep_restricted_defaults(payload, configured, restricted) if restricted else payload
     for field in ModelDefaults.model_fields:
         if field in {"profile_models", "speech_generation_voices"} and field not in payload.model_fields_set:
             continue
-        setattr(configured, field, getattr(payload, field))
+        setattr(configured, field, getattr(merged, field))
     await SettingsStore.save(db, configured, user_id=user.id if scope == "personal" else None)
     await db.commit()
     return await get_defaults(user, db, scope)
-
-
-@router.put("/personal-enabled")
-async def set_enabled(payload: EnabledRequest, _admin: Annotated[UserAccount, Depends(require_admin)], db: Annotated[AsyncSession, Depends(get_db_session)]):
-    settings = await SettingsStore.load(db, ModelDefaultsSettings, for_update=True)
-    settings.personal_settings_enabled = payload.enabled
-    await SettingsStore.save(db, settings)
-    await db.commit()
-    return {"personalSettingsEnabled": payload.enabled}

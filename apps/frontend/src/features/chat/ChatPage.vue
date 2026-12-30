@@ -171,7 +171,7 @@
           @update="chat.updateActive"
         >
           <template #before>
-            <div class="chat-start-project row no-wrap items-center">
+            <div v-if="projects.allowed" class="chat-start-project row no-wrap items-center">
               <AppSelect
                 id="draft-project-select"
                 :model-value="routeProjectId"

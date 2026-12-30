@@ -9,7 +9,7 @@ vi.mock('quasar', async () => ({ ...await import('quasar/dist/quasar.client.js')
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), restore: vi.fn(), refresh: vi.fn() }))
 vi.mock('src/boot/axios', () => ({ api: { get: mocks.get, post: mocks.post } }))
 vi.mock('src/features/chat/store', () => ({ useChatStore: () => ({ removingSessionIds: new Set(), setArchived: mocks.restore, refreshSessions: mocks.refresh }) }))
-vi.mock('stores/projects', () => ({ useProjectStore: () => ({ removingIds: new Set(), fetchAll: mocks.refresh }) }))
+vi.mock('stores/projects', () => ({ useProjectStore: () => ({ allowed: true, removingIds: new Set(), fetchAll: mocks.refresh }) }))
 vi.mock('stores/automations', () => ({ useAutomationStore: () => ({ fetchAutomations: mocks.refresh }) }))
 import ArchivePage from '../src/features/archive/ArchivePage.vue'
 

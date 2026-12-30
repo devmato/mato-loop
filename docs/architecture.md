@@ -59,7 +59,7 @@ Environment variables supply bootstrap/infrastructure configuration. Typed Pydan
 
 Secrets reside in encrypted `credentials`, not settings JSON, API errors or prompts. The Fernet key is stored under `/data/secrets/credential.key` and must be backed up with the database. Personal credentials remain owner-only; instance credentials are intentionally shared. Protected input returns opaque references to the model. Resolving a secret supplies authentication, not action permission; redaction is defense in depth against textual disclosure, not containment of commands that transform or persist secrets. See [protected tool text](protected-tool-text.md) and [questions](questions.md).
 
-Personal-provider, profile and tool-customization gates may ignore saved values without deleting them. A gate exception for administrators does not override technically disabled adapters. Integration availability, action policy and tool loading are separate settings. Models belong to [model defaults and session templates](session-templates.md), not agent workflows.
+[Group permissions](tool-permissions.md#authorization) limit access to shared resources and personal features without changing ownership or deleting settings. Integration availability, action policy and tool loading remain separate. Models belong to [model defaults and session templates](session-templates.md), not agent workflows.
 
 ## Memory Boundary
 

@@ -18,7 +18,7 @@ from matoloop_relay_protocol.webhooks import (
 from sqlalchemy import select
 
 from mato_loop_backend import relay
-from mato_loop_backend.automations import AutomationService
+from mato_loop_backend.automations import AutomationService, automation_access_clause
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.models import Automation, AutomationRun, ChatSession, Credential, UserAccount
 from mato_loop_backend.security import read_credential
@@ -59,7 +59,7 @@ async def admit(route: str, identifier: str, payload: dict, *, pair: UUID | None
             .join(ChatSession, ChatSession.id == Automation.execution_session_id)
             .join(UserAccount, UserAccount.id == Automation.user_id)
             .where(Automation.id == automation_id, Automation.enabled.is_(True),
-                   UserAccount.is_active.is_(True), active_session_clause())
+                   UserAccount.is_active.is_(True), active_session_clause(), automation_access_clause())
             .with_for_update(of=Automation)
         )
         if item is None or hook.user_id != item.user_id:

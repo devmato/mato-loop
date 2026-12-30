@@ -33,6 +33,7 @@ from mato_loop_backend.change_events import (
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import AsyncSessionFactory, get_db_session
 from mato_loop_backend.execution.maintenance import installation_target
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import Project, UserAccount
 from mato_loop_backend.notifications import desktop_pushes
 from mato_loop_backend.project_status import project_status_rows
@@ -101,7 +102,7 @@ async def change_summaries(user_id: UUID, changes: ChangeBatch) -> ChangeSummari
                 session_ids=session_ids[start:start + 100], include_archived=True, status_only=True,
             )
             sessions.update((item["id"], item) for item in result["items"])
-        if project_ids:
+        if project_ids and (await group_access(db, user_id)).allows("projects"):
             rows = await project_status_rows(
                 db, Project.user_id == user_id, Project.id.in_(project_ids),
                 Project.delete_at.is_(None), Project.archived_at.is_(None),

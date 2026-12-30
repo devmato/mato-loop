@@ -44,6 +44,7 @@ from mato_loop_backend.models import (
     VoiceConnection,
     VoiceDelegation,
 )
+from mato_loop_backend.models.account import UserGroup
 from mato_loop_backend.providers import lemonade
 from mato_loop_backend.providers import service as provider_service
 from mato_loop_backend.providers.realtime import transport
@@ -181,6 +182,8 @@ async def voice_db(request, monkeypatch, tmp_path):
         async with engine.begin() as db:
             await db.run_sync(lambda connection: Base.metadata.create_all(connection, checkfirst=False))
         async with factory() as db:
+            db.add(UserGroup(id="admin", name="Admin", permissions={}))
+            await db.flush()
             user = UserAccount(username="voice-test", is_admin=True)
             db.add(user)
             await db.flush()

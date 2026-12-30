@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.files.storage import SessionStorageError
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.models import (
     AgentRun,
     ChatSession,
@@ -56,6 +57,8 @@ class ChatHistoryService:
         session = await db.scalar(statement)
         if session is None:
             raise ChatHistoryError("session.notFound", 404)
+        if session.project_id is not None:
+            await require_group_permission(db, user_id, "projects")
         if session.parent_session_id is not None:
             raise ChatHistoryError("session.readOnly", 403)
         from mato_loop_backend.voice.admission import active_connection
@@ -252,6 +255,8 @@ class ChatHistoryService:
         if source is None:
             raise ChatHistoryError("session.retryUnavailable", 409)
         failed_run, user_index = source
+        if failed_run.automation_origin:
+            await require_group_permission(db, user_id, "automations")
         before_execution = (messages[-1].provider_data or {}).get("_matoloop", {}).get("beforeExecution") is True
 
         try:

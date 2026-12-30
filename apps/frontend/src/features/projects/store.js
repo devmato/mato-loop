@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
+import { useAuthStore } from 'stores/auth'
 import { queueRefresh } from 'src/utils/queued-refresh'
 import { reconcileApiRows } from 'src/utils/api-snapshot'
 
@@ -17,6 +18,7 @@ export const useProjectStore = defineStore('projects', {
     revision: 0
   }),
   getters: {
+    allowed: () => useAuthStore().groupPermissions.projects !== false,
     visibleItems: ({ items, removingIds }) => items.filter(({ id }) => !removingIds.has(id)),
     iconOrder: ({ items }) => new Map([...items]
       .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || a.id.localeCompare(b.id))
@@ -39,6 +41,7 @@ export const useProjectStore = defineStore('projects', {
       }
     },
     async fetchAll(config = {}) {
+      if (!this.allowed) return
       const request = queueRefresh(this, config, async (revision) => {
         this.loading = !this.loaded
         this.loadFailed = false
@@ -78,6 +81,7 @@ export const useProjectStore = defineStore('projects', {
       if (next !== this.items) this.items = next
     },
     async refreshSummaries(ids, config = {}) {
+      if (!this.allowed) return
       const requested = [...new Set(ids.filter(Boolean))]
       if (!requested.length) return
       // A targeted status read must not supersede a canonical list update.

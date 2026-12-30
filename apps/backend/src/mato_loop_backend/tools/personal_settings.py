@@ -14,6 +14,7 @@ from pydantic import (
 
 import mato_loop_backend.permissions.resolution as permissions_resolution
 import mato_loop_backend.tools.access as tools_access
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.permissions.policy import (
     PermissionRequest,
     personal_settings_permission,
@@ -158,6 +159,8 @@ async def _authorize(
     confirmation: PermissionRequest | None = None,
 ) -> ToolResult | None:
     capability = "settings.personal.read" if action == "get" else "settings.personal.update"
+    if area in {"memory", "variables"} and not (await group_access(context.db, context.session.user_id)).allows(area):
+        return ToolResult.error("auth.groupDenied")
     context.tool_settings = await tools_access.profile_tool_settings(context)
     policy = _policy(context, capability)
     if (context.tool_settings._agent_profile_unavailable or policy == ToolExecutionPolicy.DISABLED
@@ -174,6 +177,8 @@ async def _authorize(
         )
         if not approved:
             return ToolResult.error("permission.denied")
+        if area in {"memory", "variables"} and not (await group_access(context.db, context.session.user_id)).allows(area):
+            return ToolResult.error("auth.groupDenied")
     context.tool_settings = await tools_access.profile_tool_settings(context)
     policy = _policy(context, capability)
     if (context.tool_settings._agent_profile_unavailable or policy == ToolExecutionPolicy.DISABLED
@@ -191,6 +196,7 @@ async def _personal_settings(
     if _plan_settings_only(context) and area != "skills" and not (action == "list" and area is None):
         return ToolResult.error("tool.unavailable")
     if action == "list":
+        access = await group_access(context.db, context.session.user_id)
         context.tool_settings = await tools_access.profile_tool_settings(context)
         if context.tool_settings._agent_profile_unavailable or not context.tool_settings.tool_availability.get("customize_matoloop", True):
             return ToolResult.error("tool.unavailable")
@@ -199,10 +205,11 @@ async def _personal_settings(
             for capability in ("settings.personal.read", "settings.personal.update")
         )
         if _plan_settings_only(context):
-            return _listed_areas({"skills": ["skill_id", "enabled"]} if general_settings_available else {}, area)
+            return _listed_areas({"skills": ["skill_id", "enabled"]} if general_settings_available and access.skills else {}, area)
         identity_areas = {
             name: fields for name, (action, fields) in _IDENTITY_UPDATES.items()
             if _personal_settings_update_policy(context.tool_settings, action.capability) != ToolExecutionPolicy.DISABLED
+            and (name != "agent_identity" or access.personas)
         }
         if not general_settings_available or area in _IDENTITY_UPDATES:
             return _listed_areas(identity_areas, area)
@@ -210,9 +217,9 @@ async def _personal_settings(
         from mato_loop_backend.settings import IntegrationSettings
 
         instance = await SettingsStore.load(context.db, IntegrationSettings)
-        from mato_loop_backend.settings.effective import personal_settings_allowed
+        from mato_loop_backend.settings.effective import is_admin_account
 
-        admin = await personal_settings_allowed(context.db, context.session.user_id, False)
+        admin = await is_admin_account(context.db, context.session.user_id)
         adapters = {
             adapter.adapter_type: {
                 "fields": ["name", "enabled", *_CONFIG_FIELDS[adapter.adapter_type]],
@@ -242,12 +249,13 @@ async def _personal_settings(
                 "environment variable name for protected values. Installation is a separate request.",
             }
         areas = {
-            **{key: list(fields) for key, (_type, fields) in _SCALAR_SETTINGS.items()},
+            **{key: list(fields) for key, (_type, fields) in _SCALAR_SETTINGS.items() if access.allows(key)},
             **identity_areas,
-            "variables": ["name", "secret", "description", "value_ref"],
-            "integrations": adapters,
-            "integrationOptions": ["caldav_defaults"],
-            "skills": ["skill_id", "enabled"],
+            **({"variables": ["name", "secret", "description", "value_ref"]} if access.variables else {}),
+            **({"integrations": {k: v for k, v in adapters.items() if access.personal_adapter_allowed(k)}}
+               if access.personalIntegrations or access.personalMcp else {}),
+            **({"integrationOptions": ["caldav_defaults"]} if access.personalIntegrations else {}),
+            **({"skills": ["skill_id", "enabled"]} if access.skills else {}),
         }
         return _listed_areas(areas, area)
 

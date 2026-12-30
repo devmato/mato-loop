@@ -189,12 +189,7 @@ it.each([true, false])('saves the base behavior while retaining visible global o
   }
   root.querySelector('button').click()
   await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/tools/configuration', expect.objectContaining({ toolPermissionPresets: chosen, webAccess: { userAgent: 'Shared/2.0', maxResponseMiB: 7, publicAddressesOnly: false }, webfetch: { primaryProvider: 'jina:reader' } })))
-  const gate = await vi.waitUntil(() => root.querySelector('[aria-label="Tool-Rechte für persönliche Agentenprofile anpassen erlauben"]:not(.disabled)'))
-  gate.click()
-  await vi.waitUntil(() => !root.querySelector('button').disabled)
-  root.querySelector('button').click()
-  await vi.waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
-  expect(api.put.mock.lastCall[1].toolPermissionPresets).toEqual(chosen)
+  expect(api.put.mock.lastCall[1]).not.toHaveProperty('personalSettingsEnabled')
   expect(api.put.mock.lastCall[1].privatePermissions.policies).toEqual({ 'shell.write': 'disabled' })
   await vi.waitUntil(() => !root.querySelector('.q-btn--loading'))
   ;[...root.querySelectorAll('[role="tab"]')].find(tab => tab.textContent.includes('Berechtigungen')).click()

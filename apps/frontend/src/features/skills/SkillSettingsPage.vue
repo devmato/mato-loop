@@ -8,26 +8,20 @@
           {{ admin ? 'Globale Skills für alle Benutzer verwalten.' : 'Eigene Anweisungen für spezialisierte Aufgaben verwalten.' }}
         </p>
       </div>
-      <div v-if="showManagement" class="settings-scope-actions row items-center col-auto">
+      <div class="settings-scope-actions row items-center col-auto">
         <q-btn flat no-caps icon="upload_file" label="Importieren" :disable="writeBlocked" @click="importOpen = true" />
         <q-btn unelevated no-caps no-wrap color="primary" icon="add" label="Skill erstellen" :disable="writeBlocked" :to="{ name: admin ? 'admin-skill-create' : 'settings-skill-create' }" />
       </div>
     </header>
 
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="school" label="Verwaltung" />
-    </q-tabs>
-    <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="skills.personalSkillsEnabled" title="Persönliche Skills erlauben" description="Benutzer können eigene Skills und persönliche Anpassungen mitgelieferter Skills erstellen und verwenden." :disabled="writeBlocked" @update:model-value="setPersonalSkillsEnabled" />
     <q-banner v-if="loaded && personalBlocked" rounded class="app-surface-tonal q-mb-md">
       Persönliche Skills sind deaktiviert. Sie bleiben lesbar gespeichert, können aber nicht verändert werden und werden ab dem nächsten Agentenlauf nicht mehr verwendet. Globale Skills bleiben verfügbar.
     </q-banner>
-    <div v-if="loadFailed && (!showManagement || visibleSkills.length)" class="text-body2 app-muted q-mb-md" role="status">
-      <span v-if="!visibleSkills.length">Die Skills konnten nicht geladen werden.</span>
+    <div v-if="loadFailed && visibleSkills.length" class="text-body2 app-muted q-mb-md" role="status">
       <q-btn flat no-caps color="primary" label="Skills erneut laden" @click="load" />
     </div>
 
-    <q-card v-if="showManagement" flat class="app-surface relative-position">
+    <q-card flat class="app-surface relative-position">
       <q-card-section v-if="skills.loading && !loaded" class="text-center q-pa-xl">
         <q-spinner color="primary" size="36px" />
         <div class="app-muted q-mt-sm">Skills werden geladen ...</div>
@@ -97,7 +91,6 @@ import { useRoute } from 'vue-router'
 import { useQuasar } from 'quasar'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
-import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { skillDisplayDescription, skillDisplayName } from 'src/features/skills/skill-display'
@@ -115,10 +108,8 @@ const showEditor = computed(() => ['settings-skill-create', 'settings-skill-edit
 const loaded = ref(false)
 const loadFailed = ref(false)
 const scope = computed(() => admin ? 'instance' : 'personal')
-const section = ref(showEditor.value ? 'management' : 'general')
-const showManagement = computed(() => !admin || section.value === 'management')
-const personalBlocked = computed(() => !admin && !auth.isAdmin && !skills.personalSkillsEnabled)
-const writeBlocked = computed(() => !loaded.value || loadFailed.value || !skills.settingsLoaded || personalBlocked.value || skills.saving)
+const personalBlocked = computed(() => !admin && auth.groupPermissions.skills === false)
+const writeBlocked = computed(() => !loaded.value || loadFailed.value || personalBlocked.value || skills.saving)
 const removingId = ref(null)
 const visibleSkills = computed(() => skills.scopedItems.filter((item) => item.id !== removingId.value))
 const importOpen = ref(false)
@@ -130,7 +121,7 @@ async function load() {
   loadFailed.value = false
   try {
     skills.selectScope(scope.value)
-    await Promise.all([skills.fetchSkills(scope.value), skills.fetchSettings()])
+    await skills.fetchSkills(scope.value)
     loaded.value = true
   } catch {
     loadFailed.value = true
@@ -167,13 +158,6 @@ async function setEnabled(skill, enabled) {
     await skills.setEnabled(skill.id, enabled)
     await load()
     $q.notify({ type: 'positive', message: enabled ? 'Skill aktiviert' : 'Skill deaktiviert' })
-  } catch { /* Central API toast. */ }
-}
-
-async function setPersonalSkillsEnabled(enabled) {
-  try {
-    await skills.setPersonalSkillsEnabled(enabled)
-    $q.notify({ type: 'positive', message: 'Einstellung gespeichert' })
   } catch { /* Central API toast. */ }
 }
 

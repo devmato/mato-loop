@@ -21,11 +21,6 @@ export const useSessionTemplateStore = defineStore('session-templates', {
       this.saving = true
       try { Object.assign(this, (await api.delete(`/session-templates/${id}`, { params: { scope } })).data) }
       finally { this.saving = false }
-    },
-    async setPersonalEnabled(enabled) {
-      this.saving = true
-      try { Object.assign(this, (await api.put('/session-templates/personal-enabled', { enabled })).data) }
-      finally { this.saving = false }
     }
   }
 })

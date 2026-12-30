@@ -23,6 +23,7 @@ from pydantic_core import PydanticCustomError
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.execution.client import ExecutionClientError, WorkspaceStatResult
+from mato_loop_backend.group_access import group_access, integration_agents
 from mato_loop_backend.integrations.arcane.service import ArcaneIntegrationService
 from mato_loop_backend.integrations.bookstack.service import BookStackIntegrationService
 from mato_loop_backend.integrations.browser.adapter import BrowserIntegrationService
@@ -64,6 +65,7 @@ from mato_loop_backend.integrations.sonobin.adapter import sonobin_base_url
 from mato_loop_backend.integrations.sonobin.service import SonoBinIntegrationService
 from mato_loop_backend.integrations.tbs_desk.adapter import TbsDeskIntegrationService
 from mato_loop_backend.integrations.tbs_desk.client import TbsDeskError
+from mato_loop_backend.models import ExecutionAgent
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, personal_settings_permission
 from mato_loop_backend.settings import (
     IntegrationAdapterAvailability,
@@ -210,20 +212,28 @@ def _payload(item: IntegrationInstance) -> dict[str, Any]:
 
 
 async def _settings(context: ToolContext) -> tuple[IntegrationSettings, UserIntegrationSettings]:
-    global_settings = await SettingsStore.load(context.db, IntegrationSettings)
-    from mato_loop_backend.settings.effective import personal_settings_allowed
+    global_settings = (await SettingsStore.load(context.db, IntegrationSettings)).model_copy(deep=True)
+    from mato_loop_backend.settings.effective import is_admin_account
 
-    if await personal_settings_allowed(context.db, context.session.user_id, False):
-        global_settings = global_settings.model_copy(deep=True)
-        for adapter_type in _CONFIG_FIELDS:
-            if adapter_type == "mcp_stdio":  # Inherits the HTTP MCP gate.
-                continue
-            if global_settings.availability_for(adapter_type) == IntegrationAdapterAvailability.INSTANCE_ONLY:
-                global_settings.adapter_availability[adapter_type] = IntegrationAdapterAvailability.FULL
+    owner = context.session.user_id
+    access = await group_access(context.db, owner)
+    admin = await is_admin_account(context.db, owner)
+    for adapter_type in _CONFIG_FIELDS:
+        if adapter_type == "mcp_stdio":  # Inherits the HTTP MCP gate.
+            continue
+        if not access.personal_adapter_allowed(adapter_type):
+            global_settings.adapter_availability[adapter_type] = IntegrationAdapterAvailability.DISABLED
+        elif admin and global_settings.availability_for(adapter_type) == IntegrationAdapterAvailability.INSTANCE_ONLY:
+            global_settings.adapter_availability[adapter_type] = IntegrationAdapterAvailability.FULL
     personal = await SettingsStore.load(
         context.db, UserIntegrationSettings, user_id=context.session.user_id
     )
-    return global_settings, personal
+    visible = [item for item in personal.instances if access.personal_adapter_allowed(item.adapter_type)]
+    if not (access.personalComputers and access.integratedComputer) and any(item.execution_agent_id for item in visible):
+        query = integration_agents(owner, access).with_only_columns(ExecutionAgent.id)
+        ids = set(await context.db.scalars(query))
+        visible = [item for item in visible if item.execution_agent_id is None or item.execution_agent_id in ids]
+    return global_settings, personal.model_copy(update={"instances": visible})
 
 
 async def _caldav_defaults(
@@ -560,7 +570,7 @@ async def manage_integrations(
     )
     if action == "create":
         before = {item.id for item in latest_personal.instances}
-        item = next((item for item in instances if item.id not in before), None)
+        item = next((item for item in reversed(instances) if item.adapter_type == adapter_type and item.id not in before), None)
     else:
         item = next((item for item in instances if item.id == arguments.integration_id), None)
     return ToolResult.json({**_payload(item), "effectiveFrom": "next_run"}) if item else ToolResult.error("tool.executionFailed")

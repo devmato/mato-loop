@@ -30,7 +30,12 @@ from mato_loop_backend.execution.protocol import (
     MAX_REQUEST_BYTES,
     RequestMessage,
 )
-from mato_loop_backend.execution.provisioning import allowed_agents, owned_computer, power_state
+from mato_loop_backend.execution.provisioning import (
+    allowed_agents,
+    computer_settings,
+    owned_computer,
+    power_state,
+)
 from mato_loop_backend.execution.shell_jobs import (
     BackgroundSource,
     LiveShellJob,
@@ -48,7 +53,6 @@ from mato_loop_backend.permissions.policy import (
     shell_command_permissions,
     system_info_permission,
 )
-from mato_loop_backend.settings import GeneralSettings, SettingsStore
 from mato_loop_backend.tools.actions import (
     _EXECUTION_AGENT_SELECT,
     _EXECUTION_AGENTS_LIST,
@@ -101,7 +105,7 @@ async def _list_execution_agents(
     agents = (await context.db.scalars(select(ExecutionAgent).where(
         ExecutionAgent.user_id == context.session.user_id,
         ExecutionAgent.revoked_at.is_(None),
-        allowed_agents(await SettingsStore.load(context.db, GeneralSettings)),
+        allowed_agents(await computer_settings(context.db, context.session.user_id)),
     ).order_by(ExecutionAgent.created_at, ExecutionAgent.id))).all()
     integrations = await context.configured_integrations()
     return ToolResult.json({"items": [

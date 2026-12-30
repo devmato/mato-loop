@@ -17,6 +17,7 @@ from mato_loop_backend.api.routes.agent_profiles import (
     _profile_payload,
     delete_agent_profile,
     list_agent_profiles,
+    rights_overview,
     set_agent_profile_enabled,
     update_agent_profile,
 )
@@ -45,7 +46,7 @@ from mato_loop_backend.settings import (
     load_effective_agent_profiles,
     resolve_agent_profile,
 )
-from mato_loop_backend.settings.models import IntegrationPermissions
+from mato_loop_backend.settings.models import IntegrationPermissions, TrustLevel
 
 
 def test_integration_profile_payload_uses_profile_override() -> None:
@@ -65,6 +66,51 @@ def test_integration_profile_payload_uses_profile_override() -> None:
     assert payload["effective"] is False
     assert payload["source"] == "profile"
     assert payload["toolLoading"] == "all"
+
+
+async def test_rights_overview_previews_shared_rules_without_group_members(monkeypatch) -> None:
+    from mato_loop_backend.group_access import FULL_ACCESS
+
+    profile, other = core_profiles()[:2]
+    profile.private_permissions.policies["network.search"] = ToolExecutionPolicy.AUTO
+    allowed = IntegrationInstance(
+        name="Wiki", integration_type="knowledge", adapter_type="bookstack", config={"base_url": "https://wiki.example"},
+        profile_permissions={profile.id: IntegrationPermissions(
+            available=True, privatePermissions={"policies": {"knowledge.read": "disabled"}},
+            publicPermissions={"policies": {"knowledge.read": "ask"}},
+        )},
+    )
+    blocked = IntegrationInstance(name="Archiv", integration_type="knowledge", adapter_type="bookstack")
+    instance = IntegrationSettings(instances=[allowed, blocked])
+    tools = ToolSettings()
+    settings = {ToolSettings: tools, IntegrationSettings: instance}
+    db = AsyncMock()
+    db.execute.return_value = [("team", "Team")]
+    db.get.return_value = Mock(id="team", permissions=FULL_ACCESS.model_copy(update={
+        "profiles": (profile.id,), "integrations": (allowed.id,), "web": False,
+    }).model_dump(mode="json"))
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _, cls: settings.get(cls, cls())))
+    load = AsyncMock(return_value=Mock(profiles=[profile, other]))
+    monkeypatch.setattr(agent_profiles_module, "load_effective_agent_profiles", load)
+    admin = UserAccount(id=uuid4(), group_id="admin")
+    preview = await rights_overview(admin, db, "team", TrustLevel.PRIVATE)
+    load.assert_awaited_once_with(db, admin.id, include_personal=False, include_integrations=False)
+    assert preview["profiles"] == [{"id": str(profile.id), "name": profile.name}]
+    assert [row["excluded"] for row in preview["integrations"]] == [False, True]
+    assert not preview["integrations"][1]["profiles"][0]["effective"]
+    web = next(row for row in preview["tools"] if row["id"] == "web_search")
+    assert web["profiles"][0]["excluded"] and not web["profiles"][0]["effective"]
+    public = await rights_overview(admin, db, "team", TrustLevel.PUBLIC)
+    assert [next(action["policy"] for action in result["integrations"][0]["profiles"][0]["actions"]
+                 if action["label"] == "Wissensdatenbank lesen") for result in (preview, public)] == ["disabled", "ask"]
+    unfiltered = await rights_overview(admin, db)
+    assert len(unfiltered["profiles"]) == 2
+    assert next(row for row in unfiltered["tools"] if row["id"] == "web_search")["profiles"][0]["effective"]
+    assert not tools.tool_availability
+    db.get.return_value = None
+    with pytest.raises(ApiError) as error:
+        await rights_overview(admin, db, "deleted")
+    assert error.value.code == "group.notFound"
 
 
 def test_builtin_agent_profile_defaults() -> None:
@@ -190,13 +236,14 @@ async def test_disabled_personal_agent_profiles_remain_readable(monkeypatch) -> 
     scoped.assert_not_awaited()
 
 
-async def test_disabled_personal_profiles_are_manageable_but_not_runtime_effective(monkeypatch) -> None:
+async def test_disabled_personal_profiles_are_manageable_but_not_runtime_effective(monkeypatch, default_group_for_unit_doubles) -> None:
     user = UserAccount(id=uuid4(), username="user", password_hash="hash")
     custom = CustomAgentProfile(
         name="Mine", description="", base_profile_id=GENERAL_PROFILE_ID,
         overrides=AgentProfileOverrides(),
     )
-    instance = AgentProfilesSettings(personal_agents_enabled=False)
+    default_group_for_unit_doubles(personalProfiles=False)
+    instance = AgentProfilesSettings()
 
     async def load(_db, settings_type, **_kwargs):
         if settings_type is AgentProfilesSettings:
@@ -775,7 +822,7 @@ async def test_builtin_content_reset_preserves_access_and_child_overrides(monkey
     assert agents[child.name]["maxToolCalls"] == base.max_tool_calls and agents[child.name]["instructions"] == "Child task"
 
 
-async def test_builtin_access_updates_require_administration_scope(monkeypatch) -> None:
+async def test_builtin_access_updates_require_administration_scope(monkeypatch, default_group_for_unit_doubles) -> None:
     from mato_loop_backend.api.routes.tool_settings import (
         ProfileToolPermissionsRequest,
         update_profile_tool_permissions,
@@ -784,7 +831,7 @@ async def test_builtin_access_updates_require_administration_scope(monkeypatch) 
     settings = AgentProfilesSettings()
     user = UserAccount(id=uuid4(), username="admin", password_hash="hash", is_admin=True)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda db, kind, **kw:
-        settings if kind is AgentProfilesSettings else ToolSettings(personal_settings_enabled=True) if kind is ToolSettings else kind()))
+        settings if kind is AgentProfilesSettings else kind()))
     save = AsyncMock()
     monkeypatch.setattr(SettingsStore, "save", save)
     monkeypatch.setattr("mato_loop_backend.api.routes.agent_profiles._response", AsyncMock(return_value={}))
@@ -795,18 +842,18 @@ async def test_builtin_access_updates_require_administration_scope(monkeypatch) 
     user.is_admin = False
     with pytest.raises(ApiError, match="auth.adminRequired"):
         await update_profile_tool_permissions(PLAN_PROFILE_ID, ProfileToolPermissionsRequest(), user, db, scope="instance")
-    settings.personal_agents_enabled = True
     with pytest.raises(ApiError, match="agentProfile.notFound"):
         await update_profile_tool_permissions(PLAN_PROFILE_ID, ProfileToolPermissionsRequest(), user, db, scope="personal")
-    settings.personal_agents_enabled = False
+    default_group_for_unit_doubles(personalProfiles=False)
     with pytest.raises(ApiError, match="agentProfile.personalDisabled"):
         await update_profile_tool_permissions(PLAN_PROFILE_ID, ProfileToolPermissionsRequest(), user, db, scope="personal")
     save.assert_awaited_once()
 
 
 async def test_integration_profiles_remain_available_when_personal_profiles_are_disabled(
-    monkeypatch,
+    monkeypatch, default_group_for_unit_doubles,
 ) -> None:
+    default_group_for_unit_doubles(personalProfiles=False)
     user_id = uuid4()
     integration = IntegrationInstance(
         name="Support",
@@ -820,7 +867,7 @@ async def test_integration_profiles_remain_available_when_personal_profiles_are_
 
     async def load_optional(_db, settings_type, **_kwargs):
         if settings_type is AgentProfilesSettings:
-            return AgentProfilesSettings(personal_agents_enabled=False)
+            return AgentProfilesSettings()
         if settings_type is UserIntegrationSettings:
             return UserIntegrationSettings(instances=[integration])
         return None

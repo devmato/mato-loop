@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_feature
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.memory.dreaming import (
@@ -34,6 +35,7 @@ from mato_loop_backend.models import (
     UserAccount,
 )
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions.state import project_session_clause
 from mato_loop_backend.settings import (
     MemorySettings,
     SettingsStore,
@@ -41,7 +43,7 @@ from mato_loop_backend.settings import (
     load_effective_ai,
 )
 
-router = APIRouter(prefix="/memories", dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/memories", dependencies=[Depends(require_feature("memory"))])
 
 
 def _camel(value: str) -> str:
@@ -232,13 +234,13 @@ async def list_dream_runs(
 ) -> dict[str, Any]:
     total = await db.scalar(select(func.count(MemoryDreamRun.id)).join(
         ChatSession, ChatSession.id == MemoryDreamRun.session_id,
-    ).where(ChatSession.user_id == user.id))
+    ).where(ChatSession.user_id == user.id, project_session_clause()))
     items = list(
         (
             await db.scalars(
                 select(MemoryDreamRun)
                 .join(ChatSession, ChatSession.id == MemoryDreamRun.session_id)
-                .where(ChatSession.user_id == user.id)
+                .where(ChatSession.user_id == user.id, project_session_clause())
                 .options(selectinload(MemoryDreamRun.source_session))
                 .order_by(MemoryDreamRun.created_at.desc(), MemoryDreamRun.id.desc())
                 .offset(offset)
@@ -259,7 +261,7 @@ async def get_dream_run(
         select(MemoryDreamRun)
         .join(ChatSession, ChatSession.id == MemoryDreamRun.session_id)
         .where(MemoryDreamRun.id == run_id)
-        .where(ChatSession.user_id == user.id)
+        .where(ChatSession.user_id == user.id, project_session_clause())
         .options(selectinload(MemoryDreamRun.source_session))
     )
     if item is None:
@@ -302,6 +304,7 @@ async def start_dream_runs(
             select(ChatSession).where(
                 ChatSession.id == payload.session_id,
                 ChatSession.user_id == user.id,
+                project_session_clause(),
             )
         )
         if target is None:
@@ -322,7 +325,8 @@ async def start_dream_runs(
             (
                 await db.scalars(
                     select(MemoryDreamRun)
-                    .where(MemoryDreamRun.id.in_(run_ids))
+                    .join(ChatSession, ChatSession.id == MemoryDreamRun.session_id)
+                    .where(MemoryDreamRun.id.in_(run_ids), ChatSession.user_id == user.id, project_session_clause())
                     .options(selectinload(MemoryDreamRun.source_session))
                     .order_by(MemoryDreamRun.created_at, MemoryDreamRun.id)
                 )

@@ -39,6 +39,7 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import FULL_ACCESS
 from mato_loop_backend.integrations.caldav.service import CalDavIntegrationService
 from mato_loop_backend.models import (
     AgentRun,
@@ -50,6 +51,7 @@ from mato_loop_backend.models import (
     Project,
     UserAccount,
 )
+from mato_loop_backend.models.account import UserGroup
 from mato_loop_backend.permissions.decisions import decide_agent_action
 from mato_loop_backend.personal_variables import (
     create_personal_variable,
@@ -113,6 +115,8 @@ async def native_database(request, tmp_path, monkeypatch):
             # checkfirst would see public tables through search_path and skip isolation.
             await db.run_sync(lambda connection: Base.metadata.create_all(connection, checkfirst=False))
         async with factory() as db:
+            db.add(UserGroup(id="user", name="User", permissions=FULL_ACCESS.model_dump(mode="json")))
+            await db.flush()
             await initialize_skill_library(db)
             user = UserAccount(username=f"native-{uuid4().hex}", password_hash="test")
             db.add(user)

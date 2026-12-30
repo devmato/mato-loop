@@ -12,7 +12,11 @@ from mato_loop_backend.models import AgentRun, ChatSession, Project, UserAccount
 from mato_loop_backend.sessions import service
 from mato_loop_backend.sessions.contracts import SessionCreateRequest
 from mato_loop_backend.sessions.serialization import message_payload
-from mato_loop_backend.sessions.state import archived_session_clause, deleted_session_clause
+from mato_loop_backend.sessions.state import (
+    archived_session_clause,
+    deleted_session_clause,
+    project_session_clause,
+)
 
 RUN_LABELS = {
     "waiting_approval": "Freigabe offen", "waiting_input": "Rückfrage offen",
@@ -31,7 +35,7 @@ def work_query(user_id: UUID, *scope):
         AgentRun.session_id, ChatSession.title, AgentRun.id, AgentRun.status, AgentRun.created_at, AgentRun.completed_at,
     ).join(ChatSession, ChatSession.id == AgentRun.session_id).where(
         ChatSession.user_id == user_id, ChatSession.session_type == "chat", *scope,
-        ~deleted_session_clause(), ~archived_session_clause(),
+        ~deleted_session_clause(), ~archived_session_clause(), project_session_clause(),
         AgentRun.parent_run_id.is_(None), active | recent,
     ).order_by(waiting.desc(), active.desc(), activity.desc(), AgentRun.id.desc())
 
@@ -53,6 +57,7 @@ def session_query(user_id, title='', *, project_id=None, exclude=None, since=Non
         ChatSession.user_id == user_id, ChatSession.session_type == 'chat', ChatSession.parent_session_id.is_(None),
         ChatSession.delete_at.is_(None), ChatSession.archived_at.is_(None), Project.delete_at.is_(None), Project.archived_at.is_(None),
         ChatSession.project_id.is_(None) | (Project.user_id == user_id),
+        project_session_clause(),
     )
     if project_id:
         query = query.where(Project.id == project_id)

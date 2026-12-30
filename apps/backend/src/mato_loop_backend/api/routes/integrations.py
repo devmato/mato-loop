@@ -13,7 +13,6 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.api.integration_access as api_integration_access
@@ -26,6 +25,12 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import ExecutionClient, ExecutionClientError
 from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
+from mato_loop_backend.group_access import (
+    FULL_ACCESS,
+    GroupAccess,
+    group_access,
+    require_group_permission,
+)
 from mato_loop_backend.integrations.arcane.adapter import ARCANE_CREDENTIAL_KIND
 from mato_loop_backend.integrations.arcane.client import ArcaneClient, ArcaneConfig, ArcaneError
 from mato_loop_backend.integrations.arcane.service import ArcaneIntegrationService
@@ -107,7 +112,7 @@ from mato_loop_backend.integrations.sonobin.service import SonoBinIntegrationSer
 from mato_loop_backend.integrations.webiq import client as webiq_client
 from mato_loop_backend.integrations.webiq import service as webiq_service
 from mato_loop_backend.integrations.webiq.adapter import WEBIQ_ADAPTER_TYPES, WebIqConfig
-from mato_loop_backend.models import ExecutionAgent, UserAccount
+from mato_loop_backend.models import UserAccount
 from mato_loop_backend.security import load_credential, read_credential, require_admin, require_user
 from mato_loop_backend.settings import (
     IntegrationAdapterAvailability,
@@ -425,24 +430,32 @@ class IntegrationCatalogUpdateRequest(BaseModel):
     availability: IntegrationAdapterAvailability
 
 
-def _catalog_item(adapter, settings: IntegrationSettings) -> dict:
+def _catalog_item(adapter, settings: IntegrationSettings, access: GroupAccess = FULL_ACCESS) -> dict:
+    availability = settings.availability_for(adapter.adapter_type)
+    if availability == IntegrationAdapterAvailability.FULL and not access.personal_adapter_allowed(adapter.adapter_type):
+        availability = (
+            IntegrationAdapterAvailability.DISABLED
+            if adapter.personal_only or adapter.execution_location == "agent"
+            else IntegrationAdapterAvailability.INSTANCE_ONLY
+        )
     return {
         "integrationType": adapter.integration_type,
         "adapterType": adapter.adapter_type,
         "executionLocation": adapter.execution_location,
-        "availability": settings.availability_for(adapter.adapter_type).value,
+        "availability": availability.value,
         **({"personalOnly": True} if adapter.personal_only else {}),
         **({"instanceOnly": True} if adapter.instance_only else {}),
     }
 
 
-def _personal_settings_payload(settings: IntegrationSettings) -> dict:
+def _personal_settings_payload(settings: IntegrationSettings, access: GroupAccess = FULL_ACCESS) -> dict:
     allowed = sorted(
         adapter.adapter_type
         for adapter in integration_adapters()
         if settings.availability_for(adapter.adapter_type)
         == IntegrationAdapterAvailability.FULL
         and not adapter.instance_only
+        and access.personal_adapter_allowed(adapter.adapter_type)
     )
     return {"enabled": bool(allowed), "allowedAdapterTypes": allowed}
 
@@ -621,13 +634,7 @@ def openscad_settings_payload(
 
 
 async def _owned_execution_agent_ids(db: AsyncSession, user_id: UUID) -> set[UUID]:
-    result = await db.scalars(
-        select(ExecutionAgent.id).where(
-            ExecutionAgent.user_id == user_id,
-            ExecutionAgent.revoked_at.is_(None),
-        )
-    )
-    return set(result.all())
+    return await api_integration_access.integration_computer_ids(db, user_id, await group_access(db, user_id))
 
 
 def _openscad_api_error(exc: ExecutionClientError) -> ApiError:
@@ -652,11 +659,13 @@ async def _connected_client(db: AsyncSession, user_id: UUID, agent_id: UUID) -> 
 @router.get("/catalog")
 async def get_integration_catalog(
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    user: Annotated[UserAccount, Depends(require_user)],
 ) -> dict:
     settings = await SettingsStore.load(db, IntegrationSettings)
+    access = await group_access(db, user.id)
     return {
         "adapters": [
-            _catalog_item(adapter, settings)
+            _catalog_item(adapter, settings, access)
             for adapter in integration_adapters()
         ]
     }
@@ -698,7 +707,16 @@ async def visible_instance_integrations(
     user: Annotated[UserAccount, Depends(require_user)],
 ) -> list[dict]:
     instance = await SettingsStore.load(db, IntegrationSettings)
-    personal = await SettingsStore.load_optional(db, UserIntegrationSettings, user_id=user.id)
+    access = await group_access(db, user.id)
+    personal = (
+        await SettingsStore.load_optional(db, UserIntegrationSettings, user_id=user.id)
+        if access.allows("personalIntegrations") else None
+    )
+    computers = (
+        await api_integration_access.integration_computer_ids(db, user.id, access)
+        if any(item.execution_agent_id for doc in (instance, personal) if doc for item in doc.instances)
+        else set()
+    )
     return [
         {
             "id": str(item.id),
@@ -714,6 +732,8 @@ async def visible_instance_integrations(
         if settings is not None
         for item in settings.instances
         if item.integration_type != "mcp"
+        and (scope == "personal" or access.permits("integrations", item.id))
+        and (item.execution_agent_id is None or item.execution_agent_id in computers)
         and not (
             scope == "personal"
             and item.integration_type == "microsoft365"
@@ -731,7 +751,7 @@ async def set_integration_enabled(
     scope: SettingsApiScope = "personal",
 ) -> dict:
     settings, owner_id = await api_integration_access._load_scoped_integrations(
-        db, scope, user
+        db, scope, user, target_id=integration_id
     )
     instance = next((item for item in settings.instances if item.id == integration_id), None)
     if instance is None:
@@ -774,7 +794,7 @@ async def set_integration_enabled(
             raise ApiError(409, "integration.unavailable") from exc
     else:
         settings, _ = await api_integration_access._load_scoped_integrations(
-            db, scope, user, for_update=True, mutation=True
+            db, scope, user, for_update=True, mutation=True, target_id=integration_id
         )
         current = next((item for item in settings.instances if item.id == integration_id), None)
         if current is None:
@@ -1009,7 +1029,7 @@ async def update_openscad_integration(
     scope: SettingsApiScope = "personal",
 ) -> dict:
     _settings, owner_id = await api_integration_access._load_scoped_integrations(
-        db, scope, user, mutation=True, adapter_type="openscad"
+        db, scope, user, mutation=True, adapter_type="openscad", target_id=integration_id
     )
     try:
         settings = await OpenScadIntegrationService.update(
@@ -1043,7 +1063,7 @@ async def delete_openscad_integration(
     scope: SettingsApiScope = "personal",
 ) -> None:
     _settings, owner_id = await api_integration_access._load_scoped_integrations(
-        db, scope, user, mutation=True
+        db, scope, user, mutation=True, target_id=integration_id
     )
     try:
         await OpenScadIntegrationService.delete(
@@ -2014,6 +2034,9 @@ async def update_profile_integration_availability(
 async def _personal_rules_instance(db, user, scope, integration_id) -> IntegrationInstance | None:
     if scope != "personal":
         return None
+    access = await group_access(db, user.id)
+    if not access.permits("integrations", integration_id) or not access.allows("toolRules"):
+        return None
     settings = await SettingsStore.load(db, IntegrationSettings)
     instance = api_integration_access._integration(settings, integration_id)
     if (
@@ -2049,7 +2072,7 @@ async def _personal_rules_payload(db, user, instance: IntegrationInstance) -> di
         "integrationId": str(instance.id), "name": instance.name, "providerType": instance.adapter_type,
         "nativeTool": None,
         "personalRules": True,
-        "personalRulesEnabled": user.is_admin or tools.personal_settings_enabled,
+        "personalRulesEnabled": (await group_access(db, user.id)).toolRules,
         "permissions": (configured or IntegrationPermissions()).model_dump(mode="json", by_alias=True),
         "inherited": inherited,
         "inheritedAvailable": True,
@@ -2090,8 +2113,7 @@ def _validate_permission_rules(
 async def _update_personal_rules(db, user, scope, instance: IntegrationInstance, payload: IntegrationPermissions) -> dict:
     if payload.available is not None or payload.tool_loading is not None or payload.resource_availability or payload.resource_categories:
         raise ApiError(422, "validation.invalidChoice", field="permissions")
-    if not user.is_admin and not (await SettingsStore.load(db, ToolSettings)).personal_settings_enabled:
-        raise ApiError(409, "tools.personalDisabled")
+    await require_group_permission(db, user.id, "toolRules")
     actions = tool_registry.integration_resource_actions(instance)
     resources = await api_integration_resources._integration_resources(db, instance) if actions else ()
     personal = await SettingsStore.load(db, UserIntegrationSettings, user_id=user.id, for_update=True)
@@ -2119,7 +2141,11 @@ async def _update_personal_rules(db, user, scope, instance: IntegrationInstance,
 
 
 async def _permission_instance(db, user, scope, integration_id, *, for_update=False):
-    settings, owner_id = await api_integration_access._load_scoped_integrations(db, scope, user, for_update=for_update)
+    if scope == "personal":
+        await require_group_permission(db, user.id, "toolRules")
+    settings, owner_id = await api_integration_access._load_scoped_integrations(
+        db, scope, user, for_update=for_update, target_id=integration_id,
+    )
     instance = api_integration_access._integration(settings, integration_id)
     if instance is None:
         raise ApiError(404, "integration.notFound")
@@ -2290,11 +2316,11 @@ async def update_integration_access(
 
 @router.get("/personal-settings")
 async def get_personal_integration_settings(
-    _user: Annotated[UserAccount, Depends(require_user)],
+    user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
     settings = await SettingsStore.load(db, IntegrationSettings)
-    return _personal_settings_payload(settings)
+    return _personal_settings_payload(settings, await group_access(db, user.id))
 
 
 @router.post("/search/providers", status_code=status.HTTP_201_CREATED)
@@ -2412,7 +2438,7 @@ async def get_coding_integrations(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
     settings, _owner_id = await api_integration_access._load_scoped_integrations(
-        db, "personal", user, adapter_type="opencode"
+        db, "personal", user, adapter_type="opencode", listing=True
     )
     return coding_settings_payload(settings)
 
@@ -2472,6 +2498,7 @@ async def delete_opencode_integration(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
+    await api_integration_access._load_scoped_integrations(db, "personal", user, mutation=True)
     try:
         await OpenCodeIntegrationService.delete(db, integration_id, user_id=user.id)
     except (OpenCodeSettingsError, OpenCodeError) as exc:
@@ -2484,6 +2511,7 @@ async def test_opencode_integration(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, str]:
+    await api_integration_access._load_scoped_integrations(db, "personal", user, adapter_type="opencode")
     try:
         return await OpenCodeIntegrationService.test(db, integration_id, user_id=user.id)
     except (OpenCodeSettingsError, OpenCodeError) as exc:

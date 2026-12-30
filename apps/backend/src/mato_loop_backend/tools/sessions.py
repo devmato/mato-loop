@@ -35,7 +35,7 @@ from mato_loop_backend.permissions.policy import (
     session_permission,
     session_search_permission,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.sessions.trust import session_visibility_filters
 from mato_loop_backend.settings import TrustLevel
 from mato_loop_backend.tools.actions import (
@@ -400,6 +400,7 @@ async def session_read_permission(context: ToolContext, target_id: UUID):
     target = await context.db.scalar(select(ChatSession).where(
         ChatSession.id == target_id,
         ~deleted_session_clause(),
+        project_session_clause(),
         ChatSession.user_id == context.session.user_id,
         or_(ChatSession.session_type == "chat", ChatSession.id == context.session.id),
         or_(ChatSession.parent_session_id.is_(None), ChatSession.parent_session_id == context.session.id,
@@ -512,6 +513,7 @@ async def _session_browse(
             .where(
                 ChatSession.user_id == context.session.user_id,
                 ~deleted_session_clause(),
+                project_session_clause(),
                 ChatSession.session_type == "chat",
                 *scope,
             )
@@ -570,6 +572,7 @@ async def _session_search(
                 ChatSession.user_id == context.session.user_id,
                 ChatSession.id != context.session.id,
                 ~deleted_session_clause(),
+                project_session_clause(),
                 ChatSession.session_type == "chat",
                 or_(ChatSession.parent_session_id.is_(None), ChatSession.parent_session_id == context.session.id),
                 *session_visibility_filters(TrustLevel.PRIVATE if arguments.include_private else context.model_trust_level),

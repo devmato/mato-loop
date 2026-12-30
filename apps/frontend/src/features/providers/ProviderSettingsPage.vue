@@ -36,8 +36,6 @@
       <q-tab name="management" icon="dns" label="Verwaltung" />
     </q-tabs>
 
-    <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="providers.personalProvidersEnabled" title="Persönliche Provider erlauben" description="Benutzer können eigene Provider und Modelle verwalten." :disabled="gateLoading || pageLoading || loadFailed" @update:model-value="togglePersonalProviders" />
-
     <q-card v-if="admin && section === 'general'" flat class="app-surface q-mt-md">
       <q-card-section class="row items-center q-col-gutter-md">
         <div class="col-12 col-sm row items-center no-wrap q-gutter-md">
@@ -356,7 +354,7 @@
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { api } from 'src/boot/axios'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
@@ -380,7 +378,6 @@ import {
 } from 'src/features/providers/models'
 import { useProviderStore } from 'stores/providers'
 import { useAuthStore } from 'stores/auth'
-import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import { useGeneralSettingsStore } from 'src/features/settings/general-settings-store'
 import UsagePeriodSelect from 'src/features/settings/UsagePeriodSelect.vue'
 import { formatProviderUsage, formatProviderUsageValue, providerUsageLabel, useTokenUsageStore } from 'src/features/settings/token-usage-store'
@@ -389,7 +386,6 @@ defineOptions({ name: 'ProviderSettingsPage' })
 
 const { admin } = defineProps({ admin: { type: Boolean, default: false } })
 const $q = useQuasar()
-const router = useRouter()
 const route = useRoute()
 const { confirm } = useConfirm()
 const providers = useProviderStore()
@@ -425,7 +421,6 @@ const selectedProvider = ref(null)
 const selectedModelProvider = ref(null)
 const selectedModel = ref(null)
 const testingProviderId = ref(null)
-const gateLoading = ref(false)
 const section = ref('general')
 const expandedProviders = reactive({})
 const syncing = reactive({})
@@ -460,7 +455,7 @@ const isInternalRealtime = (provider) => provider.adapterType === 'internal-real
 const isRealtime = (provider) => isInternalRealtime(provider) || isDedicatedRealtimeProvider(provider)
 const isVirtual = (provider) => isAdaptive(provider) || isInternalRealtime(provider)
 const hasChatRuntime = (model, provider) => !isVirtual(provider) && modelSupportsCapability(model, 'chat')
-const personalBlocked = computed(() => !providers.personalProvidersEnabled && !auth.isAdmin)
+const personalBlocked = computed(() => auth.groupPermissions.personalProviders === false)
 const canEdit = (provider) => provider.scope === scope.value && (admin ? auth.isAdmin : !personalBlocked.value)
 const canShowQuota = (provider) => canEdit(provider) && provider.supportsAccountQuota
   && provider.enabled && provider.hasCredential
@@ -510,12 +505,7 @@ async function loadPage() {
   try {
     if (admin) await generalSettings.fetchSettings()
     if (!isCurrent()) return
-    await providers.fetchPersonalPolicy()
-    if (!isCurrent()) return
-    if (!admin && personalBlocked.value) {
-      await router.replace({ name: 'settings-personalization' })
-      return
-    }
+    if (!admin && personalBlocked.value) return
     const data = (await api.get('/providers', { params: { scope: requestedScope } })).data
     if (!isCurrent()) return
     listedProviders.value = data.providers.map((provider) => ({ ...provider, scope: requestedScope }))
@@ -530,15 +520,6 @@ async function loadPage() {
 }
 
 function onDialogChange(open) { if (!open) void loadPage() }
-
-async function togglePersonalProviders(enabled) {
-  gateLoading.value = true
-  try {
-    await providers.setPersonalProvidersEnabled(enabled)
-  } finally {
-    gateLoading.value = false
-  }
-}
 
 async function saveModelTrust(key, value) {
   try {

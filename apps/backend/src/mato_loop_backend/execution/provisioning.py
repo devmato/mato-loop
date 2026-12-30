@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, false, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access as groups
 from mato_loop_backend.auth.sessions import hash_token
 from mato_loop_backend.change_events import change_events
 from mato_loop_backend.db.session import AsyncSessionFactory
@@ -103,19 +104,45 @@ async def owned_computer(
     if lock:
         statement = statement.with_for_update(read=lock == "share")
     agent = await db.scalar(statement)
-    if agent is None or not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+    if agent is None or not await enabled(db, agent):
         return None
     return agent
 
 
-def enabled(agent: ExecutionAgent, settings: GeneralSettings) -> bool:
-    return settings.integrated_computer_enabled if agent.integrated else settings.personal_computers_allowed
+async def computer_settings(db: AsyncSession, user_id: UUID, *, for_update: bool = False) -> GeneralSettings:
+    settings = await SettingsStore.load(db, GeneralSettings, for_update=for_update)
+    access = await groups.group_access(db, user_id)
+    return settings.model_copy(update={
+        "integrated_computer_enabled": settings.integrated_computer_enabled and access.allows("integratedComputer"),
+        "personal_computers_allowed": settings.personal_computers_allowed and access.allows("personalComputers"),
+    })
+
+
+async def group_allows_computer(db: AsyncSession, agent: ExecutionAgent) -> bool:
+    access = await groups.group_access(db, agent.user_id)
+    return access.allows("integratedComputer" if agent.integrated else "personalComputers")
+
+
+async def enabled(db: AsyncSession, agent: ExecutionAgent, settings: GeneralSettings | None = None) -> bool:
+    if settings is None:
+        settings = await SettingsStore.load(db, GeneralSettings)
+    allowed = settings.integrated_computer_enabled if agent.integrated else settings.personal_computers_allowed
+    return allowed and await group_allows_computer(db, agent)
 
 
 def allowed_agents(settings: GeneralSettings):
     if settings.personal_computers_allowed == settings.integrated_computer_enabled:
         return true() if settings.personal_computers_allowed else false()
     return ExecutionAgent.integrated.is_(settings.integrated_computer_enabled)
+
+
+async def authenticated_computer_id(db: AsyncSession, token_hash: str) -> UUID | None:
+    agent = await db.scalar(select(ExecutionAgent).where(
+        ExecutionAgent.token_hash == token_hash,
+        ExecutionAgent.revoked_at.is_(None),
+        allowed_agents(await SettingsStore.load(db, GeneralSettings)),
+    ))
+    return agent.id if agent is not None and await group_allows_computer(db, agent) else None
 
 
 def issue_pairing_token(agent: ExecutionAgent, duration_seconds: int) -> str:
@@ -174,10 +201,11 @@ async def _manifest(db: AsyncSession, previous: list[dict]) -> list[dict]:
     settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
     if not settings.integrated_computer_enabled:
         return []
-    owners = await db.execute(
+    owners = list(await db.execute(
         select(UserAccount.id, UserAccount.username).where(UserAccount.is_active)
         .order_by(UserAccount.created_at, UserAccount.id)
-    )
+    ))
+    access = await groups.group_access_map(db, (owner for owner, _ in owners))
     # Pairing and assignment changes serialize on the same settings lock. Do not
     # take a write lock on every user's computer while another request wakes it.
     agents = await db.scalars(select(ExecutionAgent).where(ExecutionAgent.integrated))
@@ -189,6 +217,8 @@ async def _manifest(db: AsyncSession, previous: list[dict]) -> list[dict]:
     tokens = {entry["agentId"]: entry.get("pairingToken") for entry in previous}
     desired = []
     for owner, username in owners:
+        if not access[owner].allows("integratedComputer"):
+            continue
         agent = by_owner.get(owner)
         if agent is None:
             agent = ExecutionAgent(id=uuid4(), user_id=owner, alias="MatoLoop", integrated=True)
@@ -215,6 +245,19 @@ async def _manifest(db: AsyncSession, previous: list[dict]) -> list[dict]:
             agent.registration_token_hash = agent.registration_expires_at = None
         desired.append(entry)
     return desired
+
+
+async def reconcile_computer_access(user_ids: set[UUID]) -> None:
+    """Apply committed group changes to existing sessions and launcher assignments."""
+    from mato_loop_backend.execution.lifecycle import disconnect_disabled
+
+    if not user_ids:
+        return
+    async with AsyncSessionFactory() as db:
+        settings = await SettingsStore.load(db, GeneralSettings)
+        access = await groups.group_access_map(db, user_ids)
+    await disconnect_disabled(settings, access=access)
+    await reconcile()
 
 
 async def reconcile() -> None:

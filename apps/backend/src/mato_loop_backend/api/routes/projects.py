@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_feature
 from mato_loop_backend.automations import ACTIVE_STATUSES, automation_impact_token
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import shell_jobs
@@ -52,7 +53,7 @@ from mato_loop_backend.sessions.templates import load_template
 from mato_loop_backend.sessions.trash import move_to_trash
 from mato_loop_backend.settings import SettingsStore, UserPreferences
 
-router = APIRouter(prefix="/projects", dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/projects", dependencies=[Depends(require_feature("projects"))])
 logger = logging.getLogger(__name__)
 ProjectIconColor = Literal["blue", "teal", "green", "lime", "ochre", "orange", "red", "pink", "violet", "slate"]
 

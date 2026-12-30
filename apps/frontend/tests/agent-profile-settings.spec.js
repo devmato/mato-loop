@@ -50,7 +50,7 @@ it('shows disabled personal profiles without error or empty states', async () =>
   app.mount(root)
 
   await vi.waitFor(() => expect(root.textContent).toContain(
-    'Persönliche Agenten wurden für diese Instanz deaktiviert.'
+    'Deine Gruppe kann keine eigenen Agentenprofile verwalten.'
   ))
   expect(root.textContent).not.toContain('Die Agentenprofile konnten nicht geladen werden.')
   expect(root.textContent).not.toContain('Noch keine Agentenprofile')
@@ -78,10 +78,6 @@ it.each([
     ]
   }
   api.get.mockResolvedValue({ data })
-  api.patch.mockImplementation(async (_url, { enabled }) => {
-    data.personalAgentsEnabled = enabled
-    return { data: { personalAgentsEnabled: enabled } }
-  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -102,15 +98,11 @@ it.each([
   app.config.globalProperties.$q.dark.set(dark)
   app.mount(root)
 
-  await vi.waitFor(() => expect(root.textContent).toContain(admin ? 'Persönliche Agentenprofile erlauben' : 'Mein Agent'))
+  await vi.waitFor(() => expect(root.textContent).toContain(admin ? 'Maximal erlaubte Anzahl Subagenten' : 'Mein Agent'))
   if (admin) {
-    expect(root.querySelector('[role="tab"][aria-selected="true"]').textContent).toContain('Einstellungen')
     expect(root.textContent).not.toContain('Neues Profil erstellen')
     expect(root.textContent).not.toContain('Team Agent')
-    await vi.waitFor(() => expect(root.querySelector('[aria-label="Persönliche Agentenprofile erlauben"]').getAttribute('aria-disabled')).not.toBe('true'))
-    root.querySelector('[aria-label="Persönliche Agentenprofile erlauben"]').click()
-    await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/agent-profiles/personal-enabled', { enabled: false }))
-    root.querySelector('[role="tab"][aria-selected="false"]').click()
+    await router.push('/agents?tab=management')
     await vi.waitFor(() => expect(root.textContent).toContain('Allgemein'))
   } else {
     expect(root.textContent).not.toContain('Allgemein')
@@ -119,6 +111,59 @@ it.each([
     expect(root.textContent).not.toContain('Team Agent')
   }
   expect(root.querySelector('.q-checkbox')).toBeNull()
+})
+
+it('keeps the selected group preview when a previous response arrives late', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/admin/agents', name: 'admin-agents', component: Page },
+    { path: '/admin/groups/:groupId', name: 'admin-group-edit', component: { render: () => null } }
+  ] })
+  let finish
+  api.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  api.get.mockResolvedValueOnce({ data: {
+    groups: [{ id: 'team', name: 'Team' }], profiles: [{ id: 'plan', name: 'Plan' }],
+    integrations: [{ id: 'wiki', name: 'Wiki', excluded: true, profiles: [{ id: 'plan', effective: false }] }],
+    tools: []
+  } })
+  await router.push('/admin/agents?tab=integrations')
+  root = document.body.appendChild(document.createElement('div'))
+  app = createApp({ render: () => h(Page, { admin: true }) })
+  app.use(createPinia()).use(router).use(Quasar, quasarOptions)
+  app.mount(root)
+  await router.replace('/admin/agents?tab=integrations&groupId=team')
+  const locked = 'a[aria-label="Wiki für Plan: Durch Gruppe gesperrt. Gruppe öffnen"]'
+  await vi.waitFor(() => expect(root.querySelector(locked)).not.toBeNull())
+  expect(api.get).toHaveBeenLastCalledWith('/agent-profiles/rights-overview', { params: { group_id: 'team', trust: 'private' } })
+  finish({ data: { profiles: [], integrations: [], tools: [] } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(root.querySelector(locked).getAttribute('href')).toBe('/admin/groups/team')
+})
+
+it('counts only usable integrations and distinguishes partially from fully disabled actions', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/admin/agents', component: Page },
+    { path: '/admin/integrations/:integrationId', name: 'admin-integration-edit', component: { render: () => null } }
+  ] })
+  const connection = (name, ...policies) => ({
+    id: name, name, available: true,
+    profiles: [{ id: 'plan', available: true, effective: true, actions: policies.map(policy => ({ policy })) }]
+  })
+  api.get.mockResolvedValueOnce({ data: {
+    profiles: [{ id: 'plan', name: 'Plan' }], integrations: [
+      connection('Wiki', 'auto', 'ask'), connection('Mail', 'ask', 'disabled'), connection('Archiv', 'disabled', 'disabled')
+    ]
+  } })
+  await router.push('/admin/agents?tab=integrations')
+  root = document.body.appendChild(document.createElement('div'))
+  app = createApp({ render: () => h(Page, { admin: true }) })
+  app.use(createPinia()).use(router).use(Quasar, quasarOptions)
+  app.mount(root)
+  await vi.waitFor(() => expect(root.querySelector('thead')?.textContent).toContain('2 aktiv'))
+  expect([...root.querySelectorAll('tbody a')].map(link => link.getAttribute('aria-label'))).toEqual([
+    'Wiki für Plan: Aktiv. Berechtigungen öffnen',
+    'Mail für Plan: Eingeschränkt. Berechtigungen öffnen',
+    'Archiv für Plan: Deaktiviert. Berechtigungen öffnen'
+  ])
 })
 
 it('shows the effective integration state for every active agent profile', async () => {
@@ -163,9 +208,7 @@ it('shows the effective integration state for every active agent profile', async
   app.use(pinia).use(router).use(Quasar, quasarOptions)
   app.mount(root)
 
-  await vi.waitFor(() => expect(root.textContent).toContain('Integrationsübersicht'))
-  const overviewTab = [...root.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.includes('Integrationsübersicht'))
-  overviewTab.click()
+  await router.push('/agents?tab=integrations')
 
   await vi.waitFor(() => expect(root.textContent).toContain('Projektwiki'))
   expect(root.textContent).toContain('Allgemein')

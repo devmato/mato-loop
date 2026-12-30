@@ -37,6 +37,7 @@ from mato_loop_backend.auth.login_providers import (
 )
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import GroupAccess, group_access
 from mato_loop_backend.models import AuthenticationProvider, LoginSession, UserAccount
 from mato_loop_backend.public_url import resolve_public_base_url
 from mato_loop_backend.security import (
@@ -75,6 +76,8 @@ class AuthStatusResponse(BaseModel):
     user_id: str | None = None
     username: str | None = None
     is_admin: bool = False
+    group_id: str | None = Field(default=None, serialization_alias="groupId")
+    group_permissions: GroupAccess | None = Field(default=None, serialization_alias="groupPermissions")
     performance_diagnostics_enabled: bool = False
     has_local_password: bool = True
     model_trust_enabled: bool = True
@@ -85,9 +88,12 @@ class AuthStatusResponse(BaseModel):
     warn_file_html_preview: bool = True
 
 
-def _identity_payload(user: UserAccount, settings: GeneralSettings) -> dict[str, str | bool]:
+async def _identity_payload(db: AsyncSession, user: UserAccount) -> dict:
+    settings = await SettingsStore.load(db, GeneralSettings)
     return {
         "userId": str(user.id),
+        "groupId": user.group_id,
+        "groupPermissions": (await group_access(db, user.id)).model_dump(mode="json"),
         "username": user.username,
         "isAdmin": user.is_admin,
         "performanceDiagnosticsEnabled": user.is_admin and user.debug_token_hash is not None,
@@ -133,6 +139,8 @@ async def auth_status(
         username=user.username,
         performance_diagnostics_enabled=user.is_admin and user.debug_token_hash is not None,
         is_admin=user.is_admin,
+        group_id=user.group_id,
+        group_permissions=await group_access(db, user.id),
         has_local_password=user.password_hash is not None,
         model_trust_enabled=settings.model_trust_enabled,
         public_model_switch=settings.public_model_switch,
@@ -395,7 +403,7 @@ async def setup(
     payload: CredentialsRequest,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict[str, str | bool]:
+) -> dict:
     username = payload.username.strip()
     if not username:
         raise ApiError(422, "validation.required", field="username")
@@ -419,7 +427,7 @@ async def setup(
     token, expires_at = await create_login_session(db, user)
     await db.commit()
     _set_cookie(response, token, expires_at)
-    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
+    return await _identity_payload(db, user)
 
 
 @router.post("/login")
@@ -427,14 +435,14 @@ async def login(
     payload: LoginRequest,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict[str, str | bool]:
+) -> dict:
     user = await LocalAuthProvider.authenticate(db, payload.username, payload.password)
     if user is None:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.invalidCredentials")
     token, expires_at = await create_login_session(db, user)
     await db.commit()
     _set_cookie(response, token, expires_at)
-    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
+    return await _identity_payload(db, user)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -454,8 +462,8 @@ async def logout(
 async def me(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict[str, str | bool]:
-    return _identity_payload(user, await SettingsStore.load(db, GeneralSettings))
+) -> dict:
+    return await _identity_payload(db, user)
 
 
 @router.get("/debug-token")

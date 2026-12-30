@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend.group_access import group_access, require_group_permission
 from mato_loop_backend.models import Credential, UserAccount
 from mato_loop_backend.security import read_credential, store_credential
 
@@ -48,6 +49,8 @@ async def _lock_owner(db: AsyncSession, owner_id: UUID) -> None:
     await db.scalar(
         select(UserAccount.id).where(UserAccount.id == owner_id).with_for_update()
     )
+    # Protected questions can outlive the permission under which they were asked.
+    await require_group_permission(db, owner_id, "variables")
 
 
 async def list_personal_variables(
@@ -75,6 +78,9 @@ async def get_personal_variable(
     for_update: bool = False,
     populate_existing: bool = False,
 ) -> Credential | None:
+    # Existing references (including agent maintenance and MCP) must not bypass revocation.
+    if not (await group_access(db, owner_id)).allows("variables"):
+        return None
     statement = select(Credential).where(
         Credential.id == variable_id,
         Credential.user_id == owner_id,

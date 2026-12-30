@@ -1,10 +1,12 @@
 # Integrationen einrichten
 
-Verbinde hier Kalender, E-Mail und andere Dienste mit MatoLoop. Gemeinsame Verbindungen stehen unter **Administration > Integrationen**, persönliche unter **Einstellungen > Integrationen**. Microsoft 365 kann die Administration einmal global einrichten; jeder Benutzer meldet anschließend sein eigenes Microsoft-Konto an. Computergebundene Integrationen, OpenCode und tbs.Desk sind persönlich. Generische MCP-Server haben einen eigenen Menüpunkt.
+Verbinde hier Kalender, E-Mail und andere Dienste mit MatoLoop. Wähle **Administration** für gemeinsame Verbindungen oder **Einstellungen** für persönliche. Microsoft 365 richtet die Administration einmal global ein; anschließend meldest du dein eigenes Microsoft-Konto an. Computergebundene Integrationen, OpenCode und tbs.Desk sind persönlich. Für [generische MCP-Server](#mcp-server-integrieren) wähle **Integrationen > MCP-Server**.
 
 ## Eine Verbindung anlegen und testen
 
-1. Öffne im passenden Bereich **Integrationen > Verwaltung > Integration hinzufügen**.
+Für eine eigene Verbindung brauchst du das [Gruppenrecht](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern) **Eigene Integrationen verwalten**. Zusätzlich muss der Anbieter unter **Administration > Integrationen > Einstellungen** für persönliche Verbindungen verfügbar sein. Für eigene MCP-Server gilt stattdessen ein [separates Gruppenrecht](#mcp-server-integrieren).
+
+1. Öffne im passenden Bereich **Integrationen > Verbindungen > Integration hinzufügen**.
 2. Wähle Typ, Anbieter und Name, dann **Weiter**.
 3. Ergänze die in der folgenden Übersicht genannten Angaben und wähle **Speichern**. Erst jetzt wird die Verbindung angelegt.
 4. Wähle **Verbindung testen**. Der Test verwendet die gespeicherten Werte; speichere Änderungen daher vorher. [Microsoft 365 testest du in deinen persönlichen Einstellungen](#microsoft-365-postfach-lesen), nicht in der Administration.
@@ -36,7 +38,15 @@ Zugangsdaten werden verschlüsselt gespeichert und nicht wieder im Klartext ange
 
 ## Rechte und Profilverfügbarkeit
 
-Im Tab **Berechtigungen** wählst du **Standard für diese Integration** oder ein Agentenprofil. **Eigene Regel hinzufügen** legt eine Abweichung für eine Aktion oder Ressource an. **Übernehmen** aktualisiert das Formular, **Speichern** die Verbindung. Entfernen einer Regel stellt die Vererbung wieder her.
+Unter **Einstellungen > Agenten > Integrationsübersicht** siehst du, welche Verbindungen für deine Agentenprofile verfügbar sind.
+
+Unter **Administration > Agenten > Rechteübersicht** vergleichst du die gespeicherten Vorgaben für aktive globale Profile. Wähle bei Bedarf eine **Gruppe** und bei aktiver Modelltrennung **Privat** oder **Öffentlich**. Die Matrix zeigt nur freigegebene Profile. Ein Schloss kennzeichnet eine Gruppensperre. Klappe **Integrationen** oder **Eingebaute Tools** auf und öffne das Infosymbol, um die Regeln für einzelne Aktionen zu sehen.
+
+Bei einer verfügbaren Verbindung bedeutet **Aktiv**, dass keine der angezeigten Aktionen deaktiviert ist. Sind einzelne Aktionen gesperrt, zeigt die Übersicht **Eingeschränkt**, bei allen **Deaktiviert**. **Nachfragen** zählt nicht als Sperre. Der Aktiv-Zähler schließt eingeschränkte Verbindungen ein.
+
+Persönliche Einstellungen, Ressourcenrechte, Anmeldungen und die konkrete Sitzung berücksichtigt die Gruppenvorschau nicht. Das Statussymbol führt zur zuständigen Einstellung. Änderungen an einem globalen Profil oder einer Verbindung können auch andere Gruppen betreffen.
+
+Für persönliche Regeln brauchst du das Gruppenrecht **Tool-Regeln anpassen**. Im Tab **Berechtigungen** wählst du **Standard für diese Integration** oder ein Agentenprofil. **Eigene Regel hinzufügen** legt eine Abweichung für eine Aktion oder Ressource an. **Übernehmen** aktualisiert das Formular, **Speichern** die Verbindung. Entfernen einer Regel stellt die Vererbung wieder her.
 
 Ohne eigene Regel gilt das [Freigabeverhalten](tools-und-integrationen.md#globale-tool-vorgaben-anwenden). Eigene Verbindungs-, Profil- und Ressourcenregeln können davon abweichen. Globale Aktionsregeln für eingebaute Tools sind keine zusätzliche Obergrenze für Integrationen. Die Rechte des Dienstkontos gelten immer zusätzlich.
 
@@ -58,7 +68,7 @@ Nenne bei ähnlichen Werkzeugen den gewünschten Dienst, etwa „Nutze MatoLoop 
 
 ### Integrationsübersicht begrenzen
 
-Unter **Administration > Instanzlimits > Integrationsübersicht** legst du fest, wie viele Zeichen die Übersicht der verfügbaren Verbindungen im Modellkontext belegen darf. Der Standardwert ist 4.096 Zeichen, der Höchstwert 65.536. Um Tokens zu sparen, wähle einen kleineren Wert und klicke auf **Speichern**. Bei Platzmangel entfallen zuerst Beschreibungen, dann einzelne Verbindungen. Mit `0` schaltest du nur die Übersicht aus. Der Agent kann weiterhin nach allen für ihn verfügbaren Werkzeugen suchen.
+Unter **Administration > Nutzung & Limits > Instanzlimits > Integrationsübersicht** legst du fest, wie viele Zeichen die Übersicht der verfügbaren Verbindungen im Modellkontext belegen darf. Der Standardwert ist 4.096 Zeichen, der Höchstwert 65.536. Um Tokens zu sparen, wähle einen kleineren Wert und klicke auf **Speichern**. Bei Platzmangel entfallen zuerst Beschreibungen, dann einzelne Verbindungen. Mit `0` schaltest du nur die Übersicht aus. Der Agent kann weiterhin nach allen für ihn verfügbaren Werkzeugen suchen.
 
 ## Kalender und Aufgaben mit CalDAV
 
@@ -104,7 +114,7 @@ Verbinde dein eigenes Firmen-/Schulkonto: **E-Mails lesen** ist die Grundfunktio
 | Verfahren | Entra-Konfiguration | Voraussetzung |
 | --- | --- | --- |
 | Gerätecode | [Öffentliche Clientflows aktivieren](#geratecode-offentliche-clientflows-aktivieren) | Kein Secret und keine Rückruf-URL; Conditional Access kann Gerätecode sperren |
-| Browser-Anmeldung | Unter **Authentifizierung** eine Plattform **Web** mit `https://<dein-matoloop-host>/api/integrations/microsoft365/oauth/callback` anlegen; unter **Zertifikate & Geheimnisse** ein Client-Secret erstellen | Öffentliche MatoLoop-Basis-URL unter **Administration > Grundeinstellungen** korrekt setzen; HTTPS verwenden, HTTP nur für `localhost`. MatoLoop zeigt die genaue Rückruf-URL an, sobald du **Browser-Anmeldung (mit Client-Secret)** auswählst. |
+| Browser-Anmeldung | Unter **Authentifizierung** eine Plattform **Web** mit `https://<dein-matoloop-host>/api/integrations/microsoft365/oauth/callback` anlegen; unter **Zertifikate & Geheimnisse** ein Client-Secret erstellen | Öffentliche MatoLoop-Basis-URL unter **Administration > Allgemein > Grundeinstellungen** korrekt setzen; HTTPS verwenden, HTTP nur für `localhost`. MatoLoop zeigt die genaue Rückruf-URL an, sobald du **Browser-Anmeldung (mit Client-Secret)** auswählst. |
 
 Beide Verfahren können dieselbe App nutzen. Beim Client-Secret brauchst du den **Wert**, nicht die Secret-ID. Kopiere ihn nur in MatoLoops Passwortfeld, nicht in Chat oder Logs. Nach Ablauf ersetze ihn und melde dich erneut an.
 
@@ -123,20 +133,20 @@ Das erlaubt Gerätecode-Anmeldungen ohne Secret, macht dein Postfach aber nicht 
 
 Die Info-Knöpfe neben **Microsoft 365** und **Signatur (optional)** zeigen Einrichtungshinweise und Bildlimits, ohne das Formular dauerhaft zu verlängern.
 
-1. Als Administrator: Wähle **Administration > Integrationen > Verwaltung > Integration hinzufügen > Microsoft 365**. Trage Mandanten-ID, Anwendungs-ID und Anmeldeverfahren ein, bei Browser-Anmeldung auch das Secret. Wähle **Speichern**. Microsoft 365 kann nicht persönlich angelegt oder gelöscht werden; Benutzer verbinden sich mit derselben globalen Instanz.
-2. Öffne unter **Einstellungen > Integrationen > Verwaltung** die globale Verbindung (standardmäßig **Microsoft Graph**) und wähle **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit deinem Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
+1. Als Administrator: Wähle **Administration > Integrationen > Verbindungen > Integration hinzufügen > Microsoft 365**. Trage Mandanten-ID, Anwendungs-ID und Anmeldeverfahren ein, bei Browser-Anmeldung auch das Secret. Wähle **Speichern**. Microsoft 365 kann nicht persönlich angelegt oder gelöscht werden; Benutzer verbinden sich mit derselben globalen Instanz.
+2. Öffne unter **Einstellungen > Integrationen > Verbindungen** die globale Verbindung (standardmäßig **Microsoft Graph**) und wähle **Bei Microsoft anmelden > Microsoft öffnen**. Melde dich mit deinem Firmenkonto an und bestätige die angeforderten Rechte. Gib beim Gerätecode den angezeigten Code ein. Lass MatoLoop geöffnet, bis **Microsoft 365 ist verbunden.** erscheint. Bei Browser-Anmeldung muss die angezeigte Rückruf-URL exakt zur Entra-Registrierung passen. MatoLoop speichert das Microsoft-Token getrennt für jeden Benutzer; das Client-Secret bleibt global.
 3. Wähle unter den persönlichen Microsoft-365-Rechten nur die Funktionen, die du verwenden möchtest, und speichere deine persönliche Signatur. Funktionen, die die Administration global deaktiviert hat, sind ausgegraut und nicht auswählbar. Danach verbindest du dein Microsoft-Konto und wählst **Verbindung testen**. Eine Änderung der ausgewählten Funktionen erfordert eine neue Microsoft-Anmeldung.
 
 Die Administration verwaltet nur die gemeinsame Konfiguration sowie die global erlaubten Funktionen. Benutzeranmeldung, persönliche Rechte, Signatur, eigene Ausführungsregeln und postfachbezogener Verbindungstest gehören ausschließlich zu den persönlichen Einstellungen.
 
 ### Eigene Regeln ohne Rückfrage festlegen
 
-Du kannst für dein Microsoft-Konto selbst festlegen, welche Aktionen der Agent ohne Rückfrage ausführen darf, etwa Entwürfe erstellen. Voraussetzung ist, dass die Administration [persönliche Tool-Anpassungen](tools-und-integrationen.md#eine-eigene-aktionsregel-speichern) freigegeben hat; Administratoren sind davon ausgenommen.
+Mit dem Gruppenrecht **Tool-Regeln anpassen** kannst du für dein Microsoft-Konto selbst festlegen, welche Aktionen der Agent ohne Rückfrage ausführen darf, etwa Entwürfe erstellen.
 
-1. Öffne die Verbindung unter **Einstellungen > Integrationen > Verwaltung** und wechsle zu **Berechtigungen**.
+1. Öffne die Verbindung unter **Einstellungen > Integrationen > Verbindungen** und wechsle zu **Berechtigungen**.
 2. Wähle **Eigene Regel hinzufügen**, die Aktion, zum Beispiel **E-Mail-Entwürfe verwalten**, und **Automatisch**. Wähle **Übernehmen** und dann **Speichern**.
 
-Deine Regeln gelten nur für dein Konto und gehen den Verbindungsregeln der Administration vor. Von der Administration deaktivierte Aktionen kannst du nicht freischalten; Regeln der Administration für einzelne Agentenprofile haben Vorrang. Wird die Freigabe persönlicher Tool-Anpassungen abgeschaltet, bleiben deine Regeln gespeichert, werden aber nicht angewendet. Funktionen, die du unter **Persönliche Microsoft-365-Rechte** nicht aktiviert hast, bleiben trotz Regel nicht verfügbar. Verknüpft die Administration die Verbindung neu oder löscht sie, werden deine Regeln entfernt.
+Deine Regeln gelten nur für dein Konto und gehen den Verbindungsregeln der Administration vor. Von der Administration deaktivierte Aktionen kannst du nicht freischalten; Regeln der Administration für einzelne Agentenprofile haben Vorrang. Entfällt das Gruppenrecht, bleiben deine Regeln gespeichert, werden aber nicht angewendet. Funktionen, die du unter **Persönliche Microsoft-365-Rechte** nicht aktiviert hast, bleiben trotz Regel nicht verfügbar. Verknüpft die Administration die Verbindung neu oder löscht sie, werden deine Regeln entfernt.
 
 !!! warning "Versand und Löschen bewusst freigeben"
     Mit **Automatisch** für **E-Mails senden** oder **E-Mails löschen** führt der Agent diese Aktionen ohne deine Prüfung aus. Lass sie auf **Nachfragen**, wenn du Mails vor dem Versand kontrollieren möchtest.
@@ -147,7 +157,7 @@ Im **Control Center > E-Mail** wählst du dein Konto. Start ist der Posteingang;
 
 Öffne MatoLoop über die HTTPS-Adresse, die Outlook erreichen kann. Wähle **Einstellungen > Integrationen > Einstellungen > Outlook-Add-in herunterladen**. Die XML enthält bereits diese Adresse. Öffne mit deinem Outlook-Konto die [Add-in-Verwaltung](https://aka.ms/olksideload) und lade die Datei unter **Meine Add-Ins > Benutzerdefinierte Add-Ins > Aus Datei hinzufügen** hoch. Dein Postfach muss benutzerdefinierte Add-ins erlauben.
 
-Wähle im installierten **MatoLoop**-Add-in unter **Agentenprofil** das Profil und unter **Modell** das Chatmodell. Virtuelle Modelle von **MatoLoop Adaptive** stehen im Add-in nicht zur Auswahl; wähle ein direktes Modell. Ohne Auswahl gilt das Standardprofil. Die Anweisungen, Persona und Berechtigungen des Profils gelten auch im Add-in; ein im Profil hinterlegtes Modell wird vorausgewählt. Für Outlook kannst du so unter **Einstellungen > Agenten** ein eigenes Profil anlegen, etwa mit Vorgaben zu Ton und Anrede. Das Add-in merkt sich deine Profilwahl. **Mail zusammenfassen** verarbeitet nur die geöffnete Mail und zeigt das Ergebnis formatiert an. Mit **Markdown kopieren** kopierst du die Zusammenfassung samt Markdown-Zeichen. **Antwortentwurf erstellen** kann deine gespeicherten [Schreibbeispiele](skills.md) sowie passende frühere Mails und Kalenderdaten verwenden. Unter **Arbeitsschritte** siehst du laufende Schritte, etwa den Versuch einer Kalenderabfrage.
+Wähle im installierten **MatoLoop**-Add-in unter **Agentenprofil** das Profil und unter **Modell** das Chatmodell. Virtuelle Modelle von **MatoLoop Adaptive** stehen im Add-in nicht zur Auswahl; wähle ein direktes Modell. Ohne Auswahl gilt das Standardprofil. Die Anweisungen, Persona und Berechtigungen des Profils gelten auch im Add-in; ein im Profil hinterlegtes Modell wird vorausgewählt. Für Outlook kannst du so unter **Einstellungen > Agenten > Agentenprofile** ein eigenes Profil anlegen, etwa mit Vorgaben zu Ton und Anrede. Das Add-in merkt sich deine Profilwahl. **Mail zusammenfassen** verarbeitet nur die geöffnete Mail und zeigt das Ergebnis formatiert an. Mit **Markdown kopieren** kopierst du die Zusammenfassung samt Markdown-Zeichen. **Antwortentwurf erstellen** kann deine gespeicherten [Schreibbeispiele](skills.md) sowie passende frühere Mails und Kalenderdaten verwenden. Unter **Arbeitsschritte** siehst du laufende Schritte, etwa den Versuch einer Kalenderabfrage.
 
 Damit das Add-in beim Wechsel zwischen Mails geöffnet bleibt, wähle oben in der Seitenleiste das Pin-Symbol. Beim Wechsel bricht eine laufende Anfrage ab. Ergebnisse und Anweisungen bleiben der jeweiligen Mail zugeordnet, bis du die Seitenleiste schließt oder neu lädst; sie werden nicht dauerhaft gespeichert.
 
@@ -159,8 +169,8 @@ Die Verarbeitung erscheint nicht in deinem Chatverlauf. MatoLoop speichert die I
 
 ### OneDrive-Dateien freigeben und verwenden
 
-1. Als Administrator: Ergänze in Entra die delegierte Berechtigung `Files.Read`. Für Bearbeiten und Hochladen verwende stattdessen `Files.ReadWrite`. Aktiviere unter **Administration > Integrationen > Verwaltung** in der Microsoft-365-Verbindung die entsprechenden OneDrive-Rechte.
-2. Öffne die Verbindung unter **Einstellungen > Integrationen > Verwaltung**. Aktiviere unter **Persönliche Microsoft-365-Rechte** den Schalter **OneDrive-Dateien lesen** und wähle zunächst **Alle Ordner in meinem OneDrive**. Aktiviere **OneDrive-Dateien bearbeiten und speichern** nur, wenn MatoLoop Inhalte ändern darf.
+1. Als Administrator: Ergänze in Entra die delegierte Berechtigung `Files.Read`. Für Bearbeiten und Hochladen verwende stattdessen `Files.ReadWrite`. Aktiviere unter **Administration > Integrationen > Verbindungen** in der Microsoft-365-Verbindung die entsprechenden OneDrive-Rechte.
+2. Öffne die Verbindung unter **Einstellungen > Integrationen > Verbindungen**. Aktiviere unter **Persönliche Microsoft-365-Rechte** den Schalter **OneDrive-Dateien lesen** und wähle zunächst **Alle Ordner in meinem OneDrive**. Aktiviere **OneDrive-Dateien bearbeiten und speichern** nur, wenn MatoLoop Inhalte ändern darf.
 3. Speichere deine Einstellungen und melde dich erneut bei Microsoft an.
 4. Optional: Wähle **Nur ausgewählte Ordner** und hake im Ordnerbaum die gewünschten Ordner an. Unterordner sind eingeschlossen. Speichere erneut; eine weitere Anmeldung ist dafür nicht nötig. Wähle **Verbindung testen**, um die freigegebenen Ordner zu prüfen.
 
@@ -250,7 +260,7 @@ Kalender und Aufgaben bedienst du bisher über den Chat; eigene Control-Center-A
 
 Token werden verschlüsselt gespeichert und automatisch erneuert. Bei abgelehnter Erneuerung melde dich erneut an. Nach Backend-Neustarts musst du nur laufende Anmeldeversuche neu starten. Bei Gerätecode-Konfigurationsfehlern prüfe zuerst **Öffentliche Clientflows zulassen**.
 
-Auch ohne gespeicherte Zugangsdaten bleibt die Verbindung unter **Einstellungen > Integrationen > Verwaltung** sichtbar. Öffne sie zum Bearbeiten und wähle **Bei Microsoft anmelden**. Fehlt bei der Browser-Anmeldung auch das Client-Secret, trage es vorher erneut ein und speichere.
+Auch ohne gespeicherte Zugangsdaten bleibt die Verbindung unter **Einstellungen > Integrationen > Verbindungen** sichtbar. Öffne sie zum Bearbeiten und wähle **Bei Microsoft anmelden**. Fehlt bei der Browser-Anmeldung auch das Client-Secret, trage es vorher erneut ein und speichere.
 
 Änderungen an App-Daten, Anmeldeverfahren, Secret oder Zusatzoptionen erfordern eine neue Anmeldung. Diese setzt Zugriffsfreigaben zurück; bei reinen Optionsänderungen bleibt das Browser-Secret erhalten. **Verbindung trennen** entfernt MatoLoops Token, nicht die App-Konfiguration oder Microsofts Einwilligung. Widerrufe die Einwilligung bei Bedarf zusätzlich in Entra beziehungsweise deinen Microsoft-App-Berechtigungen.
 
@@ -328,7 +338,7 @@ Die Bindung kann bis zum ersten gespeicherten Plan geändert oder getrennt werde
 
 Der Docker-Computer enthält OpenSCAD bereits; native Linux-Computer benötigen eine Installation. Lege eine Verbindung an, wähle den Computer und übernimm den Binary-Pfad mit **Erkennen**. Der Test prüft auch ein begrenztes Rendering.
 
-Beschreibe im Chat das Modell mit Abmessungen und Randbedingungen. Neue Dateien liegen standardmäßig in der Session-Ablage; vorhandene Computerprojekte können ausdrücklich gewählt werden. Der Agent rendert und prüft Diagnosen, Abmessungen, Topologie und Ansichten. Ohne bildfähiges Modell oder **Standardmodelle > Bildanalyse** bleibt das Ergebnis visuell ungeprüft.
+Beschreibe im Chat das Modell mit Abmessungen und Randbedingungen. Neue Dateien liegen standardmäßig in der Session-Ablage; vorhandene Computerprojekte können ausdrücklich gewählt werden. Der Agent rendert und prüft Diagnosen, Abmessungen, Topologie und Ansichten. Ohne bildfähiges Modell oder **Einstellungen > Modelle & Nutzung > Standardmodelle > Bildanalyse** bleibt das Ergebnis visuell ungeprüft.
 
 Unter **Dateien** wechselst du bei unterstützten `.scad`-Dateien zwischen Quelle und 3D-Ansicht und exportierst ausdrücklich STL. Vorschaugeometrie und Prüfbilder sind temporär; STL-Exporte werden dauerhaft gespeichert. Rendering zählt als Schreiben und benötigt standardmäßig Zustimmung.
 
@@ -337,7 +347,9 @@ Unter **Dateien** wechselst du bei unterstützten `.scad`-Dateien zwischen Quell
 
 ## MCP-Server integrieren
 
-Generische Server richtest du unter **Einstellungen > MCP-Server** oder **Administration > MCP-Server** ein. Persönliche Server benötigen administrative Freigabe. Für entfernte Server wird Streamable HTTP ohne Anmeldung, mit Bearer-Token oder OAuth unterstützt; lokale Programme verbindest du über **Auf Computer (stdio)**. HTTP überträgt Zugangsdaten unverschlüsselt; verwende außerhalb eines vertrauenswürdigen Netzes HTTPS.
+Mit dem Gruppenrecht **Eigene MCP-Server verwalten** richtest du eigene Server unter **Einstellungen > Integrationen > MCP-Server** ein. Für einen lokalen Server brauchst du zusätzlich Zugriff auf den Computer. Administratoren verwalten gemeinsame Server unter **Administration > Integrationen > MCP-Server**. Auch ohne das Recht für eigene Server kannst du dich an einem für deine Gruppe freigegebenen gemeinsamen Server anmelden.
+
+Für entfernte Server wird Streamable HTTP ohne Anmeldung, mit Bearer-Token oder OAuth unterstützt; lokale Programme verbindest du über **Auf Computer (stdio)**. HTTP überträgt Zugangsdaten unverschlüsselt; verwende außerhalb eines vertrauenswürdigen Netzes HTTPS.
 
 MatoLoop übernimmt für neu erkannte Tools ohne Rückfrage die Serverhinweise: ausdrücklich nur lesende Tools erhalten **Lesen**, ausdrücklich nicht nur lesende und destruktive Tools **Löschen**, alle anderen **Schreiben**. Beim Aktualisieren bleiben die erstmalige Einstufung und deine Änderungen für gleichnamige Tools erhalten. Ein fehlgeschlagener Abruf erhält den vorherigen Katalog. Ältere Tools ohne gespeicherte Einstufung behalten **Schreiben**.
 
@@ -356,7 +368,7 @@ Die Erkennung ist keine Garantie für unbekannte Formate. Die Kategorie bestimmt
 
 ### Ein lokales Programm über stdio verbinden
 
-Wähle den verbundenen Computer im Chat und bitte ausdrücklich um die Einrichtung, etwa „Richte SolidCraft MCP auf diesem Computer ein“. Der Agent sucht zuerst nach einer bestehenden Verbindung. Für eine neue Verbindung muss das Programm bereits installiert sein. Prüfe und bestätige Computer, Programm, Argumente und Arbeitsverzeichnis in der Freigabe: Zur Tool-Erkennung wird das Programm mit den Betriebssystemrechten des Agents gestartet. Nach erfolgreicher Erkennung stehen die Tools ab der nächsten Nachricht im selben Chat zur Verfügung, sofern die Berechtigungen passen. Zum Ändern oder Löschen einer Verbindung nutze **Einstellungen > MCP-Server**. Schlägt die Erkennung fehl, bleibt die Verbindung gespeichert; prüfe dort die Angaben und wähle **Tools aktualisieren**.
+Wähle den verbundenen Computer im Chat und bitte ausdrücklich um die Einrichtung, etwa „Richte SolidCraft MCP auf diesem Computer ein“. Der Agent sucht zuerst nach einer bestehenden Verbindung. Für eine neue Verbindung muss das Programm bereits installiert sein. Prüfe und bestätige Computer, Programm, Argumente und Arbeitsverzeichnis in der Freigabe: Zur Tool-Erkennung wird das Programm mit den Betriebssystemrechten des Agents gestartet. Nach erfolgreicher Erkennung stehen die Tools ab der nächsten Nachricht im selben Chat zur Verfügung, sofern die Berechtigungen passen. Zum Ändern oder Löschen einer Verbindung nutze **Einstellungen > Integrationen > MCP-Server**. Schlägt die Erkennung fehl, bleibt die Verbindung gespeichert; prüfe dort die Angaben und wähle **Tools aktualisieren**.
 
 Alternativ richtest du die Verbindung in den Einstellungen ein:
 
@@ -377,7 +389,7 @@ Mit einem aktuellen MatoLoop Agent bleibt der Prozess auch in Pausen erhalten. F
 
 ### Mit OAuth anmelden
 
-1. Prüfe die öffentliche Adresse unter **Administration > Grundeinstellungen**; sie muss den Ursprung ohne Pfad enthalten.
+1. Prüfe die öffentliche Adresse unter **Administration > Allgemein > Grundeinstellungen**; sie muss den Ursprung ohne Pfad enthalten.
 2. Wähle **Anmeldung öffnen** und bestätige beim Anbieter.
 3. Beende die Anmeldung in MatoLoop.
 
@@ -387,7 +399,7 @@ Bei einer privaten Instanz kann das MatoLoop Relay die öffentlichen Client-Meta
 
 1. Starte den [Relay-Stack](https://github.com/devmato/mato-loop/tree/develop/deploy/matoloop-relay) mit eigener HTTPS-Adresse. Verwende nur ein Relay unter deiner Kontrolle: Es verarbeitet die aktivierten Webhooks und gegebenenfalls Teams-Zugangsdaten.
 2. Lege für OAuth die HTTPS-Adresse von MatoLoop in den Grundeinstellungen oder in `MATO_LOOP_PUBLIC_BASE_URL` fest. Starte in der [Relay-Konsole](betrieb-und-datensicherung.md#separates-relay-bereitstellen) `matoloop-relay pair` und lass sie geöffnet.
-3. Öffne **Administration → Relay**, gib die angezeigte HTTPS-Adresse des Relays und den Einmalcode ein und aktiviere **OAuth-Clientmetadaten für MCP**. Wähle **Relay koppeln**. MatoLoop testet die Verbindung und synchronisiert die Einstellungen automatisch.
+3. Öffne **Administration → Kommunikation → Relay**, gib die angezeigte HTTPS-Adresse des Relays und den Einmalcode ein und aktiviere **OAuth-Clientmetadaten für MCP**. Wähle **Relay koppeln**. MatoLoop testet die Verbindung und synchronisiert die Einstellungen automatisch.
 4. Das Relay veröffentlicht die Rückleitungsadresse unter `/mcp/oauth/client-metadata`, nicht die Zugangsdaten. Die OAuth-Anmeldung erfolgt weiterhin im Browser. Nach einer Änderung der MatoLoop-Adresse kannst du mit **Testen und synchronisieren** den nächsten automatischen Abgleich vorziehen.
 
 Beim Trennen wird der Zugriff des Servers widerrufen. **Alle über dieses Relay eingerichteten Webhooks und ausstehenden Zustellungen werden entfernt**, lokale Webhooks bleiben bestehen. MatoLoop pausiert die verwalteten Teams-Kopplungen. Starte für die nächste Kopplung erneut `matoloop-relay pair`.

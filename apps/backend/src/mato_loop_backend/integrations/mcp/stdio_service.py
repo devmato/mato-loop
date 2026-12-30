@@ -16,6 +16,7 @@ from mato_loop_backend.execution.protocol import (
     RequestMessage,
 )
 from mato_loop_backend.execution.provisioning import ensure_awake, owned_computer
+from mato_loop_backend.group_access import group_access, integration_agents
 from mato_loop_backend.integrations.mcp.adapter import mcp_resource_key
 from mato_loop_backend.integrations.mcp.client import MAX_MCP_CATALOG_BYTES, McpClientError
 from mato_loop_backend.integrations.mcp.service import (
@@ -64,9 +65,9 @@ async def owned_agent(db, user_id, agent_id, *, allow_revoked=False, selecting=F
     if selecting:
         agent = await owned_computer(db, user_id, agent_id)
     else:
-        query = select(ExecutionAgent).where(ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id)
-        if not allow_revoked:
-            query = query.where(ExecutionAgent.revoked_at.is_(None))
+        query = integration_agents(
+            user_id, await group_access(db, user_id), include_revoked=allow_revoked,
+        ).where(ExecutionAgent.id == agent_id)
         agent = await db.scalar(query.execution_options(populate_existing=True))
     if agent is None:
         raise ApiError(404, "executionAgent.notFound")
@@ -75,7 +76,7 @@ async def owned_agent(db, user_id, agent_id, *, allow_revoked=False, selecting=F
 
 async def owned_agent_states(db, user_id):
     """Include revoked owner rows for configuration cleanup, never runtime access."""
-    agents = await db.scalars(select(ExecutionAgent).where(ExecutionAgent.user_id == user_id))
+    agents = await db.scalars(integration_agents(user_id, await group_access(db, user_id), include_revoked=True))
     return {agent.id: agent.revoked_at is not None for agent in agents.all()}
 
 

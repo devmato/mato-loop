@@ -25,10 +25,10 @@ import InstanceLimitsPage from '../src/features/settings/InstanceLimitsPage.vue'
 import { INSTANCE_LIMIT_DEFAULTS } from 'stores/instance-limits'
 import MemoryPage from '../src/features/memory/MemorySettingsPage.vue'
 import SkillSettingsPage from '../src/features/skills/SkillSettingsPage.vue'
-import { settingsRoutes } from '../src/features/settings/routes'
+import { adminRoutes, settingsRoutes } from '../src/features/settings/routes'
 import { api } from 'src/boot/axios'
 import { useAuthStore } from '../src/stores/auth'
-import { useProviderStore } from '../src/stores/providers'
+import { useUsersStore } from 'stores/users'
 
 let app, root, pinia
 beforeEach(() => {
@@ -79,9 +79,8 @@ it('saves zero as a disabled integration overview, not an empty limit', async ()
     expect.objectContaining({ maxIntegrationOverviewCharacters: 0 })))
 })
 
-it('allows admins personal provider settings regardless of the personal gate', async () => {
-  useAuthStore().isAdmin = true
-  api.get.mockResolvedValue({ data: { personalProvidersEnabled: false } })
+it('uses group permissions for provider navigation without a separate policy request', async () => {
+  useAuthStore().groupPermissions = { personalProviders: true }
   const router = createAppRouter()
   await router.push('/settings')
   expect(router.currentRoute.value.name).toBe('settings-personalization')
@@ -91,35 +90,98 @@ it('allows admins personal provider settings regardless of the personal gate', a
   app.use(pinia).use(router).use(Quasar, quasarOptions)
   app.mount(root)
   const providerLink = () => root.querySelector('a[href="/settings/providers"]')
+  await router.push('/settings/model-defaults')
+  await nextTick()
   expect(providerLink()).not.toBeNull()
   await router.push('/settings/providers')
   expect(router.currentRoute.value.name).toBe('settings-providers')
 
-  api.get.mockResolvedValue({ data: { personalProvidersEnabled: true } })
-  await router.push('/settings/providers')
-  await nextTick()
-  expect(router.currentRoute.value.name).toBe('settings-providers')
-  expect(providerLink()).not.toBeNull()
-
-  useProviderStore().personalPolicyLoaded = false
-  await nextTick()
-  expect(providerLink()).not.toBeNull()
+  expect(api.get).not.toHaveBeenCalled()
 })
 
-it('keeps disabled personal providers out of direct navigation after a policy load failure', async () => {
-  const store = useProviderStore()
-  store.personalPolicyLoaded = true
-  store.personalProvidersEnabled = true
-  api.get.mockRejectedValue(new Error('Policy unavailable'))
+it('does not undo a confirmed membership change when an earlier load finishes last', async () => {
+  const users = useUsersStore()
+  const old = Promise.withResolvers()
+  const member = { id: 'one', groupId: 'team' }
+  api.get.mockImplementationOnce(() => old.promise).mockImplementation(async url => ({
+    data: url === '/users' ? { items: [member] } : { groups: [] }
+  }))
+  api.patch.mockResolvedValueOnce({ data: member })
+  const pending = users.fetchAll()
+  await users.update(member.id, { group_id: 'team' })
+  old.resolve({ data: { items: [{ id: 'one', groupId: 'user' }] } })
+  await pending
+  expect(users.items).toEqual([member])
+})
+
+it('links the group editor back to the list and saves against the latest confirmed permissions', async () => {
+  useAuthStore().isAdmin = true
+  const resources = { providers: [], profiles: [], integrations: [] }
+  let name = 'Previous'
+  api.get.mockImplementation(async url => ({ data: url === '/users' ? { items: [] } : {
+    groups: [{ id: 'user', name, permissions: resources }], resources
+  } }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/admin', component: Page, props: { admin: true }, children: adminRoutes }
+  ] })
+  await router.push('/admin/groups')
+  root = document.body.appendChild(document.createElement('div'))
+  app = createApp({ render: () => h(QLayout, () => h(QPageContainer, () => h(RouterView))) })
+  app.use(pinia).use(router).use(Quasar, { ...quasarOptions, plugins: { Notify } })
+  app.mount(root)
+  await vi.waitUntil(() => root.textContent.includes('Previous'))
+  name = 'User'
+  await router.push('/admin/groups/user')
+  const path = await vi.waitUntil(() => root.querySelector('nav[aria-label="Seitenpfad"]'))
+  expect([...path.querySelectorAll('a, [aria-current="page"]')].map(el => [el.textContent, el.getAttribute('href')])).toEqual([
+    ['Gruppen', '/admin/groups'], ['User', null]
+  ])
+  expect(root.querySelectorAll('[role="tablist"]')).toHaveLength(1)
+  expect(root.querySelector('a[href="/admin/agents?tab=integrations&groupId=user"]').textContent).toContain('Rechteübersicht öffnen')
+  api.put.mockImplementationOnce(async (_, { name, permissions }) => ({ data: { id: 'user', name, permissions } }))
+  ;[...root.querySelectorAll('.q-expansion-item .q-item')].find(item => item.textContent.includes('Arbeitsbereich')).click()
+  const templates = await vi.waitUntil(() => [...root.querySelectorAll('[role="switch"]')].find(item => item.textContent.includes('Eigene Sessionvorlagen')))
+  templates.click()
+  await nextTick()
+  const save = [...root.querySelectorAll('button')].find(item => item.textContent.includes('Speichern'))
+  save.click()
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledWith('/users/groups/user', {
+    expected: { name, permissions: resources }, name, permissions: expect.objectContaining({ sessionTemplates: true })
+  }))
+  api.put.mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'group.changed' } } } })
+  templates.click()
+  await nextTick()
+  save.click()
+  await vi.waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
+  expect(api.put.mock.calls[1][1].expected).toEqual({ name, permissions: api.put.mock.calls[0][1].permissions })
+  expect(save.disabled).toBe(false)
+  expect(templates.getAttribute('aria-checked')).toBe('false')
+})
+
+it('opens the first allowed page and omits tabs with no alternatives', async () => {
+  useAuthStore().groupPermissions = { modelDefaults: false, personalProviders: false, personalProfiles: false, skills: false }
   const router = createAppRouter()
-  await router.push('/settings/providers')
+  await router.push('/settings/token-usage')
+  root = document.createElement('div')
+  document.body.append(root)
+  app = createApp({ render: () => h(QLayout, () => h(QPageContainer, () => h(Page))) })
+  app.use(pinia).use(router).use(Quasar, quasarOptions)
+  app.mount(root)
+  expect(root.querySelector('nav a[href="/settings/token-usage"]').textContent).toContain('Modelle & Nutzung')
+  expect(root.querySelector('nav a[href="/settings/session-templates"]').textContent).toContain('Agenten')
+  expect(root.querySelector('[role="tab"]')).toBeNull()
+})
+
+it.each(['providers', 'session-templates'])('blocks direct navigation to %s without group permission', async (path) => {
+  useAuthStore().groupPermissions = { personalProviders: false, sessionTemplates: false }
+  const router = createAppRouter()
+  await router.push(`/settings/${path}`)
   expect(router.currentRoute.value.name).toBe('settings-personalization')
-  expect(store.personalPolicyLoaded).toBe(false)
 })
 
 it('lets a non-admin confirm a reset of only the displayed personal skill revision', async () => {
   const skill = { id: 'one', name: 'forgejo-repo-ops', scope: 'personal', enabled: true, isDefault: true, modified: true, revision: 'a'.repeat(64) }
-  api.get.mockImplementation(async url => ({ data: url === '/skills/settings' ? { personalSkillsEnabled: true } : { items: [skill] } }))
+  api.get.mockResolvedValue({ data: { items: [skill] } })
   api.post.mockImplementation(async () => ({ data: { ...skill, modified: false } }))
   const route = settingsRoutes.find(item => item.name === 'settings-skills')
   const router = createRouter({ history: createMemoryHistory(), routes: [{ ...route, path: '/skills', component: SkillSettingsPage }] })

@@ -1,6 +1,7 @@
 <template>
   <section>
     <q-tabs
+      v-if="auth.groupPermissions.personas !== false || proactiveAllowed"
       v-model="tab"
       dense
       no-caps
@@ -10,8 +11,8 @@
       class="q-mb-lg"
     >
       <q-tab name="profile" icon="person" label="Über mich" />
-      <q-tab name="assistant" icon="face" label="Personas" />
-      <q-tab name="personal-assistant" icon="support_agent" label="Proaktive Assistenz" />
+      <q-tab v-if="auth.groupPermissions.personas !== false" name="assistant" icon="face" label="Personas" />
+      <q-tab v-if="proactiveAllowed" name="personal-assistant" icon="support_agent" label="Proaktive Assistenz" />
     </q-tabs>
 
     <q-tab-panels v-model="tab" class="bg-transparent">
@@ -142,7 +143,7 @@
           </q-card-section>
         </q-card>
 
-        <q-banner dense rounded inline-actions class="app-surface-tonal q-mt-md">
+        <q-banner v-if="auth.groupPermissions.memory !== false" dense rounded inline-actions class="app-surface-tonal q-mt-md">
           <template #avatar><q-icon name="info_outline" color="primary" /></template>
           Weitere persönliche Angaben kannst du als Memory speichern.
           <template #action>
@@ -265,8 +266,13 @@ const audienceOptions = [
   { label: 'Private Modelle', value: 'private', icon: 'lock' },
   { label: 'Öffentliche Modelle', value: 'public', icon: 'public' }
 ]
+const proactiveAllowed = computed(() => auth.groupPermissions.automations !== false && auth.groupPermissions.skills !== false)
 const tab = computed({
-  get: () => ['assistant', 'personal-assistant'].includes(route.query.tab) ? route.query.tab : 'profile',
+  get: () => {
+    if (route.query.tab === 'assistant' && auth.groupPermissions.personas !== false) return 'assistant'
+    if (route.query.tab === 'personal-assistant' && proactiveAllowed.value) return 'personal-assistant'
+    return 'profile'
+  },
   set: (value) => router.replace({ query: { ...route.query, tab: value } })
 })
 const visibleFields = computed(() => fields.filter((field) => activeFieldNames.value.includes(field.name)))

@@ -24,7 +24,7 @@ Wenn ein Skript oder ein Tool einen lokalen Dateipfad braucht, stellt MatoLoop d
 
 ## GitHub-Issues, Pull Requests und CI verwalten
 
-Aktiviere den mitgelieferten Skill **github-repo-ops** unter **Skills** oder bitte den Agenten ausdrücklich im Chat darum. Die Aktivierung im Chat gilt nur für dein Konto und folgt den Freigaben für persönliche Einstellungen. Lege unter [Variablen & Secrets](variablen-und-secrets.md) ein persönliches Secret namens `GITHUB_TOKEN` mit einem fein abgestuften GitHub-PAT an. Begrenze den Token auf die benötigten Repositories und Rechte: Für CI-Logs genügt **Actions: Read**; zum Neustart fehlgeschlagener Jobs brauchst du **Actions: Write**. [Permissions required for fine-grained personal access tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+Aktiviere den mitgelieferten Skill **github-repo-ops** unter **Einstellungen > Agenten > Skills** oder bitte den Agenten ausdrücklich im Chat darum. Die Aktivierung im Chat gilt nur für dein Konto und folgt den Freigaben für persönliche Einstellungen. Lege unter [Variablen & Secrets](variablen-und-secrets.md) ein persönliches Secret namens `GITHUB_TOKEN` mit einem fein abgestuften GitHub-PAT an. Begrenze den Token auf die benötigten Repositories und Rechte: Für CI-Logs genügt **Actions: Read**; zum Neustart fehlgeschlagener Jobs brauchst du **Actions: Write**. [Permissions required for fine-grained personal access tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
 
 Wenn du mehrere GitHub-Tokens nutzt, ergänze Namen wie `GITHUB_TOKEN_ARBEIT` und beschreibe ihren [Einsatzbereich](variablen-und-secrets.md#mehrere-zugangsdaten-fur-skills-verwenden). Ein einzelnes `GITHUB_TOKEN` reicht weiterhin.
 
@@ -56,7 +56,7 @@ Mit einem eingebundenen Mailkonto und erlaubtem Lesezugriff kannst du schreiben:
 !!! warning "Mailinhalte werden bereits beim Lesen an das Modell gesendet"
     Nicht erst die gespeicherten Beispiele, sondern schon die gelesenen Mails gelangen an das aktuelle Modell und gegebenenfalls dessen externen Anbieter. Nachträgliches Anonymisieren der Beispiele verhindert diese Übermittlung nicht. Der Skill erklärt das vor dem Lesen; bestehende Mail- und Skill-Freigaben bleiben erforderlich.
 
-Persönliche Skills und die benötigten Skill- und Dateiwerkzeuge müssen erlaubt sein. Ein manuell deaktivierter Skill lässt sich unter **Einstellungen > Skills** wieder aktivieren; die Einrichtung per Chat ist kein Werkzeug zum Umschalten deaktivierter Skills.
+Persönliche Skills und die benötigten Skill- und Dateiwerkzeuge müssen erlaubt sein. Ein manuell deaktivierter Skill lässt sich unter **Einstellungen > Agenten > Skills** wieder aktivieren; die Einrichtung per Chat ist kein Werkzeug zum Umschalten deaktivierter Skills.
 
 ## Im Chat erstellen
 
@@ -90,7 +90,9 @@ Der Entwurfsordner bleibt nach Import, Ablehnung oder Fehler in den Session-Date
 
 ## Verwalten
 
-Eigene Skills verwaltest du unter **Einstellungen > Skills**, globale unter **Administration > Skills > Verwaltung**. **Persönliche Skills erlauben** auf der administrativen Einstellungsseite ist anfangs aktiv. Deaktivierte persönliche Skills und Änderungen bleiben lesbar, werden aber nicht in neuen Läufen verwendet oder bearbeitet; globale Skills bleiben verfügbar. Dies gilt auch für Chat-Erstellung. Administratoren behalten ihre Ausnahme. Ein Skill besteht aus:
+Mit dem [Gruppenrecht](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern) **Eigene Skills** verwaltest du deine Skills unter **Einstellungen > Agenten > Skills** oder erstellst sie im Chat. Ohne dieses Recht bleiben persönliche Skills und Anpassungen gespeichert, werden aber in neuen Läufen nicht verwendet. Aktivierte globale Skills bleiben verfügbar. Administratoren verwalten sie unter **Administration > Skills**.
+
+Ein Skill besteht aus:
 
 - Name mit höchstens 64 Zeichen aus Kleinbuchstaben, Ziffern und einzelnen Bindestrichen; reservierte Dateinamen sind ausgeschlossen
 - Einsatzbeschreibung mit höchstens 1.024 Zeichen
@@ -102,7 +104,7 @@ Die persönliche Sammlung hat höchstens 20 eigene Skills; auch der globale Eins
 
 ### Standard-Skills aktuell halten
 
-Mit dem Schalter unter **Einstellungen > Skills** aktivierst oder deaktivierst du einen Standard-Skill nur für dich. Du verwendest weiter die aktuelle Fassung der Instanz. Erst wenn du andere Inhalte speicherst, entsteht eine persönliche Fassung.
+Mit dem Schalter unter **Einstellungen > Agenten > Skills** aktivierst oder deaktivierst du einen Standard-Skill nur für dich. Du verwendest weiter die aktuelle Fassung der Instanz. Erst wenn du andere Inhalte speicherst, entsteht eine persönliche Fassung.
 
 **Abweichende Fassung** kann auch eine ältere Version sein, deren Herkunft sich nicht sicher feststellen lässt. Prüfe die Dateien im Editor und sichere sie bei Bedarf über **Paket herunterladen**.
 

@@ -1,24 +1,11 @@
 <template>
   <section :aria-busy="loading">
     <q-toolbar v-if="!embedded" class="settings-detail-toolbar q-px-none q-mb-md">
-      <q-btn
-        flat
-        round
-        dense
-        icon="arrow_back"
-        aria-label="Zurück zu den Integrationen"
-        :disable="saving"
-        :to="{ name: listRoute }"
-      />
-      <q-avatar color="primary" text-color="white" icon="folder_open" class="q-ml-sm" />
-      <div class="col q-px-sm">
-        <div class="text-h6 text-weight-bold">
-          {{ permissionsData ? `Berechtigungen für ${permissionsData.name}` : 'Integrationsrechte' }}
-        </div>
-        <div class="text-body2 app-muted">
-          Rechte dieser Integration und gegebenenfalls Standardressourcen festlegen.
-        </div>
-      </div>
+      <SettingsDetailHeading :title="permissionsData?.name || 'Berechtigungen'"
+        back-label="Zurück zu den MCP-Servern" :disable="saving" :to="{ name: listRoute }">
+        <template #avatar><q-avatar color="primary" text-color="white" icon="folder_open" class="q-ml-sm" /></template>
+        <template #default>Berechtigungen für die Tools dieses Servers festlegen.</template>
+      </SettingsDetailHeading>
       <div class="settings-scope-actions row items-center col-auto">
         <q-btn
           class="col-auto"
@@ -135,6 +122,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { computed, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'

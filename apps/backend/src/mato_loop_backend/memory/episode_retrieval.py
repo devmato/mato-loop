@@ -17,7 +17,7 @@ from mato_loop_backend.memory.embeddings import (
     EmbeddingError,
     embedding_client,
 )
-from mato_loop_backend.memory.episode_indexing import _eligible_filters, _eligible_message_filters
+from mato_loop_backend.memory.episode_indexing import _eligible_message_filters
 from mato_loop_backend.memory.retrieval import (
     MemoryRetrievalStrategy,
     exact_name_tsquery,
@@ -30,7 +30,7 @@ from mato_loop_backend.models import (
     Message,
     MessageSearchChunk,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.sessions.trust import session_visibility_filters
 from mato_loop_backend.settings import TrustLevel
 
@@ -100,6 +100,7 @@ def _candidate_filters(
         ChatSession.session_type == "chat",
         ChatSession.parent_session_id.is_(None),
         ~deleted_session_clause(),
+        project_session_clause(),
         *session_visibility_filters(readable_by),
     ]
     if current_session_id is not None:
@@ -191,7 +192,7 @@ class EpisodeRetrievalService:
     ) -> ProjectSessionIndex:
         if limit <= 0:
             raise ValueError("project session index limit must be positive")
-        latest_message = _latest_message(*_eligible_filters())
+        latest_message = _latest_message(*_eligible_message_filters())
         rows = (
             await db.execute(
                 select(
@@ -202,13 +203,10 @@ class EpisodeRetrievalService:
                 .select_from(ChatSession)
                 .join(latest_message, true())
                 .where(
-                    ChatSession.user_id == owner_id,
-                    ChatSession.id != current_session_id,
-                    ChatSession.project_id == project_id,
-                    ChatSession.session_type == "chat",
-                    ChatSession.parent_session_id.is_(None),
-                    ChatSession.memory_mode == "full",
-                    *session_visibility_filters(readable_by),
+                    *_candidate_filters(
+                        owner_id=owner_id, current_session_id=current_session_id, readable_by=readable_by,
+                        full_sessions_only=True, project_id=project_id,
+                    ),
                 )
                 .order_by(
                     latest_message.c.created_at.desc(),
@@ -257,17 +255,12 @@ class EpisodeRetrievalService:
                     for message_id in message_ids
                 }
             ),
-            ChatSession.user_id == owner_id,
-            ChatSession.id != current_session_id,
-            ChatSession.session_type == "chat",
-            ChatSession.parent_session_id.is_(None),
-            *_eligible_filters(),
-            *session_visibility_filters(readable_by),
+            *_eligible_message_filters(),
+            *_candidate_filters(
+                owner_id=owner_id, current_session_id=current_session_id, readable_by=readable_by,
+                full_sessions_only=full_sessions_only, project_id=project_id,
+            ),
         ]
-        if full_sessions_only:
-            filters.append(ChatSession.memory_mode == "full")
-        if project_id is not None:
-            filters.append(ChatSession.project_id == project_id)
         rows = (
             await db.execute(
                 select(Message.id, Message.session_id, ChatSession.title, ChatSession.project_id)
@@ -605,7 +598,11 @@ class EpisodeRetrievalService:
         latest_messages: int = 0,
     ) -> EpisodeReference:
         anchor = message
-        visible = [Message.session_id == session.id, *_eligible_message_filters()]
+        visible = [
+            Message.session_id == session.id,
+            Message.chat_session.has(project_session_clause()),
+            *_eligible_message_filters(),
+        ]
         before_limit = (excerpt_messages + 1) // 2
         before = list(
             (

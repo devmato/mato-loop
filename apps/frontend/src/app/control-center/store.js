@@ -4,6 +4,7 @@ import { useSessionTabsStore } from 'src/features/chat/session-tabs-store'
 import { reorderedTabs } from 'src/shared/ui/useTabReorder'
 import { api } from 'src/boot/axios'
 import { useChatStore } from 'src/features/chat/store'
+import { useAuthStore } from 'stores/auth'
 import { useExecutionAgentStore } from 'stores/execution-agents'
 import {
   controlCenterFixedAppIds,
@@ -113,6 +114,7 @@ function normalizedFileTarget(value) {
 }
 
 function normalizedTab(value) {
+  if (value?.appId === 'automation' && useAuthStore().groupPermissions?.automations === false) return null
   if (value?.kind === 'file' || value?.appId === 'file-viewer') {
     const target = normalizedFileTarget(value.fileTarget)
     if (
@@ -501,6 +503,7 @@ export const useControlCenterStore = defineStore('control-center', {
       return this.ensureApp('git')
     },
     async openApp(appId, { reveal = true } = {}) {
+      if (appId === 'automation' && useAuthStore().groupPermissions?.automations === false) return null
       if (appId === 'approvals') appId = 'notifications'
       if (appId === 'file-viewer') return null
       if (controlCenterGlobalSectionIds.has(appId)) {

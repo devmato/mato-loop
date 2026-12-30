@@ -64,7 +64,7 @@ Unterstützt ein Computer-Agent eine benötigte Protokollfunktion noch nicht, er
 - **Privat** bezeichnet einen von dir als vertrauenswürdig eingestuften Provider.
 - **Öffentlich** behandelt ihn als externen Empfänger und verwendet die dafür konfigurierten Berechtigungen und Memory-Zielgruppen.
 
-Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst du die Unterscheidung privater und öffentlicher Modelle. Die Einstufung legst du pro Provider fest. Sie steuert die Tool-Rechte und bestimmt, welche Erinnerungen und persönlichen Profilangaben ein Modell neu abrufen darf. MatoLoop prüft dabei weder Standort noch TLS oder Betreiber. **Grundeinstellungen** verlinkt unter demselben Namen direkt dorthin.
+Unter **Administration > Provider > Einstellungen > Modelltrennung** aktivierst du die Unterscheidung privater und öffentlicher Modelle. Die Einstufung legst du pro Provider fest. Sie steuert die Tool-Rechte und bestimmt, welche Erinnerungen und persönlichen Profilangaben ein Modell neu abrufen darf. MatoLoop prüft dabei weder Standort noch TLS oder Betreiber. Auch unter **Administration > Allgemein > Grundeinstellungen** findest du einen Link zur Modelltrennung.
 
 - Die Änderung wird sofort gespeichert.
 - Ohne Trennung gelten für alle Modelle dieselben Datenfreigaben. Auch Cloud-Modelle können dann privat freigegebene Erinnerungen und Profilangaben erhalten.

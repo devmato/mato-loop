@@ -171,6 +171,7 @@ describe('API error messages', () => {
     expect(apiErrorMessage({ response: { data: { error: { code: 'auth.invalidCredentials' } } } })).toBe(
       'Benutzername oder Passwort ist ungültig.'
     )
+    expect(apiErrorMessage({ error: { code: 'group.changed' } })).toContain('öffne die Gruppe erneut')
     expect(apiErrorMessage({ error: { code: 'integration.searchUnavailable' } })).toBe(
       'Richte zuerst eine aktive Websuche mit Standardanbieter ein.'
     )
@@ -386,7 +387,7 @@ describe('API error messages', () => {
       'Der Skill wurde nicht gefunden.'
     )
     expect(apiErrorMessage({ error: { code: 'skill.personalDisabled' } })).toBe(
-      'Persönliche Skills sind für diese Instanz deaktiviert.'
+      'Deine Gruppe kann keine eigenen Skills verwalten.'
     )
     expect(apiErrorMessage({ error: { code: 'skill.duplicate' } })).toBe(
       'Ein Skill mit diesem Namen ist bereits vorhanden.'

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
+import { useAuthStore } from 'stores/auth'
 
 export const useAutomationStore = defineStore('automations', {
   state: () => ({
@@ -26,6 +27,7 @@ export const useAutomationStore = defineStore('automations', {
       return data.items
     },
     async fetchAutomations({ suppressErrorToast = false } = {}) {
+      if (useAuthStore().groupPermissions.automations === false) return
       const revision = ++this.listRevision
       this.loading = true
       const params = { summary: true }

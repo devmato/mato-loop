@@ -5,11 +5,11 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,12 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution import shell_jobs
 from mato_loop_backend.files.personal import PersonalStorage
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import (
+    access_changed,
+    lock_administration,
+    permitted_owners,
+    require_group,
+)
 from mato_loop_backend.memory.dreaming import DreamingService
 from mato_loop_backend.models import (
     AgentRun,
@@ -29,6 +35,7 @@ from mato_loop_backend.models import (
     ProjectPlanExecution,
     UserAccount,
 )
+from mato_loop_backend.models.account import GroupChange
 from mato_loop_backend.projects.coding import ProjectCodingError, ProjectCodingService
 from mato_loop_backend.security import (
     hash_password,
@@ -38,7 +45,7 @@ from mato_loop_backend.security import (
     verify_password,
 )
 from mato_loop_backend.sessions.cleanup import clear_session_state
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.settings import SettingsStore, UserPreferences
 from mato_loop_backend.settings.models import (
     DEFAULT_SESSION_TABS_LIMIT,
@@ -59,18 +66,20 @@ class UserCreateRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=10, max_length=1024)
-    is_admin: bool = False
+    is_admin: StrictBool | None = None
+    group_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class UserUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    is_admin: bool | None = None
+    is_admin: StrictBool | None = None
+    group_id: str | None = Field(default=None, min_length=1, max_length=36)
     is_active: bool | None = None
 
     @model_validator(mode="after")
     def require_value(self) -> UserUpdateRequest:
-        if self.is_admin is None and self.is_active is None:
+        if self.group_id is None and self.is_admin is None and self.is_active is None:
             raise ValueError("at least one user setting is required")
         return self
 
@@ -191,10 +200,11 @@ async def _workspace_tabs(
     project_ids = {tab.project_id for tab in tabs if tab.session_id is None and tab.project_id is not None}
     sessions = {item.id: item for item in (await db.scalars(select(ChatSession).where(
         ChatSession.id.in_(session_ids), ChatSession.user_id == user_id,
-        ChatSession.parent_session_id.is_(None), ~deleted_session_clause(),
+        ChatSession.parent_session_id.is_(None), ~deleted_session_clause(), project_session_clause(),
     ))).all()} if session_ids else {}
     projects = set((await db.scalars(select(Project.id).where(
         Project.id.in_(project_ids), Project.user_id == user_id,
+        Project.user_id.in_(permitted_owners("projects")),
         Project.archived_at.is_(None), Project.delete_at.is_(None),
     ))).all()) if project_ids else set()
     result = []
@@ -273,16 +283,22 @@ def _payload(user: UserAccount) -> dict[str, str | bool]:
         "id": str(user.id),
         "username": user.username,
         "isAdmin": user.is_admin,
+        "groupId": user.group_id,
         "isActive": user.is_active,
         "hasLocalPassword": user.password_hash is not None,
         "createdAt": user.created_at.isoformat() if user.created_at else "",
     }
 
 
-async def _lock_administration(db: AsyncSession) -> None:
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended('mato-loop-users', 0))")
-    )
+async def _target_group(db: AsyncSession, payload: UserCreateRequest | UserUpdateRequest, current: str) -> str:
+    if payload.group_id is not None:
+        if payload.is_admin is not None:
+            raise ApiError(422, "validation.invalid", field="group_id")
+        return (await require_group(db, payload.group_id)).id
+    # Older clients send only is_admin. A redundant false must not reset a custom membership.
+    if payload.is_admin is True:
+        return "admin"
+    return "user" if current == "admin" and payload.is_admin is False else current
 
 
 async def _user(db: AsyncSession, user_id: UUID, *, for_update: bool = False) -> UserAccount:
@@ -429,13 +445,16 @@ async def create_user(
     username = payload.username.strip()
     if not username:
         raise ApiError(422, "validation.required", field="username")
+    await lock_administration(db)
     user = UserAccount(
+        id=uuid4(),
         username=username,
         password_hash=hash_password(payload.password),
-        is_admin=payload.is_admin,
+        group_id=await _target_group(db, payload, "user"),
         is_active=True,
     )
     db.add(user)
+    db.add(GroupChange(actor_id=_admin.id, group_id=user.group_id, user_id=user.id, changes={"previousGroup": None}))
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -451,22 +470,30 @@ async def update_user(
     admin: Annotated[UserAccount, Depends(require_admin)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, str | bool]:
-    await _lock_administration(db)
+    await lock_administration(db)
     user = await _user(db, user_id, for_update=True)
     if user.id == admin.id and payload.is_active is False:
         raise ApiError(409, "user.cannotDeactivateSelf")
+    group_id = await _target_group(db, payload, user.group_id)
+    changed = group_id != user.group_id
     if (
-        payload.is_admin is False and user.is_admin
+        changed and user.is_admin
         or payload.is_active is False and user.is_active
     ):
         await _ensure_another_admin(db, user)
-    if payload.is_admin is not None:
-        user.is_admin = payload.is_admin
+    if changed:
+        db.add(GroupChange(actor_id=admin.id, group_id=group_id, user_id=user.id, changes={"previousGroup": user.group_id}))
+        if user.is_admin:
+            user.debug_token_hash = None
+            user.debug_token_created_at = None
+        user.group_id = group_id
     if payload.is_active is not None:
         user.is_active = payload.is_active
         if not payload.is_active:
             await revoke_login_sessions(db, user.id)
     await db.commit()
+    if changed:
+        await access_changed({user.id})
     if payload.is_active is False:
         await _shielded_quiesce(db, user.id)
     return _payload(user)
@@ -511,13 +538,13 @@ async def delete_user(
 ) -> None:
     if user_id == admin.id:
         raise ApiError(409, "user.cannotDeleteSelf")
-    await _lock_administration(db)
+    await lock_administration(db)
     user = await _user(db, user_id, for_update=True)
     if user.is_active:
         raise ApiError(409, "user.deactivateBeforeDelete")
     await _ensure_another_admin(db, user)
     await _shielded_quiesce(db, user.id)
-    await _lock_administration(db)
+    await lock_administration(db)
     user = await _user(db, user_id, for_update=True)
     if user.is_active:
         raise ApiError(409, "user.deactivateBeforeDelete")

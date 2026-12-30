@@ -7,8 +7,8 @@
       </div>
     </header>
     <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="settings" label="Einstellungen" icon="settings" />
       <q-tab name="devices" label="Geräte" icon="computer" />
+      <q-tab name="settings" label="Einstellungen" icon="settings" />
     </q-tabs>
     <q-tab-panels v-model="tab" class="bg-transparent">
       <q-tab-panel name="settings" class="q-pa-none">

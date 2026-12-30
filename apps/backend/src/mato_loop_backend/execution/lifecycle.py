@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.execution import execution_agent_connections, transfer_tickets
 from mato_loop_backend.execution.provisioning import allowed_agents
+from mato_loop_backend.group_access import GroupAccess
 from mato_loop_backend.models import ExecutionAgent
 from mato_loop_backend.settings import GeneralSettings
 
@@ -49,13 +50,20 @@ async def commit_and_revoke_live_capabilities(db: AsyncSession, agent_id: UUID) 
     await _finish_revocation(asyncio.create_task(cleanup()))
 
 
-async def disconnect_disabled(settings: GeneralSettings) -> None:
+async def disconnect_disabled(settings: GeneralSettings, *, access: dict[UUID, GroupAccess] | None = None) -> None:
     async def cleanup() -> None:
         # Include in-flight registrations, not just sockets visible in the registry.
         async with AsyncSessionFactory() as db:
-            statement = select(ExecutionAgent.id).where(
-                ExecutionAgent.revoked_at.is_(None), ~allowed_agents(settings),
-            )
+            denied = ~allowed_agents(settings)
+            if access is not None:
+                personal = [owner for owner, group in access.items() if not group.allows("personalComputers")]
+                integrated = [owner for owner, group in access.items() if not group.allows("integratedComputer")]
+                denied = (
+                    (denied & ExecutionAgent.user_id.in_(list(access)))
+                    | (ExecutionAgent.user_id.in_(personal) & ~ExecutionAgent.integrated)
+                    | (ExecutionAgent.user_id.in_(integrated) & ExecutionAgent.integrated)
+                )
+            statement = select(ExecutionAgent.id).where(ExecutionAgent.revoked_at.is_(None), denied)
             ids = list(await db.scalars(statement))
         await asyncio.gather(*(_revoke_live_capabilities(agent_id) for agent_id in ids))
 

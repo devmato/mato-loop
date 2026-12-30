@@ -91,6 +91,16 @@ Die Prüfung erfolgt beim Verbinden und nach Änderungen der Einstellung oder Se
 
 Diese Hinweise betreffen nur den Wechsel von den jeweils beschriebenen früheren Funktionen. Es sind keine zusätzlichen Schritte bei jedem Update. Prüfe nach dem Upgrade die wirksamen Rechte; ein Downgrade stellt entfernte Daten nicht automatisch wieder her.
 
+### Gruppen nach dem Update prüfen
+
+Beim ersten Update auf eine Version mit Gruppen kommen bisherige Administratoren in **Admin**, alle anderen Konten in **User**. Prüfe vor der nächsten Kontoanlage die [Gruppenrechte](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern): Auf einer eingerichteten Instanz übernimmt **User** die bisherigen Freigaben statt der Vorgaben für eine Neuinstallation.
+
+Die Migration `0c0f3261fa97` übernimmt die bisherigen instanzweiten Freigaben für eigene Provider, Standardmodelle, Agentenprofile, Personas, Skills, Tool-Regeln, MCP-Server und Computer in die Gruppenrechte. Für Gruppen außer **Admin** gilt: Eine bisherige Sperre der Instanz oder der Gruppe hat Vorrang. **Eigene Sessionvorlagen** ist für bestehende Gruppen freigegeben, sofern die Instanz persönliche Vorlagen nicht gesperrt hatte. Ohne gespeicherte Vorgabe waren sie erlaubt. Persönliche Daten bleiben erhalten.
+
+Waren eigene Computer gesperrt, bleibt zusätzlich der [technische Not-Aus](computer-und-terminal.md#computer-fur-die-instanz-freigeben) aktiv. Zum erneuten Freigeben musst du die Sperre aufheben und das Gruppenrecht prüfen.
+
+**Vor einem Downgrade:** Ältere Versionen können persönliche Sessionvorlagen nicht je Gruppe sperren. Fehlt das Recht auch nur einer Gruppe außer **Admin**, deaktiviert das Zurücksetzen dieser Migration persönliche Vorlagen für alle Nicht-Administratoren. Ein Datenbank-Downgrade auf eine Version ohne Gruppen entfernt eigene Gruppen, ihre Einschränkungen und die Änderungshistorie.
+
 ### Agent-Protokoll auf v2 umstellen
 
 Aktualisiere zuerst den Server. Nur in dieser Übergangsversion können sich ältere Agents (v1) noch für Updates verbinden. Bei **Update erforderlich** warte auf das konfigurierte automatische Update oder [aktualisiere den Agenten manuell](#computer-agents-aktualisieren). Andere Aktionen bleiben gesperrt.
@@ -117,11 +127,11 @@ Die Integration verwendet die API von Arcane 3.x. Aktualisiere einen Arcane-2.x-
 
 ### Schreibstil-Beispiele und mitgelieferte Skills
 
-Entspricht deine persönliche Kopie nach dem Update vollständig dem ausgelieferten Standard, verwendet MatoLoop beim Backendstart wieder die Fassung der Instanz. Deine Wahl am Aktivierungsschalter bleibt erhalten. Ist die Zuordnung unklar, behält MatoLoop das persönliche Paket. Prüfe eine **Abweichende Fassung** bei Bedarf unter [Einstellungen > Skills](skills.md#standard-skills-aktuell-halten).
+Entspricht deine persönliche Kopie nach dem Update vollständig dem ausgelieferten Standard, verwendet MatoLoop beim Backendstart wieder die Fassung der Instanz. Deine Wahl am Aktivierungsschalter bleibt erhalten. Ist die Zuordnung unklar, behält MatoLoop das persönliche Paket. Prüfe eine **Abweichende Fassung** bei Bedarf unter [Einstellungen > Agenten > Skills](skills.md#standard-skills-aktuell-halten).
 
 Bekannte alte Standardanweisungen von **writing-style** werden beim Backendstart aktualisiert, auch in persönlichen Fassungen mit eigenen Beispielen. Die Beispiele wandern unverändert aus `SKILL.md` nach `references/writing-examples.md`; ID, Eigentümer und Aktivierungsstatus bleiben erhalten. Die Übernahme bereinigt bestehende Beispiele nicht nachträglich.
 
-Hast du die Anweisungen selbst geändert oder existiert bereits eine gleichnamige Beispieldatei, bleibt die Fassung unverändert. Prüfe sie unter **Einstellungen > Skills** beziehungsweise in der globalen Skill-Verwaltung und übernimm neue Regeln gezielt. Setze persönliche Pakete mit Beispielen nicht pauschal zurück: Zurücksetzen ersetzt das vollständige Paket und entfernt eigene Dateien. Sichere es vorher über **Paket herunterladen**.
+Hast du die Anweisungen selbst geändert oder existiert bereits eine gleichnamige Beispieldatei, bleibt die Fassung unverändert. Prüfe sie unter **Einstellungen > Agenten > Skills** beziehungsweise in der globalen Skill-Verwaltung und übernimm neue Regeln gezielt. Setze persönliche Pakete mit Beispielen nicht pauschal zurück: Zurücksetzen ersetzt das vollständige Paket und entfernt eigene Dateien. Sichere es vorher über **Paket herunterladen**.
 
 ### Freigaben und Profilzuordnungen
 

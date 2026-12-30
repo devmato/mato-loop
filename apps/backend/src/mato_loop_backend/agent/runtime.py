@@ -23,6 +23,7 @@ from mato_loop_backend.agent.run_contracts import (
     AgentRunError,
     ApprovalResolution,
     _VisibleResponse,
+    ensure_run_access,
 )
 from mato_loop_backend.agent.run_support import (
     logger,
@@ -55,7 +56,7 @@ from mato_loop_backend.execution import (
     execution_agent_connections,
 )
 from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
-from mato_loop_backend.execution.provisioning import ensure_awake
+from mato_loop_backend.execution.provisioning import ensure_awake, group_allows_computer
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorageError
 from mato_loop_backend.integrations.registry import effective_execution_integration_settings
@@ -415,6 +416,7 @@ class AgentRuntime:
         from mato_loop_backend.sessions.service import SessionServiceError
 
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
+        await ensure_run_access(db, chat_session, automation_run is not None)
         selected_command = parse_command(content) if shell_continuation is None else None
         command_data = None
         if selected_command is not None:
@@ -489,6 +491,8 @@ class AgentRuntime:
             ))
             if execution_agent is None:
                 raise AgentRunError("executionAgent.unavailable")
+            if not await group_allows_computer(db, execution_agent):
+                raise AgentRunError("executionAgent.disabled")
             if execution_agent.revoked_at is None:
                 # Shell delivery preflights before commit. Wake before the new run's
                 # foreign key can block registration and before checking the binding.
@@ -711,6 +715,9 @@ class AgentRuntime:
         )
         if agent_id is not None and execution_agent is None:
             raise AgentRunError("executionAgent.unavailable")
+        await ensure_run_access(db, chat_session, failed_run.automation_origin)
+        if execution_agent is not None and not await group_allows_computer(db, execution_agent):
+            raise AgentRunError("executionAgent.disabled")
         if execution_agent is not None and execution_agent.revoked_at is not None:
             snapshot = None
         run = AgentRun(
@@ -1226,6 +1233,8 @@ class AgentRuntime:
         agent = await db.get(ExecutionAgent, run.execution_agent_id) if run.execution_agent_id is not None else None
         if run.execution_agent_id is not None and (agent is None or agent.user_id != session.user_id or agent.revoked_at is not None):
             raise AgentRunError("executionAgent.unavailable")
+        if agent is not None and not await group_allows_computer(db, agent):
+            raise AgentRunError("executionAgent.disabled")
         if agent is not None and agent.integrated and not keep_transaction:
             await _wake_run_computer(db, agent)
             # Admission may have seen an unpaired computer. Bind the first turn to
@@ -2061,6 +2070,7 @@ class AgentRuntime:
     ) -> _AuthorizationInputs | None:
         if await is_session_deleted(db, chat_session):
             raise AgentRunError("session.inTrash")
+        await ensure_run_access(db, chat_session, run.automation_origin)
         apply_run_session_settings(chat_session, run)
         origin = await permission_origin(db, chat_session)
         ceiling = await delegation_snapshot(db, run, chat_session)
@@ -2361,6 +2371,8 @@ class AgentRuntime:
         )
         if await is_session_deleted(db, chat_session):
             raise AgentRunError("session.inTrash")
+        await db.refresh(chat_session)
+        await ensure_run_access(db, chat_session, run.automation_origin)
         if isinstance(resolution, ApprovalResolution) and resolution.argument_edits:
             edits = {
                 (name,): value for name, value in (request.approval_edit_defaults or {}).items()
@@ -2383,7 +2395,6 @@ class AgentRuntime:
             and approval_resolution is not None
         ):
             approval_resolution["expected_revision"] = resolution.expected_revision
-        await db.refresh(chat_session)
         apply_run_session_settings(chat_session, run)
         integration_settings = await load_effective_integrations(
             db, chat_session.user_id

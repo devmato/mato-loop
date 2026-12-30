@@ -12,7 +12,8 @@ from mato_loop_backend.agent.run_contracts import ApprovalResolution
 from mato_loop_backend.agent.runtime import AgentRuntime
 from mato_loop_backend.events import run_events
 from mato_loop_backend.files.service import RootFileService
-from mato_loop_backend.models import ApprovalRequest, ChatSession, PermissionGrant
+from mato_loop_backend.group_access import group_access
+from mato_loop_backend.models import AgentRun, ApprovalRequest, ChatSession, PermissionGrant
 from mato_loop_backend.notifications import NotificationService
 from mato_loop_backend.permissions.policy import (
     PermissionPolicy,
@@ -174,6 +175,17 @@ async def _decide_agent_action(
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
     if approval.request_type != "agent_action":
         raise ApprovalDecisionError(400, "approval.decisionUnavailable")
+    if decision != "deny":
+        # All transports must recheck the owner before creating a reusable grant.
+        access = await group_access(db, approval.user_id)
+        if not access.projects and approval.session_id and await db.scalar(
+            select(ChatSession.project_id).where(ChatSession.id == approval.session_id)
+        ) is not None:
+            raise ApprovalDecisionError(403, "auth.groupDenied")
+        if not access.automations and approval.run_id and await db.scalar(
+            select(AgentRun.automation_origin).where(AgentRun.id == approval.run_id)
+        ):
+            raise ApprovalDecisionError(403, "auth.groupDenied")
     if decision == "allow_call" and not argument_edits:
         single_call_scope = (approval.payload or {}).get("runActionScope")
         if not isinstance(single_call_scope, str):

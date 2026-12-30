@@ -51,7 +51,7 @@ Beim Ändern von **privat** auf **öffentlich** warnt MatoLoop, weil diese Einst
 
 Unter **Memory > Verarbeitung** schaltest du **Memories extrahieren** und **Session-Zusammenfassungen erstellen** unabhängig voneinander ein. Du kannst eines der Verfahren oder beide verwenden. Die Memory-Extraktion ist zunächst eingeschaltet, Session-Zusammenfassungen sind ausgeschaltet.
 
-Unter **Gemeinsame Einstellungen** steuert **Automatisch verarbeiten** die zeitgesteuerten Läufe. Dieser Schalter ist zunächst ausgeschaltet. Nachrichtenlimit, Intervall und Leerlauf gelten für die eingeschalteten Verfahren. **Jetzt verarbeiten** startet sie auch ohne Automatik. Sind beide Verfahren ausgeschaltet, ist kein Start möglich. Modell und Reasoning-Stufe wählst du unter [**Standardmodelle > Memory / Dreaming**](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
+Unter **Gemeinsame Einstellungen** steuert **Automatisch verarbeiten** die zeitgesteuerten Läufe. Dieser Schalter ist zunächst ausgeschaltet. Nachrichtenlimit, Intervall und Leerlauf gelten für die eingeschalteten Verfahren. **Jetzt verarbeiten** startet sie auch ohne Automatik. Sind beide Verfahren ausgeschaltet, ist kein Start möglich. Modell und Reasoning-Stufe wählst du unter [**Einstellungen > Modelle & Nutzung > Standardmodelle > Memory / Dreaming**](provider-und-modelle.md#standardmodelle-und-sessionvorlagen).
 
 ### Memory-Extraktion
 

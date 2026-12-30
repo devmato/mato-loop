@@ -6,10 +6,6 @@
         <p class="text-body2 app-muted q-mb-none q-mt-xs">Name, Logo und Themes dieser Instanz verwalten.</p>
       </div>
     </header>
-    <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="branding" icon="edit" label="Anpassung" />
-      <q-tab name="themes" icon="palette" label="Themes" />
-    </q-tabs>
     <q-banner v-if="appearance.loaded && (appearance.defaultThemeId !== appearance.effectiveThemeId || appearance.appliedThemeId !== appearance.effectiveThemeId)" rounded class="app-surface-tonal q-mb-md">
       Das gespeicherte Theme kann momentan nicht verwendet werden. Angezeigt wird: {{ appliedThemeName }}.
       <template #action><q-btn flat no-caps label="Erneut laden" @click="load" /></template>
@@ -18,7 +14,7 @@
       Die Darstellungseinstellungen konnten nicht geladen werden.
       <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
-    <q-tab-panels v-else v-model="tab" class="bg-transparent">
+    <q-tab-panels v-else :model-value="tab" class="bg-transparent">
       <q-tab-panel name="branding" class="q-pa-none">
         <q-form @submit.prevent="saveBranding">
           <q-card flat class="app-surface">
@@ -94,7 +90,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { notifyError, withRemovalNotice } from 'src/utils/notifications'
@@ -105,12 +101,8 @@ defineOptions({ name: 'AppearanceSettingsPage' })
 const appearance = useAppearanceStore()
 const $q = useQuasar()
 const route = useRoute()
-const router = useRouter()
 const { confirm } = useConfirm()
-const tab = computed({
-  get: () => route.query.tab === 'themes' ? 'themes' : 'branding',
-  set: value => router.replace({ query: { ...route.query, tab: value } })
-})
+const tab = computed(() => route.query.tab === 'themes' ? 'themes' : 'branding')
 const appName = ref(appearance.appName)
 const description = ref(appearance.description)
 const defaultThemeId = ref(appearance.defaultThemeId)

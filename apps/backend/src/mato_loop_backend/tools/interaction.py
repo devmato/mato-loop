@@ -9,6 +9,7 @@ import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.agent.session_settings import apply_run_session_settings
 from mato_loop_backend.agent.subagents import parent_run_for_child, permission_origin
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import AgentRun, ExecutionAgent
 from mato_loop_backend.notifications import (
     NotificationDraft,
@@ -77,6 +78,8 @@ async def _question(arguments: QuestionArguments, context: ToolContext) -> ToolR
 async def _variable_read(
     arguments: VariableReadArguments, context: ToolContext
 ) -> ToolResult:
+    if not (await group_access(context.db, context.session.user_id)).allows("variables"):
+        return ToolResult.error("auth.groupDenied")
     if arguments.name is not None:
         variable = await get_personal_variable_by_name(
             context.db, context.session.user_id, arguments.name
@@ -157,7 +160,7 @@ async def collect_secret_input(
         })
     allow_save = permissions_resolution.tool_execution_policy(
         context.tool_settings, _SECRETS_WRITE.capability
-    ) != ToolExecutionPolicy.DISABLED
+    ) != ToolExecutionPolicy.DISABLED and (await group_access(context.db, context.session.user_id)).allows("variables")
     answers = await context.ask_user(
         ProtectedQuestionArguments(
             questions=[
@@ -229,6 +232,8 @@ async def collect_secret_input(
 async def _variable_write(
     arguments: VariableWriteArguments, context: ToolContext
 ) -> ToolResult:
+    if not (await group_access(context.db, context.session.user_id)).allows("variables"):
+        return ToolResult.error("auth.groupDenied")
     context.tool_settings = await tools_access.profile_tool_settings(context)
     if permissions_resolution.tool_execution_policy(
         context.tool_settings, "secrets.write", ToolExecutionPolicy.ASK
@@ -269,6 +274,8 @@ async def _variable_write(
         return ToolResult.error("question.rejected")
     if not answers["value"]:
         return ToolResult.json({"saved": False, "name": arguments.name, "unanswered": ["value"]})
+    if not (await group_access(context.db, context.session.user_id)).allows("variables"):
+        return ToolResult.error("auth.groupDenied")
     saved = await get_personal_variable_by_name(
         context.db, context.session.user_id, arguments.name
     )

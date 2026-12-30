@@ -27,7 +27,6 @@ it('keeps global and personal lists and creation scopes separate when switching 
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   api.get.mockImplementation((url, config) => {
     if (url === '/general-settings') return Promise.resolve({ data: { modelTrustEnabled: true, publicBaseUrl: 'https://mato.test' } })
-    if (url === '/providers/personal-policy') return Promise.resolve({ data: { personalProvidersEnabled: false } })
     if (url === '/providers/codex/status') return Promise.resolve({ data: { authenticated: false } })
     if (url === '/providers' && config?.params?.scope === 'instance') return Promise.resolve({ data: {
       providers: [{ id: 'shared', name: 'Team', adapterType: 'openai-compatible', enabled: true, config: { baseUrl: 'https://team.example' } }],
@@ -80,7 +79,6 @@ it('keeps global and personal lists and creation scopes separate when switching 
     if (admin) {
       const tabs = [...root.querySelectorAll('[role="tab"]')]
       expect(tabs[0].textContent).toContain('Einstellungen')
-      await vi.waitFor(() => expect(root.querySelector('[aria-label="Persönliche Provider erlauben"]')).not.toBeNull())
       expect(root.querySelector('.provider-card-list')).toBeNull()
       expect(root.textContent).not.toContain('Provider hinzufügen')
       const trustToggle = await vi.waitUntil(() => root.querySelector('[aria-label="Modelltrennung"]:not(.disabled)'))

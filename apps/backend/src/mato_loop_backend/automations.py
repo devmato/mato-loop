@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from mato_loop_backend.agent.session_execution import parked_runs
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.models import (
     AgentRun,
     Automation,
@@ -32,7 +33,12 @@ from mato_loop_backend.models.automation import (
 )
 from mato_loop_backend.notifications import NotificationDraft, NotificationService
 from mato_loop_backend.sessions.archive import active_session_clause
-from mato_loop_backend.sessions.state import archived_session_clause, session_work_blocked
+from mato_loop_backend.sessions.state import (
+    archived_session_clause,
+    permitted_owners,
+    project_session_clause,
+    session_work_blocked,
+)
 from mato_loop_backend.voice.admission import voice_start_pending
 
 logger = logging.getLogger(__name__)
@@ -41,6 +47,10 @@ ACTIVE_STATUSES = ("queued", "running", "waiting_approval", "waiting_input")
 
 def blocks_start():
     return AutomationRun.agent_run_id.is_(None) | AutomationRun.agent_run_id.not_in(parked_runs())
+
+
+def automation_access_clause():
+    return Automation.user_id.in_(permitted_owners("automations")) & project_session_clause()
 
 
 class AutomationError(ValueError):
@@ -153,7 +163,8 @@ class AutomationService:
                    archived_session_clause())
             .join(ChatSession, ChatSession.id == Automation.execution_session_id)
             .outerjoin(AutomationSchedule, AutomationSchedule.automation_id == Automation.id)
-            .where(Automation.user_id == session.user_id, Automation.execution_session_id == session.id)
+            .where(Automation.user_id == session.user_id, Automation.execution_session_id == session.id,
+                   automation_access_clause())
             .group_by(Automation.id, ChatSession.id).order_by(Automation.id)
         )
         return [{"id": str(key), "name": name, "revision": revision, "enabled": enabled,
@@ -167,13 +178,15 @@ class AutomationService:
     ) -> Automation:
         from mato_loop_backend.relay import webhook_state
 
+        await require_group_permission(db, user_id, "automations")
         statement = (
             select(Automation).options(selectinload(Automation.schedules), webhook_state())
+            .join(ChatSession, ChatSession.id == Automation.execution_session_id)
             .execution_options(populate_existing=True)
-            .where(Automation.id == automation_id, Automation.user_id == user_id)
+            .where(Automation.id == automation_id, Automation.user_id == user_id, project_session_clause())
         )
         if for_update:
-            statement = statement.with_for_update()
+            statement = statement.with_for_update(of=Automation)
         automation = await db.scalar(statement)
         if automation is None:
             raise AutomationError("automation.notFound")
@@ -261,6 +274,7 @@ class AutomationService:
         action: AutomationAction = "agent", overlap: AutomationOverlap = "skip",
         model_id: UUID | None = None,
     ) -> Automation:
+        await require_group_permission(db, user_id, "automations")
         session = await AutomationService.normal_session(db, session_id, user_id, field="sessionId")
         if action == "notify":
             model_id = None
@@ -465,6 +479,7 @@ class AutomationService:
             .options(selectinload(Automation.schedules))
             .where(
                 Automation.enabled.is_(True), active_session_clause(),
+                automation_access_clause(),
                 UserAccount.is_active.is_(True),
                 Automation.schedules.any(and_(
                     AutomationSchedule.enabled.is_(True), AutomationSchedule.next_run_at <= now,
@@ -572,6 +587,7 @@ class AutomationService:
             .join(UserAccount, UserAccount.id == Automation.user_id)
             .join(ChatSession, ChatSession.id == Automation.execution_session_id)
             .where(AutomationRun.status == "queued", UserAccount.is_active.is_(True), ~busy_session,
+                   automation_access_clause(),
                    ~voice_start_pending(Automation.execution_session_id), active_session_clause(),
                    AutomationRun.trigger.in_(("scheduled", "manual", "webhook")),
                    (AutomationRun.trigger == "manual") | Automation.enabled.is_(True))
@@ -663,8 +679,10 @@ class AutomationService:
         await AutomationService.mirror_agent_runs(db)
         now = datetime.now(UTC)
         schedules = (await db.scalars(
-            select(AutomationSchedule).where(AutomationSchedule.next_run_at <= now)
-            .with_for_update(skip_locked=True)
+            select(AutomationSchedule).join(Automation, Automation.id == AutomationSchedule.automation_id)
+            .join(ChatSession, ChatSession.id == Automation.execution_session_id)
+            .where(AutomationSchedule.next_run_at <= now, automation_access_clause())
+            .with_for_update(of=AutomationSchedule, skip_locked=True)
         )).all()
         for schedule in schedules:
             advance_schedule(schedule, now)

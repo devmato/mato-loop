@@ -8,7 +8,7 @@
           Externe Dienste für zusätzliche Agent-Funktionen verwalten.
         </p>
       </div>
-      <div v-if="showInstances" class="settings-scope-actions row items-center col-auto">
+      <div v-if="showInstances && (admin || auth.groupPermissions.personalIntegrations !== false)" class="settings-scope-actions row items-center col-auto">
         <q-btn
           class="col-auto"
           color="primary"
@@ -22,19 +22,6 @@
         />
       </div>
     </header>
-
-    <q-tabs
-      v-model="section"
-      dense
-      no-caps
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="q-mb-lg"
-    >
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="extension" label="Verwaltung" />
-    </q-tabs>
 
     <template v-if="admin && section === 'general'">
       <q-card flat class="app-surface">
@@ -238,7 +225,7 @@ const dialogOpen = ref(false)
 const removingId = ref(null)
 const togglingId = ref(null)
 const downloadingOutlook = ref(false)
-const section = ref(route.query.tab === 'management' ? 'management' : 'general')
+const section = computed(() => route.query.tab === 'management' ? 'management' : 'general')
 const instanceIntegrations = computed(() => [
   ...integrations.webfetch.providers,
   ...integrations.search.providers, ...integrations.calendar.accounts,
@@ -475,10 +462,7 @@ async function setAdapterAvailability(adapterType, availability) {
 
 onMounted(() => { if (!showDetailPage.value) void reload() })
 watch(showDetailPage, (detail) => {
-  if (!detail) {
-    if (route.query.tab === 'management') section.value = 'management'
-    void reload()
-  }
+  if (!detail) void reload()
 })
 watch(() => admin, reload)
 </script>

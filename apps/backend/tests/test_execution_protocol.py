@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -8,6 +9,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ValidationError
 
+from mato_loop_backend import group_access
+from mato_loop_backend.db import session
 from mato_loop_backend.execution.client import (
     ExecutionClient,
     ExecutionClientError,
@@ -31,6 +34,8 @@ from mato_loop_backend.execution.protocol import (
     ResponseMessage,
     SystemInfo,
 )
+from mato_loop_backend.models import ExecutionAgent
+from mato_loop_backend.settings import GeneralSettings, SettingsStore
 
 pytestmark = pytest.mark.usefixtures("agent_signing_dir")
 NONCE = "ab" * 32
@@ -80,6 +85,22 @@ def _hello(agent_id=None, *, operations=None) -> HelloMessage:
 def test_handshake_requires_nonce_only_on_v2(version, nonce):
     with pytest.raises(ValidationError):
         HelloMessage.model_validate({**_hello().model_dump(), "protocolVersion": version, "nonce": nonce})
+
+
+async def test_group_revocation_blocks_dispatch_before_socket_cleanup(monkeypatch):
+    manager = ExecutionAgentConnectionManager(default_timeout=1)
+    socket = FakeWebSocket()
+    hello = _hello()
+    owner = uuid4()
+    await manager.register(hello, socket, owner_id=owner)
+    db = AsyncMock()
+    db.scalar.return_value = ExecutionAgent(id=hello.agent_id, user_id=owner, integrated=False)
+    monkeypatch.setattr(session, "AsyncSessionFactory", lambda: nullcontext(db))
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=GeneralSettings()))
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={owner: group_access.NO_ACCESS}))
+    with pytest.raises(ExecutionAgentError, match="executionAgent.unavailable"):
+        await manager.request(hello.agent_id, "filesystem.read", {"path": "/home/test/file"})
+    assert not socket.sent
 
 
 async def test_v1_can_only_receive_updates():

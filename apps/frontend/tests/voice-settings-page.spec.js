@@ -4,6 +4,7 @@ import { Dialog, Quasar } from 'quasar'
 import { expect, it, vi } from 'vitest'
 import { quasarOptions } from './quasar-options'
 import VoiceSettingsPage from '../src/features/settings/VoiceSettingsPage.vue'
+import { settingsNavigation } from '../src/features/settings/navigation'
 import { device } from 'src/mobile/client'
 
 vi.mock('quasar', () => import('quasar/dist/quasar.client.js'))
@@ -12,6 +13,12 @@ vi.mock('src/mobile/client', () => ({ device: {
   getDeviceState: async () => ({ carPlayAvailable: true, carPlayEnabled: false }),
   setCarPlay: vi.fn(async ({ enabled }) => ({ carPlayAvailable: true, carPlayEnabled: enabled }))
 } }))
+
+it('places app settings right after general settings in the native client', () => {
+  const menu = settingsNavigation(false, { groupPermissions: {} })
+  expect(menu.slice(0, 2).map(item => item.label)).toEqual(['Allgemein', 'App-Einstellungen'])
+  expect(menu[1].to.name).toBe('settings-voice')
+})
 
 it('requires explicit consent for CarPlay voice access and disables it with one switch', async () => {
   vi.stubGlobal('scrollTo', vi.fn())

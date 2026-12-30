@@ -275,6 +275,15 @@ class ExecutionAgentConnectionManager:
         try:
             async with asyncio.timeout(effective_timeout) as deadline:
                 async with connection.send_lock:
+                    # A queued command must not outlive its owner's access, even if
+                    # the group change has not yet finished closing this socket.
+                    if connection.owner_id is not None:
+                        from mato_loop_backend.db.session import AsyncSessionFactory
+                        from mato_loop_backend.execution.provisioning import owned_computer
+
+                        async with AsyncSessionFactory() as db:
+                            if await owned_computer(db, connection.owner_id, agent_id) is None:
+                                raise ExecutionAgentError("executionAgent.unavailable")
                     async with self._lock:
                         if (
                             self._connections.get(agent_id) is not connection

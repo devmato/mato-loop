@@ -7,15 +7,20 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes.model_defaults import get_defaults, save_defaults
-from mato_loop_backend.api.routes.session_templates import delete_template, save_template
+from mato_loop_backend.api.routes.session_templates import (
+    delete_template,
+    list_templates,
+    save_template,
+)
 from mato_loop_backend.api.routes.sessions import SessionOptionsRequest, session_defaults
 from mato_loop_backend.models import ChatSession, Project, UserAccount
 from mato_loop_backend.providers import azure_speech
 from mato_loop_backend.providers.codex.oauth import CODEX_IMAGE_MODEL_ID
 from mato_loop_backend.sessions.service import SessionServiceError
-from mato_loop_backend.sessions.templates import available_templates, load_template
+from mato_loop_backend.sessions.templates import load_template
 from mato_loop_backend.settings import SettingsStore, load_effective_ai
 from mato_loop_backend.settings.effective import (
     apply_session_ai,
@@ -136,7 +141,7 @@ async def test_subagent_default_allows_personal_adaptive_and_inherits_on_reset(d
     shared = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
     chat = ModelConfig(provider_id=shared.id, model_id="chat")
     documents[AiProviderSettings, None] = AiProviderSettings(
-        providers=[shared], models=[chat], personal_providers_enabled=True,
+        providers=[shared], models=[chat],
     )
     personal = LlmProviderConfig(
         name="Personal", adapter_type="adaptive", config={"classifier": {"model_id": str(chat.id)}},
@@ -261,13 +266,14 @@ async def test_standard_model_change_revalidates_preserved_profile_reasoning(doc
 
 
 @pytest.mark.parametrize("unavailable", ["missing", "providers_disabled"])
-async def test_unavailable_personal_profile_model_inherits_valid_default(documents, unavailable):
+async def test_unavailable_personal_profile_model_inherits_valid_default(documents, unavailable, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(personalProviders=unavailable != "providers_disabled")
     user_id = uuid4()
     provider = LlmProviderConfig(name="Global", adapter_type="openai-compatible")
     standard, profile = [ModelConfig(provider_id=provider.id, model_id=name) for name in ("standard", "profile")]
     personal_provider = LlmProviderConfig(name="Personal", adapter_type="openai-compatible")
     personal = ModelConfig(provider_id=personal_provider.id, model_id="personal", availability="missing" if unavailable == "missing" else "available")
-    documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[standard, profile], personal_providers_enabled=unavailable != "providers_disabled")
+    documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[standard, profile])
     documents[UserAiSettings, user_id] = UserAiSettings(providers=[personal_provider], models=[personal])
     documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(default_model_id=standard.id, profile_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=profile.id)})
     documents[UserModelDefaultsSettings, user_id] = UserModelDefaultsSettings(profile_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=personal.id)})
@@ -342,11 +348,12 @@ async def test_agent_model_requires_configured_selection(documents, explicit):
     ("instance", True, True, False), ("personal", True, False, True),
     ("personal", False, False, False), ("personal", False, True, True),
 ])
-async def test_automatic_model_display_respects_scope_and_provider_gate(documents, scope, allowed, admin, available):
+async def test_automatic_model_display_respects_scope_and_provider_gate(documents, scope, allowed, admin, available, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(personalProviders=allowed or admin)
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=admin)
     provider = LlmProviderConfig(name="Personal", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="chat")
-    documents[AiProviderSettings, None] = AiProviderSettings(personal_providers_enabled=allowed)
+    documents[AiProviderSettings, None] = AiProviderSettings()
     documents[UserAiSettings, user.id] = UserAiSettings(providers=[provider], models=[model])
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = user
@@ -421,28 +428,68 @@ def test_legacy_message_size_loads_without_being_written_again(legacy_key):
 
 
 @pytest.mark.parametrize("admin", [False, True])
-async def test_personal_gates_and_admin_exception(documents, admin):
+async def test_personal_model_defaults_group_access(documents, admin, monkeypatch):
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=admin)
     db = AsyncMock(spec=AsyncSession)
-    db.get.return_value = user
+    access = group_access.FULL_ACCESS.model_copy(update={"modelDefaults": admin})
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
     personal_model = uuid4()
-    own = SessionTemplate(name="Own", agent_ids=[GENERAL_PROFILE_ID], start_agent_id=GENERAL_PROFILE_ID)
     provider = LlmProviderConfig(name="Provider", adapter_type="openai-compatible")
     documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[ModelConfig(id=personal_model, provider_id=provider.id, model_id="personal")])
-    documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(personal_settings_enabled=False, profile_models={PLAN_PROFILE_ID: ChatModelOverride(reasoning_effort="low")})
+    documents[ModelDefaultsSettings, None] = ModelDefaultsSettings(profile_models={PLAN_PROFILE_ID: ChatModelOverride(reasoning_effort="low")})
     documents[UserModelDefaultsSettings, user.id] = UserModelDefaultsSettings(default_model_id=personal_model, profile_models={PLAN_PROFILE_ID: ChatModelOverride(reasoning_effort="high")})
-    documents[SessionTemplatesSettings, None] = SessionTemplatesSettings(personal_settings_enabled=False)
-    documents[UserSessionTemplatesSettings, user.id] = UserSessionTemplatesSettings(templates=[own])
     ai = await load_effective_ai(db, user.id)
-    assert (ai.default_model_id, ai.profile_models[PLAN_PROFILE_ID].reasoning_effort, len(await available_templates(db, user.id))) == (personal_model if admin else None, "high" if admin else "low", 3 if admin else 2)
+    assert (ai.default_model_id, ai.profile_models[PLAN_PROFILE_ID].reasoning_effort) == (personal_model if admin else None, "high" if admin else "low")
     if admin:
         await save_defaults(ModelDefaults(profile_models={}), user, db, "personal")
-        await save_template(own.id, own, user, db, "personal")
     else:
         with pytest.raises(ApiError, match="modelDefaults.personalDisabled"):
             await save_defaults(ModelDefaults(), user, db, "personal")
-        with pytest.raises(ApiError, match="sessionTemplate.personalDisabled"):
-            await save_template(own.id, own, user, db, "personal")
+
+
+async def test_saving_visible_defaults_keeps_restricted_choices(documents, default_group_for_unit_doubles):
+    user = UserAccount(id=uuid4(), group_id="user")
+    db = AsyncMock(spec=AsyncSession)
+    provider = LlmProviderConfig(name="Restricted", adapter_type="openai-compatible")
+    chat = ModelConfig(provider_id=provider.id, model_id="chat")
+    speech = ModelConfig(provider_id=provider.id, model_id="speech", capabilities=[ModelCapability.SPEECH_GENERATION])
+    documents[AiProviderSettings, None] = AiProviderSettings(providers=[provider], models=[chat, speech])
+    default_group_for_unit_doubles(providers=())
+    stored = UserModelDefaultsSettings(
+        default_model_id=chat.id, reasoning_effort="high", subagent_model_id=chat.id,
+        profile_models={PLAN_PROFILE_ID: ChatModelOverride(model_id=chat.id, reasoning_effort="low")},
+        speech_generation_voices={speech.id: "voice"},
+    )
+    documents[UserModelDefaultsSettings, user.id] = stored
+    visible = (await get_defaults(user, db))["configured"]
+    await save_defaults(ModelDefaults.model_validate({**visible, "subagentInheritance": "active"}), user, db)
+    assert documents[UserModelDefaultsSettings, user.id] == stored.model_copy(update={
+        "subagent_model_id": None, "subagent_inheritance": "active",
+    })
+
+
+async def test_personal_template_group_access(documents, monkeypatch):
+    user = UserAccount(id=uuid4(), group_id="user")
+    db = AsyncMock(spec=AsyncSession)
+    own = SessionTemplate(name="Own", agent_ids=[GENERAL_PROFILE_ID], start_agent_id=GENERAL_PROFILE_ID)
+    await save_template(own.id, own, user, db)
+    assert (await load_template(db, user.id, own.id)).id == own.id
+
+    permissions = group_access.FULL_ACCESS.model_dump(exclude={"sessionTemplates"})
+    access = group_access.GroupAccess.model_validate(permissions)
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
+    result = await list_templates(user, db)
+    assert result["personalSettingsEnabled"] is False
+    assert [item["scope"] for item in result["templates"]] == ["instance", "instance"]
+    with pytest.raises(SessionServiceError, match="sessionTemplate.notFound"):
+        await load_template(db, user.id, own.id)
+    with pytest.raises(ApiError, match="auth.groupDenied"):
+        await list_templates(user, db, "personal")
+    with pytest.raises(ApiError, match="auth.groupDenied"):
+        await save_template(own.id, own, user, db)
+    with pytest.raises(ApiError, match="auth.groupDenied"):
+        await delete_template(own.id, user, db)
+    assert documents[UserSessionTemplatesSettings, user.id].templates == [own]
 
 
 async def test_template_mutations_enforce_scope_and_default_protection(documents):

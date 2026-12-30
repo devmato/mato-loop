@@ -11,7 +11,7 @@ Die Auswahl des tatsächlichen Suchproviders erfolgt durch MatoLoop und kann vom
 
 ## Suchprovider
 
-Ohne weitere Einrichtung verwendet MatoLoop eine eingebaute Suche ohne API-Schlüssel. Zusätzliche SearXNG-Instanzen werden ausschließlich global unter **Administration > Integrationen** verwaltet. Je einen Anbieter für Websuche und Webabrufe wählst du unter **Administration > Tools > Einstellungen**. Persönliche Anbieterwahl wird nicht unterstützt.
+Ohne weitere Einrichtung verwendet MatoLoop eine eingebaute Suche ohne API-Schlüssel. Zusätzliche SearXNG-Instanzen werden ausschließlich global unter **Administration > Integrationen > Verbindungen** verwaltet. Je einen Anbieter für Websuche und Webabrufe wählst du unter **Administration > Tools > Einstellungen**. Persönliche Anbieterwahl wird nicht unterstützt.
 
 Bei Fehlern gibt es keinen automatischen Anbieterwechsel.
 
@@ -29,7 +29,7 @@ und die zugehörige kostenpflichtige Azure-Abrechnung.
     übertragen. Auch **Verbindung testen** löst eine kostenpflichtige Anfrage
     für den jeweiligen Integrationstyp aus.
 
-1. Öffne **Administration > Integrationen > Verwaltung > Integration hinzufügen**.
+1. Öffne **Administration > Integrationen > Verbindungen > Integration hinzufügen**.
 2. Wähle **Websuche**, **Microsoft Web IQ** und einen Namen, dann **Weiter**.
 3. Hinterlege den API-Schlüssel und wähle **Speichern**, danach **Verbindung testen**.
 4. Wiederhole die Einrichtung mit dem Typ **Webabruf** und Anbieter **Microsoft Web IQ**.
@@ -47,7 +47,7 @@ Inhalt bereit. Es gibt weder automatische Warteschleifen noch einen Anbieterwech
 
 ## Webseiten abrufen
 
-Unter **Einstellungen > Grundeinstellungen > Bevorzugte Sprache** hinterlegst du
+Unter **Einstellungen > Allgemein > Grundeinstellungen > Bevorzugte Sprache** hinterlegst du
 eine persönliche Sprachvorgabe. Sie gilt für Chatantworten einschließlich Überschriften
 und Git-Rückmeldungen, für Transkriptionen und die Browser-Sprache von Jina Reader.
 Eine ausdrücklich angegebene Sprache hat Vorrang. Bei **Automatisch** verwenden
@@ -74,7 +74,7 @@ Link- und Bildübersichten sind keine bereits abgerufenen Bilder oder geprüften
 
 ## Webabrufe konfigurieren
 
-Als Administrator wählst du unter **Administration > Tools > Einstellungen > Webabrufe und Downloads** **Eingebaut**, eine globale Jina-Verbindung oder [Microsoft Web IQ](#microsoft-web-iq-einrichten). Jina richtest du zuvor unter **Administration > Integrationen** als **Webabruf** ein: Reader-Basis-URL, beispielsweise `https://r.jina.ai`, und bei Bedarf ein API-Schlüssel. Persönliche Anbieterwahl gibt es nicht. Die Tool-Verfügbarkeit steuerst du unter **Tool-Einstellungen**.
+Als Administrator wählst du unter **Administration > Tools > Einstellungen > Webabrufe und Downloads** **Eingebaut**, eine globale Jina-Verbindung oder [Microsoft Web IQ](#microsoft-web-iq-einrichten). Jina richtest du zuvor unter **Administration > Integrationen > Verbindungen** als **Webabruf** ein: Reader-Basis-URL, beispielsweise `https://r.jina.ai`, und bei Bedarf ein API-Schlüssel. Persönliche Anbieterwahl gibt es nicht. Die Tool-Verfügbarkeit steuerst du unter **Tool-Einstellungen**.
 
 Gemeinsame Einstellungen sind **Nur öffentliche Zieladressen zulassen**, **User-Agent** und **Maximale Antwortgröße**. Vorgaben sind öffentliche Zieladressen, `MatoLoop/1.0` und 64 MiB. Direkte Abrufe haben standardmäßig 30 Sekunden Gesamtzeit, Jina 90 Sekunden einschließlich Übertragung und Verarbeitung; ausdrücklich angegebene Tool-Zeitgrenzen gehen vor. Jina darf antworten, sobald sein Inhalt bereitsteht, ohne auf vollständige Netzwerkruhe zu warten. Für benötigte nachgeladene Inhalte kann der Agent gezielt Warte-Selektoren verwenden.
 

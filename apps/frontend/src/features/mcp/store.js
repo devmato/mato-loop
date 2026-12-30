@@ -16,11 +16,6 @@ export const useMcpServerStore = defineStore('mcp-servers', {
     loading: false,
     loaded: false,
     loadFailed: false,
-    personalAllowed: false,
-    settingsLoaded: false,
-    settingsLoadFailed: false,
-    settingsLoading: false,
-    settingsSaving: false,
     scope: 'instance',
     oauthAttempt: null,
     oauthFinishing: false,
@@ -71,32 +66,6 @@ export const useMcpServerStore = defineStore('mcp-servers', {
         throw error
       } finally {
         this.loading = false
-      }
-    },
-    async fetchSettings() {
-      this.settingsLoading = true
-      this.settingsLoadFailed = false
-      try {
-        const { data } = await api.get('/mcp/settings')
-        this.personalAllowed = data.personalAllowed === true
-        this.settingsLoaded = true
-        return data
-      } catch (error) {
-        this.settingsLoadFailed = true
-        throw error
-      } finally {
-        this.settingsLoading = false
-      }
-    },
-    async saveSettings(personalAllowed) {
-      this.settingsSaving = true
-      try {
-        const { data } = await api.put('/mcp/settings', { personalAllowed })
-        this.personalAllowed = data.personalAllowed === true
-        this.settingsLoaded = true
-        return data
-      } finally {
-        this.settingsSaving = false
       }
     },
     async createServer(payload) {

@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from mato_loop_backend.group_access import GroupAccess, group_access
 from mato_loop_backend.providers.settings_service import available_model, retired_model
 from mato_loop_backend.sessions.service import SessionServiceError
 from mato_loop_backend.settings import (
@@ -7,7 +8,6 @@ from mato_loop_backend.settings import (
     load_effective_agent_profiles,
     load_effective_ai,
 )
-from mato_loop_backend.settings.effective import personal_settings_allowed
 from mato_loop_backend.settings.models import ModelCapability
 from mato_loop_backend.settings.session_profiles import (
     DEFAULT_TEMPLATE_ID,
@@ -56,11 +56,31 @@ async def validate_session_profile(db, user_id, config: SessionProfileConfig, *,
     return ai
 
 
-async def available_templates(db, user_id):
+async def available_templates(db, user_id, *, access: GroupAccess | None = None):
+    access = access if access is not None else await group_access(db, user_id)
     instance = await SettingsStore.load_optional(db, SessionTemplatesSettings) or SessionTemplatesSettings()
-    personal = await SettingsStore.load_optional(db, UserSessionTemplatesSettings, user_id=user_id) or UserSessionTemplatesSettings()
-    allowed = await personal_settings_allowed(db, user_id, instance.personal_settings_enabled)
-    return [*( (item, "instance") for item in instance.templates), *((item, "personal") for item in personal.templates if allowed)]
+    entries = [(item, "instance") for item in instance.templates]
+    if access.allows("sessionTemplates"):
+        personal = await SettingsStore.load_optional(db, UserSessionTemplatesSettings, user_id=user_id)
+        if personal is not None:
+            entries.extend((item, "personal") for item in personal.templates)
+    if access.profiles is None and access.personalProfiles and access.integrations is None:
+        return entries
+    # Narrow runtime copies only. A denied secondary profile must not break the entire template.
+    effective = await load_effective_agent_profiles(db, user_id)
+    available = {profile.id for profile in effective.profiles if profile.enabled}
+    result = []
+    for template, scope in entries:
+        ids = [key for key in template.agent_ids if key in available]
+        if not ids:
+            continue
+        result.append((template.model_copy(update={
+            "agent_ids": ids,
+            "start_agent_id": template.start_agent_id if template.start_agent_id in ids else ids[0],
+            "keyboard_agent_ids": [key for key in template.keyboard_agent_ids if key in ids] if template.keyboard_agent_ids is not None else None,
+            "agent_models": {key: value for key, value in template.agent_models.items() if key in ids},
+        }), scope))
+    return result
 
 
 async def load_template(db, user_id, template_id: UUID | None):

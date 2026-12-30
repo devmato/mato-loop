@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 import mato_loop_backend.personal_variables as personal_variables
+from mato_loop_backend.group_access import NO_ACCESS
 from mato_loop_backend.models import Credential
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
@@ -50,6 +51,14 @@ def test_personal_variable_payload_never_reads_or_returns_secret(monkeypatch) ->
         "description": "Token for deployments",
         "secret": True,
     }
+
+
+async def test_saved_reference_is_inert_after_group_revocation(monkeypatch):
+    monkeypatch.setattr(personal_variables, "group_access", AsyncMock(return_value=NO_ACCESS))
+    db = AsyncMock()
+    variable = Credential(id=uuid4(), user_id=uuid4())
+    db.scalar.return_value = variable
+    assert await personal_variables.get_personal_variable(db, variable.user_id, variable.id) is None
 
 
 def test_personal_variable_description_is_optional_and_normalized() -> None:

@@ -82,7 +82,7 @@ def _api_error(exc: TbsDeskError) -> ApiError:
 @router.get("/integrations/support/tbs-desk")
 async def get_tbs_desk(db: Db, user: User) -> dict:
     settings, _ = await _load_scoped_integrations(
-        db, "personal", user, adapter_type="tbs-desk"
+        db, "personal", user, adapter_type="tbs-desk", listing=True
     )
     return _payload(settings)
 

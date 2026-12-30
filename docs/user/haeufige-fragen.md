@@ -14,7 +14,7 @@ Provider und Modell müssen aktiviert sein. Das Modell muss außerdem verfügbar
 
 ## Warum kann ich keine Sprachnachricht aufnehmen oder transkribieren?
 
-Der Browser braucht Mikrofonberechtigung. Für automatische Transkription müssen die Funktion verfügbar und ein geeignetes Modell unter **Standardmodelle > Transkription** gewählt sein. Das Agentenprofil enthält kein Transkriptionsmodell. Ohne Transkription bleiben Aufnahme, Versand und Wiedergabe möglich.
+Der Browser braucht Mikrofonberechtigung. Für automatische Transkription müssen die Funktion verfügbar und ein geeignetes Modell unter **Einstellungen > Modelle & Nutzung > Standardmodelle > Transkription** gewählt sein. Das Agentenprofil enthält kein Transkriptionsmodell. Ohne Transkription bleiben Aufnahme, Versand und Wiedergabe möglich.
 
 ## Warum fragt MatoLoop trotz automatischer Tools nach einer Freigabe?
 

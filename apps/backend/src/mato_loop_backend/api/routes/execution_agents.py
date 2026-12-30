@@ -53,6 +53,8 @@ from mato_loop_backend.execution.protocol import MAX_MESSAGE_BYTES, PROTOCOL_VER
 from mato_loop_backend.execution.provisioning import (
     PowerState,
     allowed_agents,
+    authenticated_computer_id,
+    computer_settings,
     enabled,
     ensure_awake,
     issue_pairing_token,
@@ -344,7 +346,7 @@ async def _owned_agent(
     agent = await db.scalar(statement)
     if agent is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "executionAgent.notFound")
-    if not enabled(agent, settings):
+    if not await enabled(db, agent, settings):
         raise ApiError(status.HTTP_403_FORBIDDEN, "executionAgent.disabled")
     if access == "manage" and agent.integrated:
         raise ApiError(status.HTTP_403_FORBIDDEN, "executionAgent.managed")
@@ -365,7 +367,7 @@ async def create_execution_agent(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     response: Response,
 ) -> dict:
-    settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
+    settings = await computer_settings(db, user.id, for_update=True)
     if not settings.personal_computers_allowed:
         raise ApiError(status.HTTP_403_FORBIDDEN, "executionAgent.disabled")
     await _validate_sudo_credential(db, user.id, payload.sudo_credential_id)
@@ -409,7 +411,7 @@ async def pair_execution_agent(
         .where(ExecutionAgent.id == payload.agent_id)
         .with_for_update()
     )
-    if agent is None or agent.revoked_at is not None or not enabled(agent, settings):
+    if agent is None or agent.revoked_at is not None or not await enabled(db, agent, settings):
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "executionAgent.pairingTokenInvalid")
     if agent.token_hash == payload.access_key_hash:
         await db.commit()
@@ -453,7 +455,7 @@ async def list_execution_agent_statuses(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ExecutionAgentStatuses:
-    general = await SettingsStore.load(db, GeneralSettings)
+    general = await computer_settings(db, user.id)
     rows = await db.execute(
         select(
             ExecutionAgent.id, ExecutionAgent.last_connected_at, ExecutionAgent.operations,
@@ -480,7 +482,7 @@ async def list_execution_agents(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
-    general = await SettingsStore.load(db, GeneralSettings)
+    general = await computer_settings(db, user.id)
     agents = (await db.scalars(select(ExecutionAgent).where(
         ExecutionAgent.user_id == user.id, ExecutionAgent.revoked_at.is_(None), allowed_agents(general),
     ).order_by(ExecutionAgent.created_at, ExecutionAgent.id))).all()
@@ -602,7 +604,7 @@ async def complete_execution_agent_maintenance(
         or not secrets.compare_digest(agent.token_hash, token_hash)
     ):
         raise ApiError(401, "executionAgent.pairingTokenInvalid")
-    if not enabled(agent, settings):
+    if not await enabled(db, agent, settings):
         raise ApiError(403, "executionAgent.disabled")
     if agent.integrated:
         raise ApiError(403, "executionAgent.managed")
@@ -725,14 +727,7 @@ async def _authenticate(token: str | None) -> tuple[UUID, str] | None:
         return None
     token_hash = hash_token(token)
     async with AsyncSessionFactory() as db:
-        settings = await SettingsStore.load(db, GeneralSettings)
-        agent_id = await db.scalar(
-            select(ExecutionAgent.id).where(
-                ExecutionAgent.token_hash == token_hash,
-                ExecutionAgent.revoked_at.is_(None),
-                allowed_agents(settings),
-            )
-        )
+        agent_id = await authenticated_computer_id(db, token_hash)
     return (agent_id, token_hash) if agent_id is not None else None
 
 
@@ -751,7 +746,7 @@ async def _register_snapshot(
         )
         if agent is None or agent.revoked_at is not None:
             return None
-        if not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+        if not await enabled(db, agent):
             return None
         signed = hello.protocol_version == PROTOCOL_VERSION
         if agent.signing_required and not signed:

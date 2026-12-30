@@ -18,6 +18,7 @@ from mato_loop_backend.api.routes.events import router as events_router
 from mato_loop_backend.api.routes.execution_agents import router as execution_agents_router
 from mato_loop_backend.api.routes.general_settings import router as general_settings_router
 from mato_loop_backend.api.routes.git import router as git_router
+from mato_loop_backend.api.routes.groups import router as groups_router
 from mato_loop_backend.api.routes.health import router as health_router
 from mato_loop_backend.api.routes.instance_limits import router as instance_limits_router
 from mato_loop_backend.api.routes.integrations import router as integrations_router
@@ -77,6 +78,7 @@ api_router.include_router(channels_router, tags=["channels"])
 api_router.include_router(teams_channels_router, tags=["channels"])
 api_router.include_router(commands_router, tags=["commands"])
 api_router.include_router(git_router, tags=["git"])
+api_router.include_router(groups_router, prefix="/users", tags=["users"])
 api_router.include_router(users_router, tags=["users"])
 api_router.include_router(execution_agents_router, tags=["execution-agents"])
 api_router.include_router(instance_limits_router, tags=["instance-limits"])

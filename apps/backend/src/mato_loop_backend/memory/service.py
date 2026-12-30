@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Load, load_only, selectinload
 
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.memory.dream_history import (
     forget_memory_history,
     memory_snapshot,
@@ -1233,6 +1234,9 @@ class MemoryService:
     ) -> tuple[MemoryApprovalPayload, str, ChatSession, MemoryDreamRun, list[MemoryRecord]] | Literal["target_changed", "policy_changed"]:
         if approval.user_id != owner_id or approval.request_type != "memory_change":
             return "target_changed"
+        access = await group_access(db, owner_id)
+        if not access.memory:
+            return "policy_changed"
         try:
             payload = MemoryApprovalPayload.model_validate(approval.payload)
         except ValidationError:
@@ -1259,6 +1263,8 @@ class MemoryService:
             or dream_run.session_id != session.id
         ):
             return "target_changed"
+        if session.project_id is not None and not access.projects:
+            return "policy_changed"
         from mato_loop_backend.sessions.trust import effective_session_trust
 
         if await effective_session_trust(db, session) != payload.trust_level:

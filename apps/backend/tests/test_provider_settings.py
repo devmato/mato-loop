@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import ApiError, register_error_handlers
 from mato_loop_backend.api.routes import providers as provider_routes
 from mato_loop_backend.api.routes.providers import (
@@ -134,7 +135,7 @@ async def test_adaptive_provider_and_model_api(monkeypatch, scope, capability):
     user = SimpleNamespace(id=uuid4(), is_admin=scope == "instance")
     shared = LlmProviderConfig(name="Shared", adapter_type="openai-compatible")
     classifier = ModelConfig(provider_id=shared.id, model_id="small", supports_tools=False, capabilities={capability})
-    instance = AiProviderSettings(providers=[shared], models=[classifier], personal_providers_enabled=True)
+    instance = AiProviderSettings(providers=[shared], models=[classifier])
     personal = UserAiSettings()
     settings = instance if scope == "instance" else personal
     direct = LlmProviderConfig(name="Direct", adapter_type="openai-compatible")
@@ -418,7 +419,6 @@ async def test_internal_realtime_does_not_fall_back_to_media_defaults(
 
 async def test_internal_realtime_personal_targets_use_effective_owner_scope(monkeypatch, internal_voice_inventory) -> None:
     instance, payload = internal_voice_inventory
-    instance.personal_providers_enabled = True
     user = SimpleNamespace(id=uuid4(), is_admin=False)
     admin = SimpleNamespace(id=uuid4(), is_admin=True)
     personal_provider = LlmProviderConfig(
@@ -1586,7 +1586,7 @@ async def test_model_delete_clears_defaults_and_sessions_in_its_scope(
     settings = settings_type(providers=[provider], models=[model])
     defaults = (ModelDefaultsSettings if scope == "instance" else UserModelDefaultsSettings)(**{field: model.id for field in default_fields})
     defaults.dreaming_reasoning_effort = "low"
-    instance = settings if scope == "instance" else AiSettings(personal_providers_enabled=True)
+    instance = settings if scope == "instance" else AiSettings()
 
     async def load(_db, loaded_type, **_kwargs):
         if loaded_type is AgentProfilesSettings:
@@ -1675,24 +1675,13 @@ async def test_instance_provider_mutation_requires_admin(monkeypatch) -> None:
     assert exc_info.value.code == "auth.adminRequired"
 
 
-async def test_personal_provider_policy_read_exposes_only_personal_gate(
-    monkeypatch,
-) -> None:
-    settings = AiSettings(personal_providers_enabled=False)
-    settings.providers.append(
-        LlmProviderConfig(
-            name="Secret",
-            adapter_type="openai-compatible",
-            config={"base_url": "https://private.example/v1"},
-        )
-    )
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_personal_provider_policy_read_exposes_only_personal_gate(monkeypatch, allowed) -> None:
+    user = SimpleNamespace(id=uuid4(), is_admin=False)
+    access = group_access.FULL_ACCESS.model_copy(update={"personalProviders": allowed})
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
 
-    result = await get_personal_provider_policy(
-        SimpleNamespace(id=uuid4(), is_admin=False), _db()
-    )
-
-    assert result == {"personalProvidersEnabled": False}
+    assert await get_personal_provider_policy(user, _db()) == {"personalProvidersEnabled": allowed}
 
 
 @pytest.mark.parametrize("is_admin", [False, True])
@@ -1744,8 +1733,10 @@ async def test_owner_can_list_stored_providers_when_personal_creation_is_disable
         name="Mine", adapter_type="openai-compatible",
         config={"base_url": "https://mine.example/v1"},
     )
-    instance = AiSettings(providers=[instance_provider], personal_providers_enabled=False)
+    instance = AiSettings(providers=[instance_provider])
     personal = UserAiSettings(providers=[personal_provider])
+    access = group_access.FULL_ACCESS.model_copy(update={"personalProviders": False})
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
 
     async def load(_db, settings_type, **kwargs):
         if settings_type is UserAiSettings:
@@ -1761,6 +1752,9 @@ async def test_owner_can_list_stored_providers_when_personal_creation_is_disable
     assert [item["name"] for item in result["providers"]] == ["Mine"]
     assert result["providers"][0]["config"]["baseUrl"] == "https://mine.example/v1"
     assert result["availableProviders"][0]["config"] == {}
+    assert (await list_providers(_db(), user=user))["personalProvidersEnabled"] is False
+    with pytest.raises(ApiError, match="provider.personalDisabled"):
+        await set_provider_enabled(personal_provider.id, EnabledRequest(enabled=False), _db(), scope="personal", user=user)
 
 
 async def test_personal_provider_read_includes_effective_selection_catalog(
@@ -1791,7 +1785,6 @@ async def test_personal_provider_read_includes_effective_selection_catalog(
         default_model_id=instance_model.id,
         title_generation_model_id=instance_model.id,
     )
-    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=AiSettings(personal_providers_enabled=True)))
     monkeypatch.setattr(
         provider_routes, "_load_scoped_ai", AsyncMock(return_value=(personal, user.id))
     )

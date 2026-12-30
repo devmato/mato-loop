@@ -14,6 +14,7 @@ from mato_loop_backend.agent.run_support import approval_payload
 from mato_loop_backend.agent.session_secrets import session_secrets
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import permitted_owners, require_group_permission
 from mato_loop_backend.memory.service import MemoryApprovalEdit, MemoryService
 from mato_loop_backend.models import (
     AgentRun,
@@ -37,6 +38,7 @@ from mato_loop_backend.sessions.service import (
     SessionServiceError,
     get_owned_session,
 )
+from mato_loop_backend.sessions.state import project_session_clause
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     TrustLevel,
@@ -195,7 +197,10 @@ async def pending_approvals(
             select(ApprovalRequest, ChatSession)
             .outerjoin(ChatSession, ChatSession.id == ApprovalRequest.session_id)
             .where(ApprovalRequest.status == "pending")
-            .where(ApprovalRequest.user_id == user.id)
+            .where(ApprovalRequest.user_id == user.id, project_session_clause())
+            .where(~select(AgentRun.id).where(
+                AgentRun.id == ApprovalRequest.run_id, AgentRun.automation_origin,
+            ).exists() | ApprovalRequest.user_id.in_(permitted_owners("automations")))
             .where(ApprovalRequest.action_kind != "terminal_command")
             .order_by(ApprovalRequest.created_at)
         )
@@ -329,6 +334,8 @@ async def list_permissions(
     session = await db.get(ChatSession, session_id)
     if session is None or session.user_id != user.id:
         raise ApiError(404, "session.notFound")
+    if session.project_id is not None:
+        await require_group_permission(db, user.id, "projects")
     grants = list(
         (
             await db.execute(
@@ -396,7 +403,7 @@ async def all_permissions(
                 ApprovalRequest,
                 ApprovalRequest.id == PermissionGrant.source_approval_id,
             )
-            .where(ChatSession.user_id == user.id, ChatSession.parent_session_id.is_(None))
+            .where(ChatSession.user_id == user.id, ChatSession.parent_session_id.is_(None), project_session_clause())
             .where(PermissionGrant.run_id.is_(None) | PermissionGrant.run_id.in_(
                 select(AgentRun.id).where(AgentRun.status.in_(ACTIVE_RUN_STATUSES))
             ))

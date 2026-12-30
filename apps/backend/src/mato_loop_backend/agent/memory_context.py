@@ -30,6 +30,7 @@ from mato_loop_backend.agent.runtime_memory import (
     _recent_episode_overview_requested,
     _session_bootstrap_requested,
 )
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.memory.embeddings import EmbeddingError, embedding_client
 from mato_loop_backend.memory.episode_retrieval import (
@@ -94,7 +95,7 @@ async def prepare_memory_context(
         turn.overview_prefetched = turn.overview_runtime_state is not None
         turn.overview_has_more = bool((turn.overview_runtime_state or {}).get("hasMore"))
         return turn
-    if memory_state.read_enabled:
+    if memory_state.read_enabled and (await group_access(db, session.user_id)).allows("memory"):
         records = history.owned()
         overview_requested, continuation = _memory_overview(records)
         turn.scope = await MemoryService.scope(
@@ -207,6 +208,8 @@ async def prepare_memory_context(
                     semantic_enabled = False
                 finally:
                     mark("memoryEmbeddingMs", embedding_started)
+                if not (await group_access(db, session.user_id)).allows("memory"):
+                    return MemoryTurn(candidates=[(None, 0, 0)], historical_contexts=turn.historical_contexts)
             if rag_query and settings.automatic_memory_snippet_limit > 0:
                 search_started = time.monotonic()
                 automatic_memories = (

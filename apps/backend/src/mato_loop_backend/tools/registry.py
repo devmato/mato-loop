@@ -742,6 +742,14 @@ class ToolRegistry:
                     "Do not automatically retry HTTP 401/403, login, or CAPTCHA blocks. No audio/video/captions."
                 ),
             )
+
+    def builtin_access(self, settings: ToolSettings) -> list[tuple[ToolDefinition, bool]]:
+        """Check configured access without assuming a particular session or attached computer."""
+        return [
+            (definition, self._actions_enabled(definition, settings))
+            for definition in (*self._definitions.values(), *self._operation_definitions.values())
+        ]
+
     def catalog(
         self, tool_settings: ToolSettings, integration_settings: IntegrationSettings
     ) -> list[dict[str, Any]]:

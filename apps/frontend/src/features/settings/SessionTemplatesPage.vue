@@ -2,16 +2,14 @@
   <section>
     <header class="settings-section-header">
       <div><h2 class="text-h6 text-weight-bold q-my-none">Sessionvorlagen</h2><p class="text-body2 app-muted q-mb-none q-mt-xs">Agenten, Modelle, Memory und Worktree-Unterstützung für neue Sessions vorbelegen.</p></div>
-      <q-btn v-if="showManagement" unelevated no-caps color="primary" icon="add" label="Vorlage erstellen" :disable="blocked" @click="edit()" />
+      <q-btn unelevated no-caps color="primary" icon="add" label="Vorlage erstellen" :disable="blocked" @click="edit()" />
     </header>
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" class="q-mb-lg"><q-tab name="settings" label="Einstellungen" icon="settings" /><q-tab name="management" label="Verwaltung" icon="dashboard_customize" /></q-tabs>
-    <PersonalSettingsGate v-if="admin && !showManagement" :model-value="store.personalSettingsEnabled" title="Persönliche Sessionvorlagen erlauben" description="Benutzer können eigene Vorlagen erstellen und verwenden." :disabled="blocked" @update:model-value="setEnabled" />
     <div v-if="failed" class="text-body2 app-muted q-mb-md" role="status">
       <span v-if="!visibleTemplates.length">Sessionvorlagen konnten nicht geladen werden.</span>
       <q-btn flat no-caps color="primary" label="Sessionvorlagen erneut laden" @click="load" />
     </div>
     <q-banner v-if="personalBlocked" class="app-surface-tonal q-mb-md">Persönliche Sessionvorlagen sind deaktiviert. Vorhandene Vorlagen bleiben gespeichert.</q-banner>
-    <q-card v-if="showManagement" flat class="app-surface">
+    <q-card flat class="app-surface">
       <q-list separator>
         <q-item v-if="ready && !visibleTemplates.length"><q-item-section>Noch keine Sessionvorlagen vorhanden.</q-item-section></q-item>
         <q-item v-for="item in visibleTemplates" :key="item.id" class="q-py-md">
@@ -31,9 +29,9 @@
               <AppSelect :model-value="form.agentIds" outlined dense multiple use-chips emit-value map-options label="Verfügbare Agenten" :options="agentOptions" :disable="store.saving" :rules="[(value) => value?.length > 0 || 'Mindestens einen Agenten auswählen.']" @update:model-value="setAgents" />
               <AppSelect :model-value="form.keyboardAgentIds ?? form.agentIds" outlined dense multiple use-chips emit-value map-options label="Agenten für den Tastaturwechsel" :options="selectedAgentOptions" hint="Gilt nur für Strg/⌘ + . im Eingabefeld." persistent-hint :disable="store.saving" @update:model-value="setKeyboardAgents" />
               <AppSelect v-model="form.startAgentId" outlined dense emit-value map-options label="Startagent" :options="selectedAgentOptions" :disable="store.saving" />
-              <AppSelect v-model="form.memoryMode" outlined dense emit-value map-options label="Memory" :options="memoryOptions" :disable="store.saving" />
+              <AppSelect v-if="admin || auth.groupPermissions.memory !== false" v-model="form.memoryMode" outlined dense emit-value map-options label="Memory" :options="memoryOptions" :disable="store.saving" />
               <AppSelect v-model="form.assistantContext" outlined dense emit-value map-options label="Assistenzkontext" :options="assistantContextOptions" :disable="store.saving" />
-              <div>
+              <div v-if="admin || auth.groupPermissions.projects !== false">
                 <q-toggle v-model="form.worktreesEnabled" label="Worktrees verwenden" :disable="store.saving" />
                 <div class="text-caption app-muted">Erlaubt Worktrees für neue Projekt-Sessions. Die Vorauswahl kommt aus dem Projekt. Ohne diese Option starten Sessions lokal.</div>
               </div>
@@ -68,15 +66,13 @@ import { withRemovalNotice } from 'src/utils/notifications'
 import { randomUuid } from 'src/utils/random-id'
 import { useSessionTemplateStore } from './session-templates-store'
 import { useModelDefaultsStore } from './model-defaults-store'
-import PersonalSettingsGate from './PersonalSettingsGate.vue'
 import ChatModelFields from './ChatModelFields.vue'
 
 const { admin } = defineProps({ admin: Boolean })
 const auth = useAuthStore(), providers = useProviderStore(), agents = useAgentProfileStore(), store = useSessionTemplateStore(), models = useModelDefaultsStore(), $q = useQuasar()
 const { confirm } = useConfirm()
-const section = ref('settings'), ready = ref(false), failed = ref(false), dialogOpen = ref(false), form = ref({}), saved = ref('')
+const ready = ref(false), failed = ref(false), dialogOpen = ref(false), form = ref({}), saved = ref('')
 const scope = computed(() => admin ? 'instance' : 'personal')
-const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !store.personalSettingsEnabled)
 const blocked = computed(() => !ready.value || failed.value || store.loading || store.saving || personalBlocked.value)
 const removingId = ref(null)
@@ -134,9 +130,6 @@ async function remove(item) {
     await withRemovalNotice(() => store.remove(requestedScope, item.id), { success: 'Sessionvorlage gelöscht' })
   } catch { /* Central API toast. */ }
   finally { removingId.value = null }
-}
-async function setEnabled(enabled) {
-  try { await store.setPersonalEnabled(enabled); $q.notify({ type: 'positive', message: 'Einstellung gespeichert' }) } catch { /* Central API toast. */ }
 }
 onBeforeRouteLeave(discard)
 onBeforeRouteUpdate(discard)

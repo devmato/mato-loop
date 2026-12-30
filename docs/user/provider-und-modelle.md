@@ -2,7 +2,7 @@
 
 ## Tokenverbrauch ansehen
 
-Unter **Einstellungen > Tokenverbrauch** siehst du deinen gemeldeten Verbrauch; unter **Administration > Benutzer > Tokenverbrauch** sehen Administratoren alle Nutzer. Filtere nach Zeitraum, Provider, Modell oder Zweck; Administratoren können zusätzlich nach Benutzer filtern. Die Tabellen lassen sich nach ihren Spalten sortieren. Die Erfassung beginnt mit der Einführung dieser Funktion; ältere Anfragen werden nicht nachgetragen.
+Unter **Einstellungen > Modelle & Nutzung > Tokenverbrauch** siehst du deinen gemeldeten Verbrauch. Unter **Administration > Nutzung & Limits > Tokenverbrauch** sehen Administratoren den Verbrauch aller Konten. Filtere nach Zeitraum, Provider, Modell oder Zweck; Administratoren können zusätzlich nach Benutzer filtern. Die Tabellen lassen sich nach ihren Spalten sortieren. Die Erfassung beginnt mit der Einführung dieser Funktion; ältere Anfragen werden nicht nachgetragen.
 
 Wähle unter **Zeitraum** **Heute** für den Verbrauch seit Mitternacht oder **Datum auswählen** für einen einzelnen Kalendertag. Maßgeblich ist die Zeitzone deines Browsers. Dieselbe Auswahl findest du bei Providern mit Verbrauchsdaten unter **Verbrauch & Kosten**. Die Zeiträume von 7, 30 und 365 Tagen zählen dagegen vom Abfragezeitpunkt zurück.
 
@@ -18,7 +18,7 @@ Bei beiden Abfragen erhält der Agent, soweit für dich sichtbar, den letzten ge
 
 ## Provider verwalten
 
-**Administration > Provider** öffnet zunächst **Einstellungen** mit dem Schalter für persönliche Provider. Unter **Verwaltung** legen Administratoren gemeinsame Verbindungen an und verwalten deren Modelle. **Einstellungen > Provider** verwaltet ausschließlich deine eigenen Provider, auch für Administratoren. Deaktivierte persönliche Konfiguration bleibt gespeichert; gemeinsame Modelle bleiben verfügbar.
+Unter **Administration > Provider > Verwaltung** legen Administratoren gemeinsame Verbindungen an und verwalten deren Modelle. Mit dem [Gruppenrecht](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern) **Eigene Provider verwalten** richtest du unter **Einstellungen > Modelle & Nutzung > Provider** deine eigenen Provider ein. Deine Gruppe regelt den Zugriff auf gemeinsame Provider und das Festlegen eigener [Standardmodelle](#standardmodelle-und-sessionvorlagen) unabhängig davon.
 
 Aktiviere pro Chatmodell **Skriptmodus erlauben (experimentell)**, wenn das Modell vorhersehbare, aufeinander aufbauende Tool-Schritte per JavaScript bündeln darf. Für einzelne oder unabhängige Schritte sind direkte Aufrufe vorgesehen. Rückfragen und geschützte Eingaben bleiben immer direkt. Jeder Schritt nutzt die bestehenden Freigaben und bleibt im Verlauf sichtbar. Bei einem Fehler, einer Ablehnung oder einem Abbruch bleiben bereits ausgeführte Änderungen bestehen.
 
@@ -57,7 +57,7 @@ MatoLoop zeigt einen einmaligen Gerätecode und die ChatGPT-Anmeldeseite. Bestä
 
 Wähle für ein weiteres Konto erneut **Provider hinzufügen > ChatGPT Codex**. Vergib einen eigenen Namen, damit du die Zugänge in der Modellauswahl und in der Statuszeile auseinanderhalten kannst. Du kannst einen Eintrag ohne Neuanmeldung umbenennen. **Verbindung trennen** betrifft nur den bearbeiteten Eintrag.
 
-Öffne unter **Einstellungen > Provider** im Aktionsmenü des verbundenen Providers **Verbrauch & Kosten**. Der Dialog zeigt die verbleibende Codex-Kontoquote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
+Öffne unter **Einstellungen > Modelle & Nutzung > Provider** im Aktionsmenü des verbundenen Providers **Verbrauch & Kosten**. Der Dialog zeigt die verbleibende Codex-Kontoquote und die Reset-Zeiten der gemeldeten Limitfenster. Das 5-Stunden-Fenster wird bei Pro-Tarifen nicht angezeigt. Für ein instanzweit verbundenes Konto ist die Quote nur für Administratoren sichtbar, unter **Administration > Provider > Verwaltung** oder in der Composer-Statuszeile.
 
 Bis zum Reset zeigt die Statuszeile den zuletzt gemeldeten Kontingentwert. Der Tooltip des jeweiligen Limits zeigt den nächsten Reset in deiner lokalen Zeit, sofern er bekannt ist. Fehlt ein Kontingentwert, zeigt die Statuszeile einen leeren Balken und „–“. Im Quotendialog kannst du mit **Aktualisieren** neu abfragen und den Zeitpunkt des letzten bekannten Stands einsehen.
 
@@ -163,7 +163,7 @@ Das Mikrofon-Audio geht direkt an den Realtime-Dienst und kann nicht textlich ps
 5. Wähle unter **Stimme** eine gemeldete Stimme aus. Meldet der Dienst keine Stimmen, trage die genaue Stimmkennung ein. Du kannst mehrere solcher Sprachmodelle unter demselben Provider anlegen.
 6. Wähle das gewünschte Modell unter **Standardmodelle > Echtzeit-Sprachmodus** und starte den [Sprachmodus](anhaenge-und-medien.md#echtzeit-sprachgesprache) über das Headset.
 
-Wie bei Sprachnachrichten verwendet die Transkription deine **Bevorzugte Sprache** aus den **Grundeinstellungen**, sofern du eine festgelegt hast. Wenn die Sprachausgabe selbst als Eingabe erkannt wird, probiere Kopfhörer aus.
+Wie bei Sprachnachrichten verwendet die Transkription deine **Bevorzugte Sprache** unter **Einstellungen > Allgemein > Grundeinstellungen**, sofern du eine festgelegt hast. Wenn die Sprachausgabe selbst als Eingabe erkannt wird, probiere Kopfhörer aus.
 
 „Intern“ bedeutet, dass MatoLoop die Komponenten verbindet, nicht dass alle Dienste lokal laufen. Unterstützen Chatmodell und Provider Audioeingabe zusammen mit Tools, kann das Chatmodell den Mikrofonbeitrag direkt als WAV erhalten. Audio lässt sich nicht textlich pseudonymisieren. Wähle ein Chatmodell ohne Audioeingabe, wenn nur die gewählte Transkription dein Mikrofon-Audio erhalten soll.
 
@@ -238,11 +238,11 @@ Meldet ein OpenAI-kompatibler Provider wie DeepSeek das Kontextfenster über `co
 
 **Vor einem Modell- oder Profilwechsel:** Das gewählte Chatmodell kann auch private Inhalte aus dem bisherigen Verlauf dieser Session erhalten. Prüfe deshalb, [was du mit der Modellwahl freigibst](freigaben-und-datenfreigabe.md#was-du-mit-der-modellwahl-freigibst). Bleibt die Auswahl bei einem privaten Verlauf leer, wähle das Chatmodell selbst. Bei aktiver Sperre für öffentliche Chatmodelle muss es ein privates Modell sein.
 
-Unter **Administration > Provider > Einstellungen > Modelltrennung** legst du die Vertrauenslevel fest. **Grundeinstellungen** enthält weiterhin einen direkten Link zu diesem Bereich. Dort steht die öffentliche Adresse an erster Stelle. **Kennungen und Secrets pseudonymisieren** bleibt unabhängig einstellbar. Modelle können den Providerwert übernehmen oder überschreiben.
+Unter **Administration > Provider > Einstellungen > Modelltrennung** legst du die Vertrauenslevel fest. Unter **Administration > Allgemein > Grundeinstellungen** findest du die öffentliche Adresse und einen direkten Link zur Modelltrennung. **Kennungen und Secrets pseudonymisieren** bleibt unabhängig einstellbar. Modelle können den Providerwert übernehmen oder überschreiben.
 
 ## Standardmodelle und Sessionvorlagen
 
-Gemeinsame Zuordnungen stehen unter **Administration > Standardmodelle > Verwaltung**, erlaubte persönliche Vorgaben unter **Einstellungen > Standardmodelle**. Die administrative Einstellungsseite steuert die persönliche Freigabe. Zwecke sind:
+Gemeinsame Zuordnungen stehen unter **Administration > Standardmodelle**. Mit dem Gruppenrecht **Standardmodelle festlegen** wählst du unter **Einstellungen > Modelle & Nutzung > Standardmodelle** persönliche Vorgaben für folgende Zwecke:
 
 - Agent und Reasoning-Vorgabe.
 - Subagenten.
@@ -269,7 +269,9 @@ Die **Reasoning-Stufe** neben **Memory / Dreaming** gilt für Memory-Extraktion,
 
 **Bilder** legt das gemeinsame Standardmodell für Bilderzeugung und Bildbearbeitung fest. Unter **Abweichendes Modell für Bildbearbeitung** kannst du ein ausführbares, bildbearbeitungsfähiges Modell wählen. **Automatische Auswahl** übernimmt zunächst eine globale Bearbeitungsvorgabe; ohne diese verwendet die Bildbearbeitung das gemeinsame Bildmodell, sofern es Bildbearbeitung unterstützt. Eine persönliche Vorgabe für **Bilder** ersetzt keine geerbte globale Bearbeitungsvorgabe. Die bestehenden aktiven Modell-Fallbacks bleiben erhalten.
 
-**Sessionvorlagen** wählen verfügbare Agenten, Startagent, Memory und optionale Chatmodell-/Reasoning-Werte. **Allgemein** bietet Allgemein/Sysadmin und volles Memory. **Coding** bietet Plan/Build/Interactive und startet mit Plan. Der mitgelieferte Memory-Modus ist [**Lesen auf Abruf**](memory-und-dreaming.md#session-modi). Gespeicherte Einstellungen bleiben erhalten; Änderungen an einer Vorlage gelten nur für neue Sessions.
+Mit dem Gruppenrecht **Eigene Sessionvorlagen** bearbeitest du deine Vorlagen unter **Einstellungen > Agenten > Sessionvorlagen**. Ohne dieses Recht kannst du weiterhin verfügbare gemeinsame Vorlagen nutzen. Administratoren verwalten sie unter **Administration > Sessionvorlagen**.
+
+Lege verfügbare Agenten, Startagent, Memory und optional Chatmodell und Reasoning-Stufe fest. **Allgemein** bietet Allgemein/Sysadmin und volles Memory. **Coding** bietet Plan/Build/Interactive und startet mit Plan. Der mitgelieferte Memory-Modus ist [**Lesen auf Abruf**](memory-und-dreaming.md#session-modi). Gespeicherte Einstellungen bleiben erhalten; Änderungen an einer Vorlage gelten nur für neue Sessions.
 
 **Agenten für den Tastaturwechsel** legt fest, zwischen welchen Profilen du im Eingabefeld mit **Strg/⌘ + .** wechselst. In **Coding** sind das standardmäßig Plan und Build, sonst alle verfügbaren Agenten. Ist ein Profil außerhalb der Auswahl aktiv, ändert der Shortcut nichts. Alle verfügbaren Profile bleiben im Menü auswählbar.
 

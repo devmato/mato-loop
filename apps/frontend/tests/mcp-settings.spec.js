@@ -15,6 +15,7 @@ import Dialog from '../src/features/mcp/McpServerDialog.vue'
 import Sessions from '../src/features/mcp/McpSessionsDialog.vue'
 import Settings from '../src/features/mcp/McpSettingsPage.vue'
 import { useMcpServerStore } from '../src/stores/mcp-servers'
+import { useAuthStore } from '../src/stores/auth'
 import { api } from 'src/boot/axios'
 import { absolutePathRule } from '../src/features/mcp/stdio-config'
 
@@ -151,9 +152,7 @@ it('only ends idle processes after confirmation and keeps other rows if the refr
 
 it('allows only scoped deletion after a local server computer was removed', async () => {
   const revoked = { ...local, available: true, deletedComputer: true }
-  api.get.mockImplementation(async (url) => ({ data: url === '/mcp/settings'
-    ? { personalAllowed: true }
-    : url === '/mcp/servers/visible' ? { servers: [revoked] } : { items: [] } }))
+  api.get.mockImplementation(async (url) => ({ data: url === '/mcp/servers/visible' ? { servers: [revoked] } : { items: [] } }))
   let rejectDeletion
   api.delete.mockReturnValue(new Promise((_, reject) => { rejectDeletion = reject }))
   confirm.mockResolvedValue(true)
@@ -161,11 +160,11 @@ it('allows only scoped deletion after a local server computer was removed', asyn
   document.querySelector('[aria-label="Aktionen für Lokale Tools"]').click()
   await vi.waitUntil(() => document.querySelector('.q-menu .q-item'))
   const action = (label) => [...document.querySelectorAll('.q-menu .q-item')].find((item) => item.textContent.includes(label))
-  const servers = useMcpServerStore(pinia)
-  servers.personalAllowed = false
+  const auth = useAuthStore(pinia)
+  auth.groupPermissions.personalMcp = false
   await nextTick()
   expect(action('Löschen').getAttribute('aria-disabled')).toBe('true')
-  servers.personalAllowed = true
+  auth.groupPermissions.personalMcp = true
   await nextTick()
   expect({
     hint: root.textContent.includes('Computer entfernt'),

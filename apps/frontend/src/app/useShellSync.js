@@ -3,6 +3,7 @@ import { useQuasar } from 'quasar'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useApprovalStore } from 'stores/approvals'
+import { useAuthStore } from 'stores/auth'
 import { useAutomationStore } from 'stores/automations'
 import { useBrowserStore } from 'stores/browser'
 import { useChatStore } from 'src/features/chat/store'
@@ -43,6 +44,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
   const router = useRouter()
   const identity = useAgentIdentityStore()
   const approvals = useApprovalStore()
+  const auth = useAuthStore()
   const automations = useAutomationStore()
   const browser = useBrowserStore()
   const chat = useChatStore()
@@ -312,6 +314,7 @@ export function useShellSync({ drawerOpen, controlCenterVisible, inAppOwner, sho
     const projectChanges = changes.filter(change => change.resource === 'project_summaries' && change.projectId)
     const requests = []
     const reload = (resource, request, sessionId = null) => requests.push({ resource, sessionId, request })
+    if (auth.authenticated && (all || resources.has('users'))) reload('users', auth.fetchMe(config))
     const shellJobSessionId = shellJobs.sessionId
     if (shellJobSessionId && shellJobSessionId === routeSessionId.value && route.name === 'chat'
       && (all || changes.some(change => change.resource === 'shell_jobs' && (!change.sessionId || change.sessionId === shellJobSessionId)))) {

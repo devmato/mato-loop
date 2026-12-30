@@ -69,7 +69,7 @@ Herkunft einer Nachricht. Übertrage keine Geheimnisse als Chattext.
    Sichere sofort dessen **Wert** im Secret-Speicher; die Geheimnis-ID ist kein
    Ersatz. Für den persönlichen Botchat brauchst du weder eine
    Benutzer-OAuth-Anmeldung noch zusätzliche Microsoft-Graph-Berechtigungen.
-2. **Verwaltetes Relay:** [Kopple das Relay](betrieb-und-datensicherung.md#separates-relay-bereitstellen) und aktiviere **Microsoft Teams** unter **Administration > Relay**. Gib beide IDs und das Clientgeheimnis ein. MatoLoop erzeugt den Teams-Token und übernimmt die Verbindungsdaten für den Kanal. Einen bestehenden statischen Kanal überschreibt es nicht. Erlaube im Reverse Proxy Anfragen bis 20 MiB und Wartezeiten über 40 Sekunden. Fahre mit Schritt 4 fort.
+2. **Verwaltetes Relay:** [Kopple das Relay](betrieb-und-datensicherung.md#separates-relay-bereitstellen) und aktiviere **Microsoft Teams** unter **Administration > Kommunikation > Relay**. Gib beide IDs und das Clientgeheimnis ein. MatoLoop erzeugt den Teams-Token und übernimmt die Verbindungsdaten für den Kanal. Einen bestehenden statischen Kanal überschreibt es nicht. Erlaube im Reverse Proxy Anfragen bis 20 MiB und Wartezeiten über 40 Sekunden. Fahre mit Schritt 4 fort.
 
    **Statisches Relay als Alternative:** Lege auf dem Relay-Host außerhalb des Checkouts ein geschütztes Verzeichnis
    mit den Dateien `client-secret` und `relay-token` an. Die erste Datei enthält
@@ -105,7 +105,7 @@ Herkunft einer Nachricht. Übertrage keine Geheimnisse als Chattext.
    für die kommerzielle Cloud. Prüfe, dass `https://DEIN-RELAY/health`
    erreichbar ist. Veröffentliche keinen MatoLoop-Endpunkt und deaktiviere
    nicht die Microsoft-Authentifizierung.
-5. Öffne in MatoLoop **Administration > Kanäle > Verwaltung >
+5. Öffne in MatoLoop **Administration > Kommunikation > Kanäle >
    Teams-Relay konfigurieren**. Nur beim **statischen Relay** gibst du hier die
    Relay-URL, dieselben Microsoft-IDs und den separaten Relay-Token ein.
    **Gespeicherte Verbindung testen** prüft Relay und IDs. Aktiviere anschließend
@@ -125,7 +125,7 @@ Für einen internen Rollout brauchst du keinen öffentlichen Store-Eintrag.
    erreichbare HTTPS-Links zu Website, Datenschutz und Nutzungsbedingungen
    an. Wähle **ZIP herunterladen**. Die ZIP übernimmt die gespeicherte
    Microsoft-App-ID, den **globalen Agentennamen** und das Logo aus
-   **Darstellung**. Für das weiße Symbol in der Teams-App-Leiste eignet sich
+   **Administration > Allgemein > Darstellung**. Für das weiße Symbol in der Teams-App-Leiste eignet sich
    ein Logo auf transparentem Grund. Ohne eigenes Logo verwendet der Export
    die MatoLoop-Standardsymbole. Das Paket enthält **keine Zugangsdaten**.
    Passe für den Namen und das Symbol am Bot separat das
@@ -232,7 +232,7 @@ Antworttextes werden unter Umständen nicht angezeigt. Tool-Argumente und
 -Ergebnisse bleiben in MatoLoop. Während eines offenen Streams sendet MatoLoop
 keinen zusätzlichen Schreibstatus. Lehnt Teams den Stream-Abschluss ab, kann
 die fertige Antwort als separate Nachricht erscheinen. Schalte in
-**Administration > Kanäle > Verwaltung > Teams-Relay konfigurieren**
+**Administration > Kommunikation > Kanäle > Teams-Relay konfigurieren**
 **Live-Antworten in Teams** aus, um nur den Schreibstatus und die fertige
 Antwort zu senden. Bestehende Kopplungen bleiben dabei erhalten. Bei aktiver
 Pseudonymisierung wird Antworttext erst nach Fertigstellung gesendet. Lange
@@ -340,6 +340,6 @@ sein. Ein laufender Auftrag wird durch diese Befehle nicht unterbrochen.
 
 ## Administrative Freigabe
 
-Kommunikationskanäle sind global zunächst deaktiviert, auch für Administratoren. Aktiviere **Kommunikationskanäle aktivieren** unter **Administration > Kanäle > Einstellungen**. **Verwaltung** enthält die Anbieterfreigaben; Telegram ist standardmäßig erlaubt, braucht aber weiterhin die globale Aktivierung.
+Kommunikationskanäle sind global zunächst deaktiviert, auch für Administratoren. Schalte unter **Administration > Kommunikation > Kanäle** die Option **Kommunikationskanäle aktivieren** ein und gib auf derselben Seite die gewünschten Anbieter frei. Telegram ist standardmäßig erlaubt, braucht aber weiterhin die globale Aktivierung.
 
 Deaktivierung erhält Verbindungen, verschlüsselte Zugangsdaten und Anbieterfreigaben. Empfang, Zustellung, Kopplung und persönliche Kanaltests sind dann gesperrt; der administrative Relay-Verbindungstest bleibt zur Fehlersuche verfügbar. Offene externe Zustellungen werden beendet und beim Reaktivieren nicht nachgeholt. Automationsziele fallen auf das gespeicherte App-Ergebnis zurück; Aufträge und Ergebnisse bleiben in ihrer normalen Session verfügbar.

@@ -1,13 +1,14 @@
 <template>
   <section class="relative-position" :aria-busy="loading">
-    <q-toolbar class="settings-detail-toolbar q-px-none q-mb-md">
-      <q-btn flat round dense icon="arrow_back" aria-label="Zurück zu den Skills" :disable="busy" :to="{ name: listRoute }" />
-      <div class="col q-px-sm">
-        <div class="skill-name text-h6 text-weight-bold">{{ editingSkill ? skillDisplayName(editingSkill) : isCreate ? 'Skill erstellen' : 'Skill bearbeiten' }}</div>
-        <div class="text-body2 app-muted">{{ admin ? 'Global – für alle Benutzer' : 'Persönlich' }} · SKILL.md und Begleitdateien</div>
-      </div>
-      <div class="settings-scope-actions row items-center q-gutter-sm">
-        <q-btn v-if="editingSkill" flat no-caps no-wrap icon="download" label="Paket herunterladen" :disable="busy" @click="exportSkill" />
+    <q-toolbar class="settings-detail-toolbar skill-toolbar q-px-none q-mb-md">
+      <SettingsDetailHeading :title="editingSkill ? skillDisplayName(editingSkill) : isCreate ? 'Skill erstellen' : 'Skill bearbeiten'"
+        back-label="Zurück zu den Skills" :disable="busy" :to="{ name: listRoute }">
+        {{ admin ? 'Global – für alle Benutzer' : 'Persönlich' }} · SKILL.md und Begleitdateien
+      </SettingsDetailHeading>
+      <div class="settings-scope-actions row items-center">
+        <q-btn v-if="editingSkill" flat no-caps no-wrap aria-label="Paket herunterladen" :disable="busy" @click="exportSkill">
+          <q-icon name="download" /><span class="q-ml-sm">Paket<span class="download-label"> herunterladen</span></span>
+        </q-btn>
         <q-btn v-if="!readonly" unelevated no-caps no-wrap color="primary" icon="save" label="Speichern" :loading="saving" :disable="writeBlocked || binary || (!isCreate && !dirty)" @click="saveSkill" />
       </div>
     </q-toolbar>
@@ -58,6 +59,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { exportFile, useQuasar } from 'quasar'
 import WorkspaceFileEditor from 'src/features/files/components/WorkspaceFileEditor.vue'
+import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { skillDisplayName } from 'src/features/skills/skill-display'
@@ -83,8 +85,8 @@ const loadFailed = ref(false)
 const notFound = ref(false)
 const saving = ref(false)
 const busy = computed(() => loading.value || saving.value || skills.saving)
-const readonly = computed(() => admin.value ? !auth.isAdmin : !auth.isAdmin && !skills.personalSkillsEnabled)
-const writeBlocked = computed(() => !loaded.value || !skills.settingsLoaded || readonly.value || busy.value)
+const readonly = computed(() => admin.value ? !auth.isAdmin : auth.groupPermissions.skills === false)
+const writeBlocked = computed(() => !loaded.value || readonly.value || busy.value)
 const document = ref('')
 const original = ref('')
 const selectedPath = ref('SKILL.md')
@@ -109,7 +111,7 @@ async function load() {
   editingSkill.value = null
   skills.selectScope(scope.value)
   try {
-    const [data] = await Promise.all([skills.fetchSkills(scope.value), skills.fetchSettings()])
+    const data = await skills.fetchSkills(scope.value)
     if (token !== loadToken) return
     if (!isCreate.value) {
       editingSkill.value = data.items.find((skill) => skill.id === route.params.skillId && skill.scope === scope.value)
@@ -233,8 +235,14 @@ onBeforeRouteLeave(confirmLeave)
 </script>
 
 <style scoped>
-.skill-name {
-  overflow-wrap: anywhere;
+.skill-toolbar {
+  container-type: inline-size;
+}
+
+@container (max-width: 40rem) {
+  .download-label {
+    display: none;
+  }
 }
 
 .skill-editor-content {

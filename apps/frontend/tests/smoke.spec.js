@@ -88,7 +88,7 @@ describe('MatoLoop frontend scaffold', () => {
     ])
     expect(routes.find((route) => route.name === 'markdown-print')?.path).toBe('/print/markdown')
     expect(appRoute.children.find((route) => route.name === 'admin')?.meta.requiresAdmin).toBe(true)
-    expect(adminRoutes.map((route) => route.name)).toEqual(['admin-general', 'admin-appearance', 'admin-notifications', 'admin-users', 'admin-login-providers', 'admin-providers', 'admin-model-defaults', 'admin-computers', 'admin-tools', 'admin-integrations', 'admin-mcp', 'admin-skills', 'admin-personas', 'admin-agents', 'admin-session-templates', 'admin-channels', 'admin-relay', 'admin-instance-limits'])
+    expect(adminRoutes.map((route) => route.name)).toEqual(['admin-general', 'admin-appearance', 'admin-notifications', 'admin-users', 'admin-groups', 'admin-login-providers', 'admin-providers', 'admin-model-defaults', 'admin-computers', 'admin-tools', 'admin-integrations', 'admin-mcp', 'admin-skills', 'admin-personas', 'admin-agents', 'admin-session-templates', 'admin-channels', 'admin-relay', 'admin-token-usage', 'admin-instance-limits'])
     expect(settingsRoutes.find((route) => route.name === 'settings-notifications')?.meta.requiresAdmin).toBe(true)
     expect(settingsRoutes.find((route) => route.name === 'settings-debug-access')?.meta.requiresAdmin).toBe(true)
     expect(settingsRoutes.find((route) => route.name === 'settings-tools')?.meta.requiresAdmin).toBeUndefined()
@@ -122,6 +122,10 @@ describe('MatoLoop frontend scaffold', () => {
     expect(router.resolve('/settings/users').matched.at(-1).path).toBe('/:catchAll(.*)*')
     expect(router.resolve('/admin/users').name).toBe('admin-users')
     expect(router.resolve('/admin/users').meta.requiresAdmin).toBe(true)
+    expect(router.resolve('/admin/token-usage')).toMatchObject({ name: 'admin-token-usage', meta: { requiresAdmin: true } })
+    for (const [path, name] of [['/admin/groups', 'admin-groups'], ['/admin/groups/new', 'admin-group-create'], ['/admin/groups/user', 'admin-group-edit']]) {
+      expect(router.resolve(path)).toMatchObject({ name, meta: { requiresAdmin: true } })
+    }
     expect(router.resolve('/admin/instance-limits').meta.requiresAdmin).toBe(true)
     expect(router.resolve('/admin/appearance').meta.requiresAdmin).toBe(true)
     expect(router.resolve('/admin/providers').meta.requiresAdmin).toBe(true)

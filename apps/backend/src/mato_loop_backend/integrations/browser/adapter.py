@@ -13,7 +13,6 @@ from uuid import UUID
 
 from anyio import CancelScope
 from pydantic import Field, ValidationError, model_validator
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.execution.browser_contracts import (
@@ -38,6 +37,7 @@ from mato_loop_backend.execution.manager import execution_agent_connections
 from mato_loop_backend.execution.protocol import WireModel
 from mato_loop_backend.execution.provisioning import owned_computer
 from mato_loop_backend.files.service import FileRoot
+from mato_loop_backend.group_access import group_access, integration_agents
 from mato_loop_backend.integrations.contracts import IntegrationAdapterDefinition, ToolContribution
 from mato_loop_backend.integrations.service import _load_integrations
 from mato_loop_backend.media.attachments import validate_image
@@ -49,7 +49,7 @@ from mato_loop_backend.settings import (
     SettingsStore,
     UserIntegrationSettings,
 )
-from mato_loop_backend.settings.effective import personal_settings_allowed
+from mato_loop_backend.settings.effective import is_admin_account
 from mato_loop_backend.tools.actions import ToolAction
 
 
@@ -58,12 +58,14 @@ async def browser_settings(
     require_available: bool = True,
     expected_instance: IntegrationInstance | None = None,
 ) -> UserIntegrationSettings:
+    if not (await group_access(db, owner_id)).allows("personalIntegrations"):
+        raise ExecutionClientError("browser.unavailable")
     if require_available:
         global_settings = await SettingsStore.load(db, IntegrationSettings)
         availability = global_settings.availability_for("browser")
         if availability != IntegrationAdapterAvailability.FULL and not (
             availability == IntegrationAdapterAvailability.INSTANCE_ONLY
-            and await personal_settings_allowed(db, owner_id, False)
+            and await is_admin_account(db, owner_id)
         ):
             raise ExecutionClientError("browser.unavailable")
     return await _load_integrations(
@@ -128,11 +130,8 @@ class BrowserIntegrationService:
         settings = await browser_settings(db, owner_id, for_update=True, expected_instance=expected_instance)
         instance = _find(settings, integration_id)
         # Existing bindings can still be managed while the computer is disabled.
-        if await db.scalar(select(ExecutionAgent.id).where(
-            ExecutionAgent.id == instance.execution_agent_id,
-            ExecutionAgent.user_id == owner_id,
-            ExecutionAgent.revoked_at.is_(None),
-        )) is None:
+        agents = integration_agents(owner_id, await group_access(db, owner_id))
+        if await db.scalar(agents.where(ExecutionAgent.id == instance.execution_agent_id)) is None:
             raise ExecutionClientError("executionAgent.notFound")
         if changes.get("execution_agent_id", instance.execution_agent_id) != instance.execution_agent_id:
             raise ExecutionClientError("browser.bindingChanged")
@@ -152,6 +151,9 @@ class BrowserIntegrationService:
 
         settings = await browser_settings(db, owner_id, for_update=True, require_available=False)
         instance = _find(settings, integration_id)
+        agents = integration_agents(owner_id, await group_access(db, owner_id), include_revoked=True)
+        if await db.scalar(agents.where(ExecutionAgent.id == instance.execution_agent_id)) is None:
+            raise ExecutionClientError("executionAgent.notFound")
         settings.instances.remove(instance)
         tools = await _load_tools(db, owner_id, for_update=True)
         tools.resource_labels.pop(str(integration_id), None)

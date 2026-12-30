@@ -171,13 +171,15 @@ with its existing identity, but does not run a retry service after uninstallatio
 
 ## Integrated computers
 
-**Administration > Computer** controls integrated computers (off by default) and independently permits personal computers (on by default). The bundled container runs `matoloop_agent.supervisor`, not the standalone update launcher. Update it through the image. Only the supervisor needs elevated privileges. It assigns a persistent, non-recycled UID/GID per account, creates a private home and drops supplementary groups and privileges before starting each Agent.
+Integrated computers require both `integratedComputer` group access and provisioning under **Administration > Computer** (off by default). Personal computers require `personalComputers` group access. The independent emergency stop (`personalComputersAllowed=false`, inactive by default) disconnects personal computers and blocks new connections for everyone, including administrators. It changes neither group permissions nor integrated computer provisioning.
+
+The bundled container runs `matoloop_agent.supervisor`, not the standalone update launcher. Update it through the image. Only the supervisor needs elevated privileges. It assigns a persistent, non-recycled UID/GID per account, creates a private home and drops supplementary groups and privileges before starting each Agent.
 
 On first use the supervisor derives a Linux login from the MatoLoop username (before `@`), using up to 32 lowercase ASCII letters, digits, hyphens and underscores, starting with a letter. Unusable, reserved or taken names fall back to `mato<uid>`. The private `.matoloop-uids.json` ledger binds the UID and login to the account ID, not the current username. Numeric entries retain their original `mato<uid>` login and home.
 
 Back up the entire `/home` mount including `.matoloop-uids.json` with the matching database. Do not share either mount across instances. Separate UIDs protect private files, not login names, loopback services, process visibility or resource usage.
 
-The supervisor updates `heartbeat` in the root-only `/provisioning` directory every ten seconds. The backend atomically publishes `agents.json` for active accounts. Only the backend assigns the integrated flag; a partial unique index allows one integrated Agent per owner. Removing an assignment stops the user's processes without deleting their home.
+The supervisor updates `heartbeat` in the root-only `/provisioning` directory every ten seconds. The backend atomically publishes `agents.json` for eligible active accounts. Only the backend assigns the integrated flag; a partial unique index allows one integrated Agent per owner. Removing an assignment stops the user's processes without deleting their home.
 
 Only an authenticated owner can request a [factory reset](user/computer-und-terminal.md#integrierten-computer-zurucksetzen). The backend checks the confirmation, current revision, launcher availability and active runs. It revokes the old pairing and clears computer-specific working directories, checkout bindings and session grants, keeping the Agent ID and access policies. A pending reset is durable: the manifest carries `resetRevision`, wake and a fresh pairing token until the replacement pairs. Stopping the service does not cancel an accepted request.
 

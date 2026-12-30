@@ -62,7 +62,6 @@ class MediaTimeoutRequest(BaseModel):
 
 class ToolConfigurationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    personal_settings_enabled: bool = Field(default=False, alias="personalSettingsEnabled")
     private_permissions: AgentProfilePermissions = Field(default_factory=AgentProfilePermissions, alias="privatePermissions")
     public_permissions: AgentProfilePermissions = Field(default_factory=AgentProfilePermissions, alias="publicPermissions")
     shell_prefixes: ShellPrefixSettings = Field(default_factory=ShellPrefixSettings, alias="shellPrefixes")
@@ -121,7 +120,6 @@ def tool_configuration_payload(settings: ToolSettings, integrations: Integration
         for tool in group["tools"]:
             tool["available"] = settings.tool_availability.get(tool["name"], True)
     return {
-        "personalSettingsEnabled": settings.personal_settings_enabled,
         "toolPermissionPresets": {trust.value: getattr(settings, f"{trust.value}_permission_preset") for trust in TrustLevel},
         "presetOptions": preset_catalog(tool_registry.actions_by_capability),
         "privatePermissions": _tool_permissions_payload(settings.private_permissions, tool_registry.catalog(defaults, IntegrationSettings())),
@@ -218,9 +216,8 @@ async def update_tool_configuration(
             value = getattr(payload, field)
             _validate_permissions(value, _catalog_policies(tool_registry.catalog(settings, IntegrationSettings())), field)
             setattr(settings, field, value)
-    for field in ("personal_settings_enabled", "shell_prefixes"):
-        if field in payload.model_fields_set:
-            setattr(settings, field, getattr(payload, field))
+    if "shell_prefixes" in payload.model_fields_set:
+        settings.shell_prefixes = payload.shell_prefixes
     if "web_access" in payload.model_fields_set:
         settings.web_access = payload.web_access
     for field in MEDIA_FIELDS:

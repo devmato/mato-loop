@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from uuid import UUID
 
+from sqlalchemy import Select
+
+from mato_loop_backend.group_access import permitted_owners
 from mato_loop_backend.models import ChatSession, MemoryMode
 from mato_loop_backend.settings.models import (
     LlmProviderConfig,
@@ -9,6 +13,11 @@ from mato_loop_backend.settings.models import (
     MemorySettings,
     ModelConfig,
 )
+
+
+def memory_index_owners() -> Select[tuple[UUID]]:
+    """Filter before claiming a batch so paused owners cannot starve the index workers."""
+    return permitted_owners("memory")
 
 
 @dataclass(frozen=True, slots=True)

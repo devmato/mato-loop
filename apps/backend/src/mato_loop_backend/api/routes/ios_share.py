@@ -31,6 +31,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.sessions.contracts import SendMessageRequest, SessionCreateRequest
 from mato_loop_backend.sessions.service import ACTIVE_RUN_STATUSES, SessionServiceError
+from mato_loop_backend.sessions.state import permitted_owners, project_session_clause
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 
 DB = Annotated[AsyncSession, Depends(get_db_session)]
@@ -112,12 +113,14 @@ async def targets(user: ShareUser, db: DB, q: Annotated[str, Query(max_length=24
     personal = await SettingsStore.load(db, AssistantSettings, user_id=user.id)
     projects = select(Project.id, Project.name).where(
         Project.user_id == user.id, Project.archived_at.is_(None), Project.delete_at.is_(None),
+        Project.user_id.in_(permitted_owners("projects")),
     )
     chats = (
         select(ChatSession.id, ChatSession.title, Project.name)
         .outerjoin(Project, Project.id == ChatSession.project_id)
         .where(
             ChatSession.user_id == user.id, ChatSession.session_type == "chat",
+            project_session_clause(),
             ChatSession.parent_session_id.is_(None), ChatSession.id != personal.session_id,
             ChatSession.archived_at.is_(None), ChatSession.delete_at.is_(None),
             or_(ChatSession.project_id.is_(None), Project.user_id == user.id),

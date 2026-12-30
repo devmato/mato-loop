@@ -3,6 +3,7 @@ from uuid import uuid5
 
 from pydantic import Field, StringConstraints
 
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import Project, UserAccount
 from mato_loop_backend.permissions.policy import PermissionDisplayItem, PermissionRequest
 from mato_loop_backend.project_creation import persist_project
@@ -28,6 +29,8 @@ _PROJECT_CREATE = ToolAction(
 async def _create_project(arguments: ProjectCreateArguments, context: ToolContext) -> ToolResult:
     from mato_loop_backend.sessions.service import SessionServiceError
 
+    if not (await group_access(context.db, context.session.user_id)).allows("projects"):
+        return ToolResult.error("auth.groupDenied")
     try:
         run = await require_management_run(context)
     except SessionServiceError as exc:
@@ -48,6 +51,9 @@ async def _create_project(arguments: ProjectCreateArguments, context: ToolContex
     if user is None or not user.is_active:
         await db.rollback()
         return ToolResult.error("permission.denied")
+    if not (await group_access(db, user_id)).allows("projects"):
+        await db.rollback()
+        return ToolResult.error("auth.groupDenied")
     existing = await db.get(Project, project_id, populate_existing=True)
     if existing is None:
         await persist_project(db, id=project_id, user_id=user_id, name=arguments.name)

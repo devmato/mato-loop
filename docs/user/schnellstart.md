@@ -13,7 +13,7 @@ Ist bereits ein Modell eingerichtet, gehe zu Schritt 3. Andernfalls richte es al
 1. Öffne **Administration > Provider > Verwaltung** und lege deinen Provider an.
 2. Verbinde das Konto beziehungsweise trage Serveradresse und Zugangsdaten ein.
 3. Synchronisiere die Modelle, aktiviere ein Chatmodell mit Tool-Unterstützung und teste die Verbindung.
-4. Wähle es unter **Administration > Standardmodelle > Verwaltung** als Agentmodell und speichere.
+4. Wähle es unter **Administration > Standardmodelle** als Agentmodell und speichere.
 
 Die benötigten Angaben je Anbieter stehen unter [Provider und Modelle](provider-und-modelle.md).
 

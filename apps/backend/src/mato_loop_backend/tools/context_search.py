@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from mato_loop_backend.config import get_runtime_config
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.memory.embeddings import EmbeddingError, embedding_client
 from mato_loop_backend.memory.episode_retrieval import EpisodeRetrievalService
 from mato_loop_backend.memory.retrieval import MemoryRetrievalService, MemoryRetrieveMode
@@ -60,6 +61,11 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
     permissions = {}
     pending = set()
 
+    async def available(source: str) -> bool:
+        if not source_available(settings, source, memory_enabled=context.memory_read_enabled):
+            return False
+        return source != "memories" or (await group_access(context.db, context.session.user_id)).allows("memory")
+
     async def source_permission(source: str):
         if source == "memories":
             return memory_read_permission(context.session.user_id)
@@ -67,7 +73,7 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
 
     for source in requested_sources(arguments):
         statuses[source] = "unavailable"
-        if source_available(settings, source, memory_enabled=context.memory_read_enabled):
+        if await available(source):
             permission = permissions[source] = await source_permission(source)
             decision = await context.ask_handler(permission, check_only=True)
             if decision == PermissionDecision.ASK:
@@ -83,7 +89,7 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
         for source, status in statuses.items():
             if status != "searched":
                 continue
-            if not source_available(settings, source, memory_enabled=context.memory_read_enabled):
+            if not await available(source):
                 statuses[source] = "unavailable"
                 continue
             permission = await source_permission(source)
@@ -102,6 +108,10 @@ async def context_search(arguments: ContextSearchArguments, context: ToolContext
             vector = await embedding_client.embed_query(arguments.query)
         except EmbeddingError:
             semantic_enabled = False
+        if statuses.get("memories") == "searched" and not await available("memories"):
+            statuses["memories"] = "unavailable"
+            if statuses.get("sessions") != "searched":
+                return ToolResult.error("auth.groupDenied")
     memories = []
     sessions = []
     if statuses.get("memories") == "searched":

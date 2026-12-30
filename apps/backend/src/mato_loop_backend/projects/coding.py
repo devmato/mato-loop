@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from mato_loop_backend.db.session import AsyncSessionFactory
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.integrations.opencode.adapter import (
     OpenCodeConfig,
     OpenCodeSettingsError,
@@ -32,7 +33,7 @@ from mato_loop_backend.models import (
     ProjectPlanExecution,
     UserAccount,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, permitted_owners
 from mato_loop_backend.settings import (
     IntegrationAdapterAvailability,
     IntegrationSettings,
@@ -201,7 +202,9 @@ class ProjectCodingService:
     async def _personal_instance(
         db: AsyncSession, user_id: UUID, integration_id: UUID
     ) -> Any:
-        if integration_adapter("coding", "opencode") is None:
+        if integration_adapter("coding", "opencode") is None or not (
+            await group_access(db, user_id)
+        ).allows("personalIntegrations"):
             raise ProjectCodingError("integration.unavailable")
         try:
             global_settings = await SettingsStore.load(db, IntegrationSettings)
@@ -952,6 +955,7 @@ class CodingScheduler:
                         Project.archived_at.is_(None),
                         Project.delete_at.is_(None),
                         UserAccount.is_active.is_(True),
+                        Project.user_id.in_(permitted_owners("projects")),
                         ~active.exists(),
                     )
                     .order_by(
@@ -1144,6 +1148,11 @@ class CodingScheduler:
                 execution = await db.get(ProjectPlanExecution, execution_id)
                 project = await db.get(Project, execution.project_id) if execution else None
                 if execution is None or project is None or execution.status != "running":
+                    return
+                if not (await group_access(db, project.user_id)).allows("projects"):
+                    execution.status = "queued"
+                    execution.started_at = None
+                    await db.commit()
                     return
                 model_key = execution.model_key
                 model_variant = execution.model_variant

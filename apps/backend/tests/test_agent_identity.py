@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes import agent_identity as api
 from mato_loop_backend.models import UserAccount
@@ -23,12 +24,14 @@ from mato_loop_backend.settings import (
 )
 
 
-def settings_db(monkeypatch, instance, personal, *, admin=False, own_profile=None):
+def settings_db(monkeypatch, instance, personal, *, admin=False, own_profile=None, personas=True):
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=admin)
     async def load(_db, model, **_kwargs):
         return {AgentIdentitySettings: instance, UserAgentIdentitySettings: personal,
-                AgentProfilesSettings: AgentProfilesSettings(personal_agents_enabled=own_profile is not None),
+                AgentProfilesSettings: AgentProfilesSettings(),
                 UserAgentProfilesSettings: UserAgentProfilesSettings(profiles=[own_profile] if own_profile else [])}.get(model, model())
+    access = group_access.FULL_ACCESS.model_copy(update={"personas": admin or personas})
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
     monkeypatch.setattr(SettingsStore, "load", load)
     monkeypatch.setattr(SettingsStore, "load_optional", load)
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
@@ -64,12 +67,12 @@ def test_persona_precedence(global_override, personal_override, personal_default
     shared = PersonaProfile(name="Agent", instructions=global_override or "")
     own = PersonaProfile(name="Mine", instructions=personal_override or "")
     profile = AgentProfile(id=GENERAL_PROFILE_ID, name="Global agent", instructions="Task")
-    instance = AgentIdentitySettings(personas=[default, shared], default_persona_id=default.id, personal_personas_enabled=allowed,
+    instance = AgentIdentitySettings(personas=[default, shared], default_persona_id=default.id,
                                      profile_personas={} if global_override is None else {profile.id: shared.id})
     own_default = PersonaProfile(name="Default", instructions=personal_default or "")
     personal = UserAgentIdentitySettings(personas=[own, own_default], default_persona_id=own_default.id if personal_default is not None else None,
                                          profile_personas={} if personal_override is None else {profile.id: own.id})
-    assert resolve_agent_persona(instance, personal, profile).instructions == expected
+    assert resolve_agent_persona(instance, personal if allowed else None, profile).instructions == expected
 
 
 @pytest.mark.parametrize(("scope", "own_target", "own_persona"), [
@@ -94,8 +97,8 @@ async def test_persona_assignment_scopes(monkeypatch, scope, own_target, own_per
     ("personal", GENERAL_PROFILE_ID, False, "personaProfile.personalDisabled"),
 ])
 async def test_override_scope_and_gate(monkeypatch, scope, target, enabled, code):
-    instance = AgentIdentitySettings(personal_personas_enabled=enabled)
-    db, user = settings_db(monkeypatch, instance, UserAgentIdentitySettings())
+    instance = AgentIdentitySettings()
+    db, user = settings_db(monkeypatch, instance, UserAgentIdentitySettings(), personas=enabled)
     with pytest.raises(ApiError, match=code):
         await api.update_persona_override(target, api.PersonaAssignmentRequest(personaId=instance.default_persona_id), user, db, scope)
 
@@ -142,11 +145,11 @@ async def test_default_and_foreign_personas_are_protected(monkeypatch):
 @pytest.mark.parametrize("admin", [False, True])
 @pytest.mark.parametrize("use_default", [False, True])
 async def test_one_gate_controls_personas_assignments_and_name(monkeypatch, admin, use_default):
-    instance = AgentIdentitySettings(personal_personas_enabled=False)
+    instance = AgentIdentitySettings()
     persona = PersonaProfile(name="Mine", instructions="Mine")
     personal = UserAgentIdentitySettings(display_name="My name", personas=[persona], default_persona_id=persona.id if use_default else None,
                                          profile_personas={} if use_default else {GENERAL_PROFILE_ID: persona.id})
-    db, user = settings_db(monkeypatch, instance, personal, admin=admin)
+    db, user = settings_db(monkeypatch, instance, personal, admin=admin, personas=False)
     profile = AgentProfile(id=GENERAL_PROFILE_ID, name="Agent", instructions="Task")
     identity = await load_effective_agent_identity(db, user.id, profile)
     assert (identity.display_name, identity.persona.instructions) == (("My name", "Mine") if admin else ("MatoLoop", ""))
@@ -160,13 +163,16 @@ async def test_one_gate_controls_personas_assignments_and_name(monkeypatch, admi
             await api.update_persona(persona.id, api.PersonaRequest(name="Mine", instructions="Mine", setAsDefault=not use_default), user, db)
 
 
-async def test_settings_payload_inherits_personal_default_without_profile_override(monkeypatch):
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_settings_payload_inherits_personal_default_without_profile_override(monkeypatch, allowed):
     payload = api._settings_payload
     instance = AgentIdentitySettings()
     own = PersonaProfile(name="Own")
     personal = UserAgentIdentitySettings(personas=[own], default_persona_id=own.id,
                                          profile_personas={GENERAL_PROFILE_ID: instance.default_persona_id})
-    db, user = settings_db(monkeypatch, instance, personal)
+    db, user = settings_db(monkeypatch, instance, personal, personas=allowed)
     result = await payload(db, user, "personal", personal)
     profile = next(item for item in result["profiles"] if item["id"] == str(GENERAL_PROFILE_ID))
-    assert (result["personalDefaultPersonaId"], profile["inheritedPersonaId"]) == (str(own.id), str(own.id))
+    assert result["personalPersonasEnabled"] is allowed
+    assert result["personalDefaultPersonaId"] == str(own.id)
+    assert profile["inheritedPersonaId"] == str(own.id if allowed else instance.default_persona_id)

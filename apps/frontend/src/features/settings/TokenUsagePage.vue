@@ -1,12 +1,11 @@
 <template>
   <section>
-    <header v-if="!admin" class="settings-section-header">
+    <header class="settings-section-header">
       <div>
         <h2 class="text-h6 text-weight-bold q-my-none">Tokenverbrauch</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">Vom Provider gemeldete Token pro Modellanfrage. Fehlende Angaben sind nicht enthalten.</p>
       </div>
     </header>
-    <p v-else class="text-body2 app-muted q-mb-md">Vom Provider gemeldete Token pro Modellanfrage. Fehlende Angaben sind nicht enthalten.</p>
     <div class="row q-col-gutter-md q-mb-md">
       <div class="col-12 col-sm-6 col-lg-4">
         <UsagePeriodSelect v-model="period" :loading="usage.loading" />

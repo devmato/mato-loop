@@ -1,5 +1,6 @@
 <template>
   <router-view v-if="showEditor" />
+  <AgentIntegrationOverview v-else-if="admin && showIntegrationOverview" admin />
   <section v-else>
     <header class="settings-section-header">
       <div>
@@ -24,26 +25,19 @@
       </div>
     </header>
 
-    <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab v-if="admin" name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="smart_toy" label="Verwaltung" />
-      <q-tab name="integrations" icon="extension" label="Integrationsübersicht" />
-    </q-tabs>
-
-    <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="agents.personalAgentsEnabled" title="Persönliche Agentenprofile erlauben" description="Benutzer können eigene Agentenprofile erstellen und verwenden." :disabled="gateSaving || agents.loading || agents.loadFailed" @update:model-value="setPersonalAgentsEnabled" />
     <q-form v-if="admin && section === 'general'" class="app-surface q-pa-md" @submit="saveSubagentLimit">
       <q-input dense outlined type="number" min="0" v-model.number="subagentLimit" label="Maximal erlaubte Anzahl Subagenten"
         hint="Pro Hauptsession für alle Profile. 0 deaktiviert Subagenten instanzweit."
-        :disable="gateSaving || agents.loading || agents.loadFailed" :rules="[value => Number.isSafeInteger(value) && value >= 0 || 'Eine ganze Zahl ab 0 eingeben.']" />
+        :disable="settingsSaving || agents.loading || agents.loadFailed" :rules="[value => Number.isSafeInteger(value) && value >= 0 || 'Eine ganze Zahl ab 0 eingeben.']" />
       <q-btn unelevated no-caps color="primary" type="submit" label="Speichern" class="q-mt-md"
-        :disable="gateSaving || agents.loading || agents.loadFailed || subagentLimit === agents.maxSubagents" />
+        :disable="settingsSaving || agents.loading || agents.loadFailed || subagentLimit === agents.maxSubagents" />
     </q-form>
 
-    <AppSelect dense v-if="admin && showManagement" :model-value="agents.defaultAgentProfileId" outlined emit-value map-options label="Fallback-Agent" hint="Für Funktionen ohne explizite Agentenauswahl. Neue Chats verwenden den Startagenten ihrer Sessionvorlage." class="q-mb-md" :options="scopedAgents.filter((agent) => agent.enabled !== false).map((agent) => ({ label: agent.name, value: agent.id }))" :disable="agents.loading || gateSaving || removingId !== null" @update:model-value="setDefaultProfile" />
+    <AppSelect dense v-if="admin && showManagement" :model-value="agents.defaultAgentProfileId" outlined emit-value map-options label="Fallback-Agent" hint="Für Funktionen ohne explizite Agentenauswahl. Neue Chats verwenden den Startagenten ihrer Sessionvorlage." class="q-mb-md" :options="scopedAgents.filter((agent) => agent.enabled !== false).map((agent) => ({ label: agent.name, value: agent.id }))" :disable="agents.loading || settingsSaving || removingId !== null" @update:model-value="setDefaultProfile" />
 
     <q-banner v-if="personalBlocked" rounded class="app-surface-tonal q-mb-md">
       <template #avatar><q-icon name="person" color="primary" /></template>
-      Persönliche Agenten wurden für diese Instanz deaktiviert.
+      Deine Gruppe kann keine eigenen Agentenprofile verwalten.
     </q-banner>
 
     <div v-if="agents.loadFailed" class="text-body2 app-muted q-mb-md" role="status">
@@ -117,14 +111,14 @@
       </q-list>
       <q-inner-loading :showing="agents.loading" />
     </q-card>
-    <AgentIntegrationOverview v-else-if="showIntegrationOverview" :admin="admin" />
+    <AgentIntegrationOverview v-else-if="showIntegrationOverview" />
   </section>
 </template>
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useRoute } from 'vue-router'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
@@ -132,7 +126,6 @@ import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useAgentProfileStore } from 'stores/agent-profiles'
 import { useAuthStore } from 'stores/auth'
-import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 import AgentIntegrationOverview from './AgentIntegrationOverview.vue'
 
 defineOptions({ name: 'AgentProfileSettingsPage' })
@@ -145,11 +138,14 @@ const agents = useAgentProfileStore()
 const auth = useAuthStore()
 const showEditor = computed(() => ['settings-agent-create', 'settings-agent-edit', 'admin-agent-create', 'admin-agent-edit'].includes(route.name))
 const switchingId = ref(null)
-const gateSaving = ref(false)
+const settingsSaving = ref(false)
 const subagentLimit = ref(agents.maxSubagents)
 watch(() => agents.maxSubagents, value => { subagentLimit.value = value })
 const removingId = ref(null)
-const section = ref(admin ? 'general' : 'management')
+const section = computed(() => {
+  if (route.query.tab === 'integrations') return 'integrations'
+  return admin && route.query.tab !== 'management' ? 'general' : 'management'
+})
 const showManagement = computed(() => section.value === 'management')
 const showIntegrationOverview = computed(() => section.value === 'integrations')
 const scope = computed(() => admin ? 'instance' : 'personal')
@@ -193,25 +189,12 @@ async function removeAgent(agent) {
 }
 
 async function saveSubagentLimit() {
-  gateSaving.value = true
+  settingsSaving.value = true
   try {
     await agents.setMaxSubagents(subagentLimit.value)
     $q.notify({ type: 'positive', message: 'Einstellung gespeichert' })
   } catch { /* Central API toast. */ }
-  finally { gateSaving.value = false }
-}
-
-async function setPersonalAgentsEnabled(enabled) {
-  gateSaving.value = true
-  try {
-    await agents.setPersonalAgentsEnabled(enabled)
-    await load()
-    $q.notify({ type: 'positive', message: 'Einstellung gespeichert' })
-  } catch {
-    // The central Axios interceptor displays the error.
-  } finally {
-    gateSaving.value = false
-  }
+  finally { settingsSaving.value = false }
 }
 
 async function setAgentEnabled(agent, enabled) {
@@ -228,19 +211,15 @@ async function setAgentEnabled(agent, enabled) {
 }
 
 async function setDefaultProfile(id) {
-  gateSaving.value = true
+  settingsSaving.value = true
   try {
     await agents.setDefaultAgent(id)
     $q.notify({ type: 'positive', message: 'Standardprofil gespeichert' })
   } catch { /* Central API toast. */ }
-  finally { gateSaving.value = false }
+  finally { settingsSaving.value = false }
 }
 
-onMounted(() => {
-  if (!showEditor.value) void load()
-})
-watch(showEditor, (editing) => {
-  if (!editing) void load()
-})
-watch(() => admin, load)
+watch(() => showEditor.value || (admin && showIntegrationOverview.value) ? null : scope.value, (activeScope) => {
+  if (activeScope) void load()
+}, { immediate: true })
 </script>

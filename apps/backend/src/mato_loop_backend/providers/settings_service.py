@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Set
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -63,6 +63,9 @@ from mato_loop_backend.settings.session_profiles import (
     SessionTemplatesSettings,
     UserSessionTemplatesSettings,
 )
+
+if TYPE_CHECKING:
+    from mato_loop_backend.group_access import GroupAccess
 
 SettingsApiScope = Literal["instance", "personal"]
 AiSettingsDocument = AiProviderSettings | UserAiSettings
@@ -290,7 +293,7 @@ async def clear_invalid_model_defaults(
             if value not in candidate_ids:
                 continue
             # A personal stack can reference shared models.
-            inventory = await _reference_inventory(db, settings) if field == "realtime_model_id" else settings
+            inventory = await _reference_inventory(db, settings, owner_id) if field == "realtime_model_id" else settings
             if not model_reference_available(inventory, field, value):
                 setattr(document, field, None)
                 if field == "default_model_id":
@@ -389,10 +392,23 @@ def private_models(settings: AiSettingsBase, candidates: set[UUID]) -> set[UUID]
             or effective_model_trust(providers[item.provider_id], item) == TrustLevel.PRIVATE)}
 
 
-async def _reference_inventory(db: AsyncSession, settings: AiSettingsDocument) -> AiSettingsBase:
+def permitted_inventory(settings: AiProviderSettings, access: GroupAccess) -> AiProviderSettings:
+    providers = [item for item in settings.providers if access.permits("providers", item.id)]
+    provider_ids = {item.id for item in providers}
+    return settings.model_copy(update={
+        "providers": providers,
+        "models": [model for model in settings.models if model.provider_id in provider_ids],
+    })
+
+
+async def _reference_inventory(db: AsyncSession, settings: AiSettingsDocument, owner_id: UUID | None) -> AiSettingsBase:
+    from mato_loop_backend.group_access import group_access
+
     if not isinstance(settings, UserAiSettings):
         return settings
-    shared = await SettingsStore.load(db, AiProviderSettings)
+    if owner_id is None:
+        raise ProviderSettingsError("auth.notAuthenticated")
+    shared = permitted_inventory(await SettingsStore.load(db, AiProviderSettings), await group_access(db, owner_id))
     personal_ids = {item.id for item in settings.providers}
     return AiSettingsBase(
         providers=[*shared.providers, *settings.providers],
@@ -415,7 +431,7 @@ async def _validate_adaptive(
         ):
             raise ProviderSettingsError("provider.modelCapabilityUnavailable", field="capabilities")
         return
-    inventory = await _reference_inventory(db, settings)
+    inventory = await _reference_inventory(db, settings, owner.owner_id)
     try:
         if values.keys() - {"model_id", "name", "config"}:
             raise ValueError("Adaptive model runtime settings are derived from direct targets")
@@ -442,14 +458,15 @@ class ProviderSettingsService:
         *,
         for_update: bool = False,
     ) -> tuple[AiSettingsDocument, UUID | None]:
+        from mato_loop_backend.group_access import group_access
+
         if scope == "instance":
             if user is not None and not getattr(user, "is_admin", False):
                 raise ProviderSettingsError("auth.adminRequired")
             return await SettingsStore.load(db, AiProviderSettings, for_update=for_update), None
         if user is None:
             raise ProviderSettingsError("auth.notAuthenticated")
-        instance = await SettingsStore.load(db, AiProviderSettings)
-        if not instance.personal_providers_enabled and not user.is_admin:
+        if not (await group_access(db, user.id)).personalProviders:
             raise ProviderSettingsError("provider.personalDisabled")
         settings = await SettingsStore.load(
             db, UserAiSettings, user_id=user.id, for_update=for_update
@@ -521,7 +538,7 @@ class ProviderSettingsService:
             supports_tools=False,
             config=config.model_dump(mode="json", exclude_none=True),
         )
-        inventory = await _reference_inventory(db, settings)
+        inventory = await _reference_inventory(db, settings, owner_id)
         if resolve_internal_stack(inventory, provider_config, value) is None:
             raise ProviderSettingsError("provider.configurationInvalid", field="config")
         if current is None:
@@ -688,14 +705,6 @@ class ProviderSettingsService:
         if websocket_enabled is not None and value.adapter_type == "openai-codex":
             value.websocket_enabled = websocket_enabled
         await cls.save(db, settings, owner_id)
-        await db.commit()
-
-    @staticmethod
-    async def set_personal_providers_enabled(
-        db: AsyncSession, settings: AiProviderSettings, enabled: bool
-    ) -> None:
-        settings.personal_providers_enabled = enabled
-        await SettingsStore.save(db, settings)
         await db.commit()
 
     @staticmethod
@@ -1113,7 +1122,7 @@ class ProviderSettingsService:
         if enabled:
             owner = provider(settings, value.provider_id)
             if owner.adapter_type == INTERNAL_ADAPTER_TYPE:
-                inventory = await _reference_inventory(db, settings)
+                inventory = await _reference_inventory(db, settings, owner_id)
                 if resolve_internal_stack(inventory, owner, value) is None:
                     raise ProviderSettingsError("provider.configurationInvalid", field="config")
             elif owner.adapter_type == "adaptive":

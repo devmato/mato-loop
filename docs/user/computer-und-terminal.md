@@ -8,7 +8,7 @@ Ist der integrierte Computer freigeschaltet, wähle **MatoLoop** und deinen Arbe
 
 Beim ersten Start leitet MatoLoop den Linux-Namen aus deinem Benutzernamen ab. So bekommt `Viktor` das private Home `/home/viktor`. Ist der Name ungeeignet, reserviert oder schon vergeben, erhältst du einen Ersatznamen wie `mato10002`. Bestehende Linux-Namen und Home-Pfade bleiben unverändert. Im Terminal zeigt `echo "$HOME"` deinen Pfad an.
 
-So verbindest du einen eigenen Computer, wenn die Administration das erlaubt:
+So verbindest du einen eigenen Computer, wenn deine Gruppe das erlaubt:
 
 1. Öffne **Einstellungen > Computer > Geräte > Computer hinzufügen**.
 2. Wähle Plattform, Installationsweg und Zugriffsrichtlinien.
@@ -36,11 +36,11 @@ Dein MatoLoop-Konto, deine Chats, die Session-Ablage und die Zuordnung zum Compu
 
 ### Computer für die Instanz freigeben
 
-Unter **Administration > Computer** legst du unabhängig voneinander fest:
+Vergib in den [Gruppenrechten](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern) unter **Computer** unabhängig voneinander **Eigene Computer verbinden und nutzen** und **Integrierten Computer nutzen**. Eigene Computer umfassen auch separat betriebene Docker-Agents. Unter **Administration > Computer** steuerst du den Betrieb für die gesamte Instanz:
 
-- **Integrierten Computer bereitstellen** (standardmäßig aus): Jedes aktive Konto bekommt einen eigenen Computer im gemeinsamen Container. Ohne erreichbaren Launcher ist der Schalter gesperrt. Der gespeicherte Wert bleibt erhalten.
-- **Leerlauf (Min.)** (standardmäßig 30): Bei Inaktivität endet nur der persönliche Agent-Prozess, nicht der Container. Mit `0` bleiben die Agenten aller aktiven Konten dauerhaft gestartet. Bei einer Änderung gilt der neue Wert auch für bereits laufende Agenten.
-- **Eigene Computer erlauben** (standardmäßig an): Benutzer können eigene Geräte und separat betriebene Docker-Agents verbinden. Beim Ausschalten werden bestehende Verbindungen getrennt und neue Kopplungen verhindert.
+- **Integrierten Computer bereitstellen** (standardmäßig aus): Jedes aktive Konto mit dem passenden Gruppenrecht bekommt einen eigenen Computer im gemeinsamen Container. Ohne erreichbaren Launcher ist der Schalter gesperrt. Der gespeicherte Wert bleibt erhalten.
+- **Leerlauf (Min.)** (standardmäßig 30): Bei Inaktivität endet nur der persönliche Agent-Prozess, nicht der Container. Mit `0` bleiben die Agenten aller berechtigten aktiven Konten dauerhaft gestartet. Bei einer Änderung gilt der neue Wert auch für bereits laufende Agenten.
+- **Technischer Not-Aus für eigene Computer** (standardmäßig inaktiv): **Not-Aus auslösen** trennt bestehende Verbindungen und sperrt neue Verbindungen und Kopplungen auch für **Admin**. Laufende Vorgänge können abbrechen und ungespeicherte Arbeit kann verloren gehen. Der integrierte Computer bleibt verfügbar. **Sperre aufheben** setzt wieder die Gruppenrechte in Kraft, ohne sie zu ändern.
 
 In der Computerauswahl bedeutet ein grünes Symbol „verbunden“ und ein graues „offline“. Ein orangefarbener Mond zeigt den Ruhezustand an, eine orangefarbene Sanduhr den Start.
 

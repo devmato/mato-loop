@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_feature
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.personal_variables import (
@@ -23,7 +24,7 @@ from mato_loop_backend.personal_variables import (
 )
 from mato_loop_backend.security import require_user
 
-router = APIRouter(prefix="/personal-variables", dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/personal-variables", dependencies=[Depends(require_feature("variables"))])
 
 
 class PersonalVariableRequest(BaseModel):

@@ -5,10 +5,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field, model_validator
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.api.browser_errors as api_browser_errors
+from mato_loop_backend.api.integration_access import integration_computer_ids
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution.browser_contracts import (
     BrowserConfig,
@@ -17,13 +17,14 @@ from mato_loop_backend.execution.browser_contracts import (
 from mato_loop_backend.execution.client import ExecutionClientError
 from mato_loop_backend.execution.protocol import WireModel
 from mato_loop_backend.execution.provisioning import ensure_awake
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.integrations.browser.adapter import (
     BrowserIntegrationService,
     browser_client,
     browser_settings,
     load_browser_integration,
 )
-from mato_loop_backend.models import ExecutionAgent, UserAccount
+from mato_loop_backend.models import UserAccount
 from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import UserIntegrationSettings
 
@@ -57,9 +58,7 @@ class BrowserIntegrationPatch(WireModel):
 
 
 async def browser_settings_payload(db: AsyncSession, owner_id: UUID, settings: UserIntegrationSettings) -> dict:
-    owned = set((await db.scalars(select(ExecutionAgent.id).where(
-        ExecutionAgent.user_id == owner_id, ExecutionAgent.revoked_at.is_(None),
-    ))).all())
+    owned = await integration_computer_ids(db, owner_id, await group_access(db, owner_id))
     instances = [
         {"id": str(item.id), "name": item.name, "enabled": item.enabled,
           "executionAgentId": str(item.execution_agent_id), "adapterType": "browser", "config": {},
@@ -72,6 +71,8 @@ async def browser_settings_payload(db: AsyncSession, owner_id: UUID, settings: U
 
 @router.get("")
 async def get_browser_integrations(db: Db, user: User, scope: Literal["personal"] = "personal") -> dict:
+    if not (await group_access(db, user.id)).allows("personalIntegrations"):
+        return {"configured": False, "instances": []}
     try:
         settings = await browser_settings(db, user.id)
     except ExecutionClientError as exc:

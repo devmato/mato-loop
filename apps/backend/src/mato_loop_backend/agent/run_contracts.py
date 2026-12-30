@@ -4,6 +4,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mato_loop_backend.group_access import group_access
+from mato_loop_backend.models import ChatSession
+
 
 @dataclass(slots=True)
 class _VisibleResponse:
@@ -41,6 +46,14 @@ class AgentRunError(RuntimeError):
         super().__init__(code)
         self.code = code
         self.params = params
+
+
+async def ensure_run_access(db: AsyncSession, session: ChatSession, automation: bool) -> None:
+    if session.project_id is None and not automation:
+        return
+    access = await group_access(db, session.user_id)
+    if (session.project_id is not None and not access.allows("projects")) or (automation and not access.allows("automations")):
+        raise AgentRunError("auth.groupDenied")
 
 
 @dataclass(frozen=True, slots=True)

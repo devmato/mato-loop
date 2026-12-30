@@ -49,9 +49,15 @@ from mato_loop_backend.execution import (
 )
 from mato_loop_backend.execution.client import _absolute_path
 from mato_loop_backend.execution.paths import is_absolute_path, within
-from mato_loop_backend.execution.provisioning import enabled, ensure_awake, owned_computer
+from mato_loop_backend.execution.provisioning import (
+    enabled,
+    ensure_awake,
+    group_allows_computer,
+    owned_computer,
+)
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionMoveReceipt, SessionStorageError
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.media.attachments import AttachmentInput, AttachmentService
 from mato_loop_backend.memory.episode_indexing import EpisodeIndexService
 from mato_loop_backend.models import (
@@ -75,10 +81,10 @@ from mato_loop_backend.models import (
 from mato_loop_backend.notifications import run_notification_mode
 from mato_loop_backend.permissions.policy import execution_directory_scope
 from mato_loop_backend.permissions.resolution import tool_execution_policy
+from mato_loop_backend.sessions.state import project_session_clause
 from mato_loop_backend.settings import (
     AgentProfileUnavailable,
     AiSettings,
-    GeneralSettings,
     InstanceLimits,
     SettingsStore,
     ToolExecutionPolicy,
@@ -324,7 +330,7 @@ async def validate_execution_preferences(
             ExecutionAgent.id == agent_id, ExecutionAgent.user_id == user_id
         )
     )
-    if agent is None or not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+    if agent is None or not await enabled(db, agent):
         raise SessionServiceError(
             404, "executionAgent.notFound", field="preferredExecutionAgentId"
         )
@@ -468,7 +474,10 @@ async def owned_session(
         statement = statement.where(~deleted_session_clause())
     if for_update:
         statement = statement.with_for_update().execution_options(populate_existing=True)
-    return await db.scalar(statement)
+    session = await db.scalar(statement)
+    if session is not None and session.project_id is not None:
+        await require_group_permission(db, user_id, "projects")
+    return session
 
 
 async def get_owned_session(
@@ -1206,6 +1215,7 @@ async def find_message_submission(
             AgentRun.parent_run_id.is_(None),
             ChatSession.parent_session_id.is_(None),
             ChatSession.user_id == user_id,
+            project_session_clause(),
             ChatSession.session_type == "chat",
             ~deleted_session_clause(),
             Message.role == "user",
@@ -1426,6 +1436,7 @@ async def list_sessions(
     if project_id is not None and standalone:
         raise SessionServiceError(400, "validation.invalid", field="projectId")
     if project_id is not None:
+        await require_group_permission(db, user_id, "projects")
         owned_project = await db.scalar(
             select(Project.id).where(
                 Project.id == project_id, Project.user_id == user_id, Project.delete_at.is_(None)
@@ -1473,6 +1484,8 @@ async def list_sessions(
         session_filters.append(ChatSession.project_id == project_id)
     elif standalone:
         session_filters.append(ChatSession.project_id.is_(None))
+    else:
+        session_filters.append(project_session_clause())
     if not include_archived:
         session_filters.append(status_archived if archived else ~status_archived)
         if archived and project_id is None:
@@ -1862,6 +1875,7 @@ async def create_session(
     await db.execute(select(UserAccount.id).where(UserAccount.id == user.id).with_for_update(key_share=True))
     project = None
     if payload.project_id is not None:
+        await require_group_permission(db, user.id, "projects")
         project = await db.scalar(
             select(Project)
             .where(Project.id == payload.project_id, Project.user_id == user.id)
@@ -2303,8 +2317,10 @@ async def start_message(db: AsyncSession, item: ChatSession, content: str, profi
         # Only grant the saved selection. The run validates it before using the computer.
         directory = item.current_directory
         agent = await db.get(ExecutionAgent, item.preferred_execution_agent_id) if item.preferred_execution_agent_id else None
-        directory_policy = (execution_filesystem_policy(agent, directory)
-                            if directory and agent and agent.user_id == item.user_id and agent.revoked_at is None else None)
+        directory_policy = None
+        if (directory and agent and agent.user_id == item.user_id and agent.revoked_at is None
+                and await group_allows_computer(db, agent)):
+            directory_policy = execution_filesystem_policy(agent, directory)
         model = model_for_session(ai, runtime_options.get("model_id_override") or ai.default_model_id)
         provider = provider_for_session(ai, model)
         await add_directory_grant(
@@ -2432,7 +2448,7 @@ async def send_message(
     ) is not None:
         raise SessionServiceError(409, "session.runAlreadyActive")
     requested_profile = (
-        payload.agent_profile_id or await default_agent_profile_id(db)
+        payload.agent_profile_id or await default_agent_profile_id(db, item.user_id)
         if "agent_profile_id" in payload.model_fields_set
         else item.agent_profile_id
     )
@@ -2490,6 +2506,8 @@ async def update_session(
     fields = payload.model_fields_set
     new_project_name = payload.new_project_name
     apply_project_defaults = payload.apply_project_defaults
+    if new_project_name is not None or payload.project_id is not None or apply_project_defaults:
+        await require_group_permission(db, user.id, "projects")
     if new_project_name is not None:
         if "project_id" in fields or apply_project_defaults:
             raise SessionServiceError(422, "validation.invalid", field="newProjectName")
@@ -2649,7 +2667,7 @@ async def update_session(
         })
         fields = payload.model_fields_set
     target_profile_id = (
-        payload.agent_profile_id or await default_agent_profile_id(db)
+        payload.agent_profile_id or await default_agent_profile_id(db, item.user_id)
         if "agent_profile_id" in fields
         else item.agent_profile_id
     )

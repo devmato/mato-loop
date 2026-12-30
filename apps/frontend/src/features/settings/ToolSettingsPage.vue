@@ -19,7 +19,7 @@
     </div>
     <q-banner v-else-if="!canEdit && !loading" rounded class="app-surface-tonal">
       <template #avatar><q-icon name="admin_panel_settings" color="primary" /></template>
-      {{ !allowed ? 'Persönliche Tool-Anpassungen wurden für diese Instanz deaktiviert.' : 'Erstelle zuerst ein persönliches Agentenprofil.' }}
+      {{ !allowed ? 'Du kannst die Tool-Regeln persönlicher Agentenprofile nicht anpassen.' : 'Erstelle zuerst ein persönliches Agentenprofil.' }}
     </q-banner>
     <q-form v-else-if="canEdit" ref="formRef" @submit.prevent="save">
       <q-card v-if="admin && section === 'general'" flat class="app-surface q-mb-md">
@@ -67,7 +67,6 @@
           </template>
         </q-card>
       </template>
-      <PersonalSettingsGate v-if="admin && section === 'general'" v-model="form.personalSettingsEnabled" title="Tool-Rechte für persönliche Agentenprofile anpassen erlauben" description="Benutzer können Tools, Shell-Präfixe und Aktionsrechte ihrer eigenen Profile anpassen." :disabled="saving || loading" />
       <ToolConfigurationRules v-if="section === 'availability' && selectedId" :key="selectedId" v-model="form.configuration" :groups="permissionGroups.private" :inherited-shell-prefixes="inheritedShellPrefixes" :inherited-availability="inheritedAvailability" :global-availability="globalAvailability" :disabled="loading || saving || loadFailed" />
       <template v-if="section === 'availability' && !selectedId">
         <q-card v-for="group in technicalGroups" :key="group.id" flat class="app-surface q-mb-md">
@@ -161,7 +160,6 @@ import { useAgentProfileStore } from 'stores/agent-profiles'
 import ProfileToolOverrides from './ProfileToolOverrides.vue'
 import ToolConfigurationRules from './ToolConfigurationRules.vue'
 import ShellPrefixFields from './ShellPrefixFields.vue'
-import PersonalSettingsGate from './PersonalSettingsGate.vue'
 
 defineOptions({ name: 'ToolSettingsPage' })
 const { admin } = defineProps({ admin: { type: Boolean, default: false } })
@@ -172,7 +170,7 @@ const agents = useAgentProfileStore()
 const route = useRoute()
 const tools = useToolSettingsStore()
 const selectedId = ref(route.query.profileId || null)
-const initialSection = () => route.query.profileId ? 'management' : ['management', 'availability'].includes(route.query.tab) ? route.query.tab : admin ? 'general' : 'availability'
+const initialSection = () => ['management', 'availability'].includes(route.query.tab) ? route.query.tab : route.query.profileId ? 'management' : admin ? 'general' : 'availability'
 const section = ref(initialSection())
 const permissionGroups = ref({ private: [], public: [] })
 const inheritedShellPrefixes = ref({ read: [], write: [] })
@@ -228,7 +226,7 @@ function applyShellPrefixes() {
   shellDialogOpen.value = false
 }
 const emptyPermissions = () => ({ privatePermissions: { policies: {}, integrationPolicies: {}, resourcePolicies: {} }, publicPermissions: { policies: {}, integrationPolicies: {}, resourcePolicies: {} } })
-const form = reactive({ personalSettingsEnabled: false, permissions: emptyPermissions(), configuration: {
+const form = reactive({ permissions: emptyPermissions(), configuration: {
   toolAvailability: {}, shellPrefixes: null,
   webSearch: { primaryProvider: 'no_key' },
   webfetch: { primaryProvider: 'builtin' }
@@ -238,8 +236,7 @@ const payload = () => ({
   ...form.permissions,
   ...form.configuration,
   ...(!selectedId.value ? {
-    toolPermissionPresets: Object.fromEntries(audiences.value.map(audience => [audience.value, selectedPresets.value[audience.value]])),
-    personalSettingsEnabled: form.personalSettingsEnabled
+    toolPermissionPresets: Object.fromEntries(audiences.value.map(audience => [audience.value, selectedPresets.value[audience.value]]))
   } : {})
 })
 const dirty = computed(() => Boolean(saved.value) && JSON.stringify(payload()) !== saved.value)
@@ -271,7 +268,6 @@ async function loadPermissions() {
     inheritedAvailability.value = data.inheritedToolAvailability || {}
     globalAvailability.value = data.globalToolAvailability || {}
     if (!selectedId.value) {
-      form.personalSettingsEnabled = data.personalSettingsEnabled
       technicalGroups.value = tools.configurationGroups
       Object.assign(form.configuration, { shellPrefixes: data.shellPrefixes || { read: [], write: [] }, webAccess: { ...tools.configurationWebAccess }, ...Object.fromEntries(mediaFields.map(field => [field, { ...tools[field] }])) })
       form.configuration.webSearch = { primaryProvider: 'no_key', ...data.webSearch }

@@ -59,20 +59,6 @@ describe('MCP server store', () => {
     expect(store.servers[0].tools[0].annotations.readOnlyHint).toBe(true)
   })
 
-  it('loads and saves the personal-server setting', async () => {
-    api.get.mockResolvedValueOnce({ data: { personalAllowed: false } })
-    api.put.mockResolvedValueOnce({ data: { personalAllowed: true } })
-    const store = useMcpServerStore()
-
-    await store.fetchSettings()
-    await store.saveSettings(true)
-
-    expect(api.get).toHaveBeenCalledWith('/mcp/settings')
-    expect(api.put).toHaveBeenCalledWith('/mcp/settings', { personalAllowed: true })
-    expect(store.personalAllowed).toBe(true)
-    expect(store.settingsLoaded).toBe(true)
-  })
-
   it('shows shared and personal servers without changing the mutation scope', async () => {
     const items = [
       { ...list.servers[0], scope: 'instance' },

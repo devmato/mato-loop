@@ -113,7 +113,7 @@ Bitte den Agenten um eine interaktive Ansicht im Chat, etwa für einen Rechner o
 
 Nur die Voreinstellung **Alles bestätigen** fragt vor dem Erstellen einer interaktiven Ansicht nach. Das gilt auch im Profil **Plan**. Abweichende Tool-Regeln und Schreibsperren gelten weiterhin.
 
-Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automatisch. Unter **Administration → Grundeinstellungen** kann ein Admin **Vor interaktiven Inhalten im Chat warnen** einschalten. Dann wählst du **Starten** und bestätigst die Ausführung. Ob der Agent neue Ansichten erstellen kann, lässt sich separat unter **Administration → Tools → Verfügbarkeit** beim Tool **Interaktive Ansicht** einstellen.
+Sichtbare interaktive Vorschauen in eigenen Chats starten standardmäßig automatisch. Unter **Administration → Allgemein → Grundeinstellungen** kann ein Admin **Vor interaktiven Inhalten im Chat warnen** einschalten. Dann wählst du **Starten** und bestätigst die Ausführung. Ob der Agent neue Ansichten erstellen kann, lässt sich separat unter **Administration → Tools → Verfügbarkeit** beim Tool **Interaktive Ansicht** einstellen.
 
 Öffne normale HTML-Anhänge im Control Center und wechsle wie bei Markdown über **Vorschau anzeigen** und **Quelltext anzeigen** zwischen Vorschau und Quelltext. Das gilt auch für HTML unter **Dateien → Computer**. Im Editor zeigt die Vorschau deinen aktuellen Entwurf, ohne ihn zu speichern. **Vor HTML-Vorschau in Dateien warnen** ist standardmäßig an und lässt sich unabhängig von der Chat-Warnung unter **Grundeinstellungen** ändern.
 
@@ -131,6 +131,6 @@ Während eines Agentenlaufs siehst du bereits geänderte aktuelle Dateien, kanns
 
 ## Speicherlimit prüfen
 
-**Administration > Instanzlimits** legt Upload-, Vorschau- und optionale **Benutzer-Speicherlimits (MiB)** fest. Zum Benutzerlimit zählen der integrierte persönliche Speicher sowie Dateien, Vollversionen und reservierte endgültige Laufausgaben aller eigenen Sessions, auch archivierter oder automatisierter. OneDrive und Computerdateien zählen nicht dazu.
+**Administration > Nutzung & Limits > Instanzlimits** legt Upload-, Vorschau- und optionale **Benutzer-Speicherlimits (MiB)** fest. Zum Benutzerlimit zählen der integrierte persönliche Speicher sowie Dateien, Vollversionen und reservierte endgültige Laufausgaben aller eigenen Sessions, auch archivierter oder automatisierter. OneDrive und Computerdateien zählen nicht dazu.
 
 Ohne Limit ist der Speicher unbegrenzt. Wird es unter den vorhandenen Verbrauch gesenkt, bleiben Dateien lesbar, herunterladbar und löschbar; zusätzlicher Verbrauch wird blockiert. Neue Dateien überschreiben keine vorhandenen Pfade. Andere Dateiformate oder zu große Vorschauen bleiben, soweit zulässig, zum Download verfügbar.

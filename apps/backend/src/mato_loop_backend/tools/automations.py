@@ -10,13 +10,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 import mato_loop_backend.tools.access as tools_access
+from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.automations import (
     AutomationError,
     AutomationService,
+    automation_access_clause,
     automation_definition,
     automation_next_run_at,
     runtime_snapshot,
 )
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import Automation, ChatSession
 from mato_loop_backend.permissions.policy import (
     PermissionDecision,
@@ -172,7 +175,7 @@ _OVERLAP_TITLE = "Bei Überschneidung automatischer Agentenläufe (auch Webhooks
 _NOTIFICATION_LABELS = {"always": "Immer", "agent": "Agent entscheidet", "errors_only": "Nur bei Fehlern"}
 
 
-def _automation_tool_error(exc: AutomationError, context: ToolContext) -> ToolResult:
+def _automation_tool_error(exc: AutomationError | ApiError, context: ToolContext) -> ToolResult:
     # A stale mutation can fail before read access to that revision was checked.
     if exc.code == "automation.changed" and context.model_trust_level == TrustLevel.PUBLIC:
         return ToolResult.error(exc.code)
@@ -182,6 +185,8 @@ def _automation_tool_error(exc: AutomationError, context: ToolContext) -> ToolRe
 async def _list_automations(
     arguments: ListAutomationsArguments, context: ToolContext
 ) -> ToolResult:
+    if not (await group_access(context.db, context.session.user_id)).allows("automations"):
+        return ToolResult.error("auth.groupDenied")
     permission = _automation_collection_permission(
         context,
         "automation.read",
@@ -205,7 +210,7 @@ async def _list_automations(
         .join(ChatSession, ChatSession.id == Automation.execution_session_id)
         .options(selectinload(Automation.schedules))
         .where(Automation.user_id == context.session.user_id, ChatSession.user_id == context.session.user_id,
-               active_session_clause(), *scope)
+               active_session_clause(), automation_access_clause(), *scope)
         .order_by(Automation.updated_at.desc(), Automation.id.desc())
         .limit(arguments.limit + 1)
     )).all()
@@ -286,7 +291,7 @@ async def _get_automation(
             "sessionArchived": archived,
             "runtime": runtime_snapshot(target),
         }, trust_level=TrustLevel.PRIVATE if target.trust_level != "public" else None)
-    except AutomationError as exc:
+    except (ApiError, AutomationError) as exc:
         return _automation_tool_error(exc, context)
 
 
@@ -300,6 +305,8 @@ def _saved(automation: Automation, operation: str) -> ToolResult:
 async def _create_automation(
     arguments: CreateAutomationArguments, context: ToolContext
 ) -> ToolResult:
+    if not (await group_access(context.db, context.session.user_id)).allows("automations"):
+        return ToolResult.error("auth.groupDenied")
     fields = _definition_fields(arguments)
     try:
         preview = {
@@ -346,7 +353,7 @@ async def _create_automation(
         )
         await context.db.commit()
         return _saved(automation, "created")
-    except AutomationError as exc:
+    except (ApiError, AutomationError) as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
 
@@ -446,7 +453,7 @@ async def _edit_automation(
         )
         await context.db.commit()
         return _saved(automation, "updated")
-    except AutomationError as exc:
+    except (ApiError, AutomationError) as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
 
@@ -501,7 +508,7 @@ async def _run_automation(
                 "queued": run.status == "queued",
             }
         )
-    except AutomationError as exc:
+    except (ApiError, AutomationError) as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
 
@@ -552,7 +559,7 @@ async def _delete_automation(
                 "deleted": True,
             }
         )
-    except AutomationError as exc:
+    except (ApiError, AutomationError) as exc:
         await context.db.rollback()
         return _automation_tool_error(exc, context)
 

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
+from mato_loop_backend.auth.sessions import require_feature
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.models import Project, ProjectPlan, ProjectPlanExecution, UserAccount
 from mato_loop_backend.projects.coding import (
@@ -34,7 +35,7 @@ from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
 from mato_loop_backend.settings import load_effective_agent_identity
 
-router = APIRouter(prefix="/projects", dependencies=[Depends(require_user)])
+router = APIRouter(prefix="/projects", dependencies=[Depends(require_feature("projects"))])
 
 _ERROR_CODE = re.compile(r"^(?:project|integration|opencode|validation|session)\.[a-zA-Z]+$")
 _SAFE_BINARY_MIMES = {

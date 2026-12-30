@@ -4,25 +4,12 @@ import { api } from 'src/boot/axios'
 const scopeConfig = (scope) => ({ params: { scope } })
 
 export const useSkillStore = defineStore('skills', {
-  state: () => ({ scopedItems: [], scope: 'personal', loading: false, saving: false, personalSkillsEnabled: true, settingsLoaded: false, draftReviews: {} }),
+  state: () => ({ scopedItems: [], scope: 'personal', loading: false, saving: false, draftReviews: {} }),
   actions: {
     async reviewDraft(approvalId) {
       const { data } = await api.get(`/skills/drafts/${approvalId}`)
       this.draftReviews[approvalId] = data
       return data
-    },
-    async fetchSettings() {
-      this.settingsLoaded = false
-      const { data } = await api.get('/skills/settings')
-      this.personalSkillsEnabled = data.personalSkillsEnabled
-      this.settingsLoaded = true
-    },
-    async setPersonalSkillsEnabled(enabled) {
-      this.saving = true
-      try {
-        const { data } = await api.put('/skills/settings', { personalSkillsEnabled: enabled })
-        this.personalSkillsEnabled = data.personalSkillsEnabled
-      } finally { this.saving = false }
     },
     selectScope(scope) {
       const next = scope === 'instance' ? 'instance' : 'personal'

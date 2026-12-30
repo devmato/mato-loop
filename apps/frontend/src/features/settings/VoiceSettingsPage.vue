@@ -1,10 +1,11 @@
 <template>
   <section>
     <header class="settings-section-header">
-      <h2 class="text-h6 text-weight-bold q-my-none">CarPlay</h2>
+      <h2 class="text-h6 text-weight-bold q-my-none">App-Einstellungen</h2>
     </header>
     <q-card flat class="app-surface">
       <q-card-section>
+        <h3 class="text-subtitle1 text-weight-medium q-my-none q-mb-sm"><q-icon name="directions_car" color="primary" class="q-mr-sm" />CarPlay</h3>
         <div v-if="failed" role="status">
           Die CarPlay-Einstellungen konnten nicht geladen werden.
           <q-btn flat no-caps color="primary" label="Erneut versuchen" @click="refresh" />

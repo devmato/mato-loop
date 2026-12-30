@@ -16,9 +16,30 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mato_loop_backend.db.base import Base
+
+
+class UserGroup(Base):
+    __tablename__ = "user_groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    permissions: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    __table_args__ = (Index("uq_user_groups_name_ci", func.lower(name), unique=True),)
+
+
+class GroupChange(Base):
+    __tablename__ = "group_changes"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[UUID]
+    group_id: Mapped[str] = mapped_column(String(36))
+    user_id: Mapped[UUID | None]
+    changes: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
 class UserAccount(Base):
@@ -30,9 +51,18 @@ class UserAccount(Base):
         Index("uq_user_accounts_username_ci", func.lower(username), unique=True),
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_admin: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false")
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("user_groups.id"), default="user", server_default="user", index=True
     )
+
+    @hybrid_property
+    def is_admin(self) -> bool:
+        return self.group_id == "admin"
+
+    @is_admin.inplace.setter
+    def _set_admin(self, value: bool) -> None:
+        self.group_id = "admin" if value else "user"
+
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )

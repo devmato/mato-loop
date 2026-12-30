@@ -4,7 +4,7 @@ Unter **Einstellungen > Personalisierung** enthält **Über mich** deine gepfleg
 
 ## Personas und Profilzuordnungen
 
-Administratorinnen und Administratoren verwalten gemeinsame Personas unter **Administration > Personas > Verwaltung** und wählen eine **Globale Standard-Persona**. Name und Anweisungen beschreiben Ton und Arbeitsstil. Erlaubte persönliche Personas kannst du selbst anlegen, bearbeiten oder löschen.
+Administratorinnen und Administratoren verwalten gemeinsame Personas unter **Administration > Agenten > Personas** und wählen eine **Globale Standard-Persona**. Name und Anweisungen beschreiben Ton und Arbeitsstil. Erlaubte persönliche Personas kannst du selbst anlegen, bearbeiten oder löschen.
 
 Im Dialog **Persona erstellen** oder **Persona bearbeiten** aktivierst du **Als meinen Standard verwenden** und wählst **Speichern**. Die Persona wird mit **Mein Standard** gekennzeichnet und gilt für alle Agenten ohne persönliche Zuordnung. Ein anderer Standard ersetzt den bisherigen. Zum Aufheben bearbeite die Standard-Persona, entferne das Häkchen und speichere. **Abbrechen** verwirft die Änderungen an Persona und Standardauswahl.
 
@@ -14,11 +14,11 @@ Zuordnungen und Standardauswahl referenzieren dieselbe Persona. Eine Textänderu
 
 ## Ein Assistentenname
 
-**Globaler Agentenname** gilt instanzweit. **Mein Agentenname** überschreibt ihn optional für alle Agenten deines Kontos; **Globalen Namen verwenden** entfernt die persönliche Vorgabe. Dieser Name ist unabhängig von Persona- und Profilnamen sowie von der Anwendungsmarke unter **Darstellung**.
+**Globaler Agentenname** gilt instanzweit. **Mein Agentenname** überschreibt ihn optional für alle Agenten deines Kontos; **Globalen Namen verwenden** entfernt die persönliche Vorgabe. Dieser Name ist unabhängig von Persona- und Profilnamen sowie von der Anwendungsmarke unter **Administration > Allgemein > Darstellung**.
 
 ## Persönliche Anpassung
 
-**Administration > Personas > Einstellungen > Persönliche Personas erlauben** ist standardmäßig aktiviert und steuert persönliche Personas, Standardauswahl, Zuordnungen und Assistentennamen gemeinsam. Deaktivierte Werte bleiben gespeichert, sind für gewöhnliche Benutzer aber inaktiv und nur lesbar. Beim erneuten Aktivieren gelten sie wieder. Administratoren behalten ihre persönliche Ausnahme.
+Das [Gruppenrecht](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern) **Eigene Personas** gilt für persönliche Personas, Standardauswahl, Zuordnungen und Assistentennamen gemeinsam. Ohne dieses Recht gelten die globalen Vorgaben. Deine gespeicherten Werte gelten wieder, sobald deine Gruppe sie erlaubt.
 
 Auf ausdrückliche Bitte kann der Agent über `customize_matoloop` deine erlaubte Persona oder deinen Namen ändern. Mit „Verwende diese Persona als meinen Standard“ oder „Hebe meinen persönlichen Persona-Standard auf“ kannst du auch die Standardauswahl ändern. Eine persönliche Personaänderung wirkt auf alle Agenten, die diese Persona verwenden, und erzeugt keine zusätzliche Profilzuordnung. Ist eine globale Persona aktiv, erzeugt das Tool beim Bearbeiten oder Setzen als Standard eine persönliche Kopie. Diese wird dem aktuellen Agenten zugeordnet, sofern sie nicht als Standard gesetzt wird. Bestehende persönliche Profilzuordnungen haben weiterhin Vorrang. Die Tool-Richtlinie steuert die Freigabe; Änderungen wirken ab dem nächsten Lauf.
 

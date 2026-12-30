@@ -34,6 +34,7 @@ from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.files import access as files_access
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import GroupAccess
 from mato_loop_backend.integrations.mcp.adapter import (
     MCP_ADAPTER,
     McpConfig,
@@ -53,7 +54,7 @@ from mato_loop_backend.integrations.sonobin.adapter import SONOBIN_ADAPTER, SONO
 from mato_loop_backend.integrations.sonobin.service import SonoBinIntegrationService
 from mato_loop_backend.permissions.policy import PermissionDecision
 from mato_loop_backend.permissions.resolution import resolve_tool_execution_policy
-from mato_loop_backend.security import require_admin, require_user
+from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import (
     GENERAL_PROFILE_ID,
     AgentProfilePermissions,
@@ -856,15 +857,13 @@ def test_mcp_adapter_is_hidden_from_normal_integration_catalog() -> None:
     }
 
 
-def test_mcp_availability_defaults_instance_only_and_has_dedicated_admin_api(
-    monkeypatch,
-) -> None:
+def test_personal_mcp_settings_are_read_only_and_follow_group_access(monkeypatch) -> None:
     settings = IntegrationSettings()
-    load = AsyncMock(return_value=settings)
-    monkeypatch.setattr(SettingsStore, "load", load)
-    monkeypatch.setattr(SettingsStore, "save", AsyncMock())
+    monkeypatch.setattr(SettingsStore, "load", AsyncMock(return_value=settings))
     db = AsyncMock(spec=AsyncSession)
-    user = SimpleNamespace(id=uuid4(), is_admin=True)
+    user = SimpleNamespace(id=uuid4(), is_admin=False)
+    access = AsyncMock(return_value={user.id: GroupAccess(personalIntegrations=True)})
+    monkeypatch.setattr("mato_loop_backend.group_access.group_access_map", access)
     app = FastAPI()
     register_error_handlers(app)
     app.include_router(mcp_router, prefix="/api")
@@ -874,31 +873,24 @@ def test_mcp_availability_defaults_instance_only_and_has_dedicated_admin_api(
 
     app.dependency_overrides[get_db_session] = override_db
     app.dependency_overrides[require_user] = lambda: user
-    app.dependency_overrides[require_admin] = lambda: user
 
     with TestClient(app) as client:
-        initial = client.get("/api/mcp/settings")
+        assert client.get("/api/mcp/settings").json() == {"personalAllowed": False}
+        assert client.get("/api/mcp/servers?scope=personal").status_code == 403
+        access.return_value = {user.id: GroupAccess(personalMcp=True)}
+        assert client.get("/api/mcp/settings").json() == {"personalAllowed": True}
         assert client.get("/api/mcp/servers?scope=personal").status_code == 200
-        user.is_admin = False
-        blocked = client.get("/api/mcp/servers?scope=personal")
+        assert client.get("/api/mcp/servers?scope=instance").status_code == 403
         user.is_admin = True
-        enabled = client.put("/api/mcp/settings", json={"personalAllowed": True})
-        del app.dependency_overrides[require_admin]
-        user.is_admin = False
-        denied = client.put("/api/mcp/settings", json={"personalAllowed": False})
-
-    assert settings.availability_for("mcp_streamable_http") == IntegrationAdapterAvailability.FULL
-    assert initial.json() == {"personalAllowed": False}
-    assert blocked.status_code == 409
-    assert enabled.json() == {"personalAllowed": True}
-    assert denied.status_code == 403
-    assert settings.adapter_availability == {
-        "mcp_streamable_http": IntegrationAdapterAvailability.FULL
-    }
+        settings.adapter_availability["mcp_streamable_http"] = IntegrationAdapterAvailability.DISABLED
+        assert client.put("/api/mcp/settings", json={"personalAllowed": True}).status_code == 405
+        assert client.get("/api/mcp/settings").json() == {"personalAllowed": False}
+        assert client.get("/api/mcp/servers?scope=personal").status_code == 409
 
 
-async def test_omitted_mcp_availability_excludes_personal_runtime_server(
-    monkeypatch,
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_personal_runtime_server_uses_mcp_group_not_personal_integrations(
+    monkeypatch, allowed,
 ) -> None:
     global_server = IntegrationInstance(
         name="Global",
@@ -923,9 +915,13 @@ async def test_omitted_mcp_availability_excludes_personal_runtime_server(
         AsyncMock(return_value=UserIntegrationSettings(instances=[personal_server])),
     )
 
-    effective = await load_effective_integrations(AsyncMock(), uuid4())
+    user_id = uuid4()
+    access = GroupAccess(personalMcp=allowed, personalIntegrations=not allowed, integrations=(global_server.id,))
+    monkeypatch.setattr("mato_loop_backend.group_access.group_access_map", AsyncMock(return_value={user_id: access}))
+    effective = await load_effective_integrations(AsyncMock(), user_id)
 
-    assert [server.id for server in effective.instances] == [global_server.id]
+    expected = [global_server.id, personal_server.id] if allowed else [global_server.id]
+    assert [server.id for server in effective.instances] == expected
 
 
 async def test_failed_refresh_keeps_persisted_catalog(monkeypatch) -> None:
@@ -1353,9 +1349,7 @@ async def test_visible_mcp_servers_include_only_shared_and_owned_entries(monkeyp
         "config": {"endpoint": "https://mine.example/mcp", "tools": []},
     })
     user_id = uuid4()
-    load = AsyncMock(return_value=IntegrationSettings(
-        instances=[shared], adapter_availability={"mcp_streamable_http": "instance_only"}
-    ))
+    load = AsyncMock(return_value=IntegrationSettings(instances=[shared]))
     load_optional = AsyncMock(return_value=UserIntegrationSettings(instances=[personal]))
     monkeypatch.setattr(SettingsStore, "load", load)
     monkeypatch.setattr(SettingsStore, "load_optional", load_optional)
@@ -1366,5 +1360,10 @@ async def test_visible_mcp_servers_include_only_shared_and_owned_entries(monkeyp
         ("Shared", "instance"), ("Mine", "personal")
     ]
     assert all("bearerToken" not in item for item in result["servers"])
-    assert [item["available"] for item in result["servers"]] == [True, False]
+    assert all(item["available"] for item in result["servers"])
     assert load_optional.await_args.kwargs["user_id"] == user_id
+
+    access = GroupAccess(personalIntegrations=True, integrations=(shared.id,))
+    monkeypatch.setattr(mcp_routes, "group_access", AsyncMock(return_value=access))
+    result = await mcp_routes.list_visible_mcp_servers(AsyncMock(), SimpleNamespace(id=user_id, is_admin=False))
+    assert [item["id"] for item in result["servers"]] == [str(shared.id)]

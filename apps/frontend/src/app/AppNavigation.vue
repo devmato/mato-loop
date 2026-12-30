@@ -36,7 +36,7 @@
           aria-label="Projekte und Sessions"
         >
           <SidebarNavItem icon="chat" icon-color="primary" label="Assistent" :to="{ name: 'chat', query: { personal: null } }" :active="route.name === 'chat' && (Object.hasOwn(route.query, 'personal') || Boolean(routeSessionId && routeSessionId === chat.personalChatSessionId))" class="q-mx-xs q-mb-xs" @click="closeDrawerOnMobile" />
-          <section aria-labelledby="automations-heading" class="q-mx-xs q-mb-xs">
+          <section v-if="auth.groupPermissions?.automations !== false" aria-labelledby="automations-heading" class="q-mx-xs q-mb-xs">
             <SidebarNavItem
               icon="auto_awesome" icon-color="primary" label="Automationen" label-id="automations-heading" :expanded="automationsSectionOpen"
               aria-controls="automation-list" :aria-expanded="automationsSectionOpen"
@@ -207,7 +207,7 @@
       </div>
 
       <div class="drawer-user-area q-pa-xs">
-        <SidebarNavItem icon="key" icon-color="primary" label="Variablen &amp; Secrets" :to="{ name: 'personal-variables' }" class="q-mb-xs" @click="closeDrawerOnMobile" />
+        <SidebarNavItem v-if="auth.groupPermissions?.variables !== false" icon="key" icon-color="primary" label="Variablen &amp; Secrets" :to="{ name: 'personal-variables' }" class="q-mb-xs" @click="closeDrawerOnMobile" />
         <SidebarNavItem icon="archive" icon-color="primary" label="Archiv" :to="{ name: 'archive' }" class="q-mb-xs" @click="closeDrawerOnMobile" />
         <SidebarNavItem icon="delete_outline" icon-color="primary" label="Papierkorb" :to="{ name: 'trash' }" class="q-mb-xs" @click="closeDrawerOnMobile" />
         <SidebarNavItem
@@ -312,8 +312,10 @@ const auth = useAuthStore()
 const appearance = useAppearanceStore()
 const changelog = useChangelogStore()
 const preferences = useUserPreferencesStore()
-const sidebarSections = computed(() => preferences.sessionsPosition === 'aboveProjects'
-  ? ['sessions', 'projects'] : ['projects', 'sessions'])
+const sidebarSections = computed(() => {
+  if (auth.groupPermissions?.projects === false) return ['sessions']
+  return preferences.sessionsPosition === 'aboveProjects' ? ['sessions', 'projects'] : ['projects', 'sessions']
+})
 const chat = useChatStore()
 const controlCenter = useControlCenterStore()
 const { restoreSplit } = inject('controlCenterLayout', {})

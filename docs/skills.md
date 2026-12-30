@@ -11,8 +11,8 @@ register tools, install dependencies, inject credentials, or grant permissions.
 
 The backend is the sole source of truth. There is no discovery of skill directories
 on connected computers or in workspaces. The existing scoped `skills` settings
-documents retain only stable IDs, names used to locate packages, content revisions,
-enabled state, and the instance's personal-skills switch. Content lives as ordinary
+documents retain only stable IDs, names used to locate packages, content revisions
+and enabled state. Content lives as ordinary
 files in the persistent data volume:
 
 ```text
@@ -70,8 +70,8 @@ catalogs and historical requests remain fixed.
 
 Shipped defaults define their initial enabled state individually: `writing-style`
 starts enabled, while `weather`, `assistant`, `github-repo-ops`, and `forgejo-repo-ops`
-start disabled. They support reset and cannot be deleted. Personal skills may be disabled
-instance-wide, with the existing administrator exception.
+start disabled. They support reset and cannot be deleted. The `skills` group permission
+controls personal packages and overrides, not the global catalog.
 Back up the database and `/data` together; the database alone does not contain skills.
 
 The bundled `assistant` skill (ID `00000000-0000-4000-8000-000000000103`)
@@ -128,7 +128,7 @@ archive entries are rejected. The library uses no-follow directory walks.
 
 On explicit request, `customize_matoloop` can change the enabled state of a
 personal or bundled skill for the current user. It uses the existing personal
-settings permission and personal-skill gate. In a main chat, find the tool with
+settings permission and the `skills` group permission. In a main chat, find the tool with
 `search_tools`. Plan allows only skill settings through this tool and requires
 approval for changes. After the change is saved, only
 that entry changes in the current run's catalog. This intentionally changes the

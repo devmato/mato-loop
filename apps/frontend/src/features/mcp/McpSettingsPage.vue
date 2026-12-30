@@ -6,44 +6,35 @@
         <h2 class="text-h6 text-weight-bold q-my-none">MCP-Server</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">Externe Tools über das Model Context Protocol bereitstellen.</p>
       </div>
-      <div v-if="showManagement" class="settings-scope-actions row items-center col-auto">
-        <q-btn color="primary" unelevated no-caps no-wrap icon="add" label="MCP-Server hinzufügen" :disable="servers.loading || (personalUnavailable && !auth.isAdmin)" @click="openCreate" />
+      <div class="settings-scope-actions row items-center col-auto">
+        <q-btn v-if="!personalBlocked" color="primary" unelevated no-caps no-wrap icon="add" label="MCP-Server hinzufügen" :disable="servers.loading" @click="openCreate" />
       </div>
     </header>
 
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="hub" label="Verwaltung" />
-    </q-tabs>
-    <q-banner v-if="showManagement" rounded class="app-surface-tonal q-mb-md">
+    <q-banner rounded class="app-surface-tonal q-mb-md">
       <template #avatar><q-icon name="security" color="primary" /></template>
        MCP-Tools können externe Aktionen ausführen. Berechtigungen werden beim jeweiligen Server verwaltet.
     </q-banner>
-    <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="servers.personalAllowed" title="Persönliche MCP-Server erlauben" description="Benutzer können eigene MCP-Server einrichten." :disabled="servers.settingsLoading || servers.settingsSaving || servers.settingsLoadFailed" @update:model-value="saveSettings" />
     <q-banner v-if="personalBlocked" rounded class="app-surface-tonal q-mb-md">
       <template #avatar><q-icon name="block" color="warning" /></template>
-      Persönliche MCP-Server sind für diese Instanz deaktiviert.
+      Deine Gruppe kann keine eigenen MCP-Server verwalten.
     </q-banner>
-    <div v-if="servers.settingsLoadFailed" class="text-body2 app-muted q-mb-md" role="status">
-      Die MCP-Einstellungen konnten nicht geladen werden.
-      <q-btn flat no-caps color="primary" label="Erneut laden" @click="loadPage" />
-    </div>
     <q-banner v-if="servers.oauthFinishing" rounded class="app-surface-tonal q-mb-md" role="status">
       <template #avatar><q-spinner color="primary" /></template>
       OAuth-Anmeldung wird abgeschlossen und die Tools werden geprüft.
     </q-banner>
 
-    <q-card v-if="showManagement" flat class="app-surface">
-      <q-card-section v-if="servers.loadFailed && !servers.settingsLoadFailed && !visibleServers.length" class="text-body2 app-muted" role="status">
+    <q-card flat class="app-surface">
+      <q-card-section v-if="servers.loadFailed && !visibleServers.length" class="text-body2 app-muted" role="status">
         Die MCP-Server konnten nicht geladen werden.
         <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
       </q-card-section>
       <q-list separator>
-         <q-item v-if="servers.loaded && !servers.loadFailed && !servers.settingsLoadFailed && removingId === null && !visibleServers.length" class="q-py-lg">
+         <q-item v-if="servers.loaded && !servers.loadFailed && removingId === null && !visibleServers.length" class="q-py-lg">
           <q-item-section avatar><q-avatar color="grey-7" text-color="white" icon="hub" /></q-item-section>
           <q-item-section>
             <q-item-label>Noch kein MCP-Server konfiguriert</q-item-label>
-            <q-item-label caption>Verbinde einen HTTP-Endpunkt oder ein Programm auf deinem Computer.</q-item-label>
+            <q-item-label v-if="!personalBlocked" caption>Verbinde einen HTTP-Endpunkt oder ein Programm auf deinem Computer.</q-item-label>
           </q-item-section>
         </q-item>
          <q-item v-for="server in visibleServers" :key="server.id" class="settings-list-item q-py-md">
@@ -116,7 +107,6 @@ import { agentChoiceLabel } from 'src/features/computers/display'
 import { useConfirm } from 'src/composables/confirm'
 import { useAuthStore } from 'stores/auth'
 import { useMcpServerStore } from 'stores/mcp-servers'
-import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 
 defineOptions({ name: 'McpSettingsPage' })
 const { admin } = defineProps({ admin: { type: Boolean, default: false } })
@@ -132,8 +122,6 @@ const sessionsOpen = ref(false)
 const sessionsServer = ref(null)
 const dialogOpen = ref(false)
 const selectedServer = ref(null)
-const section = ref(route.query.oauthAttempt || route.query.oauthError ? 'management' : 'general')
-const showManagement = computed(() => !admin || section.value === 'management')
 const refreshingId = ref(null)
 const removingId = ref(null)
 const disconnectingId = ref(null)
@@ -141,15 +129,13 @@ const togglingId = ref(null)
 const visibleServers = computed(() => servers.visibleServers.filter((server) => server.id !== removingId.value && (
   admin ? server.scope === 'instance' : server.scope === 'personal' || server.oauth?.user_scoped === true
 )))
-const personalBlocked = computed(() => !admin && !auth.isAdmin && servers.settingsLoaded && !servers.personalAllowed)
-const personalUnavailable = computed(() => (
-  !servers.settingsLoaded || servers.settingsLoadFailed || !servers.personalAllowed && !auth.isAdmin
-))
+const personalBlocked = computed(() => !admin && auth.groupPermissions.personalMcp === false)
 
-const canModifyScope = (server) => server.scope === 'instance' ? auth.isAdmin : !personalUnavailable.value
+const canModifyScope = (server) => server.scope === 'instance' ? auth.isAdmin : !personalBlocked.value
 const canEdit = (server) => !server.deletedComputer && server.available !== false && canModifyScope(server)
 const canRemove = (server) => canEdit(server) || (server.deletedComputer && canModifyScope(server))
 const canConnect = (server) => server.available !== false
+  && (server.scope === 'instance' || !personalBlocked.value)
   && server.enabled
   && server.oauth?.user_scoped === true
   && (!server.bootstrapRequired || auth.isAdmin)
@@ -165,17 +151,7 @@ function statusLabel(status) {
 async function load() { try { await servers.fetchVisibleServers() } catch { /* Central API toast. */ } }
 async function loadPage() {
   void computers.fetchAll().catch(() => {})
-  try {
-    await servers.fetchSettings()
-  } catch { return }
   await load()
-}
-async function saveSettings(enabled) {
-  try {
-    await servers.saveSettings(enabled)
-    await load()
-    $q.notify({ type: 'positive', message: 'MCP-Einstellungen gespeichert' })
-  } catch { /* Central API toast. */ }
 }
 async function refreshServer(server) {
   servers.selectScope(server.scope)

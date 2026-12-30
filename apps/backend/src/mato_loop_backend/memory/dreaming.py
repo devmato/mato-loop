@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.db.session import AsyncSessionFactory
 from mato_loop_backend.error_contract import error_payload
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.memory.episode_retrieval import EpisodeRetrievalService
 from mato_loop_backend.memory.service import (
     MemoryService,
@@ -62,7 +63,7 @@ from mato_loop_backend.providers.output_budget import (
 from mato_loop_backend.providers.reasoning import configured_reasoning_profile
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
-from mato_loop_backend.sessions.state import deleted_session_clause, is_session_deleted
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.sessions.trust import effective_session_trust, session_visibility_filters
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
@@ -484,7 +485,8 @@ async def _independent_sources(
     statement = select(Message).join(ChatSession).where(
         Message.id.in_(ids), ChatSession.user_id == session.user_id, ChatSession.id != session.id,
         ChatSession.memory_mode == "full", ChatSession.session_type == "chat",
-        ChatSession.parent_session_id.is_(None), ~deleted_session_clause(), *session_visibility_filters(trust),
+        ChatSession.parent_session_id.is_(None), ~deleted_session_clause(), project_session_clause(),
+        *session_visibility_filters(trust),
         Message.role == "user", Message.generation_status == "completed", Message.error_code.is_(None),
     ).order_by(Message.created_at.desc(), Message.id.desc()).execution_options(populate_existing=True)
     if lock:
@@ -1184,6 +1186,8 @@ def _resolve_dreaming_model(memory: MemorySettings, ai: AiSettings) -> _Dreaming
 async def _load_dreaming_config(
     db: AsyncSession, user_id: UUID, *, automatic: bool, for_update: bool = False,
 ) -> _DreamingConfig | str:
+    if not (await group_access(db, user_id)).allows("memory"):
+        return "auth.groupDenied"
     memory = await SettingsStore.load(db, MemorySettings, user_id=user_id, for_update=for_update)
     reason = _memory_block_reason(memory, automatic=automatic)
     return reason or _resolve_dreaming_model(memory, await load_effective_ai(db, user_id))
@@ -1212,13 +1216,18 @@ class DreamingService:
     async def _cancel_if_inactive(
         db: AsyncSession, run: MemoryDreamRun, user_id: UUID
     ) -> bool:
-        active = await db.scalar(
-            select(UserAccount.is_active).where(UserAccount.id == user_id)
-        )
-        session = await db.get(ChatSession, run.session_id)
-        source_deleted = session is None or await is_session_deleted(db, session)
-        if active is not False and active is not None and not source_deleted:
-            return False
+        # A session can move into a project while a provider call is in flight.
+        source = (await db.execute(
+            select(UserAccount.is_active, ChatSession.project_id, deleted_session_clause().label("deleted"))
+            .join_from(ChatSession, UserAccount, UserAccount.id == ChatSession.user_id)
+            .where(ChatSession.id == run.session_id, ChatSession.user_id == user_id)
+        )).one_or_none()
+        source_deleted = source is None or source.deleted
+        available = source is not None and source.is_active and not source_deleted
+        if available:
+            access = await group_access(db, user_id)
+            if access.memory and (source.project_id is None or access.projects):
+                return False
         run_id = run.id
         await db.rollback()
         current = await db.get(MemoryDreamRun, run_id)
@@ -1226,6 +1235,10 @@ class DreamingService:
             MemoryDreamStatus.QUEUED.value,
             MemoryDreamStatus.RUNNING.value,
         }:
+            if available:
+                # Roll back any partial writes before suspending a newly restricted run.
+                await DreamingService._block(db, current, "auth.groupDenied")
+                return True
             current.status = MemoryDreamStatus.CANCELLED.value
             current.error = "memory.invalidSource" if source_deleted else "auth.accountDisabled"
             current.completed_at = datetime.now(UTC)
@@ -1290,6 +1303,7 @@ class DreamingService:
             ChatSession.session_type == "chat",
             ChatSession.parent_session_id.is_(None),
             ~deleted_session_clause(),
+            project_session_clause(),
             UserAccount.is_active.is_(True),
             ~active, ~pending,
             *((~not_due,) if scheduled else ()),
@@ -1442,7 +1456,7 @@ class DreamingService:
     ) -> list[Message]:
         filters = [
             Message.session_id == session_id,
-            Message.chat_session.has(~deleted_session_clause()),
+            Message.chat_session.has(~deleted_session_clause() & project_session_clause()),
             Message.role.in_(["user", "assistant"]),
             Message.content != "",
             Message.error_code.is_(None),
@@ -1468,6 +1482,7 @@ class DreamingService:
                 ChatSession.session_type == "chat",
                 ChatSession.parent_session_id.is_(None),
                 ~deleted_session_clause(),
+                project_session_clause(),
                 UserAccount.is_active.is_(True),
             )
         )).all()
@@ -1481,8 +1496,9 @@ class DreamingService:
             if _memory_block_reason(memory, automatic=trigger == MemoryDreamTrigger.SCHEDULED.value):
                 continue
             if owner_id not in model_available:
-                result = _resolve_dreaming_model(memory, await load_effective_ai(db, owner_id))
-                model_available[owner_id] = isinstance(result, _DreamingConfig)
+                model_available[owner_id] = (await group_access(db, owner_id)).allows("memory") and isinstance(
+                    _resolve_dreaming_model(memory, await load_effective_ai(db, owner_id)), _DreamingConfig,
+                )
             if model_available[owner_id]:
                 compatible_run_ids.append(run_id)
         if compatible_run_ids:
@@ -1507,6 +1523,7 @@ class DreamingService:
                 MemoryDreamRun.status == MemoryDreamStatus.QUEUED.value,
                 UserAccount.is_active.is_(True),
                 ~deleted_session_clause(),
+                project_session_clause(),
                 or_(
                     MemoryDreamRun.next_attempt_at.is_(None),
                     MemoryDreamRun.next_attempt_at <= now,
@@ -1588,6 +1605,8 @@ class DreamingService:
                         await process_summary(
                             db, run, session, config.model, config.provider, reasoning_effort=config.reasoning_effort,
                         )
+                        if run.status in {"blocked", "cancelled"}:
+                            return
                     except Exception as exc:
                         logger.exception("Session summary for Dreaming run %s failed", run_id)
                         await db.rollback()

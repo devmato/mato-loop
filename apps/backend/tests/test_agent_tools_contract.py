@@ -3329,6 +3329,7 @@ async def test_personal_settings_mcp_uses_owned_service_and_secret_reference(mon
 
 
 async def test_personal_integration_failure_preserves_agent_session(monkeypatch, tmp_path):
+    from mato_loop_backend.group_access import FULL_ACCESS
     from mato_loop_backend.integrations.mcp.client import McpClientError
 
     call = ToolCall("mcp", "customize_matoloop", {
@@ -3338,6 +3339,7 @@ async def test_personal_integration_failure_preserves_agent_session(monkeypatch,
     context = _context(tmp_path, call)
     owner_id = context.session.user_id
     make_transient_to_detached(context.session)
+    monkeypatch.setattr(mock_personal_integrations, "group_access", AsyncMock(return_value=FULL_ACCESS))
     monkeypatch.setattr(mock_tools_access, "profile_tool_settings", AsyncMock(return_value=context.tool_settings))
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, model, **_kw: {
         IntegrationSettings: IntegrationSettings(adapter_availability={"mcp_streamable_http": "full"}),
@@ -3385,14 +3387,22 @@ async def test_personal_settings_mcp_update_keeps_owner_and_existing_connection(
     assert scope["integrationId"] == str(server.id)
 
 
-async def test_personal_settings_refuses_disabled_mcp_before_network_access(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("blocked_by_group", [False, True])
+async def test_personal_settings_refuses_disabled_mcp_before_network_access(monkeypatch, tmp_path, blocked_by_group) -> None:
+    from mato_loop_backend.group_access import GroupAccess
+
+    settings = IntegrationSettings(adapter_availability={"mcp_streamable_http": "disabled"})
+    if blocked_by_group:
+        settings = IntegrationSettings()
+        access = GroupAccess(personalIntegrations=True, personalMcp=False)
+        monkeypatch.setattr(mock_personal_integrations, "group_access", AsyncMock(return_value=access))
     call = ToolCall("mcp", "customize_matoloop", {
         "action": "create", "area": "integrations", "adapter_type": "mcp_streamable_http",
         "changes": {"name": "Haus", "endpoint": "https://example.com/mcp"},
     })
     context = _context(tmp_path, call)
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=lambda _db, model, **_kwargs: {
-        IntegrationSettings: IntegrationSettings(),
+        IntegrationSettings: settings,
         UserIntegrationSettings: UserIntegrationSettings(),
     }[model]))
     create = AsyncMock()
@@ -3770,13 +3780,12 @@ async def test_save_skill_authorizes_source_directory_before_reading(monkeypatch
 
 
 @pytest.mark.parametrize("disabled_at", ["start", "approval"])
-async def test_save_skill_obeys_personal_gate_before_reading_and_after_approval(monkeypatch, tmp_path, disabled_at):
-    instance = InstanceSkillsSettings(personal_skills_enabled=disabled_at != "start")
+async def test_save_skill_obeys_personal_gate_before_reading_and_after_approval(monkeypatch, tmp_path, disabled_at, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(skills=disabled_at != "start")
     personal = SkillsSettings()
     async def load(_db, model, **_kwargs):
         return personal if model is SkillsSettings else model()
     monkeypatch.setattr(SettingsStore, "load", load)
-    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(side_effect=lambda _db, model, **_kwargs: instance if model is InstanceSkillsSettings else None))
     context = _context(tmp_path, ToolCall(id="blocked-skill", name="save_skill", arguments={"path": "workflow"}))
     context.db.get.return_value = SimpleNamespace(is_admin=False)
     if disabled_at != "start":
@@ -3784,7 +3793,7 @@ async def test_save_skill_obeys_personal_gate_before_reading_and_after_approval(
         context.root_files.write_file("session", "workflow/SKILL.md", skill_md("workflow", "Use for tasks.", "Check results.").decode())
     async def approve(_request):
         if _request.capability == "skills.write":
-            instance.personal_skills_enabled = False
+            default_group_for_unit_doubles(skills=False)
         return PermissionDecision.ALLOW
     context.ask_handler = AsyncMock(side_effect=approve)
     result = await tool_registry.execute(context.tool_call, context)

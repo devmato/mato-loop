@@ -324,10 +324,13 @@ def test_integration_catalog_read_and_admin_update(monkeypatch) -> None:
         unknown = client.put(
             "/api/integrations/catalog/unknown", json={"availability": "disabled"}
         )
-        hidden = client.put(
-            "/api/integrations/catalog/mcp_streamable_http",
-            json={"availability": "full"},
-        )
+        for adapter in ("mcp_streamable_http", "mcp_stdio"):
+            for value in ("full", "instance_only"):
+                hidden = client.put(
+                    f"/api/integrations/catalog/{adapter}", json={"availability": value}
+                )
+                assert hidden.status_code == 409
+                assert hidden.json()["error"]["code"] == "integration.providerUnsupported"
 
     adapters = listed.json()["adapters"]
     assert listed.status_code == 200
@@ -367,8 +370,6 @@ def test_integration_catalog_read_and_admin_update(monkeypatch) -> None:
     }
     assert unknown.status_code == 409
     assert unknown.json()["error"]["code"] == "integration.providerUnsupported"
-    assert hidden.status_code == 409
-    assert hidden.json()["error"]["code"] == "integration.providerUnsupported"
     assert settings.adapter_availability == {}
     save.assert_awaited_once_with(db, settings)
     db.commit.assert_awaited_once()
@@ -819,7 +820,7 @@ async def test_caldav_discovery_rejects_duplicate_resource_keys(monkeypatch) -> 
     assert exc_info.value.status_code == 502
 
 
-async def test_caldav_access_manages_independent_defaults(monkeypatch) -> None:
+async def test_caldav_access_manages_independent_defaults(monkeypatch, default_group_for_unit_doubles) -> None:
     key = f"calendar:{'a' * 32}"
     task_list_key = f"tasklist:{'a' * 32}"
     other_task_list_key = f"tasklist:{'b' * 32}"
@@ -880,6 +881,8 @@ async def test_caldav_access_manages_independent_defaults(monkeypatch) -> None:
     )
 
     async def load_settings(_db, settings_type, **_kwargs):
+        if settings_type is UserIntegrationSettings:
+            return UserIntegrationSettings(instances=[integration])
         return integrations if settings_type is IntegrationSettings else tools
 
     monkeypatch.setattr(SettingsStore, "load", AsyncMock(side_effect=load_settings))
@@ -988,6 +991,14 @@ async def test_caldav_access_manages_independent_defaults(monkeypatch) -> None:
         )
     assert stale_calendar.value.code == "validation.invalidChoice"
     assert stale_calendar.value.field == "default_resource_key"
+
+    default_group_for_unit_doubles(personalIntegrations=True, toolRules=False)
+    monkeypatch.setattr(SettingsStore, "load_optional", AsyncMock(return_value=tools))
+    personal = await update_integration_access(
+        integration.id, IntegrationDefaultsRequest(defaultTaskListKey=task_list_key), db,
+        scope="personal", user=UserAccount(id=uuid4(), group_id="user"),
+    )
+    assert personal["defaultTaskListKey"] == task_list_key
 
 
 async def test_non_caldav_default_resources_are_unsupported(monkeypatch) -> None:

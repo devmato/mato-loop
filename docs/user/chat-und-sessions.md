@@ -8,15 +8,15 @@ Am Chatende scrollt der Verlauf bei neuen Inhalten automatisch mit, auch bei Fre
 
 Ein Link zu einer weit zurückliegenden Nachricht öffnet direkt den zugehörigen Gesprächsabschnitt, wenn dieser in einen Ladeabschnitt passt. Scrolle nach unten oder drücke **Bild ab**, um neuere Nachrichten nachzuladen. Verlässt du den Tab am Chatende, öffnet er sich beim nächsten Mal wieder ganz unten. Bei längerer Wartezeit siehst du graue Textplatzhalter, bis der Verlauf an der richtigen Stelle erscheint. Sobald die Session zum Senden bereit ist, kannst du weiterschreiben, auch wenn ältere Nachrichten noch nachladen.
 
-Unter **Einstellungen > Grundeinstellungen > Chat & Anzeige** wählst du bei **Nachrichtengröße** zwischen **Standard** und **Klein**. Speichere die Auswahl; sie gilt für dein Konto in allen Sessions. **Klein** reduziert die Schriftgröße und die Abstände der Chatnachrichten sowie die Schriftgröße im Eingabefeld am Desktop. Auf dem Handy behält das Eingabefeld seine bisherige Schriftgröße.
+Unter **Einstellungen > Allgemein > Grundeinstellungen > Chat & Anzeige** wählst du bei **Nachrichtengröße** zwischen **Standard** und **Klein**. Speichere die Auswahl; sie gilt für dein Konto in allen Sessions. **Klein** reduziert die Schriftgröße und die Abstände der Chatnachrichten sowie die Schriftgröße im Eingabefeld am Desktop. Auf dem Handy behält das Eingabefeld seine bisherige Schriftgröße.
 
 Trennlinien im Chat markieren Profil- und Modellwechsel sowie Kontextverdichtungen. Bei **Adaptive** siehst du das erste gewählte Modell und spätere Wechsel. Klicke auf **Kontext verdichtet**, um den Zeitpunkt und die übernommene Zusammenfassung zu sehen. Wenn du die Trennlinien ausblenden möchtest, deaktiviere unter **Chat & Anzeige** die Option **Ereignisse im Chatverlauf anzeigen** und klicke auf **Speichern**. Das gilt auch für bestehende Sessions. Der Arbeitsverlauf bleibt erhalten.
 
 Tippe auf einem Touch-Gerät ins Eingabefeld, um die Bildschirmtastatur zu öffnen. Beim Öffnen einer Session oder Wischen im Verlauf wird das Feld nicht automatisch fokussiert.
 
-Unter **Einstellungen > Grundeinstellungen > Sessions & Navigation** wählst du bei **Position der Sessions**, ob der Bereich **Sessions** über oder unter den Projekten erscheint. Standard ist **Unter den Projekten**. Speichere die Auswahl; sie gilt für dein Konto auf allen Geräten. Sessions innerhalb eines Projekts bleiben beim jeweiligen Projekt.
+Unter **Einstellungen > Allgemein > Grundeinstellungen > Sessions & Navigation** wählst du bei **Position der Sessions**, ob der Bereich **Sessions** über oder unter den Projekten erscheint. Standard ist **Unter den Projekten**. Speichere die Auswahl; sie gilt für dein Konto auf allen Geräten. Sessions innerhalb eines Projekts bleiben beim jeweiligen Projekt.
 
-Mit **Einstellungen > Grundeinstellungen > Sessions pro Ladeschritt** legst du fest, wie viele Sessions die Seitenleiste zuerst und bei **Mehr anzeigen** lädt (1–100, Standard 8). Der Wert gilt für dein Konto auch innerhalb von Projekten. Änderungen wirken beim nächsten Laden; bereits nachgeladene Sessions bleiben bei Aktualisierungen sichtbar. Die Anzahl geladener Chatnachrichten ändert sich nicht.
+Mit **Einstellungen > Allgemein > Grundeinstellungen > Sessions pro Ladeschritt** legst du fest, wie viele Sessions die Seitenleiste zuerst und bei **Mehr anzeigen** lädt (1–100, Standard 8). Der Wert gilt für dein Konto auch innerhalb von Projekten. Änderungen wirken beim nächsten Laden; bereits nachgeladene Sessions bleiben bei Aktualisierungen sichtbar. Die Anzahl geladener Chatnachrichten ändert sich nicht.
 
 ## Eine Session starten und organisieren
 
@@ -59,11 +59,11 @@ Während der Vorbereitung arbeitet der Agent weiter. Braucht er die Zusammenfass
 
 Scheitert die erforderliche Verdichtung, stoppt der Lauf. Die letzte gültige Zusammenfassung bleibt erhalten. Prüfe vor [**Erneut versuchen**](#nachrichten-erneut-versuchen-oder-zurucknehmen), welche Aktionen bereits ausgeführt wurden. Ein neuer Versuch macht sie nicht rückgängig.
 
-Unter **Administration > Grundeinstellungen > Gesprächskontext im Hintergrund verdichten** lässt sich die standardmäßig aktive Vorbereitung für alle Benutzer ausschalten, um zusätzliche Modellaufrufe zu vermeiden. Die Verdichtung bei Bedarf bleibt aktiv.
+Unter **Administration > Allgemein > Grundeinstellungen > Gesprächskontext im Hintergrund verdichten** lässt sich die standardmäßig aktive Vorbereitung für alle Benutzer ausschalten, um zusätzliche Modellaufrufe zu vermeiden. Die Verdichtung bei Bedarf bleibt aktiv.
 
 Die **Tokenstatistik** summiert die vom Anbieter gemeldeten Werte. Wähle **Aktuelles Modell** für das gewählte Modell und seinen Anbieter oder **Ganze Session** für alle Modelle. Fehlende Tokenwerte erscheinen als Strich; die Anzahl erfasster Aufrufe zeigt, wie vollständig die Statistik ist.
 
-Aktiviere unter **Einstellungen > Grundeinstellungen** die Option **Statuszeile im Composer anzeigen**. Links siehst du die letzte Kontextmessung und dieselbe abgerundete Cache-Quote wie unter **Aktuelles Modell** in der Tokenstatistik. Ohne Messwerte bleiben die Balken leer und zeigen 0 %. Zeige mit der Maus auf einen Balken oder fokussiere ihn mit der Tastatur, um Details zu sehen.
+Aktiviere unter **Einstellungen > Allgemein > Grundeinstellungen** die Option **Statuszeile im Composer anzeigen**. Links siehst du die letzte Kontextmessung und dieselbe abgerundete Cache-Quote wie unter **Aktuelles Modell** in der Tokenstatistik. Ohne Messwerte bleiben die Balken leer und zeigen 0 %. Zeige mit der Maus auf einen Balken oder fokussiere ihn mit der Tastatur, um Details zu sehen.
 
 Ganz rechts steht der aktive Provider. Wenn er eine [Kontoquote](provider-und-modelle.md#chatgpt-codex) anbietet, steht sie links neben seinem Namen: `5H` steht für das Fünf-Stunden-Limit, `W` für das Wochenlimit. Beim Chatwechsel bleibt die Zeile sichtbar und zeigt nur Werte des neuen Chats. Auf dem Handy ist sie ausgeblendet.
 

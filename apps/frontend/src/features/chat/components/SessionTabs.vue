@@ -75,8 +75,9 @@
     </q-btn>
     <div class="session-tabs__actions relative-position col-auto q-px-xs">
       <q-resize-observer :debounce="0" @resize="actionsWidth = $event.width" />
-      <SessionTabChooser :key="tabs.generation" :position="position" :active-project-id="activeProjectId"
+      <SessionTabChooser v-if="projects.allowed" :key="tabs.generation" :position="position" :active-project-id="activeProjectId"
         :project-usage="tabs.projectUsage" :last-closed="lastClosed" @open="emit('open', $event)" />
+      <q-btn v-else dense flat size="12px" icon="add" aria-label="Neue Session" @click="emit('open', { sessionId: null, projectId: null })" />
     </div>
   </div>
 </template>

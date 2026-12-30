@@ -11,7 +11,7 @@ Für eine neue Installation brauchst du Docker Engine und Compose v2 auf `linux/
 
 1. Kopiere aus `deploy/matoloop` des gewählten [GitHub-Releases](https://github.com/devmato/mato-loop/releases) die `compose.yaml` und die `.env.example` als `.env` in das neue private Verzeichnis `/srv/stacks/matoloop`. Beschränke `.env` auf den Eigentümer (`0600`). Speichere weder `.env` noch `data/` in Git.
 2. Setze `MATOLOOP_VERSION` auf einen tatsächlich veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag statt des Platzhalters. Verwende denselben Tag für Server, Agent und Relay. Setze `POSTGRES_PASSWORD` vor dem ersten Start auf ein zufälliges langes Hex-Passwort. Es steht auch in der Datenbank-URL. Eine spätere Änderung in `.env` allein ändert das Datenbankpasswort nicht.
-3. Setze `MATO_LOOP_PUBLIC_BASE_URL` auf deinen HTTPS-Ursprung ohne Pfad. **Administration > Grundeinstellungen** hat später Vorrang. Richte den [Reverse Proxy](#reverse-proxy-und-monitoring) ein: Der Server erwartet sichere Cookies und stellt HTTP zunächst nur lokal auf Port `10020` bereit. Für einen externen Proxy kannst du `MATO_LOOP_HOST_ADDRESS` auf eine private Adresse setzen und `MATO_LOOP_HOST_PORT` ändern. Beschränke den Zugriff auf den Proxy.
+3. Setze `MATO_LOOP_PUBLIC_BASE_URL` auf deinen HTTPS-Ursprung ohne Pfad. **Administration > Allgemein > Grundeinstellungen** hat später Vorrang. Richte den [Reverse Proxy](#reverse-proxy-und-monitoring) ein: Der Server erwartet sichere Cookies und stellt HTTP zunächst nur lokal auf Port `10020` bereit. Für einen externen Proxy kannst du `MATO_LOOP_HOST_ADDRESS` auf eine private Adresse setzen und `MATO_LOOP_HOST_PORT` ändern. Beschränke den Zugriff auf den Proxy.
 4. Wähle bei Bedarf die [Zusatzdienste](#zusatzdienste-auswahlen). Prüfe im Projektverzeichnis mit `docker compose config --quiet` und `docker compose config --services` die Konfiguration und die aktiven Dienste. In Arcane verwendest du pro Stack ein eigenes Projekt mit derselben Datei und denselben Umgebungswerten. Prüfe, dass `./data` auf dem Docker-Host im jeweiligen Projektverzeichnis liegt.
 5. Starte das Projekt in Arcane oder mit Compose:
 
@@ -53,10 +53,10 @@ Kopple nur ein vertrauenswürdiges Relay: Es kann weitergeleitete Inhalte und Zu
 
 1. Öffne in Arcane die interaktive Konsole des laufenden Relay-Containers und starte `matoloop-relay pair`. Alternativ führe auf dem Host im Relay-Verzeichnis `docker compose exec relay matoloop-relay pair` aus.
 2. Lass die Konsole geöffnet. Der Einmalcode gilt **10 Minuten** und wird nach **5 Fehlversuchen**, beim Abbruch, beim Neustart oder durch einen neuen Code ungültig. Gib ihn nicht im Chat weiter und speichere ihn weder in `.env` noch in Protokollen.
-3. Öffne **Administration > Relay** in MatoLoop. Übernimm **Öffentliche Relay-URL** und **Einmalcode**, aktiviere die gewünschten Weiterleitungen und wähle **Relay koppeln**. **Code angenommen** heißt, dass das Relay für diese Instanz reserviert ist. Die Konsole meldet den Erfolg erst, wenn MatoLoop die Verbindung geprüft, die Konfiguration übertragen und die Kopplung gespeichert hat.
+3. Öffne **Administration > Kommunikation > Relay** in MatoLoop. Übernimm **Öffentliche Relay-URL** und **Einmalcode**, aktiviere die gewünschten Weiterleitungen und wähle **Relay koppeln**. **Code angenommen** heißt, dass das Relay für diese Instanz reserviert ist. Die Konsole meldet den Erfolg erst, wenn MatoLoop die Verbindung geprüft, die Konfiguration übertragen und die Kopplung gespeichert hat.
 4. Mit `matoloop-relay status` siehst du die lokale Kopplung und die aktiven Funktionen. Für einen erneuten Verbindungstest wähle in MatoLoop **Testen und synchronisieren**.
 
-Bleibt die Bestätigung aus, prüfe zuerst **Administration > Relay**. Ist das Relay dort gekoppelt, wähle **Testen und synchronisieren**. Andernfalls wiederhole die Kopplung in derselben Instanz mit demselben Code. Nach der Codeannahme gibt auch ein Abbruch der Konsole das Relay nicht für andere Instanzen frei.
+Bleibt die Bestätigung aus, prüfe zuerst **Administration > Kommunikation > Relay**. Ist das Relay dort gekoppelt, wähle **Testen und synchronisieren**. Andernfalls wiederhole die Kopplung in derselben Instanz mit demselben Code. Nach der Codeannahme gibt auch ein Abbruch der Konsole das Relay nicht für andere Instanzen frei.
 
 Trenne das Relay normalerweise in MatoLoop. **Nur zur Wiederherstellung**, wenn die bisherige Instanz oder der für die Wiederholung benötigte Code nicht mehr verfügbar ist, führe `matoloop-relay unpair` in der Container-Konsole aus und bestätige mit `TRENNEN`. Das Relay löscht seine Kopplung, Konfiguration und ausstehende Zustellungen. Die alte MatoLoop-Instanz wird dabei nicht geändert. Für eine neue Kopplung starte wieder `matoloop-relay pair`.
 
@@ -67,11 +67,28 @@ Behalte bei den bisherigen Vorlagen die vorhandene `.env` und prüfe insbesonder
 - `MATO_LOOP_IMAGE` (`matoloop-server`) und `MATOLOOP_AGENT_IMAGE` (`matoloop-agent`) mit demselben tatsächlich veröffentlichten festen `YYYY-MM-DD-<SHA8>`-Tag aus einem erfolgreichen Veröffentlichungsdurchlauf. Bestehende Stacks können `mato-loop` als Image-Namen beibehalten.
 - Datenbankwerte, Hostpfade, Portbindung und HTTPS-Einstellungen. Behalte bei der bisherigen Variante ohne Agent bei allen Befehlen `docker compose -f docker-compose.no-agent.yaml` bei. Ein Umzug der Daten ist eine eigene Migration.
 
+### Zugriffe über Gruppen steuern
+
+Jedes Konto gehört genau einer Gruppe an. **Admin** ist geschützt und verwaltet die Instanz. **User** ist der veränderbare Standard für neue Konten, auch bei automatischer Kontoanlage über Microsoft 365. Bei einer Neuinstallation darf **User** globale Provider und Agentenprofile, eigene Personas und Sessionvorlagen sowie Projekte und Memory verwenden. Weitere Gruppenrechte sind zunächst aus.
+
+1. Öffne **Administration > Benutzer & Zugriff > Gruppen**. Dupliziere über das Menü eine passende Gruppe oder wähle **Gruppe anlegen** für eine leere Gruppe. Duplizieren übernimmt weder Mitglieder noch Administratorrechte.
+2. Öffne die gewünschten Bereiche. Gib für den Chat mindestens einen passenden Provider und ein Agentenprofil frei. **Alle, auch zukünftige** schließt später hinzugefügte Ressourcen ein. Schalte die Option aus, um einzelne Einträge auszuwählen. Eine leere Auswahl sperrt alle gemeinsamen Einträge dieses Bereichs.
+3. Lege in der Gruppe fest, welche persönlichen Einstellungen die Mitglieder nutzen dürfen. Zum Beispiel erlaubt **Arbeitsbereich > Eigene Sessionvorlagen** eigene Vorlagen, ohne zusätzliche Profile oder Modelle freizugeben. Entziehst du ein Recht, bleiben die persönlichen Einstellungen gespeichert, wirken aber nicht mehr.
+4. Wähle **Anlegen** oder **Speichern**. Öffne dann **Mitglieder** und suche unter **Mitglied hinzufügen** nach dem Konto. Um jemanden aus der Gruppe zu entfernen, wähle **Verschieben** und eine Zielgruppe.
+
+Mit **Rechteübersicht öffnen** prüfst du die [gespeicherten Vorgaben je Agentenprofil](integrationen.md#rechte-und-profilverfugbarkeit), auch wenn die Gruppe noch keine Mitglieder hat.
+
+Jeder Gruppenwechsel gilt sofort nach deiner Bestätigung. Du kannst die Gruppe auch unter **Administration > Benutzer & Zugriff > Benutzer** direkt am Konto wechseln. Vor dem Löschen einer eigenen Gruppe musst du alle Mitglieder neu zuordnen.
+
+**Beispiel:** Dupliziere **User** für die Entwicklung und aktiviere unter **Computer** nur **Integrierten Computer nutzen**. Der Dienst muss zusätzlich unter [Administration > Computer](computer-und-terminal.md#computer-fur-die-instanz-freigeben) bereitstehen. Eigene Computer bleiben gesperrt.
+
+Gruppenrechte ersetzen weder Instanzeinstellungen noch Profil- und Tool-Regeln. Sie teilen keine persönlichen Daten oder Computer. Entziehst du Computerrechte, können laufende Verbindungen abbrechen und ungespeicherte Änderungen verloren gehen. Der Web-Schalter betrifft die eingebauten Recherchewerkzeuge, keine Netzwerksperre für freigegebene Computer oder Integrationen.
+
 ### Anmeldung mit Microsoft 365 einrichten
 
-Registriere MatoLoop im [Microsoft Entra Admin Center](https://entra.microsoft.com/) als **Web**-Anwendung. Trage als Umleitungs-URI exakt `<öffentlicher Ursprung>/api/auth/entra/callback` ein. Der in **Administration > Grundeinstellungen** gespeicherte öffentliche Ursprung hat Vorrang vor `MATO_LOOP_PUBLIC_BASE_URL`. Verwende die OpenID-Scopes `openid`, `profile` und `email`; MatoLoop benötigt für die Anmeldung keine Microsoft-Graph-Berechtigung. Erstelle ein Client Secret und hinterlege dessen **Wert**, nicht die Secret-ID.
+Registriere MatoLoop im [Microsoft Entra Admin Center](https://entra.microsoft.com/) als **Web**-Anwendung. Trage als Umleitungs-URI exakt `<öffentlicher Ursprung>/api/auth/entra/callback` ein. Der in **Administration > Allgemein > Grundeinstellungen** gespeicherte öffentliche Ursprung hat Vorrang vor `MATO_LOOP_PUBLIC_BASE_URL`. Verwende die OpenID-Scopes `openid`, `profile` und `email`; MatoLoop benötigt für die Anmeldung keine Microsoft-Graph-Berechtigung. Erstelle ein Client Secret und hinterlege dessen **Wert**, nicht die Secret-ID.
 
-1. Öffne **Administration > Anmeldeanbieter** und trage Verzeichnis-ID, Anwendungs-ID und Client-Secret-Wert ein. Speichere die Einstellungen zunächst ohne Aktivierung.
+1. Öffne **Administration > Benutzer & Zugriff > Anmeldeanbieter** und trage Verzeichnis-ID, Anwendungs-ID und Client-Secret-Wert ein. Speichere die Einstellungen zunächst ohne Aktivierung.
 2. Wähle **Anmeldung testen** und melde dich bei Microsoft an. Der Test prüft nicht, ob dein MatoLoop-Konto verknüpft ist, und erstellt keine neue MatoLoop-Sitzung.
 3. Aktiviere den Anbieter und speichere erneut. Verknüpfe dein bestehendes Konto über **Konto > Microsoft 365 verknüpfen**. Ein übereinstimmender Benutzername verknüpft keine Konten.
 
@@ -79,7 +96,7 @@ Mit **Neue Konten bei der ersten Anmeldung anlegen** erhalten noch nicht verknü
 
 Wenn du die Verzeichnis-ID wechselst, funktionieren bestehende Verknüpfungen nicht mehr. Bei aktivierter automatischer Kontoanlage können stattdessen neue Konten entstehen. Plane die erneute Zuordnung der betroffenen Konten vor dem Wechsel.
 
-Die MatoLoop-Rollen und Kontosperren bleiben unabhängig von Entra. Ein Entra-Login erstellt eine lokale MatoLoop-Sitzung; Entra-Sperren oder Abmeldungen beenden bestehende MatoLoop-Sitzungen nicht automatisch. Sperre bei Bedarf zusätzlich das Konto in **Administration > Benutzer**, um dessen Sitzungen zu widerrufen. MatoLoop speichert das Client Secret verschlüsselt; sichere den Credential-Schlüssel zusammen mit der Datenbank.
+Gruppenzuordnung und Kontosperren in MatoLoop bleiben unabhängig von Entra. Ein Entra-Login erstellt eine lokale MatoLoop-Sitzung; Entra-Sperren oder Abmeldungen beenden bestehende MatoLoop-Sitzungen nicht automatisch. Sperre bei Bedarf zusätzlich das Konto in **Administration > Benutzer & Zugriff > Benutzer**, um dessen Sitzungen zu widerrufen. MatoLoop speichert das Client Secret verschlüsselt; sichere den Credential-Schlüssel zusammen mit der Datenbank.
 
 ### Reverse Proxy und Monitoring
 
@@ -94,7 +111,7 @@ Veröffentliche MatoLoop am Ursprung ohne URL-Unterpfad. Der Proxy muss WebSocke
 
 ## App und Push-Benachrichtigungen
 
-Ein Administrator richtet Web Push unter **Administration > Benachrichtigungen** mit einer überwachten Kontaktadresse ein. MatoLoop benötigt vertrauenswürdiges HTTPS und erzeugt `/data/secrets/web-push-vapid.pem`. Sichere diesen Schlüssel gemeinsam mit Datenbank und Backenddaten; Verlust macht bestehende Geräteabonnements unbrauchbar.
+Ein Administrator richtet Web Push unter **Administration > Allgemein > Benachrichtigungen** mit einer überwachten Kontaktadresse ein. MatoLoop benötigt vertrauenswürdiges HTTPS und erzeugt `/data/secrets/web-push-vapid.pem`. Sichere diesen Schlüssel gemeinsam mit Datenbank und Backenddaten; Verlust macht bestehende Geräteabonnements unbrauchbar.
 
 Installation und Aktivierung pro Gerät stehen unter [App und Push verwenden](anmeldung-und-oberflaeche.md#app-und-push-verwenden).
 
@@ -103,7 +120,7 @@ Installation und Aktivierung pro Gerät stehen unter [App und Push verwenden](an
 Deine Instanz sendet direkt an Apple. Der Server braucht dafür nur ausgehenden HTTPS-Zugriff auf APNs. Ein Neustart ist nach dem Speichern nicht nötig.
 
 1. Erstelle im [Apple-Developer-Konto](https://developer.apple.com/account/resources/authkeys/list) einen Schlüssel für den Apple Push Notification service (APNs). Sichere die `.p8`-Datei außerhalb von Git. Notiere die Key-ID und die Team-ID.
-2. Öffne deine Instanz über HTTPS und wähle als Administrator **Administration > Benachrichtigungen > Apple Push für iOS > Apple Push einrichten**.
+2. Öffne deine Instanz über HTTPS und wähle als Administrator **Administration > Allgemein > Benachrichtigungen > Apple Push für iOS > Apple Push einrichten**.
 3. Wähle für einen über Xcode installierten Entwicklungsbuild **Sandbox (Entwicklung)**, für einen Produktionsbuild **Produktion**. Schlüssel und signierte App müssen zur Umgebung passen. Gib die Bundle-ID der Haupt-App und die Team-ID ein.
 4. Wähle die `.p8`-Datei aus oder ziehe sie in das Dateifeld. Prüfe die aus `AuthKey_<Key-ID>.p8` übernommene Key-ID oder trage sie ein. Aktiviere **Apple Push aktivieren** und wähle **Speichern**. MatoLoop speichert den Schlüssel verschlüsselt und gibt ihn nicht wieder aus.
 5. Melde dich mit demselben Administratorkonto in der iOS-App an, aktiviere **Push-Benachrichtigungen** im **Control Center > Benachrichtigungen** und erlaube Mitteilungen. Schicke die iOS-App in den Hintergrund, damit du das Banner sehen kannst. Wähle in der Weboberfläche **Status aktualisieren** und dann **Testbenachrichtigung senden**. Dieser manuelle Test umgeht die Push-Pause und prüft die Annahme bei Apple. Prüfe die Anzeige auf dem iPhone separat.

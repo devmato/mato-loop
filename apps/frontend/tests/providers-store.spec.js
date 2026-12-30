@@ -221,7 +221,7 @@ describe('provider store', () => {
     expect(store.loading).toBe(false)
   })
 
-  it('does not apply a disabled-personal early response after the scope changed', async () => {
+  it('does not apply a late personal response after the scope changed', async () => {
     const requests = []
     api.get.mockImplementation((url, config) => new Promise((resolve) => {
       requests.push({ url, scope: config?.params?.scope, resolve })
@@ -236,7 +236,7 @@ describe('provider store', () => {
       .resolve({ data: { providers: [{ id: 'latest' }], models: [] } })
     await instanceLoad
     requests[0].resolve({
-      data: { personalProvidersEnabled: false }
+      data: { providers: [{ id: 'personal' }], models: [] }
     })
     await personalLoad
 
@@ -423,14 +423,11 @@ describe('provider store', () => {
     expect(store.modelOptions.map(model => model.value)).toEqual(['personal'])
   })
 
-  it('loads personal configuration only after the safe policy check', async () => {
+  it('loads personal configuration and available models in one scoped request', async () => {
     const store = useProviderStore()
     store.selectScope('personal')
     api.get.mockImplementation((url) => {
       if (url.endsWith('/codex/status')) return Promise.resolve({ data: { authenticated: false } })
-      if (url === '/providers/personal-policy') return Promise.resolve({
-        data: { personalProvidersEnabled: true }
-      })
       return Promise.resolve({
         data: {
           providers: [{ id: 'personal-provider', name: 'Persönlich', enabled: true }],
@@ -454,9 +451,7 @@ describe('provider store', () => {
     expect(store.providers.map((provider) => provider.id)).toEqual(['personal-provider'])
     expect(store.models.map((model) => model.id)).toEqual(['personal-model'])
     expect(store.modelOptions.map((option) => option.value)).toEqual(['instance-model', 'personal-model'])
-    expect(api.get).toHaveBeenCalledWith('/providers/personal-policy')
-    expect(api.get).toHaveBeenCalledWith('/providers', { params: { scope: 'personal' } })
-    expect(api.get).not.toHaveBeenCalledWith('/providers', { params: { scope: 'instance' } })
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('/providers', { params: { scope: 'personal' } })
   })
 
   it('loads the backend effective catalog without scoped raw reads', async () => {

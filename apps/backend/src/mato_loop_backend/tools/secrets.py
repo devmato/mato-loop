@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import mato_loop_backend.tools.access as tools_access
 from mato_loop_backend.agent.session_secrets import session_secrets
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import ChatSession, Credential, ExecutionAgent
 from mato_loop_backend.permissions.policy import personal_variable_access_permission
 from mato_loop_backend.personal_variables import get_personal_variable, personal_variable_value
@@ -25,7 +26,8 @@ async def available_secret_references(
     if session.preferred_execution_agent_id is not None:
         agent = await db.get(ExecutionAgent, session.preferred_execution_agent_id, populate_existing=True)
         if (agent is not None and agent.user_id == session.user_id
-                and agent.revoked_at is None and agent.sudo_credential_id is not None):
+                and agent.revoked_at is None and agent.sudo_credential_id is not None
+                and (await group_access(db, session.user_id)).allows("variables")):
             references.add(str(agent.sudo_credential_id))
     return references
 
@@ -33,7 +35,9 @@ async def available_secret_references(
 async def allow_personal_variables(context: ToolContext, variables: list[Credential]) -> bool:
     if not variables:
         return True
-    return await tools_access.allow(context, personal_variable_access_permission(variables))
+    if not await tools_access.allow(context, personal_variable_access_permission(variables)):
+        return False
+    return (await group_access(context.db, context.session.user_id)).allows("variables")
 
 
 async def resolve_secret_refs(
@@ -119,7 +123,9 @@ async def effective_sudo_reference(
     if temporary is not None:
         return temporary
     agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
-    if agent is not None and agent.user_id == session.user_id and agent.revoked_at is None:
+    if (agent is not None and agent.user_id == session.user_id and agent.revoked_at is None
+            and agent.sudo_credential_id is not None
+            and (await group_access(db, session.user_id)).allows("variables")):
         return agent.sudo_credential_id
     return None
 

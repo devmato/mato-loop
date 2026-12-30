@@ -29,7 +29,7 @@ Ohne Modelltrennung bearbeitest du unter **Alle Modelle** die privaten Werte. Ö
 
 ## Mitgelieferte Agenten anpassen oder zurücksetzen
 
-Mit Adminrechten kannst du **Allgemein**, **Plan**, **Build**, **Interactive** und **Sysadmin** unter **Administration > Agenten** bearbeiten, aber nicht umbenennen oder löschen.
+Mit Adminrechten kannst du **Allgemein**, **Plan**, **Build**, **Interactive** und **Sysadmin** unter **Administration > Agenten > Agentenprofile** bearbeiten, aber nicht umbenennen oder löschen.
 
 1. Öffne das Profil und ändere im Reiter **Profil** zum Beispiel die Anweisungen oder die maximale Anzahl an Tool-Aufrufen.
 2. Wähle **Speichern**. Die Änderungen gelten für die gesamte Instanz. Abgeleitete Profile übernehmen sie nur für geerbte Werte. Die Übersicht markiert das Profil als **Angepasst**. Unveränderte Felder erhalten bei Updates weiterhin die mitgelieferten Vorgaben.
@@ -38,7 +38,7 @@ Mit **Auf Werkseinstellungen zurücksetzen** stellst du die Vorgaben der install
 
 ## Rechte eines Agentenprofils anpassen
 
-Mit Adminrechten kannst du die Zugriffsrechte unter **Administration > Tools** anpassen. Erlaubte persönliche Anpassungen stehen unter **Einstellungen > Tools** für eigene Profile zur Verfügung.
+Mit Adminrechten kannst du die Zugriffsrechte unter **Administration > Tools** anpassen. Für eigene Profile unter **Einstellungen > Tools** brauchst du beide [Gruppenrechte](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern): **Eigene Agentenprofile verwalten** und **Tool-Regeln anpassen**. Ohne das zweite Recht kannst du eigene Profile weiterhin verwenden, aber deine persönlichen Tool-Regeln wirken nicht.
 
 | Profil | Dateiaktionen im Arbeitsordner | Erkannte Shell-Aktionen |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ Prüfe bei einer Rückfrage das Ziel und den Auftrag. Ein Start mit anderen Rech
 
 Die Liste zeigt eigene Regeln. Entfernen stellt die Vererbung wieder her, getrennt je Modellbereich. Gemeinsam verwendete Aktionen ändern dieselbe Regel bei allen betroffenen Tools. **Alle eigenen Regeln entfernen** entfernt die Aktionsregeln des Formulars, nicht die Tool-Einstellungen; erst Speichern übernimmt dies dauerhaft.
 
-Normale Benutzer benötigen die Freigabe persönlicher Profile und Tool-Anpassungen. Werden diese abgeschaltet, bleiben gespeicherte persönliche Werte erhalten, werden aber nicht angewendet. Administratoren behalten ihre Ausnahme. Mindestens ein globales Profil muss aktiv bleiben; Sessions mit deaktiviertem Profil bleiben lesbar.
+Mindestens ein globales Profil muss aktiv bleiben; Sessions mit deaktiviertem Profil bleiben lesbar.
 
 ## Tools ein- oder ausschalten
 

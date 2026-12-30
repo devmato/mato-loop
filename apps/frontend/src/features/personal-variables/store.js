@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
+import { useAuthStore } from 'stores/auth'
 
 export const usePersonalVariableStore = defineStore('personal-variables', {
   state: () => ({
@@ -8,8 +9,12 @@ export const usePersonalVariableStore = defineStore('personal-variables', {
     loaded: false,
     loadFailed: false
   }),
+  getters: {
+    allowed: () => useAuthStore().groupPermissions.variables !== false
+  },
   actions: {
     async fetchVariables() {
+      if (!this.allowed) return []
       this.loading = true
       this.loadFailed = false
       try {

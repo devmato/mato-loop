@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api } from 'src/boot/axios'
+import { useProjectStore } from 'stores/projects'
 
 const loadState = () => ({ loading: false, loaded: false, failed: false, revision: 0 })
 
@@ -37,7 +38,8 @@ export const useArchiveStore = defineStore('archive', {
           projects = data.projects
         } else {
           const [{ data }] = await Promise.all([
-            api.get('/projects', { ...config, params: { archived: true } }), this.loadSessions(null, false, config)
+            useProjectStore().allowed ? api.get('/projects', { ...config, params: { archived: true } }) : { data: { items: [] } },
+            this.loadSessions(null, false, config)
           ])
           if (revision !== state.revision) return
           projects = this.projects = data.items

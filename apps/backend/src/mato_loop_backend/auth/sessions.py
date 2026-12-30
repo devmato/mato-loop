@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.models import LoginSession, UserAccount
 
 
@@ -78,6 +79,16 @@ async def login_user(db: AsyncSession, login: LoginSession) -> UserAccount:
     if not user.is_active:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "auth.accountDisabled")
     return user
+
+
+def require_feature(permission: str):
+    async def check(
+        user: Annotated[UserAccount, Depends(require_user)],
+        db: Annotated[AsyncSession, Depends(get_db_session)],
+    ) -> None:
+        await require_group_permission(db, user.id, permission)
+
+    return check
 
 
 async def require_admin(

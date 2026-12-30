@@ -16,7 +16,7 @@ from mato_loop_backend.models import AgentRun, ChatSession, MemoryDreamRun, Mess
 from mato_loop_backend.providers.base import ProviderError
 from mato_loop_backend.providers.service import ProviderService
 from mato_loop_backend.providers.usage import UsageContext
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.sessions.trust import effective_session_trust, session_visibility_filters
 from mato_loop_backend.settings import (
     AgentRuntimeSettings,
@@ -86,7 +86,7 @@ async def prepare_summary(
         return None, []
     latest = (await db.execute(select(Message.id, Message.created_at).where(
         Message.session_id == session.id, Message.role.in_(["user", "assistant"]),
-        Message.chat_session.has(~deleted_session_clause()),
+        Message.chat_session.has(~deleted_session_clause() & project_session_clause()),
         Message.generation_status == "completed", Message.error_code.is_(None), Message.content != "",
     ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))).first()
     if latest is None:
@@ -150,6 +150,8 @@ async def process_summary(db: AsyncSession, run, session, model, provider, *, re
         "newMessages": [{"id": str(item.id), "role": item.role, "content": item.content} for item in messages],
     }
     trust = await effective_session_trust(db, session)
+    if await DreamingService._cancel_if_inactive(db, run, session.user_id):
+        return
     result = await ProviderService.complete(
         db, provider=provider, model=model,
         usage_context=UsageContext(session.user_id, "session_summary", session.id),
@@ -195,6 +197,7 @@ async def selected_summaries(
     filters = [
         ChatSession.id.in_(ids), ChatSession.user_id == owner_id,
         ~deleted_session_clause(),
+        project_session_clause(),
         ChatSession.id != current_session_id, ChatSession.memory_mode == "full",
         ChatSession.session_type == "chat", ChatSession.parent_session_id.is_(None),
         *session_visibility_filters(trust),

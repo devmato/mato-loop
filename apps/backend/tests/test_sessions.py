@@ -567,8 +567,8 @@ async def test_session_list_batches_payload_inputs_without_changing_payloads(mon
     ]]
     db = AsyncMock(spec=AsyncSession)
     db.scalar.side_effect = [
-        project_id, SimpleNamespace(id=agent_id, integrated=False),
-        project_id, SimpleNamespace(id=agent_id, integrated=False),
+        project_id, SimpleNamespace(id=agent_id, user_id=user.id, integrated=False),
+        project_id, SimpleNamespace(id=agent_id, user_id=user.id, integrated=False),
         project_id, None,
     ]
     expected = [await route._session_payload(db, item, last_message_at=None, has_unread_messages=False)

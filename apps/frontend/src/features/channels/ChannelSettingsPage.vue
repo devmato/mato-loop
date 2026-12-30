@@ -20,23 +20,18 @@
       />
     </header>
 
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="forum" label="Verwaltung" />
-    </q-tabs>
-
     <div v-if="channels.loadFailed" class="text-body2 app-muted" role="status">
       <span v-if="!channels.loaded">Die Kanäle konnten nicht geladen werden.</span>
       <q-btn flat dense no-caps color="primary" label="Kanäle erneut laden" @click="load" />
     </div>
-    <q-card v-if="admin && section === 'general' && (!channels.loadFailed || channels.loaded)" flat class="app-surface">
+    <q-card v-if="admin && (!channels.loadFailed || channels.loaded)" flat class="app-surface q-mb-md">
       <q-card-section>
         <q-toggle dense :model-value="channels.enabled" color="primary" label="Kommunikationskanäle aktivieren" :disable="channels.loading || channels.loadFailed || savingSettings" @update:model-value="setEnabled" />
         <div class="text-caption app-muted q-mt-sm">Aktiviert Empfang und externe Zustellung für freigegebene Anbieter. Gilt für alle Benutzer einschließlich Administratoren.</div>
       </q-card-section>
     </q-card>
 
-    <q-card v-if="admin && section === 'management'" flat class="app-surface">
+    <q-card v-if="admin" flat class="app-surface">
       <q-card-section v-if="channels.loaded && !channels.enabled" class="text-caption app-muted">Kommunikationskanäle sind global deaktiviert. Die Anbieterfreigaben bleiben gespeichert.</q-card-section>
       <q-list separator>
         <q-item v-for="provider in channels.providers" :key="provider.provider" class="settings-list-item q-py-md">
@@ -171,7 +166,6 @@ const selectedEndpoint = ref(null)
 const initialProvider = ref(null)
 const togglingProvider = ref(null)
 const savingSettings = ref(false)
-const section = ref('general')
 const testingId = ref(null)
 const pairingId = ref(null)
 const removingId = ref(null)

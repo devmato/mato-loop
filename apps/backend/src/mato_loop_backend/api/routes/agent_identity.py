@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.security import require_user
 from mato_loop_backend.settings import (
@@ -48,11 +49,6 @@ class PersonaAssignmentRequest(BaseModel):
     persona_id: UUID = Field(alias="personaId")
 
 
-class EnabledRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
-
-
 async def _load_scoped(
     db: AsyncSession, scope: SettingsApiScope, user: UserAccount, *, for_update: bool = False,
 ) -> tuple[AgentIdentitySettings | UserAgentIdentitySettings, UUID | None]:
@@ -66,14 +62,13 @@ async def _load_scoped(
 async def _settings_payload(db, user, scope, scoped) -> dict:
     instance = await SettingsStore.load(db, AgentIdentitySettings)
     effective = await load_effective_agent_identity(db, user.id)
-    inherited_instance = instance.model_copy(update={"personal_personas_enabled": effective.personal_display_name_enabled})
-    inherited = scoped.model_copy(update={"profile_personas": {}}) if scope == "personal" else None
+    inherited = scoped.model_copy(update={"profile_personas": {}}) if scope == "personal" and effective.personal_display_name_enabled else None
     profiles = await load_effective_agent_profiles(db, user.id, include_personal=scope == "personal", include_integrations=scope == "personal")
     return {
         "scope": scope,
         "configuredDisplayName": scoped.display_name,
         "effectiveDisplayName": effective.display_name,
-        "personalPersonasEnabled": instance.personal_personas_enabled,
+        "personalPersonasEnabled": effective.personal_display_name_enabled,
         "defaultPersonaId": str(instance.default_persona_id),
         "personalDefaultPersonaId": str(scoped.default_persona_id) if scope == "personal" and scoped.default_persona_id else None,
         "personas": [
@@ -85,7 +80,7 @@ async def _settings_payload(db, user, scope, scoped) -> dict:
         "profiles": [{
             "id": str(profile.id), "name": profile.name,
             "scope": "personal" if profile.owner_id == user.id else "instance",
-            "inheritedPersonaId": str(resolve_agent_persona(inherited_instance, inherited, profile).id) if scope == "personal" else str(instance.default_persona_id),
+            "inheritedPersonaId": str(resolve_agent_persona(instance, inherited, profile).id) if scope == "personal" else str(instance.default_persona_id),
         } for profile in profiles.profiles],
     }
 
@@ -116,10 +111,7 @@ async def update_agent_identity_display_name(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     scope: SettingsApiScope = "personal",
 ) -> dict:
-    instance = await SettingsStore.load(db, AgentIdentitySettings, for_update=scope == "personal")
-    if scope == "personal" and not instance.personal_personas_enabled and not user.is_admin:
-        raise ApiError(409, "agentIdentity.personalDisplayNameDisabled")
-    settings, owner_id = await _load_scoped(db, scope, user, for_update=True)
+    settings, owner_id = await _load_override_settings(db, user, scope, display_name=True)
     settings.display_name = payload.display_name
     await SettingsStore.save(db, settings, user_id=owner_id)
     await db.commit()
@@ -131,27 +123,11 @@ async def reset_personal_agent_identity_display_name(
     user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict:
-    instance = await SettingsStore.load(db, AgentIdentitySettings, for_update=True)
-    if not instance.personal_personas_enabled and not user.is_admin:
-        raise ApiError(409, "agentIdentity.personalDisplayNameDisabled")
-    settings, owner_id = await _load_scoped(db, "personal", user, for_update=True)
+    settings, owner_id = await _load_override_settings(db, user, "personal", display_name=True)
     settings.display_name = None
     await SettingsStore.save(db, settings, user_id=owner_id)
     await db.commit()
     return await _settings_payload(db, user, "personal", settings)
-
-
-@router.patch("/settings/personal-personas")
-async def set_personal_personas_enabled(
-    payload: EnabledRequest,
-    user: Annotated[UserAccount, Depends(require_user)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict:
-    settings, _ = await _load_scoped(db, "instance", user, for_update=True)
-    settings.personal_personas_enabled = payload.enabled
-    await SettingsStore.save(db, settings)
-    await db.commit()
-    return await _settings_payload(db, user, "instance", settings)
 
 
 @router.patch("/personas/default")
@@ -169,10 +145,9 @@ async def set_default_persona(
     return await _settings_payload(db, user, "instance", settings)
 
 
-async def _load_override_settings(db, user, scope):
-    instance = await SettingsStore.load(db, AgentIdentitySettings, for_update=True)
-    if scope == "personal" and not instance.personal_personas_enabled and not user.is_admin:
-        raise ApiError(409, "personaProfile.personalDisabled")
+async def _load_override_settings(db, user, scope, *, display_name=False):
+    if scope == "personal" and not (await group_access(db, user.id)).allows("personas"):
+        raise ApiError(409, "agentIdentity.personalDisplayNameDisabled" if display_name else "personaProfile.personalDisabled")
     return await _load_scoped(db, scope, user, for_update=True)
 
 

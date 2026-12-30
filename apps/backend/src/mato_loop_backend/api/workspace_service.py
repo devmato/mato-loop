@@ -32,7 +32,7 @@ from mato_loop_backend.models import (
 )
 from mato_loop_backend.permissions.policy import _vfs_path_scope
 from mato_loop_backend.sessions.service import SessionServiceError, get_owned_session
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 
 logger = logging.getLogger(__name__)
@@ -185,6 +185,7 @@ async def _file_context(
         else:
             session = await db.scalar(select(ChatSession).where(
                 ChatSession.id == session_id, ChatSession.user_id == user.id, ~deleted_session_clause(),
+                project_session_clause(),
             ))
             if session is None or session.user_id != user.id:
                 raise ApiError(404, "session.notFound")
@@ -222,6 +223,7 @@ async def _session_root(
     # Model tools use the stricter files.access.project_read_files scope.
     statement = select(ChatSession).where(
         ChatSession.id == root_id, ~deleted_session_clause(), ChatSession.user_id == user.id,
+        project_session_clause(),
         ChatSession.parent_session_id.is_(None), ChatSession.session_type == "chat",
     )
     if for_update:

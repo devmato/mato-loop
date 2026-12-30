@@ -3,13 +3,34 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.db.session import engine
 from mato_loop_backend.settings import AgentRuntimeSettings, SettingsStore
 from mato_loop_backend.settings.models import ModelDefaultsSettings, UserModelDefaultsSettings
 
 _load = SettingsStore.load
 _load_optional = SettingsStore.load_optional
+
+
+@pytest.fixture(autouse=True)
+def default_group_for_unit_doubles(monkeypatch):
+    """Existing DB doubles lack group rows. Never stub access for a real connection."""
+    load = group_access.group_access_map
+    access = group_access.FULL_ACCESS
+
+    def set_rights(**flags):
+        nonlocal access
+        access = group_access.FULL_ACCESS.model_copy(update=flags)
+
+    async def resolve(db, user_ids):
+        if issubclass(type(db), AsyncSession):
+            return await load(db, user_ids)
+        return dict.fromkeys(user_ids, access)
+
+    monkeypatch.setattr(group_access, "group_access_map", resolve)
+    return set_rights
 
 
 @pytest.fixture(autouse=True)

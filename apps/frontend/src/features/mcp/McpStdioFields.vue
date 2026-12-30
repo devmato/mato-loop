@@ -13,7 +13,7 @@
     MatoLoop startet das Programm auf diesem Computer. Verwende nur vertrauenswürdige Programme. Jede Chat-Sitzung erhält einen eigenen Prozess, der auch im Leerlauf weiterläuft. Unter „Aktive Sitzungen“ kannst du ihn manuell beenden. Beim Beenden, bei einem Verbindungsabbruch zum Computer oder bei einem Absturz kann nicht gespeicherter Zustand verloren gehen.
   </q-banner>
   <q-input dense v-model="form.environmentText" outlined type="textarea" autogrow label="Umgebungsvariablen (JSON-Objekt, ohne Geheimnisse)" hint='Optional, z. B. {"LANG": "de_DE.UTF-8"}. Zugangsdaten nur unten als Geheimnisse hinterlegen.' persistent-hint :disable="disabled" lazy-rules :rules="[environmentRule]" />
-  <div class="text-caption app-muted">Verknüpfe vorhandene Einträge aus „Variablen &amp; Secrets“. Gespeichert wird nur die Verknüpfung.</div>
+  <div v-if="variables.allowed" class="text-caption app-muted">Verknüpfe vorhandene Einträge aus „Variablen &amp; Secrets“. Gespeichert wird nur die Verknüpfung.</div>
   <q-checkbox v-for="key in secretKeys" :key="key" dense v-model="form.removeEnvironmentSecrets" :val="key" :label="`Bisherigen Wert für ${key} entfernen`" color="negative" :disable="disabled" />
   <div v-for="(secret, index) in form.secrets" :key="index" class="row items-start q-col-gutter-sm">
     <q-input dense v-model.trim="secret.key" outlined label="Variablenname" class="col-12 col-sm-5" :disable="disabled" lazy-rules :rules="[secretNameRule]" />
@@ -24,7 +24,7 @@
     <div class="col-auto q-pt-sm"><q-btn flat round dense icon="delete" :aria-label="`Verknüpfung ${index + 1} entfernen`" :disable="disabled" @click="form.secrets.splice(index, 1)" /></div>
   </div>
   <q-btn v-if="variables.loadFailed" flat no-caps label="Variablen &amp; Secrets erneut laden" :disable="disabled" @click="loadVariables" />
-  <q-btn outline no-caps color="primary" icon="add" label="Variable oder Secret verknüpfen" :disable="disabled || !variableOptions.length" @click="form.secrets.push({ key: '', variableId: null })" />
+  <q-btn v-if="variables.allowed" outline no-caps color="primary" icon="add" label="Variable oder Secret verknüpfen" :disable="disabled || !variableOptions.length" @click="form.secrets.push({ key: '', variableId: null })" />
 </template>
 
 <script setup>

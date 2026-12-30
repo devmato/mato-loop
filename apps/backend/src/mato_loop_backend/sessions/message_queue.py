@@ -24,7 +24,11 @@ from mato_loop_backend.models import (
     QueuedMessage,
     UserAccount,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause, session_work_blocked
+from mato_loop_backend.sessions.state import (
+    deleted_session_clause,
+    project_session_clause,
+    session_work_blocked,
+)
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "waiting_approval", "waiting_input")
@@ -159,7 +163,7 @@ def entry_payload(entry, session):
 
 async def list_entries(db, user_id, *, session_ids=None):
     statement = select(QueuedMessage, ChatSession).join(ChatSession).where(
-        ChatSession.user_id == user_id, ~deleted_session_clause(),
+        ChatSession.user_id == user_id, ~deleted_session_clause(), project_session_clause(),
         ~QueuedMessage.payload.has_key(SHELL_RESULT),
     )
     if session_ids is not None:
@@ -181,7 +185,7 @@ async def _lock_queue_head(db, session_id, owner_id):
         owner = await db.scalar(select(UserAccount.id).where(UserAccount.id == owner_id, UserAccount.is_active.is_(True))
                                 .with_for_update(key_share=True, skip_locked=True))
         session = None if owner is None else await db.scalar(
-            select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner_id)
+            select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == owner_id, project_session_clause())
             .with_for_update(skip_locked=True).execution_options(populate_existing=True)
         )
         if session is not None:

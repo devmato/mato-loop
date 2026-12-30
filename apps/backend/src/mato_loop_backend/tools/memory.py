@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import mato_loop_backend.tools.access as tools_access
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.memory.retrieval import MemoryRetrievalService, MemoryRetrieveMode
 from mato_loop_backend.memory.service import (
     MemoryService,
@@ -32,6 +33,8 @@ async def _memory_write(
 ) -> ToolResult:
     if context.assistant_message_id is None:
         return ToolResult.error("memory.provenanceUnavailable")
+    if not (await group_access(context.db, context.session.user_id)).allows("memory"):
+        return ToolResult.error("auth.groupDenied")
     item = None
     if arguments.action in {"update", "forget"}:
         assert arguments.memory_id is not None
@@ -55,6 +58,8 @@ async def _memory_write(
         permission = replace(permission, display_items=(*preview, *permission.display_items))
     if not await tools_access.allow(context, permission):
         return ToolResult.error("permission.denied")
+    if not (await group_access(context.db, context.session.user_id)).allows("memory"):
+        return ToolResult.error("auth.groupDenied")
     if arguments.action == "forget":
         item = await MemoryService.get(
             context.db,
@@ -171,8 +176,12 @@ async def _memory_write(
 async def _memory_retrieve(
     arguments: MemoryRetrieveArguments, context: ToolContext
 ) -> ToolResult:
+    if not (await group_access(context.db, context.session.user_id)).allows("memory"):
+        return ToolResult.error("auth.groupDenied")
     if not await tools_access.allow(context, memory_read_permission(context.session.user_id)):
         return ToolResult.error("permission.denied")
+    if not (await group_access(context.db, context.session.user_id)).allows("memory"):
+        return ToolResult.error("auth.groupDenied")
     result = await MemoryRetrievalService.retrieve(
         context.db,
         owner_id=context.session.user_id,

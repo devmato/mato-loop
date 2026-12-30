@@ -20,6 +20,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import UserAccount
 from mato_loop_backend.providers.adapters import ApiType, quota_fetcher, supports_native_media
 from mato_loop_backend.providers.adaptive_config import (
@@ -431,11 +432,6 @@ def _settings_payload(
     }
     payload = {
         **({"modelDefaults": settings.model_dump(mode="json", by_alias=True, include=set(ModelDefaults.model_fields))} if isinstance(settings, AiSettings) else {}),
-        **(
-            {"personalProvidersEnabled": settings.personal_providers_enabled}
-            if isinstance(settings, AiProviderSettings)
-            else {}
-        ),
         "providers": [
             {
                 "id": str(provider.id),
@@ -572,6 +568,9 @@ async def _settings_response(
         settings, include_configuration=include_configuration,
         model_trust_enabled=general.model_trust_enabled, effective=effective,
     )
+    if isinstance(settings, AiProviderSettings):
+        # Only admin-only instance responses have no owner; effective reads pass the caller's ID.
+        response["personalProvidersEnabled"] = user_id is None or (await group_access(db, user_id)).allows("personalProviders")
     if effective is not None:
         available = _settings_payload(
             effective, include_configuration=False, model_trust_enabled=general.model_trust_enabled,
@@ -772,9 +771,7 @@ async def list_providers(
             user.id,
             include_configuration=False,
         )
-    if scope == "personal" and user is not None and not (
-        await SettingsStore.load(db, AiProviderSettings)
-    ).personal_providers_enabled:
+    if scope == "personal" and user is not None and not (await group_access(db, user.id)).allows("personalProviders"):
         # Keep the owner's stored configuration visible while mutations remain gated.
         settings, owner_id = await SettingsStore.load(db, UserAiSettings, user_id=user.id), user.id
     else:
@@ -790,11 +787,10 @@ async def list_providers(
 
 @router.get("/personal-policy")
 async def get_personal_provider_policy(
-    _user: Annotated[UserAccount, Depends(require_user)],
+    user: Annotated[UserAccount, Depends(require_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, bool]:
-    settings = await SettingsStore.load(db, AiProviderSettings)
-    return {"personalProvidersEnabled": settings.personal_providers_enabled}
+    return {"personalProvidersEnabled": (await group_access(db, user.id)).allows("personalProviders")}
 
 
 @router.post("/adaptive", status_code=status.HTTP_201_CREATED)
@@ -1053,22 +1049,6 @@ async def set_provider_policy(
         )
     )
     return await _settings_response(db, settings, owner_id)
-
-
-@router.patch("/personal-enabled")
-async def set_personal_providers_enabled(
-    payload: EnabledRequest,
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-    user: Annotated[UserAccount | None, Depends(require_user)] = None,
-) -> dict:
-    settings, _owner_id = await _load_scoped_ai(
-        db, "instance", user, for_update=True, mutation=True
-    )
-    assert isinstance(settings, AiProviderSettings)
-    await ProviderSettingsService.set_personal_providers_enabled(
-        db, settings, payload.enabled
-    )
-    return await _settings_response(db, settings)
 
 
 @router.post("/configuration/{provider_id}/models/sync")

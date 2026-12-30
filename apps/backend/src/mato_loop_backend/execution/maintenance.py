@@ -74,7 +74,7 @@ async def start_maintenance(
     agent_id = agent.id
     if agent.revoked_at is not None:
         raise ApiError(409, "executionAgent.revoked")
-    if not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+    if not await enabled(db, agent):
         raise ApiError(403, "executionAgent.disabled")
     if agent.integrated:
         raise ApiError(403, "executionAgent.managed")
@@ -133,7 +133,7 @@ async def start_maintenance(
         async with db.begin():
             if credential_id:
                 credential = await get_personal_variable(db, agent.user_id, credential_id)
-            if not enabled(agent, await SettingsStore.load(db, GeneralSettings)):
+            if not await enabled(db, agent):
                 raise ApiError(403, "executionAgent.disabled")
         if credential_id:
             if credential is None or credential.metadata_json.get("secret") is not True:
@@ -226,7 +226,7 @@ async def auto_update_agents(agent_id: UUID | None = None) -> None:
                         else settings.agent_auto_update_enabled
                     )
                     if (
-                        agent.integrated or not enabled(agent, settings)
+                        agent.integrated or not await enabled(db, agent, settings)
                         or not auto_update or agent.agent_version == target.version
                         or not {"maintenance.start", "maintenance.update"}.intersection(agent.operations)
                         or (agent_id is None and agent.auto_update_enabled is not None)

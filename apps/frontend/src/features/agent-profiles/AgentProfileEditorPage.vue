@@ -1,14 +1,15 @@
 <template>
   <section :aria-busy="agents.loading">
     <q-toolbar class="settings-detail-toolbar q-px-none q-mb-md">
-      <q-btn flat round dense icon="arrow_back" aria-label="Zurück zu den Agentenprofilen" :disable="agents.saving" :to="{ name: listRoute }" />
-      <div class="col q-px-sm">
-        <div class="text-h6 text-weight-bold">{{ isCreate ? 'Profil erstellen' : editingAgent?.name || 'Profil bearbeiten' }}</div>
-        <div class="text-body2 app-muted">Aufgabe und Arbeitsweise des Agenten.</div>
+      <SettingsDetailHeading :title="isCreate ? 'Profil erstellen' : editingAgent?.name || 'Profil bearbeiten'"
+        back-label="Zurück zu den Agentenprofilen" :disable="agents.saving" :to="listRoute">
+        Aufgabe und Arbeitsweise des Agenten.
+      </SettingsDetailHeading>
+      <div v-if="!accessProtected" class="settings-scope-actions row items-center">
+        <q-btn unelevated no-caps color="primary" icon="save" label="Speichern" :loading="agents.saving" :disable="blocked || loadFailed || !dirty" @click="saveAgent" />
       </div>
-      <q-btn v-if="!accessProtected" unelevated no-caps color="primary" icon="save" label="Speichern" :loading="agents.saving" :disable="blocked || loadFailed || !dirty" @click="saveAgent" />
     </q-toolbar>
-    <q-banner v-if="blocked" rounded class="app-surface-tonal q-mb-md">Persönliche Agenten wurden für diese Instanz deaktiviert.</q-banner>
+    <q-banner v-if="blocked" rounded class="app-surface-tonal q-mb-md">Deine Gruppe kann keine eigenen Agentenprofile verwalten.</q-banner>
     <q-banner v-else-if="notFound" rounded class="app-surface-tonal q-mb-md">
       Das Agentenprofil wurde nicht gefunden.
       <template #action><q-btn flat no-caps color="primary" label="Erneut laden" @click="load" /></template>
@@ -62,12 +63,12 @@
                 <div class="text-subtitle1 text-weight-bold">Persona</div>
                 <div class="text-body2 app-muted">{{ editingAgent?.resolvedPersonaName || 'Globale Persona' }}</div>
               </div>
-              <div class="col-12 col-sm-auto">
+              <div v-if="admin || auth.groupPermissions.personas !== false" class="col-12 col-sm-auto">
                 <q-btn flat no-caps color="primary" label="Persona öffnen" :disable="!editingAgent || agents.loading || agents.saving" :to="{ name: admin ? 'admin-personas' : 'settings-personalization', query: { ...(!admin ? { tab: 'assistant' } : {}), profileId: editingAgent?.id } }" />
               </div>
             </q-card-section>
-            <q-separator />
-            <q-card-section class="row items-center q-col-gutter-md">
+            <q-separator v-if="admin || auth.groupPermissions.modelDefaults !== false" />
+            <q-card-section v-if="admin || auth.groupPermissions.modelDefaults !== false" class="row items-center q-col-gutter-md">
               <q-icon name="stars" color="primary" size="sm" class="col-auto" />
               <div class="col">
                 <div class="text-subtitle1 text-weight-bold">Modell</div>
@@ -77,8 +78,8 @@
                 <q-btn flat no-caps color="primary" label="Modelleinstellungen öffnen" :disable="!accessProfileId || agents.loading || agents.saving" :to="{ name: admin ? 'admin-model-defaults' : 'settings-model-defaults', query: { profileId: accessProfileId } }" />
               </div>
             </q-card-section>
-            <q-separator />
-            <q-card-section class="row items-center q-col-gutter-md">
+            <q-separator v-if="admin || auth.groupPermissions.toolRules !== false" />
+            <q-card-section v-if="admin || auth.groupPermissions.toolRules !== false" class="row items-center q-col-gutter-md">
               <q-icon name="build" color="primary" size="sm" class="col-auto" />
               <div class="col">
                 <div class="text-subtitle1 text-weight-bold">Tool-Rechte</div>
@@ -112,6 +113,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -136,7 +138,7 @@ const section = ref('profile')
 let loadToken = 0
 const admin = computed(() => String(route.name).startsWith('admin-'))
 const scope = computed(() => admin.value ? 'instance' : 'personal')
-const listRoute = computed(() => admin.value ? 'admin-agents' : 'settings-agents')
+const listRoute = computed(() => admin.value ? { name: 'admin-agents', query: { tab: 'management' } } : { name: 'settings-agents' })
 const isCreate = computed(() => ['settings-agent-create', 'admin-agent-create'].includes(route.name))
 const isProtected = computed(() => editingAgent.value?.protected === true)
 const isBuiltin = computed(() => admin.value && isProtected.value && Boolean(editingAgent.value?.accessBaseline))

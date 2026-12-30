@@ -20,8 +20,9 @@ from mato_loop_backend.memory.embeddings import (
     EmbeddingError,
     embedding_client,
 )
+from mato_loop_backend.memory.policy import memory_index_owners
 from mato_loop_backend.models import ChatSession, MemoryEmbeddingStatus, Message, MessageSearchChunk
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 
 logger = logging.getLogger(__name__)
 TARGET_CHUNK_CHARACTERS = 1_200
@@ -187,7 +188,10 @@ class EpisodeIndexService:
             Message.id, Message.session_id, Message.content, Message.role,
             Message.generation_status, Message.error_code, Message.tool_calls,
         )
-        messages = (await db.scalars(select(Message).options(message_fields).where(*_eligible_filters()))).all()
+        # Restricted projects pause indexing; they are not grounds for deleting existing chunks.
+        messages = (await db.scalars(select(Message).options(message_fields).where(
+            *_eligible_filters(), Message.chat_session.has(project_session_clause()),
+        ))).all()
         chunks = select(MessageSearchChunk).where(~MessageSearchChunk.is_summary).order_by(
             MessageSearchChunk.message_id, MessageSearchChunk.chunk_index,
         )
@@ -236,6 +240,8 @@ class EpisodeIndexService:
             .join(Message, Message.session_id == ChatSession.id)
             .outerjoin(MessageSearchChunk, (MessageSearchChunk.message_id == Message.id) & MessageSearchChunk.is_summary)
             .where(
+                ChatSession.user_id.in_(memory_index_owners()),
+                project_session_clause(),
                 ChatSession.session_summary["coveredThroughMessageId"].as_string() == func.cast(Message.id, String),
                 ChatSession.session_summary["sourceRevision"].as_integer() == ChatSession.summary_source_revision,
                 *_eligible_filters(),
@@ -289,6 +295,11 @@ class EpisodeIndexService:
                     .join(Message, Message.id == MessageSearchChunk.message_id)
                     .where(
                         MessageSearchChunk.status == MemoryEmbeddingStatus.QUEUED.value,
+                        Message.chat_session.has(project_session_clause()),
+                        or_(
+                            ~MessageSearchChunk.is_summary,
+                            Message.chat_session.has(ChatSession.user_id.in_(memory_index_owners())),
+                        ),
                         or_(
                             MessageSearchChunk.next_attempt_at.is_(None),
                             MessageSearchChunk.next_attempt_at <= now,

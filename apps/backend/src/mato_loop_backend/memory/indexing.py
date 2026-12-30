@@ -17,6 +17,7 @@ from mato_loop_backend.memory.embeddings import (
     EmbeddingError,
     embedding_client,
 )
+from mato_loop_backend.memory.policy import memory_index_owners
 from mato_loop_backend.models import (
     MemoryEmbedding,
     MemoryEmbeddingStatus,
@@ -65,6 +66,7 @@ class MemoryIndexService:
             (
                 await db.execute(
                     select(MemoryRecord.id, MemoryRecord.normalized_content_hash)
+                    .where(MemoryRecord.user_id.in_(memory_index_owners()))
                 )
             ).all()
         )
@@ -127,7 +129,9 @@ class MemoryIndexService:
             (
                 await db.scalars(
                     select(MemoryEmbedding)
+                    .join(MemoryRecord, MemoryRecord.id == MemoryEmbedding.memory_id)
                     .where(
+                        MemoryRecord.user_id.in_(memory_index_owners()),
                         MemoryEmbedding.status == MemoryEmbeddingStatus.QUEUED.value,
                         or_(
                             MemoryEmbedding.next_attempt_at.is_(None),
@@ -135,7 +139,7 @@ class MemoryIndexService:
                         ),
                     )
                     .order_by(MemoryEmbedding.next_attempt_at, MemoryEmbedding.updated_at)
-                    .with_for_update(skip_locked=True)
+                    .with_for_update(of=MemoryEmbedding, skip_locked=True)
                     .limit(config.embedding_batch_size)
                 )
             ).all()

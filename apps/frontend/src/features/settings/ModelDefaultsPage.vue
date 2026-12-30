@@ -2,18 +2,16 @@
   <section>
     <header class="settings-section-header">
       <div><h2 class="text-h6 text-weight-bold q-my-none">Standardmodelle</h2><p class="text-body2 app-muted q-mb-none q-mt-xs">{{ admin ? 'Globale Modelle für Agenten und Hilfsfunktionen.' : 'Persönliche Abweichungen von den globalen Standardmodellen.' }}</p></div>
-      <q-btn v-if="showManagement" color="primary" unelevated no-caps icon="save" label="Speichern" :loading="store.saving" :disable="blocked || !dirty" @click="save" />
+      <q-btn color="primary" unelevated no-caps icon="save" label="Speichern" :loading="store.saving" :disable="blocked || !dirty" @click="save" />
     </header>
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" class="q-mb-lg"><q-tab name="settings" label="Einstellungen" icon="settings" /><q-tab name="management" label="Verwaltung" icon="stars" /></q-tabs>
-    <PersonalSettingsGate v-if="admin && !showManagement" :model-value="store.personalSettingsEnabled" title="Persönliche Standardmodelle erlauben" description="Benutzer können eigene Modellvorgaben festlegen." :disabled="blocked" @update:model-value="setEnabled" />
     <div v-if="failed" class="text-body2 app-muted q-mb-md">
       Standardmodelle konnten nicht geladen werden.
       <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
     <q-banner v-if="!admin && !auth.isAdmin && !store.personalSettingsEnabled" class="app-surface-tonal q-mb-md">Persönliche Standardmodelle sind deaktiviert. Die gespeicherten Werte bleiben erhalten.</q-banner>
-    <AppSelect v-if="showManagement && ready" v-model="profileId" outlined dense emit-value map-options label="Agentenprofil" class="q-mb-md" :options="profileOptions" :disable="store.loading || store.saving" />
-    <q-banner v-if="showManagement && ready && profileUnavailable" rounded class="app-surface-tonal q-mb-md">Der angefragte Agent ist in diesem Bereich nicht verfügbar.</q-banner>
-    <q-card v-if="showManagement && ready" flat class="app-surface">
+    <AppSelect v-if="ready" v-model="profileId" outlined dense emit-value map-options label="Agentenprofil" class="q-mb-md" :options="profileOptions" :disable="store.loading || store.saving" />
+    <q-banner v-if="ready && profileUnavailable" rounded class="app-surface-tonal q-mb-md">Der angefragte Agent ist in diesem Bereich nicht verfügbar.</q-banner>
+    <q-card v-if="ready" flat class="app-surface">
       <q-card-section class="q-gutter-md">
         <ChatModelFields :model-value="modelChoice" :inherited="inheritedChoice" :disabled="blocked || profileUnavailable" @update:model-value="setChoice" />
         <template v-if="!profileId">
@@ -43,15 +41,13 @@ import { useProviderStore } from 'stores/providers'
 import { useConfirm } from 'src/composables/confirm'
 import { useModelDefaultsStore } from './model-defaults-store'
 import ChatModelFields from './ChatModelFields.vue'
-import PersonalSettingsGate from './PersonalSettingsGate.vue'
 
 const { admin } = defineProps({ admin: Boolean })
 const auth = useAuthStore(), providers = useProviderStore(), store = useModelDefaultsStore(), $q = useQuasar()
 const { confirm } = useConfirm()
 const route = useRoute()
-const section = ref(route.query.profileId ? 'management' : 'settings'), profileId = ref(route.query.profileId || null), form = ref({}), saved = ref(''), failed = ref(false), ready = ref(false)
+const profileId = ref(route.query.profileId || null), form = ref({}), saved = ref(''), failed = ref(false), ready = ref(false)
 const scope = computed(() => admin ? 'instance' : 'personal')
-const showManagement = computed(() => !admin || section.value === 'management')
 const blocked = computed(() => !ready.value || failed.value || store.loading || store.saving || !admin && !auth.isAdmin && !store.personalSettingsEnabled)
 const dirty = computed(() => JSON.stringify(form.value) !== saved.value)
 const profileOptions = computed(() => [{ label: 'Standard', value: null }, ...store.profiles.map((profile) => ({ label: profile.name, value: profile.id }))])
@@ -119,7 +115,7 @@ const subagentHint = computed(() => {
 })
 const fields = [
   { key: 'compactionModelId', label: 'Komprimierung' }, { key: 'titleGenerationModelId', label: 'Titel' },
-  { key: 'dreamingModelId', label: 'Memory / Dreaming', tools: true },
+  ...(admin || auth.groupPermissions.memory !== false ? [{ key: 'dreamingModelId', label: 'Memory / Dreaming', tools: true }] : []),
   { key: 'visionModelId', label: 'Bildanalyse', options: 'visionModelOptions' }, { key: 'videoModelId', label: 'Videoanalyse', options: 'videoModelOptions' },
   { key: 'audioAnalysisModelId', label: 'Audioanalyse', options: 'audioAnalysisModelOptions' },
   { key: 'imageGenerationModelId', label: 'Bilder', capability: 'image_generation' },
@@ -162,12 +158,9 @@ async function load() {
 async function save() {
   try { await store.save(scope.value, form.value); assignForm(); $q.notify({ type: 'positive', message: 'Standardmodelle gespeichert' }) } catch { /* Central API toast. */ }
 }
-async function setEnabled(enabled) {
-  try { await store.setPersonalEnabled(enabled); $q.notify({ type: 'positive', message: 'Einstellung gespeichert' }) } catch { /* Central API toast. */ }
-}
 const discard = () => !store.saving && (!ready.value || !dirty.value || confirm('Ungespeicherte Änderungen verwerfen?'))
 onBeforeRouteLeave(discard)
 onBeforeRouteUpdate(discard)
 watch(scope, load, { immediate: true })
-watch(() => route.query.profileId, (id) => { profileId.value = id || null; if (id) section.value = 'management' })
+watch(() => route.query.profileId, (id) => { profileId.value = id || null })
 </script>

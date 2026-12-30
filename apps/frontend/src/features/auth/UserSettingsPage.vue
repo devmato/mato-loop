@@ -4,20 +4,14 @@
       <div>
         <h2 class="text-h6 text-weight-bold q-my-none">Benutzer</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Lokale Konten, Rollen und Zugänge verwalten.
+          Konten und Zugänge verwalten. Die Gruppe legt die Rechte jedes Benutzers fest.
         </p>
       </div>
-      <q-btn v-if="section === 'users'" color="primary" unelevated no-caps icon="person_add" label="Benutzer anlegen" @click="openCreate" />
+      <q-btn color="primary" unelevated no-caps no-wrap icon="person_add" label="Benutzer anlegen" :disable="blocked" @click="openCreate" />
     </header>
 
-    <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="users" icon="group" label="Benutzer" />
-      <q-tab name="usage" icon="analytics" label="Tokenverbrauch" />
-    </q-tabs>
-
-    <template v-if="section === 'users'">
-    <div v-if="users.loadFailed && !users.loaded" class="text-body2 app-muted" role="status">
-      Die Benutzer konnten nicht geladen werden.
+    <div v-if="users.loadFailed" class="text-body2 app-muted" role="status">
+      Benutzer und Gruppen konnten nicht geladen werden.
       <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
 
@@ -28,59 +22,57 @@
             <q-avatar :color="user.isActive ? 'primary' : 'grey-7'" text-color="white" icon="person" />
           </q-item-section>
           <q-item-section>
-            <div class="row items-center q-gutter-sm">
-              <q-item-label class="settings-list-name text-weight-medium">{{ user.username }}</q-item-label>
-              <q-chip v-if="user.id === auth.userId" dense outline color="primary">Du</q-chip>
-              <q-chip v-if="user.isAdmin" dense color="primary" text-color="white">Administrator</q-chip>
-              <q-chip dense :color="user.isActive ? 'positive' : 'grey-7'" text-color="white">
-                {{ user.isActive ? 'Aktiv' : 'Deaktiviert' }}
-              </q-chip>
-            </div>
-            <q-item-label caption>
-              {{ user.hasLocalPassword ? 'Lokales Passwort eingerichtet' : 'Kein lokales Passwort' }}
-            </q-item-label>
-          </q-item-section>
-          <q-item-section side top class="settings-list-actions">
-            <div class="row items-center no-wrap q-gutter-sm">
-              <q-toggle dense
-                :model-value="user.isAdmin"
-                color="primary"
-                label="Admin"
-                :aria-label="`${user.username}: Administratorrechte`"
-                :disable="Boolean(pendingUserId)"
-                @update:model-value="setAdmin(user, $event)"
-              />
-              <div class="row items-center no-wrap q-gutter-xs">
-                <q-btn
-                  flat
-                  round
-                  dense
-                  icon="password"
-                  :disable="Boolean(pendingUserId)"
-                  :aria-label="`Passwort für ${user.username} zurücksetzen`"
-                  @click="openPassword(user)"
-                >
-                  <q-tooltip>Passwort zurücksetzen</q-tooltip>
-                </q-btn>
-                <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${user.username}`" :disable="Boolean(pendingUserId)" :loading="pendingUserId === user.id && pendingAction !== 'admin'">
-                  <AppMenu>
-                    <q-list>
-                      <q-item clickable v-close-popup :disable="Boolean(pendingUserId)" @click="setActive(user)">
-                        <q-item-section avatar><q-icon :name="user.isActive ? 'person_off' : 'person_add'" /></q-item-section>
-                        <q-item-section>{{ user.isActive ? 'Deaktivieren' : 'Aktivieren' }}</q-item-section>
-                      </q-item>
-                      <q-separator />
-                      <q-item clickable v-close-popup class="text-negative" :disable="Boolean(pendingUserId) || user.isActive" @click="removeUser(user)">
-                        <q-item-section avatar><q-icon name="delete_outline" /></q-item-section>
-                        <q-item-section>
-                          <q-item-label>Löschen</q-item-label>
-                          <q-item-label v-if="user.isActive" caption>Vor dem Löschen deaktivieren</q-item-label>
-                        </q-item-section>
-                      </q-item>
-                    </q-list>
-                  </AppMenu>
-                </q-btn>
+            <div class="row items-center q-col-gutter-md">
+              <div class="col-12 col-sm-7">
+                <div class="row items-center q-gutter-sm">
+                  <q-item-label class="settings-list-name text-weight-medium">{{ user.username }}</q-item-label>
+                  <q-chip v-if="user.id === auth.userId" dense outline color="primary">Du</q-chip>
+                  <q-chip dense :color="user.isActive ? 'positive' : 'grey-7'" text-color="white">
+                    {{ user.isActive ? 'Aktiv' : 'Deaktiviert' }}
+                  </q-chip>
+                </div>
+                <q-item-label caption>
+                  {{ user.hasLocalPassword ? 'Lokales Passwort eingerichtet' : 'Kein lokales Passwort' }}
+                </q-item-label>
               </div>
+              <div class="col-12 col-sm-5">
+                <AppSelect
+                  :model-value="user.groupId" outlined emit-value map-options label="Gruppe"
+                  :options="users.groups" option-value="id" option-label="name"
+                  :aria-label="`Gruppe für ${user.username}`" :disable="blocked"
+                  :loading="assigningId === user.id"
+                  @update:model-value="assignGroup(user, $event)"
+                />
+              </div>
+            </div>
+          </q-item-section>
+          <q-item-section side class="settings-list-actions">
+            <div class="row items-center no-wrap q-gutter-xs">
+              <q-btn
+                flat round dense icon="password" :disable="blocked"
+                :aria-label="`Passwort für ${user.username} zurücksetzen`"
+                @click="openPassword(user)"
+              >
+                <q-tooltip>Passwort zurücksetzen</q-tooltip>
+              </q-btn>
+              <q-btn flat round dense icon="more_vert" :aria-label="`Aktionen für ${user.username}`" :disable="blocked" :loading="pendingUserId === user.id">
+                <AppMenu>
+                  <q-list>
+                    <q-item clickable v-close-popup :disable="blocked" @click="setActive(user)">
+                      <q-item-section avatar><q-icon :name="user.isActive ? 'person_off' : 'person_add'" /></q-item-section>
+                      <q-item-section>{{ user.isActive ? 'Deaktivieren' : 'Aktivieren' }}</q-item-section>
+                    </q-item>
+                    <q-separator />
+                    <q-item clickable v-close-popup class="text-negative" :disable="blocked || user.isActive" @click="removeUser(user)">
+                      <q-item-section avatar><q-icon name="delete_outline" /></q-item-section>
+                      <q-item-section>
+                        <q-item-label>Löschen</q-item-label>
+                        <q-item-label v-if="user.isActive" caption>Vor dem Löschen deaktivieren</q-item-label>
+                      </q-item-section>
+                    </q-item>
+                  </q-list>
+                </AppMenu>
+              </q-btn>
             </div>
           </q-item-section>
         </q-item>
@@ -113,7 +105,8 @@
               autocomplete="new-password"
               :rules="[(value) => confirmationRule(value, createForm.password)]"
             />
-            <q-toggle dense v-model="createForm.isAdmin" color="primary" label="Administratorrechte" />
+            <AppSelect v-model="createForm.groupId" outlined emit-value map-options label="Gruppe" :options="users.groups" option-value="id" option-label="name" :disable="saving" />
+            <q-banner v-if="createForm.groupId === 'admin'" rounded class="app-surface-tonal">Dieses Konto erhält Administratorrechte.</q-banner>
           </q-card-section>
           <q-card-actions align="right" class="q-pa-md q-pt-none">
             <q-btn v-close-popup flat no-caps label="Abbrechen" :disable="saving" />
@@ -160,16 +153,15 @@
         </q-form>
       </q-card>
     </q-dialog>
-    </template>
-    <TokenUsagePage v-else admin />
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
-import TokenUsagePage from 'src/features/settings/TokenUsagePage.vue'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
+import AppSelect from 'src/shared/ui/AppSelect.vue'
+import { useGroupAssignment } from './useGroupAssignment'
 import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useAuthStore } from 'stores/auth'
@@ -181,7 +173,6 @@ const $q = useQuasar()
 const { confirm } = useConfirm()
 const auth = useAuthStore()
 const users = useUsersStore()
-const section = ref('users')
 const createDialogOpen = ref(false)
 const passwordDialogOpen = ref(false)
 const selectedUser = ref(null)
@@ -190,14 +181,16 @@ const passwordConfirmation = ref('')
 const saving = ref(false)
 const pendingUserId = ref(null)
 const pendingAction = ref(null)
+const { assigningId, assignGroup } = useGroupAssignment()
+const blocked = computed(() => !users.loaded || users.loading || users.loadFailed || Boolean(pendingUserId.value || assigningId.value))
 const visibleUsers = computed(() => users.items.filter((user) => pendingAction.value !== 'delete' || user.id !== pendingUserId.value || user.isActive))
-const createForm = reactive({ username: '', password: '', confirmation: '', isAdmin: false })
+const createForm = reactive({ username: '', password: '', confirmation: '', groupId: 'user' })
 const requiredRule = (value) => Boolean(String(value || '').trim()) || 'Pflichtfeld'
 const passwordRule = (value) => String(value || '').length >= 10 || 'Das Passwort muss mindestens 10 Zeichen lang sein.'
 const confirmationRule = (value, password) => value === password || 'Die Passwörter stimmen nicht überein.'
 
 function openCreate() {
-  Object.assign(createForm, { username: '', password: '', confirmation: '', isAdmin: false })
+  Object.assign(createForm, { username: '', password: '', confirmation: '', groupId: 'user' })
   createDialogOpen.value = true
 }
 
@@ -214,7 +207,7 @@ async function createUser() {
     await users.create({
       username: createForm.username.trim(),
       password: createForm.password,
-      is_admin: createForm.isAdmin
+      group_id: createForm.groupId
     })
     createDialogOpen.value = false
     $q.notify({ type: 'positive', message: 'Benutzer angelegt' })
@@ -222,28 +215,6 @@ async function createUser() {
     // The central API interceptor displays the error; the dialog remains open.
   } finally {
     saving.value = false
-  }
-}
-
-async function setAdmin(user, isAdmin) {
-  if (pendingUserId.value) return
-  if (!isAdmin && !await confirm(
-    `Administratorrechte von „${user.username}“ entziehen?`,
-    'Administratorrechte entziehen',
-    { okLabel: 'Entziehen' }
-  )) return
-  if (pendingUserId.value) return
-  pendingUserId.value = user.id
-  pendingAction.value = 'admin'
-  try {
-    await users.update(user.id, { is_admin: isAdmin })
-    $q.notify({ type: 'positive', message: 'Administratorrechte aktualisiert' })
-    if (user.id === auth.userId) await auth.fetchMe()
-  } catch {
-    // The central API interceptor displays the error; server state remains visible.
-  } finally {
-    pendingUserId.value = null
-    pendingAction.value = null
   }
 }
 

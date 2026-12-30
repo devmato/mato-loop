@@ -62,6 +62,16 @@ def _approval() -> ApprovalRequest:
     )
 
 
+@pytest.mark.parametrize("permission", ["projects", "automations"])
+async def test_revoked_run_access_blocks_a_pending_grant(permission, default_group_for_unit_doubles):
+    default_group_for_unit_doubles(**{permission: False})
+    db = AsyncMock(spec=AsyncSession)
+    db.scalar.return_value = uuid4() if permission == "projects" else True
+    with pytest.raises(ApprovalDecisionError, match="auth.groupDenied"):
+        await decide_agent_action(db, _approval(), "allow_session")
+    db.add.assert_not_called()
+
+
 def _fingerprint(approval: ApprovalRequest) -> None:
     approval.payload["sessionGrantsFingerprint"] = session_grants_fingerprint(
         approval.capability,

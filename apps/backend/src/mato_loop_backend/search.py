@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.memory.episode_retrieval import EpisodeRetrievalService
 from mato_loop_backend.memory.retrieval import MemoryRetrievalStrategy
 from mato_loop_backend.models import ChatSession, Project
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import (
+    deleted_session_clause,
+    permitted_owners,
+    project_session_clause,
+)
 from mato_loop_backend.sessions.trust import session_visibility_filters
 from mato_loop_backend.settings import TrustLevel
 
@@ -58,6 +62,7 @@ class GlobalSearchService:
         filters = [
             ChatSession.user_id == owner_id,
             ~deleted_session_clause(),
+            project_session_clause(),
             ChatSession.session_type == "chat",
             ChatSession.parent_session_id.is_(None),
             ChatSession.title.icontains(query.strip(), autoescape=True),
@@ -84,6 +89,7 @@ class GlobalSearchService:
                  & ~deleted_session_clause() & ChatSession.parent_session_id.is_(None))
         statement = select(Project, func.count(ChatSession.id)).where(
             Project.user_id == owner_id, Project.delete_at.is_(None), Project.name.icontains(query, autoescape=True),
+            Project.user_id.in_(permitted_owners("projects")),
         )
         if active_only:
             chats &= ChatSession.archived_at.is_(None) & (ChatSession.session_type == 'chat')
@@ -137,6 +143,7 @@ class GlobalSearchService:
                     await db.execute(
                         select(Project.id, Project.name).where(
                             Project.user_id == owner_id,
+                            Project.user_id.in_(permitted_owners("projects")),
                             Project.delete_at.is_(None),
                             Project.id.in_(project_ids),
                         )

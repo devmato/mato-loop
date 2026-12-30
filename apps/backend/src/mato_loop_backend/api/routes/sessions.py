@@ -54,9 +54,14 @@ from mato_loop_backend.diagnostics.timing import (
 from mato_loop_backend.error_contract import describe_error
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import execution_agent_connections, shell_jobs
-from mato_loop_backend.execution.provisioning import allowed_agents, owned_computer
+from mato_loop_backend.execution.provisioning import (
+    allowed_agents,
+    computer_settings,
+    owned_computer,
+)
 from mato_loop_backend.files.service import RootFileError
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import group_access, require_group_permission
 from mato_loop_backend.media.attachments import (
     AttachmentError,
     AttachmentInput,
@@ -125,11 +130,10 @@ from mato_loop_backend.sessions.serialization import (
 from mato_loop_backend.sessions.serialization import (
     session_payload as _serialize_session_payload,
 )
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.sessions.templates import load_template, without_retired_agent_models
 from mato_loop_backend.settings import (
     AiSettings,
-    GeneralSettings,
     InstanceLimits,
     MemorySettings,
     SettingsStore,
@@ -343,6 +347,12 @@ def session_payload(
     )
 
 
+async def _effective_memory_settings(db: AsyncSession, user_id: UUID) -> MemorySettings:
+    if not (await group_access(db, user_id)).memory:
+        return MemorySettings(enabled=False)
+    return await SettingsStore.load(db, MemorySettings, user_id=user_id)
+
+
 async def _session_payload(
     db: AsyncSession,
     item: ChatSession,
@@ -366,9 +376,7 @@ async def _session_payload(
         ai = session_ai if session_ai is not None else apply_session_ai(
             base_ai if base_ai is not None else await load_effective_ai(db, item.user_id), item
         )
-        memory = memory_settings if memory_settings is not None else await SettingsStore.load(
-            db, MemorySettings, user_id=item.user_id
-        )
+        memory = memory_settings or await _effective_memory_settings(db, item.user_id)
         model_id = ai.default_model_id
         model = _model_for_session(ai, model_id) if _model_available(ai, model_id) else None
         state = effective_memory(item, memory, _provider_for_session(ai, model), model)
@@ -416,7 +424,7 @@ async def _session_list_serializer(
         ExecutionAgent.id.in_(agent_ids),
         ExecutionAgent.user_id == user_id,
         ExecutionAgent.revoked_at.is_(None),
-        allowed_agents(await SettingsStore.load(db, GeneralSettings)),
+        allowed_agents(await computer_settings(db, user_id)),
     ))).all() if agent_ids else []
     snapshots = {
         agent_id: execution_agent_connections.snapshot(agent_id)
@@ -425,7 +433,7 @@ async def _session_list_serializer(
     ai = memory = None
     if any(item.memory_mode != MemoryMode.DISABLED.value for item in items):
         ai = await load_effective_ai(db, user_id)
-        memory = await SettingsStore.load(db, MemorySettings, user_id=user_id)
+        memory = await _effective_memory_settings(db, user_id)
 
     async def serialize(db: AsyncSession, item: ChatSession, **kwargs) -> dict[str, Any]:
         agent_id = item.preferred_execution_agent_id
@@ -633,10 +641,11 @@ async def session_defaults(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     payload: SessionOptionsRequest,
 ) -> dict:
-    memory = await SettingsStore.load(db, MemorySettings, user_id=user.id)
+    memory = await _effective_memory_settings(db, user.id)
     preferences = await SettingsStore.load(db, UserPreferences, user_id=user.id)
     project = None
     if payload.project_id is not None:
+        await require_group_permission(db, user.id, "projects")
         project = await db.scalar(
             select(Project).where(
                 Project.id == payload.project_id,
@@ -1308,6 +1317,7 @@ async def download_attachment(
                 and_(
                     ChatSession.user_id == user.id,
                     ChatSession.session_type == "chat",
+                    project_session_clause(),
                 )
             ),
         )

@@ -417,10 +417,19 @@ class CustomAgentProfile(BaseModel):
         )
 
 
+PROFILE_PERMISSION_FIELDS = {
+    "private_permissions", "public_permissions", "shell_prefixes", "tool_availability",
+    "integrations_enabled_by_default", "integration_tool_loading",
+}
+
+
 def resolve_agent_profile(
-    profile: CustomAgentProfile, base: AgentProfile, owner_id: UUID | None
+    profile: CustomAgentProfile, base: AgentProfile, owner_id: UUID | None, *, include_permissions: bool = True,
 ) -> AgentProfile:
-    return apply_profile_overrides(base, profile.overrides).model_copy(update={
+    overrides = profile.overrides
+    if not include_permissions:
+        overrides = AgentProfileOverrides.model_validate(overrides.model_dump(exclude=PROFILE_PERMISSION_FIELDS, exclude_unset=True))
+    return apply_profile_overrides(base, overrides).model_copy(update={
         "id": profile.id,
         "enabled": profile.enabled,
         "name": profile.name,
@@ -1175,7 +1184,7 @@ class IntegrationToolSettings(SettingsDocument):
 class ToolSettings(IntegrationToolSettings):
     settings_key = "tools"
 
-    personal_settings_enabled: bool = False
+    _personal_rules_allowed: bool = PrivateAttr(default=False)
     private_permission_preset: ToolPermissionPreset = "ask_changes"
     public_permission_preset: ToolPermissionPreset = "balanced"
 
@@ -1266,7 +1275,6 @@ class UserToolSettings(IntegrationToolSettings):
 class AgentProfilesSettings(SettingsDocument):
     settings_key = "agent-profiles"
 
-    personal_agents_enabled: bool = True
     max_subagents: SubagentLimit = 8
     profiles: list[CustomAgentProfile] = Field(default_factory=list, max_length=99)
     builtin_profile_overrides: dict[UUID, BuiltinProfileOverrides] = Field(default_factory=dict)
@@ -1500,7 +1508,6 @@ class ModelDefaults(BaseModel):
 
 class ModelDefaultsSettings(SettingsDocument, ModelDefaults):
     settings_key = "model-defaults"
-    personal_settings_enabled: bool = True
 
 
 class UserModelDefaultsSettings(SettingsDocument, ModelDefaults):
@@ -1535,12 +1542,10 @@ class AiSettingsBase(SettingsDocument):
 class AiProviderSettings(AiSettingsBase):
     settings_key = "ai"
 
-    personal_providers_enabled: bool = False
-
-
 class AiSettings(AiProviderSettings, ModelDefaults):
     """Resolved runtime inventory and defaults; not a persisted settings document."""
     title_vision_fallback_enabled: bool = True
+    _restricted_model_ids: set[UUID] = PrivateAttr(default_factory=set)
     _model_selection_error: Literal["session.privateModelRequired", "session.modelSelectionRequired"] | None = PrivateAttr(default=None)
     _public_model_switch: PublicModelSwitch = PrivateAttr(default="allow")
     _session_trust_on_switch: SessionTrustOnSwitch = PrivateAttr(default="keep")
@@ -1614,7 +1619,6 @@ class IntegrationSettings(IntegrationSettingsBase):
             adapter_type: availability
             for adapter_type, availability in self.adapter_availability.items()
             if availability != IntegrationAdapterAvailability.FULL
-            or adapter_type == "mcp_streamable_http"
         }
         return self
 
@@ -1627,12 +1631,7 @@ class IntegrationSettings(IntegrationSettingsBase):
                 if self.adapter_availability.get(adapter_type) == IntegrationAdapterAvailability.DISABLED
                 else IntegrationAdapterAvailability.INSTANCE_ONLY
             )
-        return self.adapter_availability.get(
-            adapter_type,
-            IntegrationAdapterAvailability.INSTANCE_ONLY
-            if adapter_type == "mcp_streamable_http"
-            else IntegrationAdapterAvailability.FULL,
-        )
+        return self.adapter_availability.get(adapter_type, IntegrationAdapterAvailability.FULL)
 
 
 class UserIntegrationSettings(IntegrationSettingsBase):
@@ -1730,7 +1729,6 @@ class AgentIdentitySettings(SettingsDocument):
     settings_key = "agent-identity"
 
     display_name: str = Field(default="MatoLoop", min_length=1, max_length=80)
-    personal_personas_enabled: bool = True
     personas: list[PersonaProfile] = Field(default_factory=lambda: [PersonaProfile(id=DEFAULT_PERSONA_ID, name="Standard")])
     default_persona_id: UUID = DEFAULT_PERSONA_ID
     profile_personas: dict[UUID, UUID] = Field(default_factory=dict)
@@ -2248,7 +2246,6 @@ def default_skills() -> list[SkillReference]:
 class InstanceSkillsSettings(SettingsDocument):
     settings_key = "skills"
 
-    personal_skills_enabled: bool = True
     skills: list[SkillReference] = Field(default_factory=default_skills, max_length=40)
 
     @model_validator(mode="after")

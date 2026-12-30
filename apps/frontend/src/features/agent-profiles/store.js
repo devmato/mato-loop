@@ -11,6 +11,9 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
     baseProfiles: [],
     defaultAgentProfileId: null,
     integrations: [],
+    overview: null,
+    overviewVersion: 0,
+    overviewFailed: false,
     personalAgentsEnabled: true,
     maxSubagents: 8,
     personalToolPermissionsEnabled: false,
@@ -28,6 +31,19 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
   actions: {
     selectScope(scope) {
       this.scope = scope === 'instance' ? 'instance' : 'personal'
+    },
+    async fetchOverview(groupId, trust) {
+      const version = ++this.overviewVersion
+      this.overview = null
+      this.overviewFailed = false
+      try {
+        const { data } = await api.get('/agent-profiles/rights-overview', {
+          params: { group_id: groupId || undefined, trust }
+        })
+        if (version === this.overviewVersion) this.overview = data
+      } catch {
+        if (version === this.overviewVersion) this.overviewFailed = true
+      }
     },
     async fetchAgents(scope = null) {
       const version = ++this.loadVersion
@@ -100,12 +116,6 @@ export const useAgentProfileStore = defineStore('agent-profiles', {
     async setMaxSubagents(maxSubagents) {
       const { data } = await api.patch('/agent-profiles/max-subagents', { maxSubagents })
       this.maxSubagents = data.maxSubagents
-    },
-    async setPersonalAgentsEnabled(enabled) {
-      const { data } = await api.patch('/agent-profiles/personal-enabled', { enabled })
-      this.personalAgentsEnabled = data?.personalAgentsEnabled !== false
-      this.defaultAgentProfileId = data?.defaultAgentProfileId || this.defaultAgentProfileId
-      if (Array.isArray(data?.effectiveAgents)) this.agents = data.effectiveAgents
     }
   }
 })

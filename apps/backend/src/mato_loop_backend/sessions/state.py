@@ -1,7 +1,12 @@
 """Shared session lifecycle predicates; ownership and trust remain separate."""
 from sqlalchemy import select
 
+from mato_loop_backend.group_access import group_access, permitted_owners
 from mato_loop_backend.models import ChatSession, Project
+
+
+def project_session_clause():
+    return ChatSession.project_id.is_(None) | ChatSession.user_id.in_(permitted_owners("projects"))
 
 
 def archived_session_clause():
@@ -33,6 +38,8 @@ async def require_session_available(db, session):
 
 async def session_work_blocked(db, session):
     """Return a domain error code, leaving transport-specific exceptions to callers."""
+    if session.project_id is not None and not (await group_access(db, session.user_id)).allows("projects"):
+        return "auth.groupDenied"
     if await is_session_deleted(db, session):
         return "session.inTrash"
     if session.archived_at is not None or (session.project_id is not None and await db.scalar(

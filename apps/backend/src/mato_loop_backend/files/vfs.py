@@ -20,7 +20,11 @@ from mato_loop_backend.files.adapters import (
 from mato_loop_backend.files.service import RootFileError, RootFileService
 from mato_loop_backend.files.storage import SessionStorage
 from mato_loop_backend.models import AgentRun, ChatSession, Message, Project
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import (
+    deleted_session_clause,
+    permitted_owners,
+    project_session_clause,
+)
 from mato_loop_backend.settings import InstanceLimits, SettingsStore
 from mato_loop_backend.settings.models import SettingsDocument, SettingsScope
 
@@ -168,7 +172,7 @@ class VFS:
 
     def _sessions(self, project_id: UUID | None):
         statement = select(ChatSession).where(
-            ChatSession.user_id == self.user_id, ~deleted_session_clause(),
+            ChatSession.user_id == self.user_id, ~deleted_session_clause(), project_session_clause(),
             ChatSession.project_id == project_id, ChatSession.session_type == 'chat',
         )
         if self.context:
@@ -183,7 +187,8 @@ class VFS:
         return statement.where(ChatSession.parent_session_id.is_(None))
 
     def _projects(self):
-        query = select(Project).where(Project.user_id == self.user_id, Project.delete_at.is_(None))
+        query = select(Project).where(Project.user_id == self.user_id, Project.delete_at.is_(None),
+                                      Project.user_id.in_(permitted_owners("projects")))
         if self.context:
             query = query.where(Project.id == self.context.session.project_id)
         return query
@@ -222,6 +227,7 @@ class VFS:
         if self.session is not None:
             row = (await self.db.execute(select(ChatSession.project_id, ChatSession.files_directory).where(
                 ChatSession.id == self.session.id, ChatSession.user_id == self.user_id, ~deleted_session_clause(),
+                project_session_clause(),
             ))).one_or_none()
             if row is None or tuple(row) != (self.session.project_id, self.session.files_directory):
                 raise RootFileError('file.changed', 'Session target changed')

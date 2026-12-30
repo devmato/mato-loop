@@ -22,6 +22,7 @@ from mato_loop_backend.automations import (
 )
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.error_contract import describe_error
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.message_content import canonical_assistant_content
 from mato_loop_backend.models import (
     AgentRun,
@@ -39,6 +40,7 @@ from mato_loop_backend.models.automation import (
 from mato_loop_backend.relay import webhook_state
 from mato_loop_backend.security import require_user
 from mato_loop_backend.sessions.archive import active_session_clause, is_session_archived
+from mato_loop_backend.sessions.state import project_session_clause
 
 router = APIRouter(prefix="/automations", dependencies=[Depends(require_user)])
 
@@ -379,6 +381,7 @@ async def list_automations(
     summary: bool = False,
     session_id: Annotated[UUID | None, Query(alias="sessionId")] = None,
 ) -> AutomationSummaryListResponse | dict[str, Any]:
+    await require_group_permission(db, user.id, "automations")
     items = list(
         (
             await db.scalars(
@@ -387,6 +390,7 @@ async def list_automations(
                 .options(selectinload(Automation.schedules), webhook_state())
                 .where(
                     Automation.user_id == user.id,
+                    project_session_clause(),
                     Automation.execution_session_id == session_id
                     if session_id is not None
                     else active_session_clause(),
@@ -555,13 +559,16 @@ async def list_automation_runs(
 async def _owned_run(
     db: AsyncSession, automation_id: UUID, run_id: UUID, user_id: UUID
 ) -> AutomationRun:
+    await require_group_permission(db, user_id, "automations")
     run = await db.scalar(
         select(AutomationRun)
         .join(Automation, Automation.id == AutomationRun.automation_id)
+        .join(ChatSession, ChatSession.id == Automation.execution_session_id)
         .where(
             AutomationRun.id == run_id,
             AutomationRun.automation_id == automation_id,
             Automation.user_id == user_id,
+            project_session_clause(),
         )
     )
     if run is None:

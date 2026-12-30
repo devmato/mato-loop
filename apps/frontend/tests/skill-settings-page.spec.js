@@ -45,7 +45,6 @@ async function mountPage(path = '/skills') {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   const skill = { id: 'skill', name: 'example', scope: 'personal', enabled: true, document: '# Instructions', revision: 'a', resourcePaths: ['SKILL.md', 'script.py'] }
   api.get.mockImplementation(async (url) => {
-    if (url === '/skills/settings') return { data: { personalSkillsEnabled: true } }
     if (url === '/skills') return { data: { items: [skill] } }
     return { data: new TextEncoder().encode('print(1)\n').buffer, headers: { etag: '"a"', 'x-skill-executable': 'false' } }
   })

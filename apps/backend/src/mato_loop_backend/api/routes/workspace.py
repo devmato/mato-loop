@@ -50,7 +50,7 @@ from mato_loop_backend.execution import (
 )
 from mato_loop_backend.execution.client import ExecutionResult
 from mato_loop_backend.execution.paths import parent as computer_parent
-from mato_loop_backend.execution.provisioning import allowed_agents
+from mato_loop_backend.execution.provisioning import authenticated_computer_id
 from mato_loop_backend.execution.relay import relays
 from mato_loop_backend.files.adapters import SessionStorageAdapter, StorageAdapter, copy_file
 from mato_loop_backend.files.archives import (
@@ -83,12 +83,11 @@ from mato_loop_backend.media.attachments import (
     validate_image,
 )
 from mato_loop_backend.media.svg import MAX_SAFE_SVG_BYTES, validate_svg
-from mato_loop_backend.models import ChatSession, ExecutionAgent, Message, UserAccount
+from mato_loop_backend.models import ChatSession, Message, UserAccount
 from mato_loop_backend.security import hash_token, require_user
 from mato_loop_backend.sessions.serialization import public_file_actions
-from mato_loop_backend.sessions.state import deleted_session_clause
+from mato_loop_backend.sessions.state import deleted_session_clause, project_session_clause
 from mato_loop_backend.settings import (
-    GeneralSettings,
     InstanceLimits,
     SettingsStore,
     load_effective_integrations,
@@ -338,7 +337,7 @@ async def get_git_review(
         marks = {}
     else:
         state = await db.scalar(select(ChatSession.control_center).where(
-            ChatSession.id == session_id, ChatSession.user_id == user.id,
+            ChatSession.id == session_id, ChatSession.user_id == user.id, project_session_clause(),
         ))
         review = (state or {}).get("git_review") or {}
         marks = _review_marks(review.get("head", {}) if head else review, scope)
@@ -373,6 +372,7 @@ async def set_git_review_mark(
     _validate_git_file(mark.file)
     session = await db.scalar(select(ChatSession).where(
         ChatSession.id == session_id, ChatSession.user_id == user.id, ~deleted_session_clause(),
+        project_session_clause(),
     ).with_for_update())
     if session is None:
         raise ApiError(404, "session.notFound")
@@ -520,13 +520,7 @@ async def get_workspace_usage(
 
 
 async def _transfer_agent(db: AsyncSession, authorization: str | None) -> UUID:
-    agent_id = await db.scalar(
-        select(ExecutionAgent.id).where(
-            ExecutionAgent.token_hash == hash_token(_bearer_token(authorization)),
-            ExecutionAgent.revoked_at.is_(None),
-            allowed_agents(await SettingsStore.load(db, GeneralSettings)),
-        )
-    )
+    agent_id = await authenticated_computer_id(db, hash_token(_bearer_token(authorization)))
     if agent_id is None:
         raise ApiError(401, "transfer.invalidTicket")
     return agent_id
@@ -1322,6 +1316,7 @@ async def provided_file(
         select(Message).join(ChatSession, Message.session_id == ChatSession.id).where(
             Message.id == message_id, Message.session_id == session_id,
             ChatSession.user_id == user.id, Message.role == "tool", ~deleted_session_clause(),
+            project_session_clause(),
         )
     )
     references = public_file_actions(message) if message is not None else []

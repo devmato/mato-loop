@@ -25,6 +25,7 @@ from mato_loop_backend.api.routes.memories import (
 )
 from mato_loop_backend.files.service import RootFileService
 from mato_loop_backend.files.storage import SessionStorage
+from mato_loop_backend.group_access import FULL_ACCESS, NO_ACCESS
 from mato_loop_backend.memory.dreaming import (
     DREAMING_RECONCILIATION_OUTPUT_TOKENS,
     DREAMING_SYSTEM_PROMPT,
@@ -1205,12 +1206,34 @@ async def test_dreaming_queue_queries_exclude_automation_sessions() -> None:
 
     requeue_sql = str(db.execute.await_args.args[0])
     assert "chat_sessions.session_type" in requeue_sql
+    db.scalar.return_value = None
+    await DreamingService.process_next(db)
+    for call in [*db.execute.await_args_list, db.scalar.await_args]:
+        assert "projects" in call.args[0].compile().params.values()
 
 
-async def test_dreaming_requeues_only_manual_runs_when_automatic_is_disabled(monkeypatch) -> None:
+async def test_dreaming_blocks_running_project_after_revocation(default_group_for_unit_doubles):
+    default_group_for_unit_doubles(projects=False)
+    run = MemoryDreamRun(id=uuid4(), session_id=uuid4(), status="running")
+    db = AsyncMock(spec=AsyncSession)
+    source = Mock(is_active=True, project_id=uuid4(), deleted=False)
+    db.execute.return_value = Mock(one_or_none=Mock(return_value=source))
+    db.get.return_value = run
+
+    await DreamingService._cancel_if_inactive(db, run, uuid4())
+
+    assert (run.status, run.error) == ("blocked", "auth.groupDenied")
+
+
+async def test_dreaming_requeues_only_permitted_manual_runs_when_automatic_is_disabled(monkeypatch) -> None:
     owner, manual = uuid4(), uuid4()
     db = AsyncMock(spec=AsyncSession)
-    db.execute.return_value = Mock(all=Mock(return_value=[(owner, manual, "manual"), (owner, uuid4(), "scheduled")]))
+    db.execute.return_value = Mock(all=Mock(return_value=[
+        (owner, manual, "manual"), (owner, uuid4(), "scheduled"), (uuid4(), uuid4(), "manual"),
+    ]))
+    monkeypatch.setattr("mato_loop_backend.memory.dreaming.group_access", AsyncMock(
+        side_effect=lambda _db, user_id: FULL_ACCESS if user_id == owner else NO_ACCESS,
+    ))
     provider = LlmProviderConfig(name="Local", adapter_type="openai-compatible")
     model = ModelConfig(provider_id=provider.id, model_id="model")
     ai = AiSettings(providers=[provider], models=[model], default_model_id=model.id)

@@ -1707,6 +1707,7 @@ class PermissionPolicy:
         checked_execution_agent: ExecutionAgent | None = None,
         approval_resolution: dict[str, str] | None = None,
     ) -> PermissionDecision:
+        from mato_loop_backend.execution.provisioning import group_allows_computer
         from mato_loop_backend.permissions.requests import prepare_file_grants
 
         def deny(reason: str) -> PermissionDecision:
@@ -1888,7 +1889,7 @@ class PermissionPolicy:
             if request.capability != "execution_agent.list" or request.resource_scope != str(chat_session.user_id):
                 return PermissionDecision.DENY
 
-        if request.resource_type == "execution_agent" and request.capability == "execution_agent.select":
+        if request.resource_type == "execution_agent" and request.capability in {"execution_agent.select", "system.info"}:
             try:
                 agent_id = UUID(request.resource_scope)
             except ValueError:
@@ -1898,7 +1899,8 @@ class PermissionPolicy:
                 ExecutionAgent.user_id == chat_session.user_id,
                 ExecutionAgent.revoked_at.is_(None),
             ))
-            if agent is None or agent.user_id != chat_session.user_id or agent.revoked_at is not None:
+            if (agent is None or agent.user_id != chat_session.user_id or agent.revoked_at is not None
+                    or not await group_allows_computer(db, agent)):
                 return PermissionDecision.DENY
 
         if request.resource_type == "project":
@@ -1953,7 +1955,8 @@ class PermissionPolicy:
                     ExecutionAgent.id == agent_id, ExecutionAgent.user_id == chat_session.user_id,
                     ExecutionAgent.revoked_at.is_(None),
                 ).execution_options(populate_existing=True))
-                if agent is None or chat_session.preferred_execution_agent_id != agent_id or policy == ToolExecutionPolicy.DISABLED:
+                if (agent is None or chat_session.preferred_execution_agent_id != agent_id
+                        or policy == ToolExecutionPolicy.DISABLED or not await group_allows_computer(db, agent)):
                     return PermissionDecision.DENY
                 paths = (scope["currentDirectory"], *request.administrator_paths) if shell else request.administrator_paths
                 if not shell and scope["path"] not in request.administrator_paths:
@@ -2001,7 +2004,7 @@ class PermissionPolicy:
                 )
             elif agent.id != scope[0] or agent.user_id != chat_session.user_id or agent.revoked_at is not None:
                 return PermissionDecision.DENY
-            if agent is None:
+            if agent is None or not await group_allows_computer(db, agent):
                 return PermissionDecision.DENY
             temporary_allowed = False
             if (
@@ -2094,7 +2097,7 @@ class PermissionPolicy:
                 )
                 .execution_options(populate_existing=True)
             )
-            if agent is None:
+            if agent is None or not await group_allows_computer(db, agent):
                 return PermissionDecision.DENY
             home = agent.home_directory
             paths = [scope["currentDirectory"], *scope["paths"]]

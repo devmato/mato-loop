@@ -14,6 +14,7 @@ from mato_loop_backend.api.integration_access import _integration
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
 from mato_loop_backend.execution.client import ExecutionClientError
+from mato_loop_backend.group_access import group_access, require_group_permission
 from mato_loop_backend.integrations.mcp.adapter import McpConfig
 from mato_loop_backend.integrations.mcp.client import McpClientError
 from mato_loop_backend.integrations.mcp.oauth import (
@@ -49,7 +50,6 @@ from mato_loop_backend.security import (
     hash_token,
     load_credential,
     read_credential,
-    require_admin,
     require_user,
 )
 from mato_loop_backend.settings import (
@@ -129,12 +129,8 @@ class McpOAuthStartRequest(McpServerCreateRequest):
         return self
 
 
-class McpSettingsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    personal_allowed: bool = Field(
-        validation_alias=AliasChoices("personalAllowed", "personal_allowed")
-    )
+def _mcp_enabled(settings: IntegrationSettings) -> bool:
+    return settings.availability_for("mcp_streamable_http") != IntegrationAdapterAvailability.DISABLED
 
 
 async def _owner_id(db: AsyncSession, scope: SettingsApiScope, user: UserAccount) -> UUID | None:
@@ -142,11 +138,15 @@ async def _owner_id(db: AsyncSession, scope: SettingsApiScope, user: UserAccount
         if not user.is_admin:
             raise ApiError(403, "auth.adminRequired")
         return None
-    global_settings = await SettingsStore.load(db, IntegrationSettings)
-    availability = global_settings.availability_for("mcp_streamable_http").value
-    if availability == "disabled" or (availability != "full" and not user.is_admin):
+    await require_group_permission(db, user.id, "personalMcp")
+    if not _mcp_enabled(await SettingsStore.load(db, IntegrationSettings)):
         raise ApiError(409, "integration.personalAdapterDisabled")
     return user.id
+
+
+async def _require_shared_server(db: AsyncSession, user_id: UUID, integration_id: UUID | None) -> None:
+    if integration_id is None or not (await group_access(db, user_id)).permits("integrations", integration_id):
+        raise ApiError(404, "mcp.notFound")
 
 
 async def _settings(db: AsyncSession, owner_id: UUID | None):
@@ -264,29 +264,12 @@ def _api_error(exc: Exception) -> ApiError:
 @router.get("/settings")
 async def get_mcp_settings(
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    user: Annotated[UserAccount, Depends(require_user)],
 ) -> dict:
-    settings = await SettingsStore.load(db, IntegrationSettings)
+    access = await group_access(db, user.id)
     return {
-        "personalAllowed": settings.availability_for("mcp_streamable_http")
-        == IntegrationAdapterAvailability.FULL
+        "personalAllowed": access.personalMcp and _mcp_enabled(await SettingsStore.load(db, IntegrationSettings))
     }
-
-
-@router.put("/settings")
-async def update_mcp_settings(
-    payload: McpSettingsRequest,
-    _admin: Annotated[UserAccount, Depends(require_admin)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict:
-    settings = await SettingsStore.load(db, IntegrationSettings, for_update=True)
-    settings.adapter_availability["mcp_streamable_http"] = (
-        IntegrationAdapterAvailability.FULL
-        if payload.personal_allowed
-        else IntegrationAdapterAvailability.INSTANCE_ONLY
-    )
-    await SettingsStore.save(db, settings)
-    await db.commit()
-    return {"personalAllowed": payload.personal_allowed}
 
 
 @router.get("/servers")
@@ -319,7 +302,12 @@ async def list_visible_mcp_servers(
     user: Annotated[UserAccount, Depends(require_user)],
 ) -> dict:
     instance = await SettingsStore.load(db, IntegrationSettings)
-    personal = await SettingsStore.load_optional(db, UserIntegrationSettings, user_id=user.id)
+    enabled = _mcp_enabled(instance)
+    access = await group_access(db, user.id)
+    personal = (
+        await SettingsStore.load_optional(db, UserIntegrationSettings, user_id=user.id)
+        if access.personalMcp else None
+    )
     owned_states = await owned_agent_states(db, user.id) if any(item.adapter_type == "mcp_stdio" for settings in (instance, personal) if settings for item in settings.instances) else {}
     for owner_id, settings in ((None, instance), (user.id, personal)):
         if settings:
@@ -335,20 +323,13 @@ async def list_visible_mcp_servers(
                     user_id=user.id,
                 ),
                 "scope": scope,
-                "available": not owned_states.get(item.execution_agent_id, False) and (
-                    instance.availability_for("mcp_streamable_http")
-                    != IntegrationAdapterAvailability.DISABLED and (
-                        instance.availability_for("mcp_streamable_http") == IntegrationAdapterAvailability.FULL or user.is_admin
-                    )
-                    if scope == "personal"
-                    else instance.availability_for("mcp_streamable_http")
-                    != IntegrationAdapterAvailability.DISABLED
-                ),
+                "available": enabled and not owned_states.get(item.execution_agent_id, False),
             }
             for scope, settings in (("instance", instance), ("personal", personal))
             if settings is not None
             for item in settings.instances
             if item.integration_type == "mcp" and item.adapter_type in {"mcp_streamable_http", "mcp_stdio"}
+            and (scope == "personal" or access.permits("integrations", item.id))
             and (item.execution_agent_id is None or item.execution_agent_id in owned_states)
         ]
     }
@@ -602,10 +583,7 @@ async def start_mcp_oauth(
     scope: SettingsApiScope = "instance",
 ):
     try:
-        global_settings = await SettingsStore.load(db, IntegrationSettings)
-        if global_settings.availability_for(
-            "mcp_streamable_http"
-        ) == IntegrationAdapterAvailability.DISABLED:
+        if not _mcp_enabled(await SettingsStore.load(db, IntegrationSettings)):
             raise ApiError(409, "integration.adapterDisabled")
         revision = None
         client_info = None
@@ -614,6 +592,7 @@ async def start_mcp_oauth(
         target_delegated = payload.oauth.user_scoped
         if payload.integration_id:
             if scope == "instance":
+                await _require_shared_server(db, user.id, payload.integration_id)
                 current = _mcp_instance(
                     await _settings(db, None), payload.integration_id
                 )
@@ -756,12 +735,23 @@ async def mcp_oauth_client_metadata(
     }
 
 
+async def _require_attempt_access(db: AsyncSession, user: UserAccount, attempt: LoginAttempt) -> None:
+    if attempt.owner_id is None and attempt.draft.get("oauth", {}).get("user_scoped") is True:
+        await _require_shared_server(db, user.id, attempt.integration_id)
+        if attempt.bootstrap and not user.is_admin:
+            raise ApiError(403, "auth.adminRequired")
+    else:
+        await _owner_id(db, "personal" if attempt.owner_id is not None else "instance", user)
+
+
 @router.get("/oauth/attempts/{attempt_id}")
 async def mcp_oauth_attempt(
-    attempt_id: str, request: Request, user: Annotated[UserAccount, Depends(require_user)]
+    attempt_id: str, request: Request, user: Annotated[UserAccount, Depends(require_user)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
 ):
     try:
         attempt = oauth_logins.get(attempt_id, user.id, _session_hash(request))
+        await _require_attempt_access(db, user, attempt)
         if attempt.error_code:
             raise McpClientError(attempt.error_code)
         return {"status": "ready" if attempt.payload is not None else "pending"}
@@ -780,17 +770,8 @@ async def finish_mcp_oauth(
     claimed = False
     try:
         attempt = oauth_logins.get(attempt_id, user.id, _session_hash(request))
-        delegated = (
-            attempt.owner_id is None
-            and attempt.draft.get("oauth", {}).get("user_scoped") is True
-        )
-        if not delegated:
-            await _owner_id(
-                db, "personal" if attempt.owner_id is not None else "instance", user
-            )
-        if (await SettingsStore.load(db, IntegrationSettings)).availability_for(
-            "mcp_streamable_http"
-        ) == IntegrationAdapterAvailability.DISABLED:
+        await _require_attempt_access(db, user, attempt)
+        if not _mcp_enabled(await SettingsStore.load(db, IntegrationSettings)):
             raise ApiError(409, "integration.adapterDisabled")
         if attempt.finishing or attempt.payload is None:
             raise McpClientError(attempt.error_code or "mcp.oauthBusy")
@@ -831,6 +812,7 @@ async def disconnect_mcp_oauth(
     owner_id: UUID | None = await _owner_id(db, scope, user) if scope == "personal" else None
     try:
         if scope == "instance":
+            await _require_shared_server(db, user.id, integration_id)
             current = _mcp_instance(
                 await _settings(db, None), integration_id
             )

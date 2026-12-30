@@ -11,7 +11,7 @@
           <q-banner rounded class="app-surface-tonal">
             MatoLoop verbindet sich ausgehend mit einem separat betriebenen HTTPS-Relay.
             Microsoft und das Relay können die übertragenen Inhalte sehen.
-            <div v-if="saved?.managed">Die Verbindungsdaten änderst du unter Administration → Relay.</div>
+            <div v-if="saved?.managed">Die Verbindungsdaten änderst du unter Administration → Kommunikation → Relay.</div>
           </q-banner>
           <div v-if="loadFailed" class="text-body2 app-muted" role="status">
             <span v-if="!saved">Die Konfiguration konnte nicht geladen werden.</span>

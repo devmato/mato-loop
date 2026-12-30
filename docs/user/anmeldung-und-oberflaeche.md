@@ -2,13 +2,15 @@
 
 ## Anmeldung
 
-MatoLoop verwendet eine lokale Cookie-Anmeldung. Geschützte Seiten leiten zur Anmeldung weiter; **Abmelden** beendet sie. Administratoren können zusätzlich die [Anmeldung mit Microsoft 365](betrieb-und-datensicherung.md#anmeldung-mit-microsoft-365-einrichten) einrichten. Das erste Konto ist Administrator. Unter **Konto** änderst du dein Passwort; dadurch werden bestehende Anmeldungen dieses Kontos beendet.
+MatoLoop verwendet eine lokale Cookie-Anmeldung. Geschützte Seiten leiten zur Anmeldung weiter; **Abmelden** beendet sie. Je nach Einrichtung kannst du dich auch [mit Microsoft 365 anmelden](betrieb-und-datensicherung.md#anmeldung-mit-microsoft-365-einrichten). Das erste Konto ist Administrator. Unter **Konto** änderst du dein Passwort; dadurch werden bestehende Anmeldungen dieses Kontos beendet.
 
-Unter **Administration > Benutzer** können Administratoren Konten anlegen, Passwörter zurücksetzen, Konten aktivieren/deaktivieren und Rollen vergeben. Ein Konto muss vor dem Löschen deaktiviert sein. Das eigene Konto und der letzte aktive Administrator sind geschützt.
+Unter **Administration > Benutzer & Zugriff > Benutzer** können Administratoren Konten anlegen, Passwörter zurücksetzen, Konten aktivieren oder deaktivieren und [Gruppen zuweisen](betrieb-und-datensicherung.md#zugriffe-uber-gruppen-steuern). Ein Konto muss vor dem Löschen deaktiviert sein. Das eigene Konto und der letzte aktive Administrator sind geschützt.
 
-Administratorrechte erlauben gemeinsame Konfiguration und Kontoverwaltung, keinen Zugriff auf persönliche Inhalte anderer Benutzer. **Administration** und **Einstellungen** haben getrennte gemeinsame bzw. persönliche Listen. Beim Löschen eines Kontos entfernt MatoLoop dessen Datenbankdaten und Backend-Sessionbäume; Computerdateien und externe Daten bleiben beim jeweiligen Dienst.
+Administratorrechte erlauben gemeinsame Konfiguration und Kontoverwaltung, keinen Zugriff auf persönliche Inhalte anderer Benutzer. Beim Löschen eines Kontos entfernt MatoLoop dessen Datenbankdaten und Backend-Sessionbäume; Computerdateien und externe Daten bleiben beim jeweiligen Dienst.
 
 ## Navigation
+
+Wähle im Benutzermenü **Einstellungen** für dein Konto oder **Administration** für die gesamte Instanz. Öffne einen Bereich und wähle den passenden Tab, etwa **Modelle & Nutzung > Provider**. Ist nur eine Ansicht für dich verfügbar, öffnet sie sich direkt ohne Tableiste. Auf Detailseiten führt dich der Link vor dem Namen des Eintrags zurück zur Liste.
 
 Auf dem Desktop ist die Seitenleiste zunächst geöffnet. Öffnest oder schließt du sie selbst, merkt sich die App deine Wahl lokal. Bleibt neben dem Control Center zu wenig Platz, klappt die Seitenleiste vorübergehend ein. Sobald wieder Platz ist, kehrt sie zu deiner Wahl zurück. Auf kleinen Bildschirmen öffnet sie sich über dem Inhalt.
 
@@ -36,7 +38,7 @@ Für bestehende Zielprojekte ist **Projektvorgaben übernehmen** vorausgewählt.
 
 ### Session-Tabs
 
-Aktiviere **Einstellungen > Grundeinstellungen > Session-Tab-Leiste anzeigen**, wenn du mehrere Unterhaltungen als Tabs offen halten möchtest. Unter **Position der Session-Tab-Leiste** wählst du **Oben** oder **Unten** am gemeinsamen Chat-/Control-Center-Bereich; die Auswahl wird für dein Konto gespeichert, Vorgabe ist **Unten**. Die Leiste erscheint ab Tabletbreite (600 Pixel); auf dem Handy bleibt sie ausgeblendet. Standardmäßig ist sie ausgeschaltet.
+Aktiviere **Einstellungen > Allgemein > Grundeinstellungen > Session-Tab-Leiste anzeigen**, wenn du mehrere Unterhaltungen als Tabs offen halten möchtest. Unter **Position der Session-Tab-Leiste** wählst du **Oben** oder **Unten** am gemeinsamen Chat-/Control-Center-Bereich; die Auswahl wird für dein Konto gespeichert, Vorgabe ist **Unten**. Die Leiste erscheint ab Tabletbreite (600 Pixel); auf dem Handy bleibt sie ausgeblendet. Standardmäßig ist sie ausgeschaltet.
 
 Mit **+** öffnest du die Projektauswahl. Drücke **Enter**, um einen Entwurf im Projekt der aktuellen Session zu öffnen. Hat die Session kein Projekt, ist **Ohne Projekt** vorausgewählt. Ein vorhandener Entwurf bleibt erhalten.
 
@@ -68,7 +70,7 @@ Die Suche findet eigene Projekte, Sessions und Nachrichten ab zwei Zeichen. **St
 
 ### Papierkorb
 
-Aktiviere unter **Einstellungen > Grundeinstellungen** bei Bedarf **Papierkorb verwenden** und lege die **Aufbewahrung in Tagen** fest (1–3650, Vorgabe 30). Standardmäßig ist der Papierkorb aus. Änderungen gelten nur für künftige Löschvorgänge; Deaktivieren leert ihn nicht und ändert keine bestehenden Fristen.
+Aktiviere unter **Einstellungen > Allgemein > Grundeinstellungen** bei Bedarf **Papierkorb verwenden** und lege die **Aufbewahrung in Tagen** fest (1–3650, Vorgabe 30). Standardmäßig ist der Papierkorb aus. Änderungen gelten nur für künftige Löschvorgänge; Deaktivieren leert ihn nicht und ändert keine bestehenden Fristen.
 
 Wähle im Löschdialog **In den Papierkorb**, um den Eintrag wiederherstellbar zu entfernen. Mit **Sofort löschen** überspringst du den Papierkorb. Beim Verschieben bleiben Session-Dateien und Automationen erhalten; Unterhaltungen sind nicht lesbar und neue Aufträge gesperrt. Ein [ausdrücklich zur Entfernung ausgewählter Worktree](git-und-worktrees.md#worktree-entfernen) wird trotzdem sofort entfernt. Unter **Papierkorb** siehst du Projekte und einzeln gelöschte Sessions mit ihrer Wiederherstellungsfrist. Klappe ein Projekt auf, um die enthaltenen Sessions zu sehen. Zuvor einzeln gelöschte Sessions behalten ihre Frist und können dort einzeln endgültig gelöscht werden. Der Archivstatus bleibt unverändert. Im Archiv öffnest du Sessions direkt per Klick auf die Zeile und kannst sie über das Aktionsmenü löschen.
 
@@ -79,7 +81,7 @@ Das [Browserprofil](browser.md#browserdaten-loschen) bleibt im Papierkorb erhalt
 
 ## Verwaltungslisten
 
-In den Listen für Skills, Agenten, Provider, Modelle, Integrationen und MCP-Server steht der Ein-/Ausschalter rechts, getrennt von den Aktionen. Eine Hauptaktion ist direkt erreichbar; weitere Aktionen wie Testen, Aktualisieren oder Löschen findest du im Drei-Punkte-Menü. Auf schmalen Bildschirmen steht diese Bediengruppe unter dem Text. Beschriftete Schalter behalten ihre Bedeutung: **Erlaubt** steuert eine Anbieterfreigabe, **Verfügbar** die Tool-Verfügbarkeit und **Admin** die Benutzerrolle. Benutzerkonten aktivierst oder deaktivierst du im zugehörigen Drei-Punkte-Menü.
+In den Listen für Skills, Agenten, Provider, Modelle, Integrationen und MCP-Server steht der Ein-/Ausschalter rechts, getrennt von den Aktionen. Eine Hauptaktion ist direkt erreichbar; weitere Aktionen wie Testen, Aktualisieren oder Löschen findest du im Drei-Punkte-Menü. Auf schmalen Bildschirmen steht diese Bediengruppe unter dem Text. Beschriftete Schalter behalten ihre Bedeutung: **Erlaubt** steuert eine Anbieterfreigabe, **Verfügbar** die Tool-Verfügbarkeit. Administratorrechte vergibst du über die Gruppe **Admin**. Benutzerkonten aktivierst oder deaktivierst du im zugehörigen Drei-Punkte-Menü.
 
 ## Control Center
 
@@ -101,7 +103,7 @@ Bei längeren Aktionen zeigt eine App-Meldung den Fortschritt an, zum Beispiel w
 
 Ein Punkt an der Glocke oder der schwebenden Control-Center-Schaltfläche zeigt ungelesene Hinweise an. Die genaue Anzahl steht in der chronologischen Liste unter **Benachrichtigungen**. Die schwebende Schaltfläche öffnet bei ungelesenen Hinweisen direkt diese Liste, sonst die zuletzt verwendete App.
 
-Wähle unter **Einstellungen > Grundeinstellungen > Benachrichtigungen > In-App-Benachrichtigungen** zwischen **Aus** (Standard), **Nur Desktop** und **Desktop und Mobilgeräte**. Klicke auf **Speichern**. Die Auswahl gilt für dein Konto. Push, Ton und die Glocke bleiben unabhängig davon.
+Wähle unter **Einstellungen > Allgemein > Grundeinstellungen > Benachrichtigungen > In-App-Benachrichtigungen** zwischen **Aus** (Standard), **Nur Desktop** und **Desktop und Mobilgeräte**. Klicke auf **Speichern**. Die Auswahl gilt für dein Konto. Push, Ton und die Glocke bleiben unabhängig davon.
 
 - Im aktiven Fenster siehst du unten rechts bis zu drei Karten aus anderen Chats. Weitere Karten kannst du aufklappen. Mehrere Antworten aus einem Chat erscheinen mit Anzahl und neuester Vorschau. Für den geöffneten Chat erscheint keine Karte, auch wenn du im Verlauf nach oben scrollst. Dadurch werden neue Nachrichten nicht automatisch als gelesen markiert.
 - Mit **Antworten** öffnest du das Eingabefeld, mit **Beantworten** die Rückfrage. Beim Einklappen bleibt deine Eingabe erhalten. Wechselst du in den Chat, übernimmt er deine ungesendete Antwort als Entwurf. Ist dort schon ein Entwurf vorhanden oder wurde der Versand nicht bestätigt, kannst du den Text stattdessen kopieren.
@@ -127,7 +129,7 @@ Ist die Anmeldung mit Microsoft eingerichtet, öffnet **Mit Microsoft 365 anmeld
 
 Mit **MatoLoop > Server wechseln …** kannst du eine andere Instanz wählen. Das meldet dich bei der bisherigen Instanz nicht ab. Melde dich auf gemeinsam genutzten Computern vorher ab.
 
-Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Prüfe Server und Konto vor der Bestätigung: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Die App legt den Computer an und koppelt ihn automatisch. Unter Linux kann sich ein Terminal für die Dienstinstallation öffnen. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend unter **Einstellungen > Computer**, ob der Computer verbunden ist.
+Nach der Anmeldung kannst du den lokalen Agent einrichten oder den Schritt überspringen. Über **MatoLoop > Lokalen Agent einrichten …** holst du ihn nach. Prüfe Server und Konto vor der Bestätigung: Der Agent kann unter deinem Benutzerkonto Dateien bearbeiten und Befehle ausführen. Die App legt den Computer an und koppelt ihn automatisch. Unter Linux kann sich ein Terminal für die Dienstinstallation öffnen. Bestehende Kopplungen bleiben erhalten. Prüfe anschließend unter **Einstellungen > Computer > Geräte**, ob der Computer verbunden ist.
 
 Aktiviere unter **Control Center > Benachrichtigungen** die **Desktop-Benachrichtigungen**. Wenn du in einer anderen App arbeitest oder MatoLoop minimiert ist, zeigt dir die laufende, verbundene Desktop-App neue Hinweise lokal an. Sie wartet nicht auf die fünfminütige Push-Pause. Inhalte können auf dem Sperrbildschirm erscheinen. Bei aktivem MatoLoop-Fenster oder nach dem Beenden erscheinen keine neuen Desktop-Mitteilungen. Push auf anderen Geräten bleibt unabhängig davon.
 
@@ -208,7 +210,7 @@ Soll ein selbst erstellter Kurzbefehl den Antworttext weiterverarbeiten, verwend
 
 ### Bei gesperrtem iPhone weitersprechen
 
-Wähle unter **Standardmodelle > Echtzeit-Sprachmodus** ein internes Echtzeitmodell. Starte das Gespräch wie gewohnt im Chat der iOS-App. Sobald **Ich höre zu** erscheint, kannst du das iPhone sperren oder die App wechseln. **Das Mikrofon bleibt aktiv.** Das Audio geht über deine Instanz an die eingerichtete Spracherkennung. Bei direkten WebRTC-Verbindungen geht es dagegen direkt an den Provider; bleib dafür in der App.
+Wähle unter **Einstellungen > Modelle & Nutzung > Standardmodelle > Echtzeit-Sprachmodus** ein internes Echtzeitmodell. Starte das Gespräch wie gewohnt im Chat der iOS-App. Sobald **Ich höre zu** erscheint, kannst du das iPhone sperren oder die App wechseln. **Das Mikrofon bleibt aktiv.** Das Audio geht über deine Instanz an die eingerichtete Spracherkennung. Bei direkten WebRTC-Verbindungen geht es dagegen direkt an den Provider; bleib dafür in der App.
 
 Wenn du Live-Aktivitäten erlaubst, kannst du auf dem Sperrbildschirm oder in der erweiterten Dynamic Island das Mikrofon stummschalten, den Fokus umschalten oder das Gespräch beenden. Im Fokus hörst du keine Hinweise aus anderen Sessions. Stummschalten unterbricht nur die Übertragung deiner Stimme, nicht die Wiedergabe.
 
@@ -220,11 +222,11 @@ Du brauchst ein iPhone mit iOS 26.4 oder neuer und unterwegs eine Verbindung zur
 
 **MatoLoop erkennt nicht, wer spricht.** Auch bei gesperrtem iPhone können Mitfahrende private Inhalte aus deinen Chats hören, Aufgaben starten und über alle per Sprache zulässigen Freigaben entscheiden. Für Freigaben gelten die [gleichen Regeln wie am iPhone](anhaenge-und-medien.md#auftrage-und-freigaben-im-externen-realtime-modus).
 
-1. Melde dich vor der Fahrt am entsperrten iPhone an. Wähle unter **Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren**. Bestätige den Hinweis und erlaube den Mikrofonzugriff.
+1. Melde dich vor der Fahrt in der MatoLoop-App auf dem entsperrten iPhone an. Wähle dort unter **Einstellungen > App-Einstellungen > CarPlay** die Option **CarPlay auf diesem Gerät aktivieren**. Bestätige den Hinweis und erlaube den Mikrofonzugriff.
 2. Wähle in CarPlay **MatoLoop > Gespräch starten**. Warte auf **Ich höre zu**. Du startest in deinem persönlichen Chat und kannst wie am iPhone andere eigene Chats öffnen, neue anlegen und Arbeiten koordinieren.
 3. Wähle **Beenden** oder verlasse den Sprachdialog. Damit beendest du das Gespräch, nicht bereits angenommene Aufträge.
 
-Der Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Unter **Einstellungen > CarPlay** kannst du ihn jederzeit ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
+Der Zugang endet spätestens nach sieben Tagen oder bei abgelaufener Anmeldung. Unter **Einstellungen > App-Einstellungen > CarPlay** kannst du ihn jederzeit ausschalten. Ohne Netz wird der Zugang lokal entfernt; der Server kann den Widerruf dann nicht sofort bestätigen.
 
 ## Desktop und Mobilgeräte
 
@@ -240,9 +242,9 @@ Das Benutzermenü schaltet den Farbmodus um. Die Dokumentation hat einen eigenen
 
 ### Darstellung der Instanz
 
-Unter **Administration > Darstellung** ändern Administratoren Name und Beschreibung der Anwendung sowie Logo und Theme. **Anpassung** erlaubt einen Namen bis 80 Zeichen, Beschreibung bis 500 Zeichen und ein PNG-, JPEG- oder WebP-Logo bis 1 MiB; das Logo wird als quadratisches 512-Pixel-PNG normalisiert. Speichern und Zurücksetzen wirken auf die Instanz, einschließlich der Anmeldung.
+Unter **Administration > Allgemein > Darstellung** änderst du den Namen der Anwendung (bis 80 Zeichen), die Beschreibung (bis 500 Zeichen) und das Logo (PNG, JPEG oder WebP bis 1 MiB). MatoLoop speichert das Logo als quadratisches 512-Pixel-PNG. Speichern und Zurücksetzen wirken auf die Instanz, einschließlich der Anmeldung.
 
-Unter **Themes** wählst du ein aktiviertes Standardtheme. Der aktuelle Standard kann erst deaktiviert werden, wenn ein anderer gewählt wird. Mit **Theme erstellen** legst du eigene Farbthemes an: Du kannst Name, Primärfarbe, Flächen, Text- und Statusfarben getrennt für **Hell** und **Dunkel** festlegen. Über das Bearbeiten-Symbol passt du ein eigenes Theme später an; das Löschen ist erst nach der Wahl eines anderen Standardthemes möglich. Bis zu 20 eigene Themes werden mit den Instanzeinstellungen gesichert. Eigenes CSS, Schriftarten oder Theme-Uploads unterstützt MatoLoop dafür nicht. Theme, Hell/Dunkel-Modus und Name/Persona des Assistenten sind getrennte Einstellungen. Andere geöffnete Browser laden die neue Darstellung beim nächsten Seitenaufruf.
+Unter **Administration > Allgemein > Themes** wählst du ein aktiviertes Standardtheme. Der aktuelle Standard kann erst deaktiviert werden, wenn ein anderer gewählt wird. Mit **Theme erstellen** legst du eigene Farbthemes an: Du kannst Name, Primärfarbe, Flächen, Text- und Statusfarben getrennt für **Hell** und **Dunkel** festlegen. Über das Bearbeiten-Symbol passt du ein eigenes Theme später an; das Löschen ist erst nach der Wahl eines anderen Standardthemes möglich. Bis zu 20 eigene Themes werden mit den Instanzeinstellungen gesichert. Eigenes CSS, Schriftarten oder Theme-Uploads unterstützt MatoLoop dafür nicht. Theme, Hell/Dunkel-Modus und Name/Persona des Assistenten sind getrennte Einstellungen. Andere geöffnete Browser laden die neue Darstellung beim nächsten Seitenaufruf.
 
 ## Ungespeicherte Änderungen
 

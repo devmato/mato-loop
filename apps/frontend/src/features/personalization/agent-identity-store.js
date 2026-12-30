@@ -106,11 +106,6 @@ export const useAgentIdentityStore = defineStore('agent-identity', {
     async resetDisplayName() {
       return this._mutate(() => api.delete('/agent-identity/settings/display-name'))
     },
-    async setPersonalPersonasEnabled(enabled) {
-      return this._mutate(() => api.patch(
-        '/agent-identity/settings/personal-personas', { enabled }
-      ))
-    },
     async savePersona(id, payload) {
       return this._mutate(() => id
         ? api.put(`/agent-identity/personas/${id}`, payload, scopeConfig(this.scope))

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from skill_helpers import store_skill
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import register_error_handlers
 from mato_loop_backend.api.routes import skills as skill_routes
 from mato_loop_backend.db.session import get_db_session
@@ -253,7 +254,9 @@ async def test_personal_gate_and_global_admin_authority(monkeypatch, admin):
     user = UserAccount(id=uuid4(), username="owner", password_hash="hash", is_admin=admin, is_active=True)
     shared = DEFAULT_SKILLS[WEATHER_SKILL_ID].model_copy(update={"enabled": True})
     own = SkillDefinition(name="own", description="Own", instructions="Personal")
-    instance = InstanceSkillsSettings(personal_skills_enabled=False, skills=[store_skill(shared)])
+    instance = InstanceSkillsSettings(skills=[store_skill(shared)])
+    access = group_access.FULL_ACCESS.model_copy(update={"skills": admin})
+    monkeypatch.setattr(group_access, "group_access_map", AsyncMock(return_value={user.id: access}))
     personal = SkillsSettings(skills=[store_skill(own, user.id)])
     async def load(_db, model, **kwargs):
         return instance if model is InstanceSkillsSettings else personal
@@ -262,6 +265,8 @@ async def test_personal_gate_and_global_admin_authority(monkeypatch, admin):
     monkeypatch.setattr(SettingsStore, "save", AsyncMock())
     db = AsyncMock(spec=AsyncSession)
     db.get.return_value = db.scalar.return_value = user
+    policy = await skill_routes.get_skill_settings(user, db)
+    assert policy.model_dump(by_alias=True) == {"personalSkillsEnabled": admin}
     effective = await SkillService.list(db, user.id)
     assert [skill.id for skill in effective] == ([shared.id, WRITING_STYLE_SKILL_ID, own.id] if admin else [shared.id, WRITING_STYLE_SKILL_ID])
     if admin:

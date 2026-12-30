@@ -270,7 +270,8 @@ def test_episode_ranking_deduplicates_sessions_with_session_trust_filter() -> No
     for sql in (public_sql, private_sql):
         assert "chat_sessions.user_id" in sql
         assert "chat_sessions.id !=" in sql
-        # Project membership participates in trash filtering, not retrieval scoping.
+        # Cross-project retrieval still enforces the owner's group ceiling.
+        assert "chat_sessions.project_id IS NULL OR chat_sessions.user_id IN" in sql
         assert "chat_sessions.project_id =" not in sql
         assert "projects.delete_at IS NOT NULL" in sql
 

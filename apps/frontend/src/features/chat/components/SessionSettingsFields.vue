@@ -98,7 +98,10 @@ const auth = useAuthStore()
 const { confirm } = useConfirm()
 const { pending: computerPending, picker: computerPicker, selectComputer, waking } = useComputerSelection(props, emit)
 
-const has = (field) => props.fields.includes(field) && (field !== 'trust' || (auth.modelTrustEnabled && !auth.hideSessionTrust))
+const has = (field) => props.fields.includes(field)
+  && (field !== 'trust' || (auth.modelTrustEnabled && !auth.hideSessionTrust))
+  && (field !== 'memory' || auth.groupPermissions.memory !== false)
+  && (field !== 'webSearch' || auth.groupPermissions.web !== false)
 const hasSessionFields = computed(() => SESSION_FIELDS.some(has))
 const hasLlmFields = computed(() => LLM_FIELDS.some(has))
 const templateId = computed(() => props.session?.sessionProfile?.templateId || props.session?.sessionTemplateId || null)
@@ -248,7 +251,7 @@ const warning = computed(() => {
     && !props.session?.preferredExecutionAgentId) warnings.push('Plan, Build und Interactive benötigen einen Computer und ein Arbeitsverzeichnis.')
   if (has('model') && !modelAvailable.value) warnings.push(modelWarning.value)
   if (
-    props.session?.memoryMode !== 'disabled'
+    has('memory') && props.session?.memoryMode !== 'disabled'
     && props.session?.memoryUnavailableReason !== 'session.modelUnavailable'
     && (props.session?.memoryUnavailableReason || (!props.session?.memoryToolsAvailable && effectiveMemoryMode.value !== 'disabled'))
   ) warnings.push(memoryMessage.value)

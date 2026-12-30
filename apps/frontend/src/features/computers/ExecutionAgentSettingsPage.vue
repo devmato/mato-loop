@@ -4,7 +4,7 @@
       <div>
         <h3 class="text-h6 text-weight-bold q-my-none">Geräte</h3>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          {{ agents.personalComputersAllowed ? 'Lokale Datei- und Shell-Funktionen mit MatoLoop verbinden.' : 'Die Administration hat eigene Computer deaktiviert.' }}
+          {{ agents.personalComputersAllowed ? 'Lokale Datei- und Shell-Funktionen mit MatoLoop verbinden.' : 'Eigene Computer sind für dich nicht verfügbar.' }}
         </p>
       </div>
       <div class="settings-scope-actions row items-center col-auto">

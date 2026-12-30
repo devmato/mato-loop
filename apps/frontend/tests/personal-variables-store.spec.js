@@ -7,11 +7,18 @@ const { api } = vi.hoisted(() => ({
 vi.mock('src/boot/axios', () => ({ api }))
 
 import { usePersonalVariableStore } from '../src/stores/personal-variables'
+import { useAuthStore } from '../src/stores/auth'
 
 describe('personal variable store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+  })
+
+  it('skips the background request from computer and MCP forms when access is denied', async () => {
+    useAuthStore().groupPermissions = { variables: false }
+    await usePersonalVariableStore().fetchVariables()
+    expect(api.get).not.toHaveBeenCalled()
   })
 
   it('loads and applies CRUD results without exposing or inventing secret values', async () => {

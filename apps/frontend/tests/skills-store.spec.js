@@ -27,15 +27,6 @@ describe('skill store', () => {
     expect(store.loading).toBe(false)
   })
 
-  it('keeps the saved skill gate after a rejected change', async () => {
-    api.get.mockResolvedValue({ data: { personalSkillsEnabled: true } })
-    api.put.mockRejectedValue(new Error('failed'))
-    const store = useSkillStore()
-    await store.fetchSettings()
-    await expect(store.setPersonalSkillsEnabled(false)).rejects.toThrow('failed')
-    expect(store.personalSkillsEnabled).toBe(true)
-  })
-
   it('manages the selected scope and enabled state', async () => {
     const payload = { name: 'Recherche', description: 'Sucht Quellen', instructions: 'Prüfe Quellen.' }
     const created = { id: 'skill-1', ...payload }

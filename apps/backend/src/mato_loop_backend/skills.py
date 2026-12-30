@@ -65,7 +65,7 @@ class SkillService:
             user = await db.scalar(select(UserAccount).where(UserAccount.id == user_id).with_for_update().execution_options(populate_existing=True))
             if user is None or not user.is_active or not user.is_admin:
                 raise SkillError("auth.adminRequired")
-        elif not await personal_skills_allowed(db, user_id, for_update=True):
+        elif not await personal_skills_allowed(db, user_id):
             raise SkillError("skill.personalDisabled")
 
     @staticmethod

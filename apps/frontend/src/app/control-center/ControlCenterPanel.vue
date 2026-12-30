@@ -240,6 +240,7 @@ import { useOneDriveStore } from 'stores/onedrive'
 import { useChatStore } from 'src/features/chat/store'
 import { useBrowserStore } from 'stores/browser'
 import { useProjectStore } from 'stores/projects'
+import { useAuthStore } from 'stores/auth'
 import { useIntegrationStore } from 'stores/integrations'
 import { useWorkspaceStore } from 'stores/workspace'
 import { useConfirm } from 'src/composables/confirm'
@@ -284,6 +285,7 @@ const oneDrive = useOneDriveStore()
 const browser = useBrowserStore()
 const chat = useChatStore()
 const projects = useProjectStore()
+const auth = useAuthStore()
 const executionAgents = useExecutionAgentStore()
 const integrations = useIntegrationStore()
 const workspace = useWorkspaceStore()
@@ -331,6 +333,7 @@ const activeProject = computed(() => projects.items.find(
 ))
 const launcherIntegrations = computed(() => closedIntegrations.value.filter((item) => (
   (item.id !== 'mail' || mailControlCenterAvailable(mail))
+  && (item.id !== 'automation' || auth.groupPermissions?.automations !== false)
   && (item.id !== 'onedrive' || oneDriveControlCenterAvailable(oneDrive))
   && (item.id !== 'tbs-desk' || tbsDeskControlCenterAvailable(integrations))
   && (item.id !== 'coding' || codingControlCenterAvailable(activeProject.value))

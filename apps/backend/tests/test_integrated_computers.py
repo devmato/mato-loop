@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 from test_native_subagent_integration import native_database as native_database
 
+from mato_loop_backend import group_access
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.routes import execution_agents
 from mato_loop_backend.execution import provisioning
@@ -24,7 +25,7 @@ async def test_private_manifest_keeps_one_identity_per_owner_and_retires_used_to
     db.add.side_effect = agents.append
     active = set()
     db.execute = AsyncMock(side_effect=lambda _: list(zip(owners, ("Viktor", "Anna"), strict=False)))
-    db.scalars = AsyncMock(side_effect=[agents, active] * 6)
+    db.scalars = AsyncMock(side_effect=[agents, active] * 7)
     factory = MagicMock()
     factory.return_value.__aenter__.return_value = db
     monkeypatch.setattr(provisioning, "AsyncSessionFactory", factory)
@@ -62,6 +63,12 @@ async def test_private_manifest_keeps_one_identity_per_owner_and_retires_used_to
     busy, idle = json.loads(path.read_bytes())
     assert busy == paired and idle["idleSeconds"] == 600
     assert "pairingToken" not in idle and agents[1].registration_token_hash is None
+    with monkeypatch.context() as policy:
+        policy.setattr(group_access, "group_access_map", AsyncMock(return_value={
+            owners[0]: group_access.NO_ACCESS, owners[1]: group_access.FULL_ACCESS,
+        }))
+        await provisioning.reconcile()
+        assert json.loads(path.read_bytes()) == [idle]
     settings.integrated_computer_enabled = False
     await provisioning.reconcile()
     assert json.loads(path.read_bytes()) == []

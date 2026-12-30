@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 import mato_loop_backend.tools.access as tools_access
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.models import Project
 from mato_loop_backend.permissions.policy import PermissionRequest
 from mato_loop_backend.projects.coding import ProjectCodingError, ProjectCodingService
@@ -25,7 +26,7 @@ from mato_loop_backend.tools.contracts import ToolResult as ToolResult
 
 
 async def _coding_project(context: ToolContext) -> Project | None:
-    if context.session.project_id is None:
+    if context.session.project_id is None or not (await group_access(context.db, context.session.user_id)).allows("projects"):
         return None
     project = await context.db.scalar(
         select(Project).where(

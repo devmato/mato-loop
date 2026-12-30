@@ -1,12 +1,12 @@
 # Debug-Zugang
 
-Administratoren können unter **Einstellungen → Debug-Zugang** einen persönlichen Diagnosezugang aktivieren.
+Administratoren können unter **Einstellungen → Allgemein → Debug-Zugang** einen persönlichen Diagnosezugang aktivieren.
 
 Der Zugang ist schreibgeschützt und fest an das eigene Benutzerkonto gebunden. Er erlaubt das Lesen der eigenen Sessions, Nachrichten, Tool-Ergebnisse, Agent-Läufe, wirksamen Einstellungen und Diagnosedaten. Zusätzlich sind instanzweite Backend-Logs lesbar, auch mit Einträgen zu anderen Benutzern. Zugangsdaten, beliebige Datenbankabfragen und Dateizugriffe sind nicht verfügbar.
 
 ## MCP-Client verbinden
 
-1. Öffne **Einstellungen → Debug-Zugang**.
+1. Öffne **Einstellungen → Allgemein → Debug-Zugang**.
 2. Aktiviere den Debug-Zugang und kopiere den Token aus der einmaligen Anzeige.
 3. Konfiguriere die angezeigte MCP-Adresse als Streamable-HTTP-Endpunkt.
 4. Verwende den Token als Bearer-Token.

@@ -16,11 +16,6 @@ export const useModelDefaultsStore = defineStore('model-defaults', {
       this.saving = true
       try { Object.assign(this, (await api.put('/model-defaults', payload, { params: { scope } })).data) }
       finally { this.saving = false }
-    },
-    async setPersonalEnabled(enabled) {
-      this.saving = true
-      try { Object.assign(this, (await api.put('/model-defaults/personal-enabled', { enabled })).data) }
-      finally { this.saving = false }
     }
   }
 })

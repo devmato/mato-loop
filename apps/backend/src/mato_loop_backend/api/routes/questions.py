@@ -18,8 +18,10 @@ from mato_loop_backend.agent.question_decisions import (
 from mato_loop_backend.agent.run_support import question_payload
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import require_group_permission
 from mato_loop_backend.models import AgentRun, ChatSession, QuestionRequest, UserAccount
 from mato_loop_backend.security import require_user
+from mato_loop_backend.sessions.state import project_session_clause
 from mato_loop_backend.tools.arguments import PersonalVariableSaveSelection
 
 router = APIRouter(prefix="/questions", dependencies=[Depends(require_user)])
@@ -52,7 +54,7 @@ async def pending_questions(
                 select(QuestionRequest, ChatSession.title)
                 .join(ChatSession, ChatSession.id == QuestionRequest.session_id)
                 .where(QuestionRequest.status == "pending")
-                .where(ChatSession.user_id == user.id)
+                .where(ChatSession.user_id == user.id, project_session_clause())
                 .order_by(QuestionRequest.created_at)
             )
         ).all()
@@ -65,6 +67,7 @@ async def pending_questions(
         .where(
             AgentRun.id.in_([item.run_id for item, _ in items]),
             ChatSession.user_id == user.id,
+            project_session_clause(),
             ChatSession.parent_session_id.is_not(None),
         )
     )).all()
@@ -96,6 +99,8 @@ async def answer_question(
     session = await db.get(ChatSession, request.session_id)
     if session is None or session.user_id != user.id:
         raise ApiError(404, "question.notFound")
+    if session.project_id is not None:
+        await require_group_permission(db, user.id, "projects")
     try:
         return await answer_question_decision(
             db,

@@ -2,8 +2,8 @@ import { defineRouter } from '#q-app/wrappers'
 import { createMemoryHistory, createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 
 import routes from './routes'
+import { settingsPageAllowed } from 'src/features/settings/navigation'
 import { useAuthStore } from 'stores/auth'
-import { useProviderStore } from 'stores/providers'
 
 export default defineRouter(() => {
   const createHistory = process.env.SERVER ? createMemoryHistory : createWebHistory
@@ -26,14 +26,9 @@ export default defineRouter(() => {
       to.meta.restoreSessionTabs = true
     }
     if (to.meta.requiresAdmin && !auth.isAdmin) return { name: 'settings-personalization' }
-    if (to.matched.some((record) => record.name === 'settings')) {
-      const providers = useProviderStore()
-      if (!providers.personalPolicyLoaded || to.name === 'settings-providers') {
-        await providers.fetchPersonalPolicy().catch(() => {})
-      }
-      if (to.name === 'settings-providers' && !auth.isAdmin && (!providers.personalPolicyLoaded || !providers.personalProvidersEnabled)) {
-        return { name: 'settings-personalization' }
-      }
+    if (to.meta.permission && auth.groupPermissions[to.meta.permission] === false) return { name: 'settings-personalization' }
+    if (to.matched.some(record => !settingsPageAllowed(record.name, auth.groupPermissions))) {
+      return { name: 'settings-personalization' }
     }
     return true
   })

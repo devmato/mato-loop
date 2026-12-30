@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.permission_settings import SettingsApiScope, _load_scoped
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import FULL_ACCESS, GroupAccess, require_group
 from mato_loop_backend.models import ChatSession, PermissionGrant, UserAccount
-from mato_loop_backend.security import require_user
+from mato_loop_backend.models.account import UserGroup
+from mato_loop_backend.security import require_admin, require_user
 from mato_loop_backend.settings import (
     AgentIdentitySettings,
     AgentProfile,
@@ -30,15 +32,21 @@ from mato_loop_backend.settings import (
     shipped_profiles,
 )
 from mato_loop_backend.settings.effective import (
+    apply_group_tool_limits,
+    apply_integration_permissions,
+    apply_profile_tools,
     integration_profile_available,
     integration_tool_loading,
-    personal_settings_allowed,
 )
 from mato_loop_backend.settings.models import (
+    PROFILE_PERMISSION_FIELDS,
     AgentProfileAccessOverrides,
     BuiltinProfileOverrides,
+    GeneralSettings,
     SubagentLimit,
+    TrustLevel,
 )
+from mato_loop_backend.tools.actions import ToolAction
 
 router = APIRouter(prefix="/agent-profiles", dependencies=[Depends(require_user)])
 LEGACY_CONTENT_FIELDS = {"assistant_context", "temporary_files_enabled"}
@@ -142,7 +150,10 @@ async def _response(
     settings: AgentProfilesSettings | UserAgentProfilesSettings | None = None,
     scope: SettingsApiScope | None = None,
 ) -> dict:
+    from mato_loop_backend.group_access import group_access
+
     effective = await load_effective_agent_profiles(db, user.id, include_personal=scope != "instance")
+    group = await group_access(db, user.id)
     instance_profiles = await SettingsStore.load(db, AgentProfilesSettings)
     personal_profiles = await SettingsStore.load_optional(
         db, UserAgentProfilesSettings, user_id=user.id
@@ -159,16 +170,13 @@ async def _response(
     personal_identity = await SettingsStore.load_optional(
         db, UserAgentIdentitySettings, user_id=user.id
     )
-    if scope == "instance":
+    if scope == "instance" or not group.personas:
         personal_identity = None
-    instance_identity = instance_identity.model_copy(deep=True)
-    instance_identity.personal_personas_enabled = await personal_settings_allowed(db, user.id, instance_identity.personal_personas_enabled)
     integrations = (
         await SettingsStore.load(db, IntegrationSettings)
         if scope == "instance"
         else await load_effective_integrations(db, user.id)
     )
-    tools = await SettingsStore.load(db, ToolSettings)
     effective_profiles = [
         _profile_payload(
             profile,
@@ -207,10 +215,10 @@ async def _response(
             overrides=access.model_dump(mode="json", by_alias=True) if access else {},
         )
     return {
-        "defaultAgentProfileId": str(instance_profiles.default_profile_id),
+        "defaultAgentProfileId": str(effective.default_profile_id),
         "personalAgentsEnabled": effective.personal_agents_enabled,
         "maxSubagents": instance_profiles.max_subagents,
-        "personalToolPermissionsEnabled": tools.personal_settings_enabled,
+        "personalToolPermissionsEnabled": group.toolRules,
         "integrations": [
             {
                 "id": str(instance.id),
@@ -260,8 +268,12 @@ async def _profile_from_request(
     profile_id: UUID | None = None,
     existing: CustomAgentProfile | None = None,
 ) -> CustomAgentProfile:
+    from mato_loop_backend.group_access import group_access
+
     bases = {profile.id: profile for profile in shipped_profiles()}
-    if payload.base_profile_id not in bases:
+    if payload.base_profile_id not in bases or (
+        owner_id is not None and not (await group_access(db, owner_id)).permits("profiles", payload.base_profile_id)
+    ):
         raise ApiError(422, "validation.invalidChoice", field="baseProfileId")
     overrides = payload.overrides
     if overrides.max_subagents is not None:
@@ -273,12 +285,11 @@ async def _profile_from_request(
         if overrides.max_subagents > instance.max_subagents and overrides.max_subagents != previous:
             raise ApiError(422, "agentProfile.subagentLimit", field="maxSubagents", params={"maximum": instance.max_subagents})
     # Profile-content updates preserve permissions edited through the tool settings API.
-    permission_fields = {"private_permissions", "public_permissions", "shell_prefixes", "tool_availability", "integrations_enabled_by_default", "integration_tool_loading"}
-    if permission_fields & overrides.model_fields_set:
+    if PROFILE_PERMISSION_FIELDS & overrides.model_fields_set:
         raise ApiError(422, "tools.usePermissionSettings", field="overrides")
     values = overrides.model_dump(exclude_unset=True)
     if existing is not None:
-        values.update(existing.overrides.model_dump(include=permission_fields, exclude_unset=True))
+        values.update(existing.overrides.model_dump(include=PROFILE_PERMISSION_FIELDS, exclude_unset=True))
     overrides = AgentProfileOverrides.model_validate(values)
     return CustomAgentProfile(
         id=profile_id or uuid4(),
@@ -312,6 +323,112 @@ def _ensure_unique_name(
         for profile in settings.profiles
     ):
         raise ApiError(409, "agentProfile.duplicate")
+
+
+def _action_summary(actions: tuple[ToolAction, ...], tools: ToolSettings, integration_id: UUID | None = None) -> list[dict]:
+    from mato_loop_backend.permissions.resolution import resolve_tool_execution_policy
+
+    result = []
+    for action in actions:
+        decision = resolve_tool_execution_policy(
+            tools, action.capability, action.default_policy(tools), integration_id=integration_id,
+        )
+        result.append({
+            "label": action.label, "policy": decision.policy.value, "source": decision.source,
+            **({"category": action.category} if integration_id is not None else {}),
+        })
+    return result
+
+
+def _rights_rows(
+    profiles: list[AgentProfile], instance: ToolSettings, integrations: IntegrationSettings,
+    access: GroupAccess,
+) -> dict:
+    from mato_loop_backend.integrations.registry import integration_adapter
+    from mato_loop_backend.tools.catalog import tool_registry
+
+    limited = instance.model_copy(deep=True)
+    apply_group_tool_limits(limited, access)
+    group_limits = ToolSettings()
+    apply_group_tool_limits(group_limits, access)
+    computers = access.personalComputers or access.integratedComputer
+    builtin_rows = {}
+    connections = []
+    actions = {}
+    for item in integrations.instances:
+        adapter = integration_adapter(item.integration_type, item.adapter_type)
+        native = adapter.native_tool if adapter else None
+        allowed = access.permits("integrations", item.id) and group_limits.tool_availability.get(native, True)
+        available = item.enabled and integrations.availability_for(item.adapter_type).value != "disabled"
+        connections.append({
+            "id": str(item.id), "name": item.name, "integrationType": item.integration_type,
+            "scope": "instance", "available": available, "excluded": not allowed, "profiles": [],
+            "nativeTool": native,
+        })
+        if allowed and available:
+            actions[item.id] = tool_registry.integration_resource_actions(item)
+
+    for profile in profiles:
+        tools = limited.model_copy(deep=True)
+        apply_profile_tools(tools, profile)
+        apply_integration_permissions(tools, integrations, profile.id, base_profile_id=profile.base_profile_id)
+        active = set()
+        for definition, enabled in tool_registry.builtin_access(tools):
+            name = definition.name
+            row = builtin_rows.setdefault(name, {
+                "id": name, "name": definition.label or name, "icon": definition.icon, "profiles": [],
+            })
+            excluded = not group_limits.tool_availability.get(name, True) or (
+                definition.tool_type == "computer" and not computers
+            )
+            if enabled and not excluded:
+                active.add(name)
+            source = "rules"
+            if not limited.tool_availability.get(name, True):
+                source = "instance"
+            elif not tools.tool_availability.get(name, True):
+                source = "profile"
+            row["profiles"].append({
+                "id": str(profile.id), "effective": enabled and not excluded, "excluded": excluded,
+                "source": source,
+                "actions": _action_summary(definition.actions, tools) if not excluded and source == "rules" else [],
+            })
+        for connection, item in zip(connections, integrations.instances, strict=True):
+            available = connection["available"] and not connection["excluded"]
+            if connection["nativeTool"]:
+                available = available and connection["nativeTool"] in active
+            cell = _integration_profile_payload(item, profile, available)
+            if cell["effective"]:
+                cell["actions"] = _action_summary(actions[item.id], tools, item.id)
+            connection["profiles"].append(cell)
+    return {"tools": list(builtin_rows.values()), "integrations": connections}
+
+
+@router.get("/rights-overview")
+async def rights_overview(
+    admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    group_id: str | None = None,
+    trust: TrustLevel = TrustLevel.PRIVATE,
+) -> dict:
+    """Preview saved shared rules, never the administrator's personal overrides or live grants."""
+    access = FULL_ACCESS
+    if group_id is not None:
+        group = await require_group(db, group_id)
+        if group.id != "admin":
+            access = GroupAccess.model_validate(group.permissions)
+    groups = await db.execute(select(UserGroup.id, UserGroup.name).order_by(UserGroup.name))
+    effective = await load_effective_agent_profiles(db, admin.id, include_personal=False, include_integrations=False)
+    profiles = [p for p in effective.profiles if p.enabled and access.permits("profiles", p.id)]
+    general = await SettingsStore.load(db, GeneralSettings)
+    tools = (await SettingsStore.load(db, ToolSettings)).model_copy(deep=True)
+    tools.select_trust(trust if general.model_trust_enabled else TrustLevel.PRIVATE)
+    integrations = await SettingsStore.load(db, IntegrationSettings)
+    return {
+        "groups": [{"id": key, "name": name} for key, name in groups],
+        "profiles": [{"id": str(p.id), "name": p.name} for p in profiles],
+        **_rights_rows(profiles, tools, integrations, access),
+    }
 
 
 @router.get("")
@@ -470,22 +587,6 @@ async def delete_agent_profile(
     settings.profiles.remove(profile)
     await SettingsStore.save(db, settings, user_id=owner_id)
     await db.commit()
-
-
-@router.patch("/personal-enabled")
-async def set_personal_agents_enabled(
-    payload: EnabledRequest,
-    user: Annotated[UserAccount, Depends(require_user)],
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> dict:
-    settings, _owner_id = await _load_scoped(
-        db, "instance", user, for_update=True
-    )
-    assert isinstance(settings, AgentProfilesSettings)
-    settings.personal_agents_enabled = payload.enabled
-    await SettingsStore.save(db, settings)
-    await db.commit()
-    return await _response(db, user, settings, "instance")
 
 
 @router.patch("/max-subagents")

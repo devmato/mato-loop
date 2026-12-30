@@ -5,20 +5,15 @@
         <h2 class="text-h6 text-weight-bold q-my-none">Personas</h2>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">Wiederverwendbare Personas und abweichende Zuordnungen für Agenten verwalten.</p>
       </div>
-      <q-btn v-if="showManagement" unelevated no-caps color="primary" icon="add" label="Persona erstellen" :disable="mutationBlocked" @click="openPersona()" />
+      <q-btn unelevated no-caps color="primary" icon="add" label="Persona erstellen" :disable="mutationBlocked" @click="openPersona()" />
     </header>
-    <q-tabs v-if="admin" v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="face" label="Verwaltung" />
-    </q-tabs>
     <div v-if="identity.settingsLoadFailed && !ready" class="text-body2 app-muted q-mb-md">
       Die Personas konnten nicht geladen werden.
       <q-btn flat no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
     <div v-if="identity.settingsLoading" class="row justify-center q-pa-xl"><q-spinner color="primary" size="2.5rem" /></div>
     <template v-if="ready">
-      <PersonalSettingsGate v-if="admin && section === 'general'" :model-value="identity.personalPersonasEnabled" title="Persönliche Personas erlauben" description="Benutzer können eigene Personas, persönliche Profilzuordnungen und ihren Agentennamen anpassen." :disabled="identity.settingsSaving" @update:model-value="setPersonalEnabled" />
-      <template v-if="showManagement">
+      <div>
         <q-banner v-if="personalBlocked" rounded class="app-surface-tonal q-mb-md">Persönliche Anpassungen sind deaktiviert. Personas, persönlicher Standard, Zuordnungen und Agentenname bleiben gespeichert, werden aber nicht verwendet oder bearbeitet.</q-banner>
         <q-banner v-if="route.query.profileId && !identity.profiles.some((profile) => profile.id === route.query.profileId)" rounded class="app-surface-tonal q-mb-md">Der angefragte Agent ist in diesem Bereich nicht verfügbar.</q-banner>
         <q-card flat class="app-surface q-mb-md">
@@ -76,7 +71,7 @@
             </q-item>
           </q-list>
         </q-card>
-      </template>
+      </div>
     </template>
     <q-dialog v-model="dialogOpen" :transition-duration="0" :maximized="$q.screen.lt.sm" :persistent="identity.settingsSaving" aria-labelledby="persona-dialog-title">
       <q-card class="app-surface column no-wrap full-width">
@@ -119,7 +114,6 @@ import { useConfirm } from 'src/composables/confirm'
 import { withRemovalNotice } from 'src/utils/notifications'
 import { useAgentIdentityStore } from 'stores/agent-identity'
 import { useAuthStore } from 'stores/auth'
-import PersonalSettingsGate from 'src/features/settings/PersonalSettingsGate.vue'
 
 defineOptions({ name: 'AgentIdentitySettingsPage' })
 const { admin } = defineProps({ admin: { type: Boolean, default: false } })
@@ -128,7 +122,6 @@ const { confirm } = useConfirm()
 const identity = useAgentIdentityStore()
 const auth = useAuthStore()
 const route = useRoute()
-const section = ref('general')
 const displayName = ref('')
 const dialogOpen = ref(false)
 const assignmentDialog = ref(false)
@@ -138,7 +131,6 @@ const selectedPersonaId = ref(null)
 const form = reactive({ name: '', instructions: '', setAsDefault: false })
 const scope = computed(() => admin ? 'instance' : 'personal')
 const ready = computed(() => identity.settingsLoaded && !identity.settingsLoading && identity.scope === scope.value)
-const showManagement = computed(() => !admin || section.value === 'management')
 const personalBlocked = computed(() => !admin && !auth.isAdmin && !identity.personalPersonasEnabled)
 const mutationBlocked = computed(() => !ready.value || identity.settingsSaving || personalBlocked.value)
 const nameDirty = computed(() => displayName.value.trim() !== (identity.configuredDisplayName || ''))
@@ -160,7 +152,6 @@ async function load() {
     await identity.fetchSettings(scope.value)
     displayName.value = identity.configuredDisplayName || ''
     if (ready.value && identity.profiles.some((profile) => profile.id === route.query.profileId)) {
-      section.value = 'management'
       openOverride(route.query.profileId)
     }
   } catch { /* Central API toast. */ }
@@ -179,9 +170,6 @@ async function resetDisplayName() {
     await withRemovalNotice(() => identity.resetDisplayName(), { success: 'Globaler Agentenname wird verwendet' })
     displayName.value = ''
   } catch { /* Central API toast. */ }
-}
-async function setPersonalEnabled(enabled) {
-  try { await identity.setPersonalPersonasEnabled(enabled) } catch { /* Central API toast. */ }
 }
 async function setDefaultPersona(id) {
   try {

@@ -1,13 +1,14 @@
 <template>
   <section :aria-busy="loading">
       <q-toolbar class="settings-detail-toolbar q-px-none q-mb-md">
-        <q-btn flat round dense icon="arrow_back" aria-label="Zurück zu den Integrationen" :disable="saving || testing || accessRef?.saving" :to="{ name: listRoute, query: { tab: 'management' } }" />
-        <q-avatar color="primary" text-color="white" :icon="dialogIcon" />
-        <div class="col q-px-sm">
-          <div class="text-h6 text-weight-bold">{{ integration?.name || 'Integration hinzufügen' }}</div>
-          <div class="text-body2 app-muted">{{ selectedProvider?.label }} · {{ readOnly ? 'Globale Verbindung · persönliche Anmeldung' : scope === 'instance' ? 'Globale Verbindung' : 'Persönliche Verbindung' }}</div>
+        <SettingsDetailHeading :title="integration?.name || (isEditing ? 'Integration bearbeiten' : 'Integration hinzufügen')"
+          back-label="Zurück zu den Integrationen" :disable="saving || testing || accessRef?.saving" :to="listRoute">
+          <template #avatar><q-avatar color="primary" text-color="white" :icon="dialogIcon" /></template>
+          <template #default>{{ selectedProvider?.label }} · {{ readOnly ? 'Globale Verbindung · persönliche Anmeldung' : scope === 'instance' ? 'Globale Verbindung' : 'Persönliche Verbindung' }}</template>
+        </SettingsDetailHeading>
+        <div class="settings-scope-actions row items-center">
+          <q-btn unelevated no-caps color="primary" icon="save" label="Speichern" :loading="saving || accessRef?.saving" :disable="blocked || loading || loadFailed || testing || microsoftLoginBusy || (section === 'permissions' ? !accessRef?.canSave : !dirty)" @click="section === 'permissions' ? accessRef?.save() : save()" />
         </div>
-        <q-btn unelevated no-caps color="primary" icon="save" label="Speichern" :loading="saving || accessRef?.saving" :disable="blocked || loading || loadFailed || testing || microsoftLoginBusy || (section === 'permissions' ? !accessRef?.canSave : !dirty)" @click="section === 'permissions' ? accessRef?.save() : save()" />
       </q-toolbar>
 
       <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-md">
@@ -74,7 +75,7 @@
                 Registriere in Microsoft Entra unter <strong>Authentifizierung → Web</strong> die Rückruf-URL:
                 <div v-if="microsoftCallbackUrl"><code style="overflow-wrap: anywhere">{{ microsoftCallbackUrl }}</code></div>
                 <div v-else-if="generalSettings.loading" role="status">Rückruf-URL wird geladen …</div>
-                <div v-else>Prüfe die öffentliche MatoLoop-URL unter <strong>Administration → Grundeinstellungen</strong>. Verwende HTTPS (HTTP nur für localhost).</div>
+                <div v-else>Prüfe die öffentliche MatoLoop-URL unter <strong>Administration → Allgemein → Grundeinstellungen</strong>. Verwende HTTPS (HTTP nur für localhost).</div>
                 <div class="q-mt-xs">Verwende den <strong>Wert</strong> des Client-Secrets, nicht die Secret-ID.</div>
               </q-banner>
               <div class="row q-col-gutter-sm">
@@ -431,6 +432,7 @@
 
 <script setup>
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
@@ -463,7 +465,9 @@ const saved = ref('')
 const testing = ref(false)
 const testResult = ref('')
 const scope = computed(() => String(route.name).startsWith('admin-') ? 'instance' : 'personal')
-const listRoute = computed(() => scope.value === 'instance' ? 'admin-integrations' : 'settings-integrations')
+const listRoute = computed(() => ({
+  name: scope.value === 'instance' ? 'admin-integrations' : 'settings-integrations', query: { tab: 'management' }
+}))
 const isEditing = computed(() => Boolean(route.params.integrationId))
 const delegatedMicrosoft = computed(() => integration.value?.integrationType === 'microsoft365'
   && integration.value?.scope === 'instance'
@@ -851,7 +855,7 @@ async function save() {
     }
     else {
       saving.value = false
-      await router.replace({ name: listRoute.value, query: { tab: 'management' } })
+      await router.replace(listRoute.value)
     }
   } catch {
     // The central API interceptor displays the error; keep the current draft.

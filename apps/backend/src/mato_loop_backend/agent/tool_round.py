@@ -41,6 +41,7 @@ from mato_loop_backend.error_contract import error_payload
 from mato_loop_backend.events import run_events
 from mato_loop_backend.execution import ExecutionClient
 from mato_loop_backend.files.service import RootFileService
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.media.attachments import AttachmentError, AttachmentService
 from mato_loop_backend.memory import policy as memory_policy
 from mato_loop_backend.models import AgentRun, ChatSession, Message, WebSearchPolicy
@@ -404,7 +405,7 @@ async def execute_tool_batch(
     )
 
     async def current_tool_memory() -> memory_policy.EffectiveMemory:
-        if delegated:
+        if delegated or not (await group_access(db, session.user_id)).memory:
             return memory_policy.EffectiveMemory(False, False, False)
         current_settings = await SettingsStore.load(db, MemorySettings, user_id=session.user_id)
         current_ai = await load_effective_ai(db, session.user_id)

@@ -16,6 +16,7 @@ from mato_loop_backend.api.errors import ApiError
 from mato_loop_backend.api.integration_access import SettingsApiScope, _load_scoped_integrations
 from mato_loop_backend.config import get_runtime_config
 from mato_loop_backend.db.session import get_db_session
+from mato_loop_backend.group_access import group_access
 from mato_loop_backend.integrations.microsoft365.client import (
     MAX_DRIVE_FILE_BYTES,
     GraphClient,
@@ -207,6 +208,12 @@ async def _payload(
     }
 
 
+async def _require_connection(db: AsyncSession, user_id: UUID, integration_id: UUID) -> None:
+    # A personal sign-in always targets an instance connection.
+    if not (await group_access(db, user_id)).permits("integrations", integration_id):
+        raise ApiError(404, "integration.notFound")
+
+
 async def _global_instance(db: AsyncSession, integration_id: UUID):
     settings = await SettingsStore.load(db, IntegrationSettings)
     instance = Microsoft365Service._find(settings, integration_id)
@@ -234,6 +241,7 @@ async def _login_instance(
     ).availability_for("microsoft_graph")
     if availability == IntegrationAdapterAvailability.DISABLED:
         raise ApiError(409, "integration.adapterDisabled")
+    await _require_connection(db, user.id, integration_id)
     instance = await _global_instance(db, integration_id)
     if (
         instance is None
@@ -264,22 +272,22 @@ async def _effective_account(
 
 @router.get("")
 async def connections(db: Db, user: User, scope: SettingsApiScope = "personal"):
-    availability = (await SettingsStore.load(db, IntegrationSettings)).availability_for(
-        "microsoft_graph"
-    )
+    global_settings = await SettingsStore.load(db, IntegrationSettings)
+    availability = global_settings.availability_for("microsoft_graph")
     if availability == IntegrationAdapterAvailability.DISABLED:
         raise ApiError(409, "integration.adapterDisabled")
     if scope == "instance":
         settings, _owner = await _load_scoped_integrations(db, scope, user)
         items = [(item, "instance") for item in settings.instances]
     else:
-        global_settings = await SettingsStore.load(db, IntegrationSettings)
+        access = await group_access(db, user.id)
         items = [
             (item, "instance")
             for item in global_settings.instances
             if item.integration_type == "microsoft365"
             and item.adapter_type == "microsoft_graph"
             and user_scoped(item)
+            and access.permits("integrations", item.id)
         ]
     try:
         accounts = [
@@ -722,6 +730,7 @@ async def finish_login(attempt_id: str, request: Request, response: Response, db
     response.headers["Cache-Control"] = "no-store"
     try:
         attempt = oauth_logins.get(attempt_id, user.id, _session_hash(request))
+        await _require_connection(db, user.id, attempt.instance.id)
         if attempt.lock.locked():
             return {"status": "pending", "interval": attempt.interval}
         async with attempt.lock:
@@ -730,6 +739,7 @@ async def finish_login(attempt_id: str, request: Request, response: Response, db
                 return {"status": "pending", "interval": attempt.interval}
             # Recheck live availability and the full original binding before saving tokens.
             await db.refresh(user)
+            await _require_connection(db, user.id, attempt.instance.id)
             availability = (
                 await SettingsStore.load(db, IntegrationSettings)
             ).availability_for("microsoft_graph")
