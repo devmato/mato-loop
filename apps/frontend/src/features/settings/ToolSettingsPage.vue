@@ -1,17 +1,14 @@
 <template>
   <section>
-    <header class="settings-section-header">
-      <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Tools</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">{{ admin ? 'Globale Tool-Vorgaben und eigene Profileinstellungen verwalten.' : 'Tools und Aktionsrechte der eigenen Agentenprofile anpassen.' }}</p>
-      </div>
-      <q-btn v-if="canEdit" color="primary" unelevated no-caps icon="save" label="Speichern" :loading="saving" :disable="loading || !dirty" @click="save" />
-    </header>
-    <q-tabs :model-value="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg" @update:model-value="selectSection">
+    <SettingsSection title="Tools" :model-value="section" @update:model-value="selectSection"
+      :description="admin ? 'Globale Tool-Vorgaben und eigene Profileinstellungen verwalten.' : 'Tools und Aktionsrechte der eigenen Agentenprofile anpassen.'">
+      <template #actions>
+        <q-btn v-if="canEdit" color="primary" unelevated no-caps icon="save" label="Speichern" :loading="saving" :disable="loading || !dirty" @click="save" />
+      </template>
       <q-tab v-if="admin" name="general" icon="settings" label="Einstellungen" />
       <q-tab name="availability" icon="build" label="Tool-Einstellungen" />
       <q-tab name="management" icon="verified_user" label="Berechtigungen" />
-    </q-tabs>
+    </SettingsSection>
     <AppSelect v-if="section !== 'general'" :model-value="selectedId" dense outlined emit-value map-options label="Agentenprofil" class="q-mb-md" :options="profileOptions" :disable="loading || saving" @update:model-value="selectProfile" />
     <div v-if="loadFailed" class="text-body2 app-muted">
       Die Tool-Einstellungen konnten nicht geladen werden.
@@ -149,6 +146,7 @@
 </template>
 
 <script setup>
+import SettingsSection from './SettingsSection.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'

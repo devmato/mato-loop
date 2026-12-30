@@ -1,45 +1,24 @@
 <template>
   <section>
-    <header class="settings-section-header">
-      <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Memory</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Dauerhafte Erinnerungen pflegen und Gespräche zu Memories oder Session-Zusammenfassungen verarbeiten.
-        </p>
-      </div>
-      <q-btn
-        v-if="section === 'memories'"
-        unelevated
-        no-caps
-        color="primary"
-        icon="add"
-        label="Erinnerung hinzufügen"
-        @click="openCreateDialog"
-      />
-      <q-btn
-        v-else-if="!showRunPage"
-        unelevated no-caps color="primary" icon="save" label="Speichern"
-        :loading="memories.settingsLoading"
-        :disable="!settingsLoaded || (section === 'general' ? !contextSettingsChanged : !settingsChanged)"
-        @click="section === 'general' ? contextSettingsFormRef?.submit() : dreamingSettingsFormRef?.submit()"
-      />
-    </header>
-
-    <LegacyMemoryApprovalLink v-if="route.query.approval" :approval-id="String(route.query.approval)" />
-
-    <q-tabs
-      :model-value="section"
-      dense
-      no-caps
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="memory-tabs q-mb-lg"
-    >
+    <SettingsSection :model-value="section" class="memory-tabs" title="Memory"
+      description="Dauerhafte Erinnerungen pflegen und Gespräche zu Memories oder Session-Zusammenfassungen verarbeiten.">
+      <template #actions>
+        <q-btn v-if="section === 'memories'" unelevated no-caps color="primary" icon="add"
+          label="Erinnerung hinzufügen" @click="openCreateDialog" />
+        <q-btn
+          v-else-if="!showRunPage"
+          unelevated no-caps color="primary" icon="save" label="Speichern"
+          :loading="memories.settingsLoading"
+          :disable="!settingsLoaded || (section === 'general' ? !contextSettingsChanged : !settingsChanged)"
+          @click="section === 'general' ? contextSettingsFormRef?.submit() : dreamingSettingsFormRef?.submit()"
+        />
+      </template>
       <q-tab name="general" icon="settings" label="Einstellungen" @click="selectSection('general')" />
       <q-tab name="memories" icon="psychology" label="Erinnerungen" @click="selectSection('memories')" />
       <q-tab name="dreaming" icon="sync" label="Verarbeitung" @click="selectSection('dreaming')" />
-    </q-tabs>
+    </SettingsSection>
+
+    <LegacyMemoryApprovalLink v-if="route.query.approval" :approval-id="String(route.query.approval)" />
 
     <router-view v-if="showRunPage" />
     <q-tab-panels
@@ -545,6 +524,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import { dreamRunMeta, summaryStatusLabel } from './dreaming'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'

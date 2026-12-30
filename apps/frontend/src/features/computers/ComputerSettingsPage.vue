@@ -1,15 +1,9 @@
 <template>
   <section>
-    <header class="settings-section-header">
-      <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Computer</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">Shell-Verhalten einstellen und verbundene Computer verwalten.</p>
-      </div>
-    </header>
-    <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-lg">
+    <SettingsSection v-model="tab" title="Computer" description="Shell-Verhalten einstellen und verbundene Computer verwalten.">
       <q-tab name="devices" label="Geräte" icon="computer" />
       <q-tab name="settings" label="Einstellungen" icon="settings" />
-    </q-tabs>
+    </SettingsSection>
     <q-tab-panels v-model="tab" class="bg-transparent">
       <q-tab-panel name="settings" class="q-pa-none">
         <header class="settings-section-header">
@@ -51,6 +45,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import { useQuasar } from 'quasar'
 import { computed, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'

@@ -93,6 +93,7 @@ it('uses group permissions for provider navigation without a separate policy req
   await router.push('/settings/model-defaults')
   await nextTick()
   expect(providerLink()).not.toBeNull()
+  expect(root.querySelectorAll('main header + [role="tablist"][aria-label="Modelle & Nutzung"] [role="tab"] .q-icon')).toHaveLength(3)
   await router.push('/settings/providers')
   expect(router.currentRoute.value.name).toBe('settings-providers')
 

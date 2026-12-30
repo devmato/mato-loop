@@ -21,10 +21,10 @@
             :rules="[validId]"
             @update:model-value="idTouched = true"
           />
-          <q-tabs v-model="mode" dense no-caps active-color="primary" indicator-color="primary">
+          <SettingsSection v-model="mode" dialog aria-label="Farbmodus">
             <q-tab name="light" icon="light_mode" label="Hell" />
             <q-tab name="dark" icon="dark_mode" label="Dunkel" />
-          </q-tabs>
+          </SettingsSection>
           <div class="row q-col-gutter-sm">
             <div v-for="field in colorFields" :key="field.key" class="col-12 col-sm-6">
               <div class="row items-start no-wrap">
@@ -64,6 +64,7 @@
 </template>
 
 <script setup>
+import SettingsSection from './SettingsSection.vue'
 import { computed, reactive, ref, watch } from 'vue'
 
 defineOptions({ name: 'ThemeEditorDialog' })

@@ -11,10 +11,10 @@
         </div>
       </q-toolbar>
 
-      <q-tabs v-model="section" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mb-md">
+      <SettingsSection v-model="section" aria-label="Integration">
         <q-tab name="settings" icon="settings" label="Einstellungen" :disable="saving || testing || accessRef?.saving" />
         <q-tab name="permissions" icon="security" label="Berechtigungen" :disable="!integration || loading || blocked || saving || testing || accessRef?.saving" />
-      </q-tabs>
+      </SettingsSection>
 
       <div v-if="loadFailed" class="text-body2 app-muted" role="status">
         Die Integration konnte nicht geladen werden.
@@ -431,6 +431,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'

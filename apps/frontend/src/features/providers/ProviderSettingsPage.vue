@@ -1,40 +1,21 @@
 <template>
   <section>
-    <header class="settings-section-header">
-      <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Provider</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          {{ admin ? 'Globale KI-Verbindungen und ihre Chat- und Medienmodelle verwalten.' : 'Persönliche KI-Verbindungen und ihre Chat- und Medienmodelle verwalten.' }}
-        </p>
-      </div>
-      <div v-if="showManagement" class="settings-scope-actions row items-center col-auto">
-        <q-btn
-          class="col-auto"
-          color="primary"
-          unelevated
-          no-caps
-          no-wrap
-          icon="add"
-          label="Provider hinzufügen"
-          :disable="pageLoading || (!admin && personalBlocked)"
-          @click="openCreateDialog"
-        />
-      </div>
-    </header>
-
-    <q-tabs
-      v-if="admin"
+    <SettingsSection
       v-model="section"
-      dense
-      no-caps
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="q-mb-lg"
+      title="Provider"
+      :description="admin ? 'Globale KI-Verbindungen und ihre Chat- und Medienmodelle verwalten.' : 'Persönliche KI-Verbindungen und ihre Chat- und Medienmodelle verwalten.'"
     >
-      <q-tab name="general" icon="settings" label="Einstellungen" />
-      <q-tab name="management" icon="dns" label="Verwaltung" />
-    </q-tabs>
+      <template #actions>
+        <div v-if="showManagement" class="settings-scope-actions row items-center col-auto">
+          <q-btn class="col-auto" color="primary" unelevated no-caps no-wrap icon="add" label="Provider hinzufügen"
+            :disable="pageLoading || (!admin && personalBlocked)" @click="openCreateDialog" />
+        </div>
+      </template>
+      <template v-if="admin" #default>
+        <q-tab name="general" icon="settings" label="Einstellungen" />
+        <q-tab name="management" icon="dns" label="Verwaltung" />
+      </template>
+    </SettingsSection>
 
     <q-card v-if="admin && section === 'general'" flat class="app-surface q-mt-md">
       <q-card-section class="row items-center q-col-gutter-md">
@@ -351,6 +332,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'

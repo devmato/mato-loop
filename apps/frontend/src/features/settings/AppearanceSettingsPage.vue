@@ -2,8 +2,10 @@
   <section>
     <header class="settings-section-header">
       <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Darstellung</h2>
-        <p class="text-body2 app-muted q-mb-none q-mt-xs">Name, Logo und Themes dieser Instanz verwalten.</p>
+        <h3 class="text-h6 text-weight-bold q-my-none">{{ tab === 'themes' ? 'Themes' : 'Darstellung' }}</h3>
+        <p class="text-body2 app-muted q-mb-none q-mt-xs">
+          {{ tab === 'themes' ? 'Standard-Theme auswählen und verfügbare Themes verwalten.' : 'Name, Beschreibung und Logo der Instanz anpassen.' }}
+        </p>
       </div>
     </header>
     <q-banner v-if="appearance.loaded && (appearance.defaultThemeId !== appearance.effectiveThemeId || appearance.appliedThemeId !== appearance.effectiveThemeId)" rounded class="app-surface-tonal q-mb-md">

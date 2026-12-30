@@ -10,10 +10,10 @@
     </q-toolbar>
     <q-banner v-if="missing" rounded class="app-surface-tonal">Die Gruppe wurde nicht gefunden.</q-banner>
     <template v-else>
-      <q-tabs v-if="!creating" v-model="tab" dense no-caps align="left" active-color="primary" class="q-mb-md">
-        <q-tab name="rights" label="Berechtigungen" :disable="saving" />
-        <q-tab name="members" :label="`Mitglieder (${group.members.length})`" :disable="saving" />
-      </q-tabs>
+      <SettingsSection v-if="!creating" v-model="tab" aria-label="Gruppe">
+        <q-tab name="rights" icon="security" label="Berechtigungen" :disable="saving" />
+        <q-tab name="members" icon="group" :label="`Mitglieder (${group.members.length})`" :disable="saving" />
+      </SettingsSection>
       <q-form v-if="tab === 'rights'" ref="form" @submit="save">
         <q-card flat class="app-surface">
           <q-card-section>
@@ -70,6 +70,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import { computed, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useQuasar } from 'quasar'

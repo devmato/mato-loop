@@ -1,14 +1,14 @@
 <template>
   <router-view v-if="showDetailPage" />
   <section v-else>
-    <header class="settings-section-header">
+    <header v-if="showInstances" class="settings-section-header">
       <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Integrationen</h2>
+        <h3 class="text-h6 text-weight-bold q-my-none">Verbindungen</h3>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
-          Externe Dienste für zusätzliche Agent-Funktionen verwalten.
+          {{ admin ? 'Globale Verbindungen für die Instanz verwalten.' : 'Eigene Verbindungen und persönliche Anmeldungen verwalten.' }}
         </p>
       </div>
-      <div v-if="showInstances && (admin || auth.groupPermissions.personalIntegrations !== false)" class="settings-scope-actions row items-center col-auto">
+      <div v-if="admin || auth.groupPermissions.personalIntegrations !== false" class="settings-scope-actions row items-center col-auto">
         <q-btn
           class="col-auto"
           color="primary"

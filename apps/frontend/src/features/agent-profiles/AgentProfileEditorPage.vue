@@ -19,13 +19,13 @@
       <q-btn flat dense no-caps color="primary" label="Erneut laden" @click="load" />
     </div>
     <q-form v-else ref="formRef" @submit.prevent="saveAgent">
-      <q-tabs v-model="section" dense no-caps align="left" active-color="primary">
+      <SettingsSection v-model="section" aria-label="Agentenprofil">
         <q-tab name="profile" icon="badge" label="Profil" />
         <q-tab name="access" icon="tune" label="Weitere Einstellungen" />
-      </q-tabs>
+      </SettingsSection>
       <q-tab-panels v-model="section" class="bg-transparent">
         <q-tab-panel name="profile" class="q-pa-none">
-          <q-card flat class="app-surface q-mt-md">
+          <q-card flat class="app-surface">
             <q-card-section class="q-gutter-md">
               <q-input dense v-model="form.name" outlined maxlength="80" label="Name" :disable="isProtected" :rules="[requiredRule]" />
               <q-input dense v-model="form.description" outlined maxlength="500" type="textarea" autogrow label="Beschreibung" :disable="accessProtected" />
@@ -54,7 +54,7 @@
           </q-card>
         </q-tab-panel>
         <q-tab-panel name="access" class="q-pa-none">
-          <p class="text-body2 app-muted q-mt-md">Diese Einstellungen werden in ihren jeweiligen Verwaltungsbereichen gepflegt.</p>
+          <p class="text-body2 app-muted">Diese Einstellungen werden in ihren jeweiligen Verwaltungsbereichen gepflegt.</p>
           <q-banner v-if="isCreate" rounded class="app-surface-tonal q-mb-md">Speichere den Agenten zuerst, um seine weiteren Einstellungen zu öffnen.</q-banner>
           <q-card flat class="app-surface">
             <q-card-section class="row items-center q-col-gutter-md">
@@ -112,6 +112,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
 import SettingsDetailHeading from 'src/features/settings/SettingsDetailHeading.vue'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'

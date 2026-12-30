@@ -32,10 +32,9 @@
       <q-separator vertical class="settings-category-separator q-mr-lg" />
 
       <main class="settings-category-content col q-pr-sm">
-        <q-tabs v-if="tabs.length > 1" :key="current.label" dense no-caps align="left" active-color="primary"
-          indicator-color="primary" mobile-arrows outside-arrows class="q-mb-lg" :aria-label="current.label">
-          <q-route-tab v-for="tab in tabs" :key="tab.label" :label="tab.label" :to="tab.to" />
-        </q-tabs>
+        <SettingsSection v-if="tabs.length > 1" :key="current.label" :title="current.label" :description="current.description">
+          <q-route-tab v-for="tab in tabs" :key="tab.label" :label="tab.label" :icon="tab.icon" :to="tab.to" />
+        </SettingsSection>
         <router-view />
       </main>
     </div>
@@ -47,6 +46,7 @@ import { computed, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppPage from 'src/shared/ui/AppPage.vue'
 import AppSelect from 'src/shared/ui/AppSelect.vue'
+import SettingsSection from './SettingsSection.vue'
 import { settingsNavigation, settingsSectionKey } from './navigation'
 import { useAuthStore } from 'stores/auth'
 

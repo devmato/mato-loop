@@ -2,14 +2,14 @@
   <router-view v-if="showEditor" />
   <AgentIntegrationOverview v-else-if="admin && showIntegrationOverview" admin />
   <section v-else>
-    <header class="settings-section-header">
+    <header v-if="showManagement" class="settings-section-header">
       <div>
-        <h2 class="text-h6 text-weight-bold q-my-none">Agenten</h2>
+        <h3 class="text-h6 text-weight-bold q-my-none">Agentenprofile</h3>
         <p class="text-body2 app-muted q-mb-none q-mt-xs">
           {{ admin ? 'Globale Agentenprofile und den Fallback-Agenten verwalten.' : 'Eigene Agentenprofile mit Anweisungen und Arbeitsweise verwalten.' }}
         </p>
       </div>
-      <div v-if="showManagement" class="settings-scope-actions row items-center col-auto">
+      <div class="settings-scope-actions row items-center col-auto">
         <q-btn
            v-if="!personalBlocked || admin"
           class="col-auto"

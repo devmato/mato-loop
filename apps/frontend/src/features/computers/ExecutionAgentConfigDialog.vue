@@ -29,11 +29,11 @@
       <q-separator />
 
       <template v-if="isEditing">
-        <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary">
-          <q-tab name="overview" label="Übersicht" :disable="blocked" />
-          <q-tab name="settings" label="Einstellungen" :disable="blocked" />
-          <q-tab name="actions" label="Aktionen" :disable="blocked" />
-        </q-tabs>
+        <SettingsSection v-model="tab" dialog aria-label="Computer verwalten">
+          <q-tab name="overview" icon="computer" label="Übersicht" :disable="blocked" />
+          <q-tab name="settings" icon="settings" label="Einstellungen" :disable="blocked" />
+          <q-tab name="actions" icon="build" label="Aktionen" :disable="blocked" />
+        </SettingsSection>
         <q-separator />
       </template>
 
@@ -174,6 +174,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import { serverOrigin } from 'src/mobile/client'
 import { fabApple, fabLinux, fabWindows } from '@quasar/extras/fontawesome-v6'
 import AppSelect from 'src/shared/ui/AppSelect.vue'

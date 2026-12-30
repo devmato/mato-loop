@@ -1,19 +1,15 @@
 <template>
   <section>
-    <q-tabs
+    <SettingsSection
       v-if="auth.groupPermissions.personas !== false || proactiveAllowed"
       v-model="tab"
-      dense
-      no-caps
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="q-mb-lg"
+      title="Personalisierung"
+      description="Dein Profil und die persönliche Unterstützung durch deine Agenten anpassen."
     >
       <q-tab name="profile" icon="person" label="Über mich" />
       <q-tab v-if="auth.groupPermissions.personas !== false" name="assistant" icon="face" label="Personas" />
       <q-tab v-if="proactiveAllowed" name="personal-assistant" icon="support_agent" label="Proaktive Assistenz" />
-    </q-tabs>
+    </SettingsSection>
 
     <q-tab-panels v-model="tab" class="bg-transparent">
       <q-tab-panel name="profile" class="q-pa-none">
@@ -205,6 +201,7 @@
 </template>
 
 <script setup>
+import SettingsSection from 'src/features/settings/SettingsSection.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
