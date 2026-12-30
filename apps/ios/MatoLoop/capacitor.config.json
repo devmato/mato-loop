@@ -3,6 +3,6 @@
   "webDir": "public",
   "loggingBehavior": "none",
   "server": { "hostname": "localhost", "iosScheme": "capacitor" },
-  "ios": { "contentInset": "never", "allowsLinkPreview": false },
+  "ios": { "contentInset": "never", "allowsLinkPreview": false, "handleApplicationNotifications": false },
   "packageClassList": []
 }

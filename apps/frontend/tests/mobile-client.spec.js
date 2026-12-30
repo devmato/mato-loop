@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import capacitorConfig from '../../ios/MatoLoop/capacitor.config.json'
 
 const device = vi.hoisted(() => ({ routerReady: vi.fn(), consumeConversation: vi.fn() }))
 vi.mock('@capacitor/core', () => ({ registerPlugin: () => device }))
@@ -36,6 +37,10 @@ it('receives a queued cold-start destination only after initial navigation', asy
   window.dispatchEvent(new CustomEvent('matoloop:open', { detail: { ...detail, launchId: 'fresh' } }))
   await vi.waitFor(() => expect(voiceShortcut.value?.session).toBe('chat'))
   expect(router.push).toHaveBeenCalledTimes(2)
+})
+
+it('leaves notification taps with the iOS app delegate when the Capacitor bridge starts', () => {
+  expect(capacitorConfig.ios.handleApplicationNotifications).toBe(false)
 })
 
 it('confirms the requested chat and approval, not a redirect to the previous chat', async () => {
