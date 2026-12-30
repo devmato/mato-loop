@@ -26,6 +26,10 @@ Die Dateien brauchen normale Leserechte auf dem gewählten Computer; zusätzlich
 
 **Git > Änderungen** vergleicht HEAD mit dem aktuellen Arbeitsstand. Die Liste enthält staged und unstaged Änderungen sowie neue, nicht ignorierte Dateien des Repositorys oder Worktrees. Auch eigene, bereits vorhandene Änderungen zählen mit. Die Zahlen sind kein Änderungsprotokoll einzelner KI-Antworten.
 
+Im Chat zeigt **Dateiänderungen** für das Repository nur Dateien, die neu im Git-Diff auftauchen oder sich darin weiter ändern. MatoLoop vergleicht den Stand vor der ersten möglichen Änderung mit dem Stand am Laufende. Reine Lesezugriffe lösen keinen Vergleich aus. Bei unklaren Shell-Befehlen und beim Start eines Subagenten beginnt der Vergleich vorsorglich. Auch parallele Änderungen können deshalb auftauchen.
+
+Die Zeilenzahlen und der geöffnete Diff beziehen sich auf den aktuellen Stand gegenüber HEAD. Bei sehr großen Dateien kann eine weitere Änderung mit gleicher Zeilenzahl unerkannt bleiben, wenn das Leselimit für Inhaltsvergleiche erreicht ist. Ist kein Vergleich möglich, etwa nach einem Commit oder einem Wechsel des Arbeitsordners, zeigt der Chat stattdessen die bestätigten Dateiaktionen.
+
 Der Tab zeigt hinzugefügte Zeilen als grünes **+** und gelöschte Zeilen als rotes **−**, jeweils nur bei einer bekannten Anzahl größer null. Ohne solche Zeilenänderungen steht dort nur **Änderungen**; betroffene Dateien bleiben in der Liste sichtbar.
 
 Ein Klick auf eine Datei öffnet den schreibgeschützten Diff im normalen Dateitab. Das Diff-Symbol schaltet zwischen Vergleich und Quelltext um. Ungespeicherte Entwürfe gehören nicht zum Git-Diff und bleiben beim Umschalten erhalten. Auf kleinen Flächen stehen die Vergleichsseiten untereinander.

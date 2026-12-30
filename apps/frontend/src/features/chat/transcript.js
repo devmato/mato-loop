@@ -11,6 +11,23 @@ function hasMessageText(message) {
   return Boolean(message.content || message.liveText)
 }
 
+function runFileChanges(actions, git) {
+  const changes = actions.filter(action => action.operation !== 'provide')
+  if (!git) return changes
+  const prefix = `${git.repository.replace(/\/$/u, '')}/`
+  const inRepo = action => action.root === 'workspace' && action.executionAgentId === git.executionAgentId
+    && action.kind !== 'directory' && action.path.startsWith(prefix)
+  const direct = new Map(changes.filter(inRepo).map(action => [action.path, action]))
+  return [
+    ...changes.filter(action => !inRepo(action)),
+    ...git.files.map(file => direct.get(prefix + file.path) || {
+      root: 'workspace', executionAgentId: git.executionAgentId, path: prefix + file.path,
+      filename: file.path.split('/').at(-1), kind: 'file', gitOnly: true,
+      operation: { added: 'create', modified: 'edit', deleted: 'delete' }[file.status]
+    })
+  ]
+}
+
 function isWaitReply(message) {
   return message?.continuationSegment && Boolean(message.content?.trim())
 }
@@ -369,7 +386,7 @@ export function buildChatTranscript(
     response.fileActions = workEntries.flatMap((entry) => (
       entry.type === 'tool' ? toolOpenFileActions(entry.tool, entry.result) : []
     ))
-    const fileChanges = response.fileActions.filter((action) => action.operation !== 'provide')
+    const fileChanges = runFileChanges(response.fileActions, assistantSection.findLast(message => message.gitChanges)?.gitChanges)
     const providedFiles = workEntries.flatMap((entry) => entry.type === 'tool'
       ? toolFileActions(entry.result).filter((action) => action.operation === 'provide')
       : [])

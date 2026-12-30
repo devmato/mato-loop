@@ -614,6 +614,8 @@ def message_payload(
         "warnings": _public_warnings(item),
         "research": _public_research_payload(item),
         "fileActions": public_file_actions(item),
+        **({"gitChanges": runtime_data["gitChanges"]} if item.role == "assistant"
+           and isinstance(runtime_data.get("gitChanges"), dict) else {}),
         "preparedReply": _public_prepared_reply(item),
         **(
             {"runId": run_id, "agentProfileId": agent_profile_id}

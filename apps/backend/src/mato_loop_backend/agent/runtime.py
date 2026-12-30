@@ -55,6 +55,8 @@ from mato_loop_backend.execution import (
     ExecutionClientError,
     execution_agent_connections,
 )
+from mato_loop_backend.execution.git import GitReviewResponse
+from mato_loop_backend.execution.paths import within
 from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
 from mato_loop_backend.execution.provisioning import ensure_awake, group_allows_computer
 from mato_loop_backend.files.service import RootFileError, RootFileService
@@ -1870,6 +1872,43 @@ class AgentRuntime:
         await NotificationService.create_for_message(db, message)
         return message
 
+    @classmethod
+    async def _start_git_tracking(cls, db: AsyncSession, run: AgentRun, request: PermissionRequest | None) -> None:
+        # Delegation can write on behalf of the parent without a parent file permission.
+        if run.parent_run_id or hasattr(run, "_git_start"):
+            return
+        if request is not None:
+            uncertain_shell = request.capability == "shell.read" and not (request.approval_details or {}).get("shellAnalysisComplete")
+            if not uncertain_shell and request.capability not in {
+                "filesystem.write", "filesystem.delete", "shell.write", "shell.delete",
+            }:
+                return
+        # Cache failed attempts too. This attribute is transient, not part of the persisted run.
+        run._git_start = await cls._git_overview(db, run)
+
+    @staticmethod
+    async def _git_overview(db: AsyncSession, run: AgentRun) -> tuple[UUID, str, GitReviewResponse] | None:
+        from mato_loop_backend.sessions.service import execution_filesystem_policy
+
+        agent_id, path = run.execution_agent_id, run.current_directory_snapshot
+        if not agent_id or not path or "git.review.head" not in (run.execution_operations or ()):
+            return None
+        session = await db.get(ChatSession, run.session_id)
+        agent = await db.get(ExecutionAgent, agent_id, populate_existing=True)
+        if (not session or session.session_type == "ephemeral" or not agent or agent.revoked_at is not None
+                or agent.user_id != session.user_id or agent.revision != run.execution_agent_revision
+                or execution_filesystem_policy(agent, path) == "deny" or not await group_allows_computer(db, agent)):
+            return None
+        client = ExecutionClient(agent_id, frozenset(run.execution_operations),
+                                 expected_generation=execution_agent_connections.generation(agent_id))
+        try:
+            state = await client.request("git.review.head", {"path": path}, GitReviewResponse, timeout=5)
+        except ExecutionClientError:
+            return None
+        if not state.repository or state.truncated or not within(path, state.repository):
+            return None
+        return agent_id, path, state
+
     @staticmethod
     async def _persist_run_duration(db: AsyncSession, run: AgentRun) -> None:
         if run.result_message_id is None:
@@ -1880,6 +1919,13 @@ class AgentRuntime:
         provider_data = dict(message.provider_data or {})
         runtime_data = provider_data.get("_matoloop")
         runtime_data = dict(runtime_data) if isinstance(runtime_data, dict) else {}
+        git_start = getattr(run, "_git_start", None)
+        if git_start and git_start[:2] == (run.execution_agent_id, run.current_directory_snapshot):
+            end = await AgentRuntime._git_overview(db, run)
+            if end:
+                changes = git_start[2].changes_to(end[2])
+                if changes is not None:
+                    runtime_data["gitChanges"] = {"executionAgentId": str(end[0]), **changes}
         performance = runtime_data.get("performance")
         performance = dict(performance) if isinstance(performance, dict) else {}
         performance["activeDurationMs"] = max(0, run.active_duration_ms or 0)

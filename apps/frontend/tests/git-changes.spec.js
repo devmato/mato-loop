@@ -3,6 +3,7 @@ import { createApp, h, nextTick, shallowReactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import FileChanges from '../src/features/chat/components/FileChanges.vue'
+import { buildChatTranscript } from '../src/features/chat/transcript'
 import { gitContext, useGitChangesStore } from '../src/features/files/git-store'
 import { useControlCenterStore } from '../src/app/control-center/store'
 
@@ -43,6 +44,13 @@ it('keeps the fallback and shows deleted or uncounted Git files', async () => {
   root.querySelector('button').click()
   expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ path: '/repo/code.py' }))
   expect(root.textContent).not.toContain('Aktueller Git-Stand')
+  const gitChanges = { executionAgentId: 'agent', repository: '/repo', files: [{ path: 'script.py', status: 'modified' }] }
+  props.actions = buildChatTranscript([{ id: 'answer', role: 'assistant', content: 'Fertig', gitChanges }]).messages[0].fileChanges
+  props.git = { ...gitChanges, files: [{ path: 'old.py', additions: 20, deletions: 1 }, { path: 'script.py', additions: 3, deletions: 2 }] }
+  await nextTick()
+  root.querySelector('button').click()
+  expect([root.textContent, onOpenDiff.mock.lastCall]).toEqual([expect.stringMatching(/Dateiänderungen: 1\+3−2.*script\.py/u), ['script.py']])
+  props.git = null
   props.gitFiles = [{ path: 'removed.py', status: 'deleted', additions: 0, deletions: 7 }]
   await nextTick()
   root.querySelector('button').click()

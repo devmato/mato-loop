@@ -962,6 +962,16 @@ class GitChangesTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "escaped.txt").write_bytes(b"\x01" * MAX_TEXT_BYTES)
         (self.root / "binary").write_bytes(b"a\0b")
         (self.root / "link").symlink_to("/etc/passwd")
+
+        async def revisions():
+            result = await changes(self.fs, str(self.root), review=True)
+            return {item["path"]: item.get("revision") for item in result["files"]}
+
+        old = await revisions()
+        (self.root / "binary").write_bytes(b"b\0a")
+        (self.root / "large.txt").write_bytes(b"a" * MAX_TEXT_BYTES + b"b")
+        new = await revisions()
+        self.assertEqual({name for name in old if old[name] != new[name]}, {"binary", "large.txt"})
         for file, reason in [
             ("large.txt", "tooLarge"),
             ("escaped.txt", "tooLarge"),

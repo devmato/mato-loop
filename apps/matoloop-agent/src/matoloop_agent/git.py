@@ -291,6 +291,21 @@ def _review_revision(metadata: bytes, content: bytes) -> str:
     return hashlib.sha256(metadata + b"\0" + content).hexdigest()
 
 
+def _large_revision(
+    filesystem: FilesystemAdapter, path: str, metadata: bytes, remaining: int
+) -> tuple[str | None, int]:
+    # Reuse the adapter's streaming digest without exporting or buffering the file.
+    try:
+        info = filesystem.stat(path)
+        if info["kind"] == "file" and info["size"] <= remaining:
+            with filesystem.open_export(path) as (_, size, digest):
+                return _review_revision(metadata + b"\0sha256", digest.encode()), remaining - size
+    except (AgentError, OSError):
+        # A missing revision must not prevent listing the other paths.
+        pass
+    return None, remaining
+
+
 @contextmanager
 def _file_preview(root: str, item: dict):
     result = {"repository": root, "file": item, "before": "", "after": "", "reason": None}
@@ -415,6 +430,7 @@ async def changes(
         return result
     selected = []
     budget = 0
+    large_budget = MAX_FILES * MAX_TEXT_BYTES
     for path, item in sorted(files.items()):
         size = len(json.dumps(item).encode("utf-8"))
         if review:
@@ -430,15 +446,25 @@ async def changes(
                         filesystem, root, path, limit=MAX_TEXT_BYTES if review else 64 * 1024
                     )
                 )
-                text = _text(content)
                 if review:
                     item["revision"] = _review_revision(metadata.get(path, b"untracked"), content)
                 if path in extra:
+                    text = _text(content)
                     item.update(
                         additions=text.count("\n") + int(bool(text) and not text.endswith("\n")),
                         deletions=0,
                     )
             except AgentError as exc:
+                if review and exc.code == "file.tooLarge" and large_budget > MAX_TEXT_BYTES:
+                    revision, large_budget = await asyncio.to_thread(
+                        _large_revision,
+                        filesystem,
+                        f"{root.rstrip('/')}/{path}",
+                        metadata.get(path, b"untracked"),
+                        large_budget,
+                    )
+                    if revision:
+                        item["revision"] = revision
                 if exc.code not in {
                     "file.tooLarge",
                     "file.invalidEncoding",

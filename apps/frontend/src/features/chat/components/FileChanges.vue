@@ -99,7 +99,7 @@ function toggleExpanded() {
   nextTick(() => emit('resized'))
 }
 function canOpen(change) {
-  return !props.readOnly && change.kind === 'file' && (change.diff || change.operation !== 'delete')
+  return !props.readOnly && change.kind === 'file' && (change.diff || (!change.gitOnly && change.operation !== 'delete'))
 }
 function open(change) {
   if (!canOpen(change)) return

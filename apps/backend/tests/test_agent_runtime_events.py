@@ -171,6 +171,41 @@ async def test_run_duration_is_merged_into_result_message_metadata() -> None:
     }
 
 
+@pytest.mark.parametrize("clean", [True, False])
+async def test_run_reports_new_and_reedited_git_files_without_tool_actions(monkeypatch, clean) -> None:
+    from mato_loop_backend.execution.git import GitReviewResponse
+
+    session = ChatSession(id=uuid4(), user_id=uuid4())
+    agent = ExecutionAgent(id=uuid4(), user_id=session.user_id, revision=1)
+    message = Message(id=uuid4(), session_id=session.id, role="assistant", content="Done", created_at=datetime.now(UTC))
+    run = AgentRun(session_id=session.id, result_message_id=message.id, execution_agent_id=agent.id,
+                   execution_agent_revision=1, current_directory_snapshot="/repo", execution_operations=["git.review.head"])
+    db = AsyncMock(spec=AsyncSession)
+    db.get.side_effect = lambda model, *args, **kwargs: {Message: message, ChatSession: session, ExecutionAgent: agent}[model]
+    monkeypatch.setattr(mock_agent_runtime, "group_allows_computer", AsyncMock(return_value=True))
+    file = dict(path="a", status="modified", additions=1, deletions=1, revision="a" * 64)
+    files = [file, {**file, "path": "b"}]
+    state = dict(repository="/repo", baseCommit="1" * 40, truncated=False)
+    monkeypatch.setattr(ExecutionClient, "request", AsyncMock(side_effect=[
+        GitReviewResponse(**state, files=[] if clean else files),
+        GitReviewResponse(**state, files=[{**file, "revision": None}, {**files[1], "revision": "b" * 64}]),
+    ]))
+
+    for capability in ("filesystem.read", "shell.read", "shell.write", "filesystem.write"):
+        await AgentRuntime._start_git_tracking(db, run, PermissionRequest(
+            capability=capability, resource_type="execution_directory", resource_scope="/repo",
+            action_kind="test", risk_level="low", title="", summary="", approval_details={"shellAnalysisComplete": True},
+        ))
+        if capability.endswith(".read"):
+            ExecutionClient.request.assert_not_awaited()
+    await AgentRuntime._persist_run_duration(db, run)
+
+    assert message_payload(message, compact=True)["gitChanges"] == {
+        "executionAgentId": str(agent.id), "repository": "/repo",
+        "files": [{"path": path, "status": "modified"} for path in ("ab" if clean else "b")],
+    }
+
+
 async def test_run_phase_event_has_stable_language_neutral_payload(monkeypatch) -> None:
     published = []
 

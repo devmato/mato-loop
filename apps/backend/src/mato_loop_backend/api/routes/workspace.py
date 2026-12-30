@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Header, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +49,14 @@ from mato_loop_backend.execution import (
     transfer_tickets,
 )
 from mato_loop_backend.execution.client import ExecutionResult
+from mato_loop_backend.execution.git import (
+    GitChangedFile,
+    GitChangesResponse,
+    GitCommitId,
+    GitReviewFile,
+    GitReviewResponse,
+    GitReviewRevision,
+)
 from mato_loop_backend.execution.paths import parent as computer_parent
 from mato_loop_backend.execution.provisioning import authenticated_computer_id
 from mato_loop_backend.execution.relay import relays
@@ -115,45 +123,6 @@ class CreateDirectoryRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
 
 
-class GitChangedFile(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    path: str = Field(min_length=1, max_length=4096)
-    status: Literal["added", "modified", "deleted"]
-    additions: int | None = Field(ge=0)
-    deletions: int | None = Field(ge=0)
-
-    @field_validator("path")
-    @classmethod
-    def relative_path(cls, value: str) -> str:
-        parts = value.split("/")
-        if (
-            "\\" in value or any(part in {"", ".", "..", ".git"} for part in parts)
-            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)
-            or (len(value) > 1 and value[1] == ":")
-        ):
-            raise ValueError("Git paths must be normalized relative paths")
-        return value
-
-
-class GitChangesResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    repository: str | None = Field(max_length=4096)
-    files: list[GitChangedFile] = Field(max_length=500)
-    truncated: bool
-
-    @field_validator("repository")
-    @classmethod
-    def absolute_repository(cls, value: str | None) -> str | None:
-        if value is not None:
-            try:
-                return _normalize_agent_path(value)
-            except ApiError as exc:
-                raise ValueError("Git repository must be an absolute path") from exc
-        return value
-
-
 class GitFileDiffResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -205,10 +174,6 @@ async def get_git_changes(
         return parsed
     except (ValidationError, ValueError, ApiError) as exc:
         raise ApiError(502, "executionAgent.protocolError") from exc
-
-
-GitReviewRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-GitCommitId = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 
 
 class GitCommitSummary(BaseModel):
@@ -269,15 +234,6 @@ async def get_git_history(
         return overview
     except (ValidationError, ValueError, ApiError) as exc:
         raise ApiError(502, "executionAgent.protocolError") from exc
-
-
-class GitReviewFile(GitChangedFile):
-    revision: GitReviewRevision | None = None
-
-
-class GitReviewResponse(GitChangesResponse):
-    files: list[GitReviewFile] = Field(max_length=500)
-    baseCommit: GitCommitId | None
 
 
 class GitReviewDiffResponse(GitFileDiffResponse):

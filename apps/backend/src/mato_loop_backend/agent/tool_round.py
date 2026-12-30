@@ -451,6 +451,8 @@ async def execute_tool_batch(
                 context.repository_target_paths = tuple(targets["paths"])
             if changed:
                 raise RepositoryInstructionsChanged(targets)
+        if not check_only and decision == PermissionDecision.ALLOW and execution_client is not None:
+            await runtime._start_git_tracking(db, run, request)
         return decision
 
     active_reads: set[asyncio.Task[ToolResult]] = set()
@@ -699,6 +701,8 @@ async def execute_tool_batch(
                             run._noninteractive_incomplete = True
                             output.content = output.content[:6000] + "\n[Tool output truncated]"
                         return output
+                    if call.name == "task" and execution_client is not None:
+                        await runtime._start_git_tracking(db, run, None)
                     return await selected_toolset.execute(call, tool_context)
                 finally:
                     nonlocal execution_ms
