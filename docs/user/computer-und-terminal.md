@@ -8,7 +8,7 @@ Ist der integrierte Computer freigeschaltet, wähle **MatoLoop** und deinen Arbe
 
 Beim ersten Start leitet MatoLoop den Linux-Namen aus deinem Benutzernamen ab. So bekommt `Viktor` das private Home `/home/viktor`. Ist der Name ungeeignet, reserviert oder schon vergeben, erhältst du einen Ersatznamen wie `mato10002`. Bestehende Linux-Namen und Home-Pfade bleiben unverändert. Im Terminal zeigt `echo "$HOME"` deinen Pfad an.
 
-So verbindest du einen eigenen Computer, wenn deine Gruppe das erlaubt:
+So verbindest du einen eigenen Computer, wenn die Instanz und deine Gruppe das erlauben:
 
 1. Öffne **Einstellungen > Computer > Geräte > Computer hinzufügen**.
 2. Wähle Plattform, Installationsweg und Zugriffsrichtlinien.
@@ -40,7 +40,7 @@ Vergib in den [Gruppenrechten](betrieb-und-datensicherung.md#zugriffe-uber-grupp
 
 - **Integrierten Computer bereitstellen** (standardmäßig aus): Jedes aktive Konto mit dem passenden Gruppenrecht bekommt einen eigenen Computer im gemeinsamen Container. Ohne erreichbaren Launcher ist der Schalter gesperrt. Der gespeicherte Wert bleibt erhalten.
 - **Leerlauf (Min.)** (standardmäßig 30): Bei Inaktivität endet nur der persönliche Agent-Prozess, nicht der Container. Mit `0` bleiben die Agenten aller berechtigten aktiven Konten dauerhaft gestartet. Bei einer Änderung gilt der neue Wert auch für bereits laufende Agenten.
-- **Technischer Not-Aus für eigene Computer** (standardmäßig inaktiv): **Not-Aus auslösen** trennt bestehende Verbindungen und sperrt neue Verbindungen und Kopplungen auch für **Admin**. Laufende Vorgänge können abbrechen und ungespeicherte Arbeit kann verloren gehen. Der integrierte Computer bleibt verfügbar. **Sperre aufheben** setzt wieder die Gruppenrechte in Kraft, ohne sie zu ändern.
+- **Eigene Computer erlauben** (standardmäßig an): Bei aktivem Schalter gelten die Gruppenrechte. Wenn du das Ausschalten bestätigst, trennt MatoLoop bestehende Verbindungen zu eigenen Computern und sperrt neue Verbindungen und Kopplungen auch für **Admin**. Laufende Vorgänge können abbrechen und ungespeicherte Arbeit kann verloren gehen. Die Gruppenrechte und der integrierte Computer bleiben unverändert.
 
 In der Computerauswahl bedeutet ein grünes Symbol „verbunden“ und ein graues „offline“. Ein orangefarbener Mond zeigt den Ruhezustand an, eine orangefarbene Sanduhr den Start.
 

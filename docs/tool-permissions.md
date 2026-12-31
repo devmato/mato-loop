@@ -45,7 +45,7 @@ The `secrets.access` check uses the automatic access mode of each saved variable
 
 Account groups set an additional ceiling, not a source of tool grants. Each account belongs to one group; only the protected `admin` ID confers administration. `group_access.py` resolves current membership and active state. For shared providers, profiles and integrations, null means all, an empty list means none and explicit IDs restrict access. Group edits and administrative assignments are recorded in `group_changes` in the same transaction.
 
-`GroupAccess` controls personal features through independent permissions: `personalProviders`, `modelDefaults`, `personalProfiles`, `personas`, `skills`, `toolRules`, `sessionTemplates`, `personalIntegrations`, `personalMcp` and `personalComputers`. New custom groups start with no permissions unless copied. A denial suppresses the corresponding personal settings without deleting them. Even full group access cannot override technical restrictions such as disabled adapters or the personal computer emergency stop.
+`GroupAccess` controls personal features through independent permissions: `personalProviders`, `modelDefaults`, `personalProfiles`, `personas`, `skills`, `toolRules`, `sessionTemplates`, `personalIntegrations`, `personalMcp` and `personalComputers`. New custom groups start with no permissions unless copied. A denial suppresses the corresponding personal settings without deleting them. Even full group access cannot override instance restrictions such as disabled adapters or `personalComputersAllowed=false`.
 
 Check group access at effective settings resolution and before effects, including resumed approvals and scheduled work. Never use an existing grant to bypass a group denial.
 

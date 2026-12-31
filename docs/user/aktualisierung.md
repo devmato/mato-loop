@@ -99,7 +99,7 @@ Beim ersten Update auf eine Version mit Gruppen kommen bisherige Administratoren
 
 Die Migration `0c0f3261fa97` übernimmt die bisherigen instanzweiten Freigaben für eigene Provider, Standardmodelle, Agentenprofile, Personas, Skills, Tool-Regeln, MCP-Server und Computer in die Gruppenrechte. Für Gruppen außer **Admin** gilt: Eine bisherige Sperre der Instanz oder der Gruppe hat Vorrang. **Eigene Sessionvorlagen** ist für bestehende Gruppen freigegeben, sofern die Instanz persönliche Vorlagen nicht gesperrt hatte. Ohne gespeicherte Vorgabe waren sie erlaubt. Persönliche Daten bleiben erhalten.
 
-Waren eigene Computer gesperrt, bleibt zusätzlich der [technische Not-Aus](computer-und-terminal.md#computer-fur-die-instanz-freigeben) aktiv. Zum erneuten Freigeben musst du die Sperre aufheben und das Gruppenrecht prüfen.
+Waren eigene Computer gesperrt, bleibt [**Eigene Computer erlauben**](computer-und-terminal.md#computer-fur-die-instanz-freigeben) ausgeschaltet. Zum erneuten Freigeben aktiviere den Schalter und prüfe das Gruppenrecht.
 
 **Vor einem Downgrade:** Ältere Versionen können persönliche Sessionvorlagen nicht je Gruppe sperren. Fehlt das Recht auch nur einer Gruppe außer **Admin**, deaktiviert das Zurücksetzen dieser Migration persönliche Vorlagen für alle Nicht-Administratoren. Ein Datenbank-Downgrade auf eine Version ohne Gruppen entfernt eigene Gruppen, ihre Einschränkungen und die Änderungshistorie.
 

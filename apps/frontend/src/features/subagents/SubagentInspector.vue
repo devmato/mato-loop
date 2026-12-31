@@ -13,7 +13,7 @@
           {{ inspector.current?.title || child?.title || 'Subagent' }}
         </h1>
         <div class="text-caption app-muted" role="status">
-          Nur Lesezugriff · {{ inspector.reconnecting ? 'Verbindung wird wiederhergestellt' : subagentStatus(inspector.run || child?.run) }}
+          Nur Lesezugriff · {{ subagentStatus(inspector.run || child?.run) }}
         </div>
       </div>
     </header>
@@ -25,18 +25,18 @@
       :message-props="messageProps"
       :message-actions="messageActions"
       :show-messages="inspector.current?.id === childId"
-      :load-error="Boolean(inspector.error)"
+      :load-error="Boolean(loadError)"
       :history-paused="inspector.reconnecting"
       scroll-id="subagent-scroll-area"
       label="Subagentenverlauf"
       read-only
     >
-      <q-banner v-if="inspector.error" rounded class="app-surface-tonal q-ma-md" role="alert">
-        {{ apiErrorMessage(inspector.error) }}
+      <q-banner v-if="loadError" rounded class="app-surface-tonal q-ma-md" role="alert">
+        {{ apiErrorMessage(loadError) }}
       </q-banner>
       <template #before>
-        <q-banner v-if="inspector.error" rounded class="app-surface-tonal q-mb-md" role="alert">
-          {{ apiErrorMessage(inspector.error) }}
+        <q-banner v-if="loadError" rounded class="app-surface-tonal q-mb-md" role="alert">
+          {{ apiErrorMessage(loadError) }}
         </q-banner>
         <q-banner v-if="pendingApprovals.length || pendingQuestions.length || waiting" rounded class="app-surface-tonal q-mb-md" role="status">
           {{ pendingApprovals.length || pendingQuestions.length
@@ -67,6 +67,7 @@ import { reuseList } from 'src/utils/api-snapshot'
 const props = defineProps({ parentId: { type: String, required: true }, childId: { type: String, required: true } })
 const route = useRoute()
 const inspector = useSubagentStore()
+const loadError = computed(() => inspector.reconnecting ? null : inspector.error)
 const approvals = useApprovalStore()
 const questions = useQuestionStore()
 const returnFocus = document.activeElement?.closest('[tabindex]:not([tabindex^="-"])') || document.activeElement

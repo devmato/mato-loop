@@ -732,7 +732,7 @@ describe('subagent inspector navigation and presentation', () => {
 
   it('keeps live status visible while tool messages are being persisted', async () => {
     const activity = ref({ phase: 'waiting_model', modelRequest: 1 })
-    const modelWaitSeconds = ref(0)
+    const modelWaitSeconds = ref(null)
     root = document.createElement('div')
     document.body.append(root)
     app = createApp({ render: () => h(AgentActivityPanel, {
@@ -778,7 +778,7 @@ describe('subagent inspector navigation and presentation', () => {
     activity.value = { ...activity.value, providerAttempt: 2, providerAttemptTotal: 4, providerRetryDelay: 2 }
     modelWaitSeconds.value = 312
     await nextTick()
-    expect(root.querySelector('.activity-shimmer').textContent).toBe('Warte auf Modellantwort … 5:12 min · Versuch 2/4')
+    expect(root.querySelector('.activity-shimmer').textContent).toBe('Warte auf Modellantwort … 5:12 min')
   })
 
   it.each([true, false])('uses the shared tool row (running=%s)', async (running) => {

@@ -35,21 +35,6 @@
           />
         </q-item-section>
       </q-item>
-      <q-item class="q-py-md">
-        <q-item-section avatar top><q-icon name="computer" :color="settings.personalComputersAllowed ? 'primary' : 'negative'" /></q-item-section>
-        <q-item-section>
-          <q-item-label class="text-subtitle2">Technischer Not-Aus für eigene Computer</q-item-label>
-          <q-item-label caption>
-            {{ settings.personalComputersAllowed ? 'Nicht aktiv. Es gelten die Gruppenrechte.' : 'Aktiv. Eigene Computer sind für alle Benutzer gesperrt.' }}
-            Der integrierte Computer bleibt davon unberührt.
-          </q-item-label>
-          <div class="q-mt-sm">
-            <q-btn outline no-caps :color="settings.personalComputersAllowed ? 'negative' : 'primary'"
-              :label="settings.personalComputersAllowed ? 'Not-Aus auslösen' : 'Sperre aufheben'"
-              :disable="settings.loading || settings.saving" @click="toggleEmergencyLock" />
-          </div>
-        </q-item-section>
-      </q-item>
     </q-list>
   </section>
 </template>
@@ -84,6 +69,12 @@ const fields = computed(() => [
     title: 'Integrierten Computer deaktivieren?'
   },
   {
+    key: 'personalComputersAllowed', icon: 'computer', label: 'Eigene Computer erlauben',
+    caption: 'Benutzer mit dem entsprechenden Gruppenrecht dürfen eigene Computer verbinden und nutzen. Der integrierte Computer bleibt davon unberührt.',
+    warning: 'Alle Verbindungen zu eigenen Computern werden getrennt und neue Verbindungen gesperrt. Laufende Vorgänge können abbrechen und ungespeicherte Arbeit kann verloren gehen.',
+    title: 'Eigene Computer deaktivieren?'
+  },
+  {
     key: 'agentAutoUpdateEnabled', icon: 'system_update', label: 'Agents automatisch aktualisieren',
     caption: 'Standard für eigene Computer. Einzelne Computer können die Einstellung überschreiben. Geprüft wird beim Verbinden und nach Änderungen der Update-Einstellungen. Beschäftigte Agents warten bis zur nächsten Prüfung oder einem manuellen Update.'
   }
@@ -94,18 +85,6 @@ async function load() {
     await settings.fetchSettings()
     idleMinutes.value = settings.integratedComputerIdleMinutes
   } catch { /* Central API toast. */ }
-}
-
-async function toggleEmergencyLock() {
-  const lock = settings.personalComputersAllowed
-  if (!await confirm(
-    lock
-      ? 'Alle Verbindungen zu eigenen Computern werden getrennt und neue Verbindungen gesperrt. Laufende Vorgänge können abbrechen und ungespeicherte Arbeit kann verloren gehen.'
-      : 'Benutzer mit dem entsprechenden Gruppenrecht können ihre Computer wieder verbinden und nutzen.',
-    lock ? 'Not-Aus für eigene Computer auslösen?' : 'Sperre für eigene Computer aufheben?',
-    lock ? { okLabel: 'Not-Aus auslösen' } : { okLabel: 'Sperre aufheben', okColor: 'primary' }
-  )) return
-  await save({ key: 'personalComputersAllowed' }, !lock)
 }
 
 async function save({ key, disabled, warning, title }, value) {

@@ -166,7 +166,7 @@ Der Stoppknopf beendet den Agentenlauf. Direkt nach dem Absenden über den Sende
 
 Während das Modell ein Tool-Ergebnis verarbeitet, bleibt zunächst der letzte Tool-Aufruf sichtbar. Auch fehlgeschlagene Aufrufe findest du im Verlauf.
 
-Nach 15 Sekunden ohne sichtbaren Fortschritt zeigt **Warte auf Modellantwort …** die bisherige Wartezeit an. Bei einem erneuten Versuch läuft die Zeit weiter und die Zeile zeigt zusätzlich den Versuchszähler, etwa **Versuch 2/4**. Sobald das Modell wieder Text, Reasoning oder einen Tool-Aufruf liefert, verschwindet der Hinweis.
+Auch bei längeren Pausen bleibt die aktuelle Aktivität sichtbar. Nur wenn MatoLoop die Verbindung wiederherstellt oder die Modellanfrage automatisch wiederholt, siehst du **Warte auf Modellantwort …** mit der Wartezeit. Die Zeit läuft über weitere Versuche hinweg weiter. Erst wenn die Wiederherstellung endgültig scheitert, erscheint eine Fehlermeldung.
 
 **Nachdenken** erscheint, sobald das Modell Reasoning meldet, auch wenn noch kein Text sichtbar ist. Eine verfügbare Reasoning-Zusammenfassung ersetzt die Bezeichnung **Nachdenken**. Die Zeile lässt sich nur aufklappen, wenn zusätzlicher Reasoning-Text vorhanden ist. Zusammenfassungen zeigen Modellangaben, keine garantiert vollständigen internen Gedankengänge.
 

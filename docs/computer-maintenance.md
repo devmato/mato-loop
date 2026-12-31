@@ -171,7 +171,7 @@ with its existing identity, but does not run a retry service after uninstallatio
 
 ## Integrated computers
 
-Integrated computers require both `integratedComputer` group access and provisioning under **Administration > Computer** (off by default). Personal computers require `personalComputers` group access. The independent emergency stop (`personalComputersAllowed=false`, inactive by default) disconnects personal computers and blocks new connections for everyone, including administrators. It changes neither group permissions nor integrated computer provisioning.
+Integrated computers require both `integratedComputer` group access and provisioning under **Administration > Computer** (off by default). Personal computers require both `personalComputers` group access and **Eigene Computer erlauben** (`personalComputersAllowed`, on by default). Disabling this setting disconnects personal computers and blocks new connections for everyone, including administrators. It changes neither group permissions nor integrated computer provisioning.
 
 The bundled container runs `matoloop_agent.supervisor`, not the standalone update launcher. Update it through the image. Only the supervisor needs elevated privileges. It assigns a persistent, non-recycled UID/GID per account, creates a private home and drops supplementary groups and privileges before starting each Agent.
 

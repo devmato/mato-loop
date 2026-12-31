@@ -11,7 +11,7 @@ const LABELS = {
   waiting_approval: 'Freigabe erforderlich',
   waiting_input: 'Antwort erforderlich',
   finalizing: 'Abschließen',
-  reconnecting: 'Neu verbinden'
+  reconnecting: 'Warte auf Modellantwort'
 }
 
 const WARNING_PRESENTATIONS = {
@@ -134,7 +134,7 @@ export function agentRunPresentation({
   streamReasoning = null,
   streamContextSummary = null,
   textPaused = false,
-  modelWaitSeconds = 0,
+  modelWaitSeconds = null,
   transcript = null
 } = {}) {
   const hidden = { showActivity: false, label: '', summary: '', announcement: '', entry: null }
@@ -156,6 +156,13 @@ export function agentRunPresentation({
     const label = activity.activityLabel || 'Agent wartet'
     return { ...hidden, showActivity: true, label, announcement: label }
   }
+  if (!stopping && !approval && !question && modelWaitSeconds != null) {
+    const duration = `${Math.floor(modelWaitSeconds / 60)}:${String(modelWaitSeconds % 60).padStart(2, '0')} min`
+    const label = `${LABELS.reconnecting} … ${duration}`
+    return { showActivity: true, label, summary: '', announcement: LABELS.reconnecting, entry: {
+      key: 'activity-status', type: 'reasoning', active: true, presentation: { title: label, summary: '', icon: 'sync' }
+    } }
+  }
   if (
     !stopping
     && !approval
@@ -165,14 +172,6 @@ export function agentRunPresentation({
     return { ...hidden, announcement: 'Antwort' }
   }
   streamReasoning ||= entries.findLast((entry) => entry.type === 'reasoning' && entry.live)?.reasoning
-  if (!stopping && !approval && !question && modelWaitSeconds && ['waiting_model', 'streaming'].includes(activity?.phase)) {
-    const duration = `${Math.floor(modelWaitSeconds / 60)}:${String(modelWaitSeconds % 60).padStart(2, '0')} min`
-    const attempt = activity.providerAttempt > 1 ? ` · Versuch ${activity.providerAttempt}/${activity.providerAttemptTotal}` : ''
-    const label = `Warte auf Modellantwort … ${duration}${attempt}`
-    return { showActivity: true, label, summary: '', announcement: `Warte auf Modellantwort${attempt}`, entry: {
-      key: 'activity-status', type: 'reasoning', active: true, presentation: { title: label, summary: '', icon: 'sync' }
-    } }
-  }
   const suppliedReasoningLabel = typeof activity?.reasoningLabel === 'string'
     ? activity.reasoningLabel.trim()
     : ''
