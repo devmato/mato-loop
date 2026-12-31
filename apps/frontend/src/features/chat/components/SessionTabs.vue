@@ -57,7 +57,7 @@
         </template>
       </AppClosableTab>
     </q-tabs>
-    <q-btn v-if="hiddenCount" flat dense no-wrap class="session-tabs__more" :style="{ width: `${moreWidth}px` }"
+    <q-btn v-if="hiddenCount" flat dense no-wrap class="session-tabs__more" :style="{ width: `${tabMenuWidth}px` }"
       :aria-label="`Offene Tabs anzeigen, ${hiddenCount} ausgeblendet${hiddenRequest ? ', offene Anfrage' : ''}${hiddenUnread ? ', ungelesene Antwort' : ''}`">
       {{ hiddenCount }}<q-icon name="expand_more" size="16px" />
       <q-badge v-if="hiddenRequest" class="session-tabs__request" floating rounded color="warning" />
@@ -94,6 +94,7 @@ import SessionTabChooser from './SessionTabChooser.vue'
 import ProjectIcon from 'src/features/projects/ProjectIcon.vue'
 import { useUserPreferencesStore } from 'src/features/settings/user-preferences-store'
 import { useTabReorder } from 'src/shared/ui/useTabReorder'
+import { fittingTabs, tabMenuWidth } from 'src/shared/ui/tabLayout'
 import { useRouter } from 'vue-router'
 import { useApprovalStore } from 'stores/approvals'
 import { useQuestionStore } from 'stores/questions'
@@ -117,8 +118,6 @@ const questions = useQuestionStore()
 const projects = useProjectStore()
 const barWidth = ref(Infinity)
 const actionsWidth = ref(0)
-const minTabWidth = 120
-const moreWidth = 56
 const projectProps = project => ({ projectId: project.id, name: project.name, iconInitials: project.iconInitials, iconColor: project.iconColor })
 const projectDisplay = computed(() => new Map(projects.items.map((project, index) => [project.id, { project, index }])))
 const displayTabs = computed(() => props.tabs.items.filter(tab => !chat.removingSessionIds.has(tab.sessionId)).map(tab => {
@@ -167,17 +166,11 @@ const activeProjectId = computed(() => {
   if (active) return active.projectId
   return chat.current?.id === props.activeKey ? chat.current.projectId : router.currentRoute.value.query.project
 })
-const visibleTabs = computed(() => {
-  const list = displayTabs.value
-  const available = barWidth.value - actionsWidth.value
-  if (!barWidth.value || list.length * minTabWidth <= available) return list
-  const count = Math.max(1, Math.floor((available - moreWidth) / minTabWidth))
-  const active = list.find(tab => tab.key === props.activeKey)
-  const recent = list.filter(tab => tab !== active)
-    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
-  const visible = recent.slice(0, active ? count - 1 : count)
-  return list.filter(tab => tab === active || visible.includes(tab))
-})
+const visibleTabs = computed(() => fittingTabs(
+  displayTabs.value, barWidth.value ? barWidth.value - actionsWidth.value : Infinity,
+  tab => tab.key === props.activeKey,
+  (a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0)
+))
 const hiddenTabs = computed(() => displayTabs.value.filter(tab => !visibleTabs.value.includes(tab)))
 const hiddenCount = computed(() => hiddenTabs.value.length)
 const hiddenRequest = computed(() => hiddenTabs.value.some(tab => tab.request))

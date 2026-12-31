@@ -146,6 +146,19 @@ it.each([
   expect(action.hasAttribute('download')).toBe(true)
 })
 
+it('keeps focus in the rename input after the context menu closes', async () => {
+  workspace.operationAvailable.mockReturnValue(true)
+  workspace.filter = ''
+  workspace.entries.reports = [{ kind: 'file', path: 'reports/Test.txt', name: 'Test.txt' }]
+  await mountPanel()
+  const row = root.querySelector('[role="treeitem"]')
+  row.focus()
+  row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+  const rename = await vi.waitUntil(() => [...document.querySelectorAll('.q-menu .q-item')].find(item => item.textContent.includes('Umbenennen')))
+  rename.click()
+  await vi.waitFor(() => expect(document.activeElement.closest('.file-tree-row__rename input')).not.toBeNull())
+})
+
 it('dismisses the folder menu instead of leaving an empty popup on the explorer background', async () => {
   workspace.operationAvailable.mockReturnValue(true)
   workspace.filter = ''

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>PDF</title>
+<link rel="stylesheet" href="/pdfjs/web/pdf_viewer.css">
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+  header:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px; }
+  button, input { font: inherit; padding: 4px; }
+  button { min-width: 32px; }
+  #page { width: 5ch; }
+  #search { flex: 1; min-width: 8ch; width: 12ch; }
+  main { flex: 1; position: relative; background: light-dark(#ddd, #292929); }
+  #pages { position: absolute; inset: 0; overflow: auto; color-scheme: light; }
+  #status { position: relative; text-align: center; padding: 12px; background: Canvas; }
+</style>
+<header hidden>
+  <input id="page" type="number" min="1" value="1" aria-label="Seite"> / <span id="count"></span>
+  <button id="out" aria-label="Verkleinern">−</button>
+  <button id="fit" aria-label="An Breite anpassen" title="An Breite anpassen">100 %</button>
+  <button id="in" aria-label="Vergrößern">+</button>
+  <input id="search" type="search" placeholder="Suchen" aria-label="PDF durchsuchen">
+  <output id="matches"></output>
+</header>
+<main>
+  <div id="pages" tabindex="0"><div class="pdfViewer"></div></div>
+  <div id="status" role="status">PDF wird geladen …</div>
+</main>
+<dialog>
+  <form method="dialog">
+    <label>PDF-Passwort <input type="password" autofocus autocomplete="off"></label>
+    <button value="open">Öffnen</button>
+  </form>
+</dialog>
+<script type="module" src="/pdf-preview.js"></script>
+</html>

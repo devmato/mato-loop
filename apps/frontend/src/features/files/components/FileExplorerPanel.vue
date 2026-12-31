@@ -21,8 +21,8 @@
     <input ref="uploadInput" type="file" multiple class="hidden" @change="uploadSelected">
     <q-menu v-if="menuActions.length" ref="menu" no-parent-event touch-position class="app-popup-surface app-action-menu" :transition-duration="0">
       <q-list padding class="file-actions-menu">
-        <q-item v-for="action in menuActions" :key="action.label" clickable v-close-popup :disable="action.disabled"
-          :tag="action.href ? 'a' : 'div'" :href="action.href" :download="action.href ? '' : undefined" @click="action.run?.()">
+        <q-item v-for="action in menuActions" :key="action.label" clickable :disable="action.disabled"
+          :tag="action.href ? 'a' : 'div'" :href="action.href" :download="action.href ? '' : undefined" @click="menu.hide($event); action.run?.()">
           <q-item-section avatar><q-icon :name="action.icon" /></q-item-section>
           <q-item-section>{{ action.label }}</q-item-section>
           <q-item-section v-if="action.key" side>{{ action.key }}</q-item-section>

@@ -56,7 +56,7 @@ function linkTarget(value, origin) {
   if (!['https:', 'http:'].includes(url.protocol)) return null
   if (sameOrigin(value, origin)) {
     if (url.pathname === '/print/markdown') return 'print'
-    if (/^\/api\/workspace\/files\/(?:revisions\/[\w-]+\/)?content$/.test(url.pathname) ||
+    if (/^\/api\/workspace\/files\/(?:revisions\/[\w-]+\/|provided\/[\da-f-]+\/[\da-f-]+\/\d+\/)?content$/i.test(url.pathname) ||
         /^\/api\/sessions\/[\da-f-]+\/(?:messages|queue)\/[\da-f-]+\/attachments\/[\da-f-]+$/i.test(url.pathname)) return 'image'
   }
   return 'browser'

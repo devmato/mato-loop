@@ -5,7 +5,8 @@
       <template #actions><q-btn no-caps color="primary" label="Erneut versuchen" @click="load" /></template>
     </AppStateMessage>
     <template v-else-if="url">
-      <object :data="url" type="application/pdf" class="col full-width" :aria-label="`PDF: ${name}`">
+      <iframe v-if="bundled" :src="`/pdf-preview.html?src=${encodeURIComponent(url)}`" class="col full-width no-border" :title="`PDF: ${name}`" />
+      <object v-else :data="url" type="application/pdf" class="col full-width" :aria-label="`PDF: ${name}`">
         <p class="q-pa-md">Dein Browser unterstützt keine eingebettete PDF-Vorschau. Öffne die PDF separat oder lade sie herunter.</p>
       </object>
       <div class="row justify-end q-pt-xs">
@@ -21,6 +22,7 @@ import { api } from 'src/boot/axios'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 
 const props = defineProps({ src: { type: String, required: true }, name: { type: String, default: 'Dokument' } })
+const bundled = window.matoDesktop?.bundled
 const loading = ref(false)
 const failed = ref(false)
 const url = ref('')
@@ -55,6 +57,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-viewer,
+.pdf-viewer iframe,
 .pdf-viewer object {
   min-height: 0;
 }

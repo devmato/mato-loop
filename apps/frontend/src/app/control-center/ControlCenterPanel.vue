@@ -1,152 +1,161 @@
 <template>
   <section id="control-center-panel" class="control-center column full-height no-wrap" aria-label="Control Center">
-    <div class="control-center__tabs row items-center no-wrap q-px-sm" :class="{ 'control-center__tabs--desktop': maximizable }" @dblclick="toggleFromTabBarBackground">
+    <div class="control-center__tabs row items-center justify-end q-px-sm" :class="{ 'control-center__tabs--desktop': maximizable }" @dblclick="toggleFromTabBarBackground">
       <slot name="navigation" />
-      <q-tabs
-        :model-value="activeFlexibleTabId"
-        class="control-center__tab-strip col"
-        content-class="app-tab-scroll control-center__tab-scroll"
-        dense
-        no-caps
-        inline-label
-        align="left"
-        :breakpoint="0"
-        @update:model-value="openContent($event, true)"
-      >
-        <AppClosableTab
-          v-for="tab in flexibleTabs"
-          :key="tab.tabId"
-          :tab-id="`control-center-tab-${tab.tabId}`"
-          :name="tab.tabId"
-          :label="tabLabel(tab)"
-          :icon="content(tab.appId).icon"
-          :alert-icon="tab.appId === 'terminal' ? 'priority_high' : undefined"
-          :active="activeFlexibleTabId === tab.tabId"
-          :disable="controlCenter.saving || !controlCenter.ready"
-          :close-label="tab.appId === 'browser' ? browserRemovalLabel : undefined"
-          :close-tooltip="tab.kind === 'file' ? 'Datei schließen' : tab.appId === 'browser' ? browserRemovalLabel : 'App aus Session entfernen'"
-          class="control-center__tab-shell"
-          :class="{
-            'control-center__tab--dragging': draggedIntegrationId === tab.tabId,
-            'control-center__tab--drop-before': dropTarget?.id === tab.tabId && !dropTarget.after,
-            'control-center__tab--drop-after': dropTarget?.id === tab.tabId && dropTarget.after
-          }"
-          :draggable="controlCenter.ready && !controlCenter.saving"
-          @dragstart="startDrag($event, tab.tabId)"
-          @dragover="updateDropTarget($event, tab.tabId)"
-          @drop="dropIntegration"
-          @dragend="endDrag"
-          @close="closeTab(tab)"
-        />
-
-        <q-btn
-          v-if="launcherIntegrations.length"
-          flat
-          square
+      <div class="control-center__tab-area row items-center no-wrap relative-position col"
+        :style="{ '--tab-menu-width': `${flexibleTabs.length > 1 ? tabMenuWidth : 0}px` }">
+        <q-resize-observer :debounce="0" @resize="tabAreaWidth = $event.width" />
+        <q-tabs
+          :model-value="activeFlexibleTabId"
+          class="control-center__tab-strip col"
+          content-class="control-center__tab-scroll overflow-hidden"
+          aria-label="Control-Center-Tabs"
           dense
-          icon="add"
-          class="control-center__tab-add self-stretch"
-          aria-label="App hinzufügen"
-          :disable="controlCenter.saving || !controlCenter.ready || (!chat.current && chat.activeQueuedMessages.length > 0)"
+          no-caps
+          inline-label
+          align="left"
+          :breakpoint="0"
+          @update:model-value="openContent($event, true)"
         >
-          <q-tooltip>App hinzufügen</q-tooltip>
+          <AppClosableTab
+            v-for="tab in visibleTabs"
+            :key="tab.tabId"
+            :tab-id="`control-center-tab-${tab.tabId}`"
+            :name="tab.tabId"
+            :label="tabLabel(tab)"
+            :icon="content(tab.appId).icon"
+            :alert-icon="tab.appId === 'terminal' ? 'priority_high' : undefined"
+            :active="activeFlexibleTabId === tab.tabId"
+            :disable="controlCenter.saving || !controlCenter.ready"
+            :close-label="tab.appId === 'browser' ? browserRemovalLabel : undefined"
+            :close-tooltip="tab.kind === 'file' ? 'Datei schließen' : tab.appId === 'browser' ? browserRemovalLabel : 'App aus Session entfernen'"
+            class="control-center__tab-shell"
+            :class="{
+              'control-center__tab--dragging': draggedIntegrationId === tab.tabId,
+              'control-center__tab--drop-before': dropTarget?.id === tab.tabId && !dropTarget.after,
+              'control-center__tab--drop-after': dropTarget?.id === tab.tabId && dropTarget.after
+            }"
+            :draggable="controlCenter.ready && !controlCenter.saving"
+            @dragstart="startDrag($event, tab.tabId)"
+            @dragover="updateDropTarget($event, tab.tabId)"
+            @drop="dropIntegration"
+            @dragend="endDrag"
+            @close="closeTab(tab)"
+          />
+        </q-tabs>
+        <q-btn
+          v-if="hiddenCount"
+          flat
+          dense
+          no-wrap
+          class="control-center__tab-menu col-auto"
+          :aria-label="`Geöffnete Tabs anzeigen, ${hiddenCount} ausgeblendet`"
+          aria-haspopup="menu"
+        >
+          {{ hiddenCount }}<q-icon name="expand_more" size="16px" />
           <AppMenu anchor="bottom right" self="top right">
             <q-list padding>
               <q-item
-                v-for="item in launcherIntegrations"
-                :key="item.id"
+                v-for="tab in flexibleTabs"
+                :key="tab.tabId"
                 clickable
+                role="menuitem"
                 v-ripple
                 v-close-popup
-                @click="openContent(item.id)"
+                :active="activeFlexibleTabId === tab.tabId"
+                :aria-current="activeFlexibleTabId === tab.tabId ? 'true' : undefined"
+                :disable="controlCenter.saving || !controlCenter.ready"
+                @click="openContent(tab.tabId, true)"
               >
-                <q-item-section avatar><q-icon :name="item.icon" /></q-item-section>
-                <q-item-section>{{ item.label }}</q-item-section>
+                <q-item-section avatar><q-icon :name="content(tab.appId).icon" /></q-item-section>
+                <q-item-section class="control-center__tab-name">{{ tabLabel(tab) }}</q-item-section>
+                <q-item-section v-if="activeFlexibleTabId === tab.tabId" side><q-icon name="check" color="primary" /></q-item-section>
               </q-item>
             </q-list>
           </AppMenu>
         </q-btn>
-      </q-tabs>
+      </div>
 
       <q-btn
-        v-if="$q.screen.gt.sm && flexibleTabs.length"
+        v-if="launcherIntegrations.length"
         flat
-        round
-        class="control-center__tab-menu"
-        icon="more_vert"
-        aria-label="Geöffnete Tabs anzeigen"
+        square
+        dense
+        icon="add"
+        class="control-center__tab-add"
+        aria-label="App hinzufügen"
+        :disable="controlCenter.saving || !controlCenter.ready || (!chat.current && chat.activeQueuedMessages.length > 0)"
       >
-        <q-tooltip>Geöffnete Tabs</q-tooltip>
+        <q-tooltip>App hinzufügen</q-tooltip>
         <AppMenu anchor="bottom right" self="top right">
           <q-list padding>
             <q-item
-              v-for="tab in flexibleTabs"
-              :key="tab.tabId"
+              v-for="item in launcherIntegrations"
+              :key="item.id"
               clickable
               v-ripple
               v-close-popup
-              :active="activeFlexibleTabId === tab.tabId"
-              :disable="controlCenter.saving || !controlCenter.ready"
-              @click="openContent(tab.tabId, true)"
+              @click="openContent(item.id)"
             >
-              <q-item-section avatar><q-icon :name="content(tab.appId).icon" /></q-item-section>
-              <q-item-section>{{ tabLabel(tab) }}</q-item-section>
-              <q-item-section v-if="activeFlexibleTabId === tab.tabId" side><q-icon name="check" color="primary" /></q-item-section>
+              <q-item-section avatar><q-icon :name="item.icon" /></q-item-section>
+              <q-item-section>{{ item.label }}</q-item-section>
             </q-item>
           </q-list>
         </AppMenu>
       </q-btn>
 
-      <q-btn
-        id="control-center-session-button"
-        flat
-        round
-        icon="tune"
-        :color="!controlCenter.activeGlobalSectionId && controlCenter.activeAppId === 'session' ? 'primary' : undefined"
-        :loading="!controlCenter.ready && controlCenter.requestedAppId === 'session'"
-        aria-label="Session öffnen"
-        @click="openContent('session')"
-      >
-        <q-tooltip>Session</q-tooltip>
-      </q-btn>
+      <div class="control-center__actions row justify-end">
+        <q-btn
+          id="control-center-session-button"
+          flat
+          round
+          icon="tune"
+          :color="!controlCenter.activeGlobalSectionId && controlCenter.activeAppId === 'session' ? 'primary' : undefined"
+          :loading="!controlCenter.ready && controlCenter.requestedAppId === 'session'"
+          aria-label="Session öffnen"
+          @click="openContent('session')"
+        >
+          <q-tooltip>Session</q-tooltip>
+        </q-btn>
 
-      <q-btn
-        v-for="item in controlCenterGlobalSections"
-        :key="item.id"
-        flat
-        round
-        :icon="item.icon"
-        :color="controlCenter.activeGlobalSectionId === item.id ? 'primary' : undefined"
-        :loading="!controlCenter.ready && controlCenter.requestedAppId === item.id"
-        :aria-label="item.id === 'notifications' ? `${item.label} öffnen, ${notifications.unreadCount} ungelesen` : `${item.label} öffnen`"
-        @click="openContent(item.id)"
-      >
-        <span v-if="item.id === 'notifications' && notifications.unreadCount > 0" class="app-unread-dot bg-negative" aria-hidden="true" />
-        <q-tooltip>{{ item.label }}</q-tooltip>
-      </q-btn>
+        <q-btn
+          v-for="item in controlCenterGlobalSections"
+          :key="item.id"
+          flat
+          round
+          :icon="item.icon"
+          :color="controlCenter.activeGlobalSectionId === item.id ? 'primary' : undefined"
+          :loading="!controlCenter.ready && controlCenter.requestedAppId === item.id"
+          :aria-label="item.id === 'notifications' ? `${item.label} öffnen, ${notifications.unreadCount} ungelesen` : `${item.label} öffnen`"
+          @click="openContent(item.id)"
+        >
+          <span v-if="item.id === 'notifications' && notifications.unreadCount > 0" class="app-unread-dot bg-negative" aria-hidden="true" />
+          <q-tooltip>{{ item.label }}</q-tooltip>
+        </q-btn>
 
-      <q-btn
-        v-if="maximizable"
-        flat
-        round
-        class="control-center__resize"
-        :icon="maximized ? symOutlinedLeftPanelOpen : symOutlinedLeftPanelClose"
-        :aria-label="maximizeLabel"
-        @click="emit('toggle-maximized')"
-      >
-        <q-tooltip>{{ maximizeLabel }}</q-tooltip>
-      </q-btn>
+        <q-btn
+          v-if="maximizable"
+          flat
+          round
+          class="control-center__resize"
+          :icon="maximized ? symOutlinedLeftPanelOpen : symOutlinedLeftPanelClose"
+          :aria-label="maximizeLabel"
+          @click="emit('toggle-maximized')"
+        >
+          <q-tooltip>{{ maximizeLabel }}</q-tooltip>
+        </q-btn>
 
-      <q-btn
-        flat
-        round
-        class="control-center__close app-surface-tonal"
-        icon="close"
-        aria-label="Control Center schließen"
-        @click="closePanel"
-      >
-        <q-tooltip>Control Center schließen</q-tooltip>
-      </q-btn>
+        <q-btn
+          flat
+          round
+          class="control-center__close app-surface-tonal"
+          icon="close"
+          aria-label="Control Center schließen"
+          @click="closePanel"
+        >
+          <q-tooltip>Control Center schließen</q-tooltip>
+        </q-btn>
+      </div>
     </div>
     <q-separator />
 
@@ -230,6 +239,7 @@ import AppMenu from 'src/shared/ui/AppMenu.vue'
 import { agentDisplayName, agentIcon, agentStatusLabel, canWake } from 'src/features/computers/display'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useTabReorder } from 'src/shared/ui/useTabReorder'
+import { fittingTabs, tabMenuWidth } from 'src/shared/ui/tabLayout'
 import AppClosableTab from 'src/shared/ui/AppClosableTab.vue'
 import AppStateMessage from 'src/shared/ui/AppStateMessage.vue'
 import { useControlCenterStore } from 'stores/control-center'
@@ -271,7 +281,7 @@ const maximizeLabel = computed(() => props.maximized
 
 function toggleFromTabBarBackground({ target, currentTarget }) {
   if (props.maximizable && (target === currentTarget
-    || target.matches('.control-center__tab-strip, .control-center__tab-scroll'))) {
+    || target.matches('.control-center__tab-area, .control-center__tab-strip, .control-center__tab-scroll, .control-center__actions'))) {
     emit('toggle-maximized')
   }
 }
@@ -307,6 +317,11 @@ const activeFlexibleTabId = computed(() => (
     ? null
     : controlCenter.activeAppId
 ))
+const tabAreaWidth = ref(Infinity)
+const visibleTabs = computed(() => fittingTabs(
+  flexibleTabs.value, tabAreaWidth.value, tab => tab.tabId === activeFlexibleTabId.value
+))
+const hiddenCount = computed(() => flexibleTabs.value.length - visibleTabs.value.length)
 const wakeTarget = computed(() => {
   const agent = executionAgents.byId(controlCenter.tabComputerId(controlCenter.activeContentId))
   return canWake(agent) ? agent : null

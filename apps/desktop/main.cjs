@@ -84,7 +84,8 @@ function instanceSession(origin) {
   if (bundled && !bundledProfiles.has(profile)) {
     const root = smoke ? path.join(__dirname, '../frontend/dist/spa') : path.join(process.resourcesPath, 'frontend')
     const api = smoke ? () => Response.json({ authenticated: false }) : profile.fetch.bind(profile)
-    profile.protocol.handle('https', frontend(origin, root, api))
+    const pdfRoot = smoke ? path.join(__dirname, 'node_modules/pdfjs-dist') : path.join(process.resourcesPath, 'pdfjs')
+    profile.protocol.handle('https', frontend(origin, root, api, pdfRoot))
     profile.webRequest.onBeforeRequest({ urls: ['wss://*/*', 'ws://*/*'] }, ({ url }, done) => {
       done({ cancel: !instanceSocket(url, origin) })
     })
@@ -212,7 +213,7 @@ async function openLink(win, origin, url) {
   if (!authenticated || !bundled) throw Error('Preview unavailable')
   const preview = new BrowserWindow({ parent: win, show: false, width: 960, height: 760,
     webPreferences: { session: win.webContents.session, sandbox: true, contextIsolation: true,
-      nodeIntegration: false, javascript: target === 'print', plugins: target === 'pdf', navigateOnDragDrop: false } })
+      nodeIntegration: false, javascript: target === 'print' || target === 'pdf', navigateOnDragDrop: false } })
   preview.removeMenu()
   preview.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   preview.webContents.on('will-navigate', event => event.preventDefault())

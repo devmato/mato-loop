@@ -41,7 +41,7 @@ import { api } from 'src/boot/axios'
 
 const components = { QBadge, QBtn, QIcon, QItem, QItemSection, QList, QMenu, QSeparator, QTab, QTabs, QTooltip }
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
-let app, root, pinia, controlCenter
+let app, root, pinia, controlCenter, resizeTabs
 let mailAccounts
 
 beforeEach(() => {
@@ -87,6 +87,7 @@ async function mountPanel(props) {
   document.body.append(root)
   app = createApp(ControlCenterPanel, props)
   app.use(pinia).use(Quasar, { components, directives: { ClosePopup, Ripple } })
+  app.component('QResizeObserver', { setup(_props, { emit }) { resizeTabs = width => emit('resize', { width }); return () => null } })
   app.mount(root)
   window.dispatchEvent(new Event('resize'))
   await nextTick()
@@ -367,16 +368,18 @@ describe('control center panel', () => {
     expect(controlCenter.activeAppId).toBe('mail')
   })
 
-  it('activates a tab through the real desktop overflow menu', async () => {
+  it('reveals a hidden tab selected through the overflow menu in a narrow panel', async () => {
     await draftApp('agent-coding')
+    await draftApp('files')
     await controlCenter.openApp('notifications')
     await mountPanel()
-    await vi.waitFor(() => expect(Screen.gt.sm).toBe(true))
+    resizeTabs(200)
+    await nextTick()
 
-    // jsdom can trigger this menu; its CSS visibility is checked in a real browser.
-    root.querySelector('[aria-label="Geöffnete Tabs anzeigen"]').click()
+    expect(root.querySelector('#control-center-tab-agent-coding')).toBeNull()
+    root.querySelector('[aria-label="Geöffnete Tabs anzeigen, 1 ausgeblendet"]').click()
     await vi.waitFor(() => expect(document.querySelector('.q-menu')).not.toBeNull())
-    const item = [...document.querySelectorAll('.q-menu .q-item')].find((item) => item.textContent.includes('Dateien'))
+    const item = [...document.querySelectorAll('.q-menu .q-item')].find((item) => item.textContent.includes('Agent-Coding'))
     expect(item).toBeDefined()
     vi.spyOn(controlCenter, 'activate').mockImplementation(async (tabId) => {
       controlCenter.activeGlobalSectionId = null
@@ -384,8 +387,8 @@ describe('control center panel', () => {
     })
     item.click()
     await nextTick()
-    expect(controlCenter.activeAppId).toBe('files')
+    expect(controlCenter.activeAppId).toBe('agent-coding')
     expect(controlCenter.activeGlobalSectionId).toBeNull()
-    expect(root.querySelector('#control-center-tab-files').getAttribute('aria-selected')).toBe('true')
+    expect(root.querySelector('#control-center-tab-agent-coding').getAttribute('aria-selected')).toBe('true')
   })
 })

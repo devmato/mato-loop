@@ -7,7 +7,7 @@ const { sameOrigin, linkTarget } = require('./server.cjs')
 const api = /^\/api(?:\/|$)/
 const assets = /^\/(?:assets|themes|icons)\/|\.[^/]+$/
 const policy = "default-src 'none'; script-src 'self'; worker-src 'none'; style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' wss:; " +
+  "img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' blob: wss:; " +
   "frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 // Unlike srcdoc, a separate document does not inherit the shell's script policy.
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; " +
@@ -24,6 +24,8 @@ const previewPage = `<!doctype html><script>
 </script>`
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+  '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.bcmap': 'application/octet-stream',
+  '.pfb': 'application/octet-stream', '.icc': 'application/octet-stream',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp'
 }
@@ -59,15 +61,25 @@ async function forward(request, fetch) {
   return new Response(response.body, { status: response.status, headers })
 }
 
-function frontend(origin, root, fetch) {
+function indexFiles(files, root, prefix) {
   // Index real package files once. Never turn URL input into a filesystem path.
-  const files = new Map()
   for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !types[path.extname(entry.name)]) continue
     const file = path.join(entry.parentPath, entry.name)
-    files.set('/' + path.relative(root, file).split(path.sep).join('/'), file)
+    files.set(prefix + path.relative(root, file).split(path.sep).join('/'), file)
   }
+}
+
+function frontend(origin, root, fetch, pdfRoot) {
+  const files = new Map()
+  indexFiles(files, root, '/')
   if (!files.has('/index.html')) throw new Error('Missing bundled frontend')
+  files.set('/pdf-preview.js', path.join(__dirname, 'pdf-preview.js'))
+  const pdfPolicy = `default-src 'none'; script-src ${origin}/pdf-preview.js ${origin}/pdfjs/ 'wasm-unsafe-eval'; ` +
+    `worker-src ${origin}/pdfjs/build/pdf.worker.min.mjs; connect-src blob: ${origin}/pdfjs/; ` +
+    `style-src ${origin}/pdfjs/ 'unsafe-inline'; img-src ${origin}/pdfjs/ data: blob:; ` +
+    `font-src ${origin}/pdfjs/standard_fonts/ data: blob:; ` +
+    "frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
   return async request => {
     try {
       if (!sameOrigin(request.url, origin) || (request.initiatorOrigin !== undefined &&
@@ -78,19 +90,24 @@ function frontend(origin, root, fetch) {
       if (pathname === '/pdf-preview.html') {
         const src = new URL(request.url).searchParams.get('src')
         if (linkTarget(src, origin) !== 'pdf') return Response.error()
-        return new Response(`<!doctype html><title>PDF</title><body style="margin:0"><embed type="application/pdf" src="${src}" style="display:block;width:100vw;height:100vh">`, { headers: {
+        return new Response(await fs.promises.readFile(path.join(__dirname, 'pdf-preview.html')), { headers: {
           'Content-Type': types['.html'], 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-          'Content-Security-Policy': "default-src 'none'; object-src blob:; style-src 'unsafe-inline'; frame-ancestors 'none'"
+          'Content-Security-Policy': pdfPolicy
         } })
       }
       if (pathname === '/html-preview.html') return new Response(previewPage, { headers: {
         'Content-Type': types['.html'], 'Content-Security-Policy': previewPolicy,
         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'
       } })
+      const pdfAsset = pathname.startsWith('/pdfjs/')
+      if (pdfAsset && pdfRoot) {
+        indexFiles(files, pdfRoot, '/pdfjs/')
+        pdfRoot = null
+      }
       const file = files.get(shellPage(request.url, origin) ? '/index.html' : pathname)
       if (!file) return new Response(null, { status: 404 })
       return new Response(await fs.promises.readFile(file), { headers: {
-        'Content-Type': types[path.extname(file)], 'Content-Security-Policy': policy,
+        'Content-Type': types[path.extname(file)], 'Content-Security-Policy': pdfAsset ? pdfPolicy : policy,
         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'
       } })
     } catch { return Response.error() }

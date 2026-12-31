@@ -29,7 +29,7 @@ Browser-Screenshots und die für ein bildfähiges Chatmodell gelesenen Bilder un
 
 Ohne direkte PDF-Unterstützung zeigt die Vorschau bis zu vier Seiten vollständig, bei längeren Dokumenten zunächst die erste Seite. Scheitert das Speichern, erhält das Modell den verfügbaren Text und einen Hinweis, aber kein Seitenbild. Bitte den Agenten dann bei Bedarf, die betreffende Seite erneut zu lesen. Für ein reines Textmodell kann das konfigurierte Vision-Modell die Seiten auswerten. Das gilt auch für ein öffentliches Vision-Modell in einem privaten Chat.
 
-PDFs lassen sich im gemeinsamen Dateiviewer öffnen. Die Anzeige verwendet den PDF-Viewer deines Browsers. Wenn dieser keine eingebettete Vorschau unterstützt, stehen **PDF separat öffnen** und der Download zur Verfügung.
+PDFs öffnen sich in der Dateivorschau. Mit **PDF separat öffnen** zeigst du das Dokument in einem eigenen Fenster oder Tab an. Die Desktop-App hat für beide Ansichten einen integrierten PDF-Viewer. Dort kannst du die Seitenzahl eingeben, zoomen und Text suchen. Im Browser hängt die eingebettete Vorschau von dessen PDF-Unterstützung ab.
 
 Bei einer Bildbearbeitung speichert MatoLoop sowohl die unmittelbaren Quellen als auch eine kontrollierte Ursprungslinie. Wenn du eine Bearbeitung derselben Bildlinie für die Session freigibst, können daraus erzeugte Bilder erneut bearbeitet werden, ohne bei jedem Zwischenergebnis nachzufragen. Andere Bilder, Sessions, Modelle oder Vertrauenslevel bleiben von dieser Freigabe getrennt.
 

@@ -23,6 +23,7 @@ test('only instance previews stay local and external links use approved protocol
   const origin = 'https://test.invalid'
   const id = 'a15d5245-e837-465e-9346-5f362cb03e24'
   assert.equal(linkTarget(`${origin}/api/workspace/files/content?path=image.png`, origin), 'image')
+  assert.equal(linkTarget(`${origin}/api/workspace/files/provided/${id}/${id}/0/content`, origin), 'image')
   assert.equal(linkTarget(`${origin}/print/markdown?path=file.md`, origin), 'print')
   assert.equal(linkTarget(`blob:${origin}/${id}`, origin), 'pdf')
   assert.equal(linkTarget('https://idp.invalid/authorize', origin), 'browser')
@@ -48,6 +49,11 @@ test('only the bundle supplies the document and code; API and socket stay on the
   assert.equal(await page.text(), 'local')
   assert.match(page.headers.get('content-security-policy'), /worker-src 'none'/)
   assert.match(page.headers.get('content-security-policy'), /script-src 'self';/)
+  const pdfUrl = `${origin}/pdf-preview.html?src=blob:${origin}/a15d5245-e837-465e-9346-5f362cb03e24`
+  const pdf = await serve(new Request(pdfUrl))
+  assert.match(await pdf.text(), /src="\/pdf-preview.js"/)
+  assert.match(pdf.headers.get('content-security-policy'), /frame-ancestors 'self'/)
+  assert.equal((await serve(new Request(pdfUrl.replace('blob:', '')))).type, 'error')
   const previewUrl = `${origin}/html-preview.html`
   assert(!shellPage(previewUrl, origin))
   const preview = await serve(new Request(previewUrl))

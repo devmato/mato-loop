@@ -137,8 +137,12 @@ body.q-ios-padding .subagent-inspector {
   --control-center-action-icon-size: 20px;
   min-width: 0;
   flex: 0 0 auto;
-  column-gap: 2px;
   padding-block: 4px;
+}
+
+.control-center__tabs,
+.control-center__actions {
+  column-gap: 2px;
 
   > .q-btn {
     width: var(--control-center-action-size);
@@ -148,8 +152,7 @@ body.q-ios-padding .subagent-inspector {
     flex: none;
   }
 
-  > .q-btn .q-icon,
-  .control-center__tab-add .q-icon {
+  > .q-btn .q-icon {
     font-size: var(--control-center-action-icon-size);
   }
 }
@@ -177,7 +180,7 @@ body.q-ios-padding .subagent-inspector {
     --control-center-action-icon-size: 16px;
     padding-block: 0;
 
-    > .control-center__close {
+    .control-center__close {
       background: transparent;
       color: var(--app-muted);
 
@@ -210,26 +213,27 @@ body.q-ios-padding .subagent-inspector {
   }
 }
 
-// Quasar 2.18 has no desktop no-arrows prop or public overflow state.
-// Keep these selectors scoped to this strip; QTabs still handles active-tab scrolling.
-.control-center__tab-strip > .q-tabs__arrow,
-.control-center__tab-menu {
-  display: none;
+// Let actions wrap in very narrow split panes before they crowd out the tab and its close button.
+.control-center__tabs > .control-center__tab-area {
+  min-width: min(100%, calc(2 * var(--control-center-action-size) + var(--tab-menu-width)));
 }
 
-.control-center__tab-strip.q-tabs--scrollable ~ .control-center__tab-menu {
-  display: inline-flex;
+.control-center__tab-strip {
+  .control-center__tab-shell { flex: 1 1 0; }
+  // Quasar 2.18 gives the inline content a minimum width, even next to a separate close button.
+  .q-tab__content { min-width: 0; }
 }
 
-.control-center__tab-strip.q-tabs--scrollable .control-center__tab-scroll {
-  mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 8px), transparent);
-}
-
-.control-center__tab-add {
-  min-width: var(--control-center-action-size);
+.control-center__tab-area > .control-center__tab-menu {
+  width: var(--tab-menu-width);
   min-height: var(--control-center-action-size);
-  color: var(--app-muted);
 }
+
+.control-center__tab-name {
+  overflow-wrap: anywhere;
+}
+
+.control-center__tab-add { color: var(--app-muted); }
 
 .control-center__tab-add:hover {
   color: var(--app-text);
