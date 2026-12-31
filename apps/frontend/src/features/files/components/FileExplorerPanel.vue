@@ -1,7 +1,8 @@
 <template>
   <div ref="explorerRoot" class="column full-height no-wrap file-explorer" role="region"
     :class="{ 'file-explorer--grid': grid, 'file-explorer--active': split && active }"
-    @pointerdown.capture="menu?.hide($event); emit('activate')" @focusin="emit('activate')" @keydown="handleTreeKeydown">
+    @pointerdown.capture="touch = $event.pointerType === 'touch'; menu?.hide($event); emit('activate')"
+    @focusin="emit('activate')" @keydown.capture="touch = false" @keydown="handleTreeKeydown">
     <q-resize-observer :debounce="0" @resize="panelWidth = $event.width" />
     <ExplorerPathBar ref="bar" v-model:filter="workspace.filter" :width="panelWidth" :crumbs="selectedBreadcrumbs"
       :path="absoluteDirectory" :agent-id="explorerAgentId" :computers="computers" :available="explorerAvailable"
@@ -91,8 +92,9 @@
             :key="`${workspace.contextVersion}:${entry.path}`"
             :entry="entry"
             :focus-path="treeFocusPath"
-            :selected="selection.has(entry.path)" :renaming="renameTarget?.path === entry.path" :busy="renaming"
-            :draggable="mutable(entry) && !switchBlocked" :drop-target="dropTarget === entry.path"
+            :selected="selection.has(entry.path)" :multi-select="multiSelect" @toggle="select(entry, { ctrlKey: true })"
+            :renaming="renameTarget?.path === entry.path" :busy="renaming"
+            :draggable="!multiSelect && mutable(entry) && !switchBlocked" :drop-target="dropTarget === entry.path"
             @click.stop="clickEntry(entry, $event)" @dblclick.stop="doubleClick(entry, $event)"
             @contextmenu.stop.prevent="showMenu($event, entry)" @menu="showMenu($event, entry)"
             @pointerdown="startPress($event, entry)" @pointermove="movePress" @pointerup="endPress" @pointercancel="endPress"
@@ -115,7 +117,12 @@
       </div>
     </q-scroll-area>
     <q-separator />
-    <FileExplorerFooter :pane="workspace" :count="displayEntries.length" :selection="selected" />
+    <q-toolbar v-if="multiSelect" class="q-px-xs" aria-label="Mehrfachauswahl">
+      <q-btn flat round icon="close" aria-label="Mehrfachauswahl beenden" @click="clearSelection" />
+      <span class="col ellipsis q-mx-sm" role="status">{{ selected.length }} ausgewählt</span>
+      <q-btn flat no-caps label="Aktionen" :disable="!actions.length || switchBlocked" @click="showMenu($event, selected[0])" />
+    </q-toolbar>
+    <FileExplorerFooter v-else :pane="workspace" :count="displayEntries.length" :selection="selected" />
     <StorageSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="emit('storage')" />
 
     <q-dialog v-model="createDialogOpen" :transition-duration="0" :persistent="creating">
@@ -321,7 +328,7 @@ const displayEntries = computed(() => {
   return (workspace.entries[workspace.directoryPath] || []).filter(entry => !workspace.entryRemovalPending(entry.path)
     && (!filter || entry.name.toLocaleLowerCase().includes(filter)))
 })
-const { selection, selected, clearSelection, select, clickEntry, doubleClick, startPress, movePress, endPress }
+const { selection, selected, multiSelect, touch, clearSelection, select, clickEntry, doubleClick, startPress, movePress, endPress }
   = useExplorerSelection(displayEntries, treeFocusPath, activate, showMenu)
 const filterEmpty = computed(() => workspace.filter && !displayEntries.value.length)
 const rootLoadError = computed(() => apiErrorMessage(
@@ -435,7 +442,7 @@ function clearBackground(event) {
 async function showMenu(event, entry, create = false) {
   if (switchBlocked.value || renameTarget.value) return
   endPress()
-  if (entry && !selection.value.has(entry.path)) select(entry)
+  if (entry && !selection.value.has(entry.path)) select(entry, { ctrlKey: multiSelect.value })
   menuKind.value = entry ? 'entry' : create ? 'create' : 'background'
   if (entry && !actions.value.length) return
   await nextTick()
@@ -446,11 +453,18 @@ const createActions = computed(() => [
   canCreateDirectory.value && { label: 'Neuer Ordner', icon: 'create_new_folder', run: () => openCreateDialog('directory') },
   canUpload.value && { label: 'Dateien hochladen', icon: 'upload_file', run: () => uploadInput.value.click() }
 ].filter(Boolean))
+const selectAction = {
+  label: 'Mehrfachauswahl', icon: 'checklist', run: () => {
+    if (menuKind.value !== 'entry') clearSelection()
+    multiSelect.value = true
+  }
+}
 const menuActions = computed(() => {
   if (menuKind.value === 'entry') return actions.value
   if (menuKind.value === 'create') return createActions.value
   const clip = shared.clipboard
   return [
+    !multiSelect.value && displayEntries.value.length > 0 && selectAction,
     panelWidth.value <= 600 && { label: splitLabel.value, icon: 'vertical_split', run: () => emit('toggle-split') },
     clip && { label: `${clip.move ? 'Hierher verschieben' : 'Einfügen'} (${clip.entries.length})`, icon: 'content_paste',
       disabled: !accepts(clip, workspace.directoryPath), run: () => paste(clip) },
@@ -481,6 +495,7 @@ const actions = computed(() => {
       list.push({ label: 'In Ordner einfügen', icon: 'content_paste', run: () => paste(shared.clipboard, one.path) })
     }
   }
+  if (!multiSelect.value) list.push(selectAction)
   if (one?.kind === 'file' && allowed('export')) list.push({ label: 'Herunterladen', icon: 'download', run: () => workspace.download(one.path) })
   if (selected.value.every(mutable)) {
     for (const move of [false, true]) {
@@ -758,6 +773,7 @@ let navigation = 0
 async function navigateDirectory(path, folder = null, direction = null) {
   if (switchBlocked.value || !explorerAvailable.value) return
   const focus = !hover?.opened
+  const restoreSelection = !touch.value
   const old = snapshot()
   const version = ++navigation
   const trail = history.value
@@ -776,7 +792,7 @@ async function navigateDirectory(path, folder = null, direction = null) {
   if (!mounted || version !== navigation) return
   await nextTick()
   const previous = displayEntries.value.find(entry => absolutePath(entry.path) === old.absolute)
-  if (previous) select(previous)
+  if (previous && restoreSelection) select(previous)
   treeFocusPath.value = previous?.path || restore?.focus || workspace.directoryPath
   scroll.value?.setScrollPosition('vertical', restore?.top || 0)
   if (focus) await focusPath(treeFocusPath.value, Boolean(restore))

@@ -13,7 +13,11 @@ Im schmalen Control Center siehst du eine Liste. Wenn du es verbreiterst oder ma
 
 ## Navigieren und auswählen
 
-Ein Klick markiert einen Eintrag, ein Doppelklick oder `Enter` öffnet ihn. Mit `Strg` (auf dem Mac `Cmd`) markierst du weitere Einträge, mit `Umschalt` einen Bereich. `Strg+A` markiert alle geladenen, sichtbaren Einträge. `Esc` oder ein Klick auf eine freie Stelle hebt die Auswahl auf. Auf dem Touchscreen öffnest du mit einem Tipp und rufst mit langem Drücken die Aktionen auf.
+**Auf dem Touchscreen** öffnest du Dateien und Ordner mit einem Tipp. Halte einen Eintrag gedrückt, um seine Aktionen aufzurufen. Beim Zurückgehen bleibt der vorherige Ordner unmarkiert.
+
+Für mehrere Einträge wähle **Weitere Dateiaktionen → Mehrfachauswahl** oder halte den ersten Eintrag gedrückt und wähle **Mehrfachauswahl**. Tippe auf die Einträge oder ihre Kästchen, um sie zu markieren oder abzuwählen. Unten findest du die **Aktionen** für die Auswahl. Mit **×** beendest du die Mehrfachauswahl.
+
+**Mit Maus und Tastatur** markierst du einen Eintrag mit einem Klick und öffnest ihn mit Doppelklick oder `Enter`. Mit `Strg` (auf dem Mac `Cmd`) markierst du weitere Einträge, mit `Umschalt` einen Bereich. `Strg+A` markiert alle geladenen, sichtbaren Einträge. `Esc` oder ein Klick auf eine freie Stelle hebt die Auswahl auf.
 
 Über den letzten Ordnernamen oder `Strg+L` gibst du einen absoluten Pfad ein. `Alt+←` und `Alt+→` blättern im Verlauf, `Alt+↑` öffnet den übergeordneten Ordner. Bei wenig Platz findest du den Verlauf und ausgelassene Ordner unter **…**. Mit `F2` benennst du einen Eintrag um. `Entf` fragt vor dem Löschen nach.
 

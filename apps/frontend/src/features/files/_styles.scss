@@ -115,6 +115,7 @@
     display: none;
   }
 
+  .file-tree-row__check,
   .file-tree-row__menu {
     position: absolute;
     top: 0;
@@ -223,12 +224,24 @@ body.body--dark .file-viewer .app-muted {
   }
 }
 
-@media (pointer: coarse) {
-  // Keep the 48px menu target clear of the centered icon.
+@media (any-pointer: coarse) {
+  .file-explorer {
+    --file-check-size: 48px;
+  }
+
+  // Keep the 48px menu and checkbox targets clear of the centered icon.
   .file-explorer--grid .file-explorer__entries {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
   }
 
+  .file-explorer .q-btn,
+  .file-tree-row {
+    min-height: 48px;
+    min-width: 48px;
+  }
+}
+
+@media (pointer: coarse) {
   .chat-markdown__block-action {
     width: 44px;
     height: 44px;
@@ -240,10 +253,8 @@ body.body--dark .file-viewer .app-muted {
     min-height: 44px;
   }
 
-  .file-explorer .q-btn,
   .file-viewer .q-btn,
-  .file-create-dialog .q-btn,
-  .file-tree-row {
+  .file-create-dialog .q-btn {
     min-height: 48px;
     min-width: 48px;
   }

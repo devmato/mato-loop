@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createApp, nextTick, reactive } from 'vue'
 import {
-  ClosePopup, Notify, QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QCard, QCardActions, QCardSection, QDialog,
+  ClosePopup, Notify, QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QDialog,
   QForm, QIcon, QInput, QItem, QItemLabel, QItemSection, QLinearProgress, QList, QMenu, QScrollArea,
   QSelect, QSeparator, QSpace, QSpinner, QToolbar, QTooltip, Quasar, Ripple
 } from 'quasar'
@@ -45,7 +45,7 @@ import FileExplorerFooter from '../src/features/files/components/FileExplorerFoo
 import { virtualEntries } from '../src/features/files/state'
 
 const components = {
-  QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QCard, QCardActions, QCardSection, QDialog, QForm,
+  QBanner, QBreadcrumbs, QBreadcrumbsEl, QBtn, QCard, QCardActions, QCardSection, QCheckbox, QDialog, QForm,
   QIcon, QInput, QItem, QItemLabel, QItemSection, QLinearProgress, QList, QMenu, QScrollArea, QSelect,
   QSeparator, QSpace, QSpinner, QToolbar, QTooltip
 }
@@ -170,6 +170,19 @@ it('dismisses the folder menu instead of leaving an empty popup on the explorer 
   background.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
   background.click()
   await vi.waitFor(() => expect(document.querySelector('.q-menu')).toBeNull())
+})
+
+it('opens a folder on one touch even when it was already selected', async () => {
+  workspace.operationAvailable.mockReturnValue(true)
+  workspace.filter = ''
+  workspace.entries.reports = [{ kind: 'directory', path: 'reports/Test', name: 'Test' }]
+  await mountPanel()
+  const row = root.querySelector('[role="treeitem"]')
+  row.click()
+  row.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true }), { pointerType: 'touch' }))
+  row.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+  row.click()
+  expect(workspace.openDirectory).toHaveBeenCalledWith('reports/Test')
 })
 
 it('copies the selected range to the other pane without opening a file', async () => {

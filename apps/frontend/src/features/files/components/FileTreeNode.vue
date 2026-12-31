@@ -52,8 +52,18 @@
       <span v-else class="file-tree-row__name ellipsis ellipsis-2-lines non-selectable" :title="entry.name">{{ entry.name }}</span>
     </div>
     <span v-if="size && !renaming" class="file-tree-row__size app-muted text-caption text-no-wrap q-ml-sm q-mr-sm">{{ size }}</span>
+    <q-checkbox
+      v-if="multiSelect && !renaming"
+      class="file-tree-row__check col-auto"
+      size="var(--file-check-size, 32px)"
+      :model-value="selected"
+      :aria-label="`${entry.name} auswählen`"
+      @pointerdown.stop
+      @dblclick.stop
+      @update:model-value="emit('toggle')"
+    />
     <q-btn
-      v-if="!renaming"
+      v-else-if="!renaming"
       flat
       round
       dense
@@ -81,12 +91,13 @@ const props = defineProps({
   entry: { type: Object, required: true },
   focusPath: { type: String, default: '.' },
   selected: Boolean,
+  multiSelect: Boolean,
   renaming: Boolean,
   busy: Boolean,
   draggable: Boolean,
   dropTarget: Boolean
 })
-const emit = defineEmits(['focus-entry', 'menu', 'rename', 'cancel-rename'])
+const emit = defineEmits(['focus-entry', 'menu', 'toggle', 'rename', 'cancel-rename'])
 const draft = ref('')
 const size = computed(() => props.entry.kind === 'file' ? formatByteSize(props.entry.size) : null)
 const iconColors = {

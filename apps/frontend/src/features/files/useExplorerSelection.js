@@ -2,10 +2,13 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 export function useExplorerSelection(entries, focusPath, activate, showMenu) {
   const selection = ref(new Set())
+  const multiSelect = ref(false)
+  const touch = ref(false)
   const selected = computed(() => entries.value.filter(entry => selection.value.has(entry.path)))
-  let anchor, press, timer, touch, held
+  let anchor, press, timer, held
 
   function clearSelection() {
+    multiSelect.value = false
     selection.value.clear()
     anchor = null
   }
@@ -29,8 +32,7 @@ export function useExplorerSelection(entries, focusPath, activate, showMenu) {
   function startPress(event, entry) {
     endPress()
     held = false
-    touch = event.pointerType === 'touch'
-    if (!touch) return
+    if (event.pointerType !== 'touch') return
     press = event
     timer = setTimeout(() => {
       held = true
@@ -47,12 +49,15 @@ export function useExplorerSelection(entries, focusPath, activate, showMenu) {
   onBeforeUnmount(endPress)
   function clickEntry(entry, event) {
     if (held) return
-    if (touch && !selection.value.size) return activate(entry)
-    select(entry, touch ? { ctrlKey: true } : event)
+    if (touch.value && !multiSelect.value) {
+      clearSelection()
+      return activate(entry)
+    }
+    select(entry, multiSelect.value && !event.shiftKey ? { ctrlKey: true } : event)
     event.currentTarget.focus()
   }
   function doubleClick(entry, event) {
-    if (!touch && !event.ctrlKey && !event.metaKey && !event.shiftKey) activate(entry)
+    if (!touch.value && !multiSelect.value && !event.ctrlKey && !event.metaKey && !event.shiftKey) activate(entry)
   }
-  return { selection, selected, clearSelection, select, clickEntry, doubleClick, startPress, movePress, endPress }
+  return { selection, selected, multiSelect, touch, clearSelection, select, clickEntry, doubleClick, startPress, movePress, endPress }
 }

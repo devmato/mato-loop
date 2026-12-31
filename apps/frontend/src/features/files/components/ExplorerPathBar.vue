@@ -135,7 +135,7 @@ function switchRoot(id) {
 }
 
 // Match the normal dense buttons and the larger touch targets in the file styles.
-const buttonWidth = window.matchMedia?.('(pointer: coarse)').matches ? 48 : 34
+const buttonWidth = window.matchMedia?.('(any-pointer: coarse)').matches ? 48 : 34
 const compact = computed(() => props.width < 456)
 const compactHistory = computed(() => compact.value && (props.canBack || props.canForward))
 const trailWidth = computed(() => props.width - 8 - buttonWidth * ((props.width > 600 ? 4 : 2) + (compact.value ? 2 : 4)))
