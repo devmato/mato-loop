@@ -28,25 +28,35 @@ import UserNotifications
         Push.shared.resumeRefresh()
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+    // The async delegate bridge can call UIKit's completion off the main thread on resume.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                           withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
         // A push already in transit can arrive after the app regained focus.
-        return []
+        Task { @MainActor in completionHandler([]) }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                           withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        Task { @MainActor in
+            await self.handle(response)
+            completionHandler()
+        }
+    }
+
+    private func handle(_ response: UNNotificationResponse) async {
         let payload = response.notification.request.content.userInfo
         guard let id = (payload["subscriptionId"] as? String).flatMap(UUID.init(uuidString:)) else { return }
         let preview = PushPreview.decrypt(payload)
         // Older deliveries kept routing metadata outside the encrypted envelope.
         let target = preview?.target ?? (payload["target"] as? [String: String])
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            await Push.shared.open(subscription: id, path: Push.path(for: target ?? [:]))
+            Push.shared.open(subscription: id, path: Push.path(for: target ?? [:]))
             return
         }
         let action = response.actionIdentifier
         if let preview, action == preview.notificationCategory + ".review",
            preview.notificationCategory == response.notification.request.content.categoryIdentifier {
-            await Push.shared.open(subscription: id, path: Push.path(for: target ?? [:]))
+            Push.shared.open(subscription: id, path: Push.path(for: target ?? [:]))
             return
         }
         guard action != UNNotificationDismissActionIdentifier, !action.hasSuffix(".later"),
