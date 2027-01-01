@@ -24,12 +24,17 @@ it('keeps pseudonymization active with private models when the trust selector is
   expect(root.textContent).toMatch(/Schutz von Kennungen und Secrets.*Effektiv: Aktiv/s)
 })
 
+const contextPresets = [
+  '1M (1.000.000)', '512K (524.288)', '256K (262.144)', '128K (131.072)', '64K (65.536)',
+  '32K (32.768)', '16K (16.384)', '8K (8.192)', '4K (4.096)'
+]
+
 it.each([
   [2048, 4096, ['Standard (2.048)', 'Maximal (4.096)', 'Eigener Wert']],
   [8192, 20000, ['Standard (8.192)', 'Maximal (20.000)', '16K (16.384)', '4K (4.096)', 'Eigener Wert']],
   [null, 4096, ['Maximal (4.096)', 'Eigener Wert']],
-  [2048, null, ['Standard', 'Eigener Wert']],
-  [null, null, ['Eigener Wert']],
+  [2048, null, ['Standard', ...contextPresets, 'Eigener Wert']],
+  [null, null, [...contextPresets, 'Eigener Wert']],
   [4096, 4096, ['Standard (4.096)', 'Eigener Wert']]
 ])('offers only distinct provider windows (%s, %s)', async (recommended, maximum, expected) => {
   const form = reactive(modelRuntimeForm({

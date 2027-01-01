@@ -201,6 +201,10 @@ function setFallbackEfforts(efforts) {
     ? { efforts, default: efforts.includes(previous) ? previous : null } : null
 }
 
+const contextWindowPresets = [
+  ['1M', 1_000_000],
+  ...[512, 256, 128, 64, 32, 16, 8, 4].map(size => [`${size}K`, size * 1024])
+]
 const contextWindowOptions = computed(() => {
   const { recommendedContextWindowTokens: recommended, discoveredContextWindowTokens: maximum } = form.value
   const options = []
@@ -212,11 +216,10 @@ const contextWindowOptions = computed(() => {
     // The backend uses maximum mode when both provider values are equal.
     const label = recommended === maximum ? 'Standard' : 'Maximal'
     options.push({ label: `${label} (${maximum.toLocaleString('de-DE')})`, value: 'maximum' })
-    for (const size of [512, 256, 128, 64, 32, 16, 8, 4]) {
-      const tokens = size * 1024
-      if (tokens >= maximum || tokens === recommended) continue
-      options.push({ label: `${size}K (${tokens.toLocaleString('de-DE')})`, value: tokens })
-    }
+  }
+  for (const [label, tokens] of contextWindowPresets) {
+    if ((maximum != null && tokens >= maximum) || tokens === recommended) continue
+    options.push({ label: `${label} (${tokens.toLocaleString('de-DE')})`, value: tokens })
   }
   options.push({ label: 'Eigener Wert', value: 'custom' })
   return options
@@ -247,7 +250,7 @@ const contextWindowTokens = computed({
   }
 })
 const contextWindowHint = computed(() => form.value.discoveredContextWindowTokens == null
-  ? 'Der Provider meldet kein maximales Kontextfenster.'
+  ? 'Der Provider meldet kein maximales Kontextfenster. Stelle sicher, dass das Modell den gewählten Wert unterstützt.'
   : `Maximum laut Provider: ${form.value.discoveredContextWindowTokens.toLocaleString('de-DE')} Tokens.`)
 const outputLimitHint = computed(() => form.value.discoveredMaxOutputTokens == null
   ? 'Provider-Ausgabelimit unbekannt. Auto überträgt kein Limit; die Ausgabe begrenzt der Provider.'

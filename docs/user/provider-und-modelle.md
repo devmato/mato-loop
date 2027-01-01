@@ -232,7 +232,9 @@ Bei OpenAI-kompatiblen Chatmodellen und Lemonade haben gültige **Reasoning-Stuf
 
 Sobald der Provider Stufen meldet, bleiben die Ersatzwerte gespeichert, aber inaktiv. Entfallen die gemeldeten Stufen wieder, greifen zuerst deine Ersatzwerte, dann das integrierte Modellprofil. Entferne alle Ersatzwerte, um wieder nur die automatische Erkennung und das Modellprofil zu nutzen.
 
-Unter **Kontextlimit** übernimmt **Standard** den vom Provider gemeldeten Standardwert und **Maximal** das gemeldete Maximum. Sind beide gleich, erscheint dafür nur **Standard**. Bei bekanntem Maximum kannst du auch eine feste Größe von **4K** bis **512K** wählen, zum Beispiel **128K (131.072)**. MatoLoop zeigt nur passende Größen und lässt doppelte Werte weg.
+Unter **Kontextlimit** übernimmt **Standard** den vom Provider gemeldeten Standardwert und **Maximal** das gemeldete Maximum. Sind beide gleich, erscheint dafür nur **Standard**.
+
+Du kannst auch eine feste Größe von **4K** bis **1M (1.000.000)** wählen, zum Beispiel **512K (524.288)**. MatoLoop blendet doppelte Werte und Größen über dem gemeldeten Maximum aus. Meldet der Provider kein Maximum, prüfe selbst, ob das Modell die gewählte Größe unterstützt.
 
 Mit **Eigener Wert** kannst du das Fenster frei einstellen, ohne ein bekanntes Maximum zu überschreiten. Meldet der Provider keinen Wert, ist bei neu erkannten Modellen **128.000 Tokens** der Startwert. Ein separates Eingabelimit des Providers gilt weiterhin.
 
