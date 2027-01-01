@@ -568,33 +568,10 @@ async def session_detail_payload(
             session_id=item.id,
             messages=messages,
             message_id=messages[-1].id,
+            paged=next_message_cursor is not None,
         )
         if retry_source is not None:
             retry_message_id = messages[-1].id
-        elif next_message_cursor is not None:
-            target = messages[-1]
-            if target.role == "assistant" and target.error_code and target.error_run_id:
-                failed_run = await db.get(AgentRun, target.error_run_id)
-                if failed_run and failed_run.session_id == item.id and failed_run.status == "failed":
-                    input_row = (await db.execute(select(Message.created_at, Message.id).where(
-                        Message.id == failed_run.input_message_id,
-                        Message.session_id == item.id, Message.role == "user",
-                    ))).one_or_none()
-                    if input_row is not None:
-                        # The retry action still revalidates the complete locked history.
-                        run_id = Message.provider_data["_matoloop"]["runId"].as_string()
-                        continuation = Message.provider_data["_matoloop"]["continuationRunId"].as_string()
-                        conflict = await db.scalar(select(select(Message.id).where(
-                            Message.session_id == item.id,
-                            tuple_(Message.created_at, Message.id) > (input_row.created_at, input_row.id),
-                            or_(
-                                and_(run_id.is_not(None), run_id != str(failed_run.id)),
-                                and_(Message.error_run_id.is_not(None), Message.error_run_id != failed_run.id),
-                                and_(Message.role == "user", continuation.is_distinct_from(str(failed_run.id))),
-                            ),
-                        ).exists()))
-                        if conflict is False:
-                            retry_message_id = target.id
     if first_view:
         session = await session_serializer(db, item)
         metadata = {"firstView": True}

@@ -638,6 +638,8 @@ async def test_first_text_submission_is_persisted_and_acknowledged_before_dispat
 
 
 async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, client, monkeypatch):
+    from mato_loop_backend.agent.context import ContextManager
+
     db = tree.db
     parent, run, message = tree.records[0]
     session_id, message_id = parent.id, message.id
@@ -655,23 +657,36 @@ async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, 
     _mock_value = AsyncMock(return_value=settings)
     for _mock_target in (mock_agent_runtime, mock_agent_loop, mock_agent_titles,):
         monkeypatch.setattr(_mock_target, 'load_effective_ai', _mock_value)
-    # Descendant cancellation uses a separate connection outside the fixture transaction.
-    monkeypatch.setattr(AgentRuntime, "cancel_descendants", AsyncMock())
+    step = await db.get(Message, run.result_message_id)
+    step.created_at = datetime.now(UTC)
+    step.provider_data = {"_matoloop": {"runId": str(run.id)}}
+    step.tool_calls = [{"id": "check", "name": "read", "arguments": {}},
+                       {"id": "write", "name": "write_file", "arguments": {}}]
+    db.add(Message(session_id=session_id, role="tool", tool_call_id="check", content='{"checked":true}',
+                   provider_data=step.provider_data, created_at=datetime.now(UTC)))
+    await db.flush()
+    await AgentRuntime._terminalize_incomplete_tool_calls(db, session_id, run_id=run.id)
+    correction = Message(session_id=session_id, role="user", content="Check the result first", created_at=datetime.now(UTC),
+                         provider_data={"_matoloop": {"continuationRunId": str(run.id)}})
+    db.add(correction)
     run_ids = [run.id]
     failures = {}
 
-    for attempt, error_code in enumerate(("agent.backendRestarted", "provider.requestFailed"), start=1):
-        run.status = "failed"
+    for attempt, error_code in enumerate(("agent.backendRestarted", None, "provider.requestFailed"), start=1):
+        run.status = "failed" if error_code else "cancelled"
         run.error = error_code
-        run.completed_at = original_message[3] + timedelta(seconds=attempt + 1)
+        run.completed_at = datetime.now(UTC) + timedelta(seconds=attempt + 1)
         error = Message(
             session_id=session_id, role="assistant", content="", error_code=error_code,
-            error_run_id=run.id, created_at=run.completed_at,
+            error_run_id=run.id if error_code else None, created_at=run.completed_at,
+            generation_status="completed" if error_code else "interrupted",
+            provider_data={"_matoloop": {"runId": str(run.id)}},
         )
         db.add(error)
         await db.flush()
         run.result_message_id = error.id
-        failures[run.id] = error_code
+        if error_code:
+            failures[run.id] = error_code
         error_id = error.id
         await db.commit()
         await db.refresh(tree.user)
@@ -696,11 +711,14 @@ async def test_http_repeat_retry_preserves_failed_runs_and_original_input(tree, 
         }
         assert {item.id: item.error for item in runs if item.status == "failed"} == failures
         assert all(item.result_message_id is None for item in runs)
-        assert [tuple(row) for row in (await db.execute(
-            select(Message.id, Message.role, Message.content, Message.created_at)
-            .where(Message.session_id == session_id)
-        )).all()] == [original_message]
         run = next(item for item in runs if item.id == retry_id)
+        records = await AgentRuntime._records(db, session_id, for_context=True)
+        assert (records[0].id, records[0].role, records[0].content, records[0].created_at) == original_message
+        history, _ = await ContextManager.turn_history(db, parent, run, records, delegated=False)
+        assert history.current_user.id == correction.id
+        projected = ContextManager.project_fixture("System", history.ordered)
+        tools = {row["tool_call_id"]: row["content"] for row in projected if row["role"] == "tool"}
+        assert json.loads(tools["check"]) == {"checked": True} and "tool.executionInterrupted" in tools["write"]
         assert run.status == "queued" and run.error is None
         assert schedule.call_count == attempt
         assert schedule.call_args.args == (run,)
@@ -943,7 +961,7 @@ async def test_suffix_undo_preserves_earlier_children_and_removes_child_run_cycl
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["undo", "retry"])
-async def test_removed_parent_turn_trims_reused_child_history(tree, monkeypatch, retry):
+async def test_only_undo_trims_reused_child_history(tree, monkeypatch, retry):
     db = tree.db
     parent, _, initial = tree.records[0]
     child = tree.records[1][0]
@@ -971,8 +989,9 @@ async def test_removed_parent_turn_trims_reused_child_history(tree, monkeypatch,
         await sessions.retry_failed_message(parent.id, error.id, tree.user, db)
     else:
         await sessions.undo_user_message(parent.id, request.id, tree.user, db)
+    expected = ["Task", "Result"] + (["Discard this instruction", "Discard this result"] if retry else [])
     assert (await db.scalars(select(Message.content).where(Message.session_id == child_id)
-                             .order_by(Message.created_at, Message.id))).all() == ["Task", "Result"]
+                             .order_by(Message.created_at, Message.id))).all() == expected
 
 
 async def test_automation_and_terminal_attach_reject_real_child(tree, monkeypatch):

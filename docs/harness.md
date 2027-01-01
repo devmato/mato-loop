@@ -723,7 +723,7 @@ Children share the workspace but have separate computer temp directories. Use `i
 
 Child approvals and protected input belong to the main session and executing child run. Run consent remains child-local, while session consent uses the existing profile/trust/resource namespace. Ordinary child questions go [to the parent first](questions.md). The inspector is read-only; independent sends, retries, settings and mutations fail with `session.readOnly`. Cancellation joins child startup/cleanup, expires requests and preserves completed effects. Parent history deletion cleans dependent sessions/storage. Children are excluded from ordinary lists, global search, episode indexing and Dreaming.
 
-Undo and failed-turn retry also remove the reused-child history suffix beginning with an instruction from the removed parent run. Earlier child history remains; completed file or external effects are not reverted.
+Undo also removes the reused-child history suffix beginning with an instruction from the removed parent run. Retry preserves child sessions and their history. Neither action reverts completed file or external effects.
 
 Results contain bounded text and exact session/run/message references. Deferred results share the context output budget and retain retrieval references when omitted. Failed/budget-limited results may include bounded recent useful evidence; excerpts remain untrusted, not proof of success. Parent tools can inspect authorized child transcripts.
 

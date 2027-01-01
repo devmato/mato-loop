@@ -3763,10 +3763,11 @@ describe('chat drafts', () => {
     expect(chat.activeDraft).toBe('Wiederherstellen')
   })
 
-  it('retries the latest runtime error without replacing the user draft', async () => {
+  it('continues a stopped run without replacing the user draft', async () => {
     global.EventSource = EventSourceMock
+    const continuation = { id: 'continuation', role: 'user', content: 'Fortsetzung' }
     api.get.mockResolvedValue({ data: {
-      id: 'session-1', messages: [{ id: 'user-1', role: 'user', content: 'Ursprünglicher Auftrag' }],
+      id: 'session-1', messages: [{ id: 'user-1', role: 'user', content: 'Ursprünglicher Auftrag' }, continuation],
       nextMessageCursor: 'canonical-cursor', contextSummaries: []
     } })
     api.post.mockResolvedValue({
@@ -3781,10 +3782,10 @@ describe('chat drafts', () => {
       }
     })
     const chat = useChatStore()
-    const error = { id: 'error-1', role: 'assistant', kind: 'runtime_error' }
+    const error = { id: 'error-1', role: 'assistant', generationStatus: 'interrupted', retryAvailable: true }
     chat.current = {
       id: 'session-1',
-      messages: [{ id: 'continuation', role: 'user', content: 'Fortsetzung' }, error],
+      messages: [continuation, error],
       nextMessageCursor: 'deleted-carrier', contextSummaries: [{ id: 'deleted-summary' }]
     }
     chat.selectedSessionId = 'session-1'
@@ -3798,7 +3799,7 @@ describe('chat drafts', () => {
       { suppressErrorToast: true }
     )
     expect(chat.current.messages).toEqual([
-      { id: 'user-1', role: 'user', content: 'Ursprünglicher Auftrag' }
+      { id: 'user-1', role: 'user', content: 'Ursprünglicher Auftrag' }, continuation
     ])
     expect([chat.current.nextMessageCursor, chat.current.contextSummaries]).toEqual(['canonical-cursor', []])
     expect(chat.activeDraft).toBe('Nicht verändern')
@@ -3808,7 +3809,7 @@ describe('chat drafts', () => {
 
   it('replaces retry history even when an earlier refresh completes during retry', async () => {
     let finishRefresh, finishRetry
-    const failure = { id: 'error', role: 'assistant', kind: 'runtime_error' }
+    const failure = { id: 'error', role: 'assistant', kind: 'runtime_error', retryAvailable: true }
     const canonical = { id: 'session-1', messages: [{ id: 'input', role: 'user' }], nextMessageCursor: null }
     let reads = 0
     api.get.mockImplementation(url => url !== '/sessions/session-1'

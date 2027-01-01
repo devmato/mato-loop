@@ -212,7 +212,7 @@
         class="chat-message__meta-action chat-message__meta-action--retry"
         :loading="metadata.actionLoading"
         :disable="metadata.actionDisabled"
-        aria-label="Anfrage erneut starten"
+        aria-label="Erneut versuchen"
         @click.stop="emit('retry', message)"
       >
         <q-tooltip>Erneut versuchen</q-tooltip>

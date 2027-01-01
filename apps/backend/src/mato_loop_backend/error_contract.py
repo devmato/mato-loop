@@ -520,7 +520,7 @@ _MESSAGES = {
     "session.automationOutputRequired": "The chat session is required by an automation.",
     "session.automationImpactChanged": "The linked automations changed before deletion.",
     "session.filesReferenced": "File references involving this session still prevent the operation.",
-    "session.retryUnavailable": "The failed response can no longer be retried.",
+    "session.retryUnavailable": "This request can no longer be resumed.",
     "skill.duplicate": "A skill with this name already exists.",
     "skill.changed": "The skill changed while the edit was in progress.",
     "skill.creationModelFailed": "The skill creation model could not produce a valid draft.",
@@ -536,8 +536,8 @@ _MESSAGES = {
     "skill.personalDisabled": "Personal skills are disabled for this instance.",
     "tool.executionFailed": "The tool execution failed.",
     "tool.executionInterrupted": (
-        "The tool execution was interrupted and its outcome is unknown. Do not infer success or "
-        "failure without verification."
+        "The tool execution was interrupted and its outcome is unknown. Verify the current state "
+        "before repeating the action. If you cannot verify it, ask the user before repeating it."
     ),
     "tool.invalidArguments": (
         "The tool arguments are invalid. Inspect error.field and error.params.reason and retry with arguments "

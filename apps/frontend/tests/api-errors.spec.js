@@ -306,7 +306,7 @@ describe('API error messages', () => {
       'Die Chatnachricht wurde nicht gefunden.'
     )
     expect(apiErrorMessage({ error: { code: 'session.retryUnavailable' } })).toBe(
-      'Diese fehlgeschlagene Antwort kann nicht mehr erneut versucht werden.'
+      'Diese Anfrage kann nicht mehr fortgesetzt werden.'
     )
     expect(apiErrorMessage({ error: { code: 'tool.cursorInvalid' } })).toBe(
       'Der referenzierte Nachrichtenabschnitt ist nicht mehr verfügbar.'

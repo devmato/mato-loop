@@ -213,8 +213,8 @@ Subagenten starten im Hintergrund. Ihre Ergebnisse erhält der Hauptagent automa
 
 ## Nachrichten erneut versuchen oder zurücknehmen
 
-- **Erneut versuchen** startet einen neuen Versuch der letzten fehlgeschlagenen Host-Antwort. Voraussetzungen werden erneut geprüft; bereits gestartete Läufe behalten ihren Retry-Kontext.
-- **Rückgängig** übernimmt Text und Anhänge in den Entwurf und entfernt die Benutzernachricht mit dem folgenden Verlauf.
+- **Erneut versuchen** setzt die letzte Anfrage nach einem Fehler, einem Neustart oder deinem Stopp mit den gespeicherten Zwischenergebnissen fort. Der Agent wartet auf deinen Klick. Ohne gespeicherte Schritte beginnt er mit deiner ursprünglichen Anfrage.
+- **Rückgängig** übernimmt Text und Anhänge in den Entwurf und entfernt die Benutzernachricht mit dem folgenden Verlauf. Sende den Entwurf erneut, wenn du von vorne anfangen möchtest.
 
 !!! warning "Externe Wirkungen bleiben bestehen"
     Rückgängig, Retry und Stopp machen ausgeführte Datei-, Integrations-, Freigabe- oder Memory-Änderungen nicht rückgängig. Prüfe unklare Ergebnisse vor einem erneuten Auftrag.

@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -100,37 +100,69 @@ class ChatHistoryService:
         session_id: UUID,
         messages: list[Message],
         message_id: UUID,
-    ) -> tuple[AgentRun, int] | None:
+        paged: bool = False,
+    ) -> AgentRun | None:
         if not messages or messages[-1].id != message_id:
             return None
         target = messages[-1]
-        if target.role != "assistant" or not target.error_code or target.error_run_id is None:
+        if target.role != "assistant":
             return None
-        failed_run = await db.get(AgentRun, target.error_run_id)
-        if (
-            failed_run is None
-            or failed_run.session_id != session_id
-            or failed_run.status != "failed"
-        ):
+        host = (target.provider_data or {}).get("_matoloop", {})
+        if target.error_code and target.error_run_id:
+            run = await db.get(AgentRun, target.error_run_id)
+            if not run or run.status != "failed":
+                return None
+        elif target.generation_status == "interrupted" and not host.get("redirected") and not host.get("voice"):
+            run = await db.scalar(select(AgentRun).where(
+                AgentRun.session_id == session_id, AgentRun.result_message_id == target.id,
+                AgentRun.status == "cancelled",
+            ))
+        else:
+            return None
+        if not run or run.session_id != session_id or not run.input_message_id:
             return None
         user_index = next(
             (index for index, message in enumerate(messages)
-             if message.id == failed_run.input_message_id and message.role == "user"),
+             if message.id == run.input_message_id and message.role == "user"),
             None,
         )
+        # All attempts share the original input and its per-run snapshots. A
+        # different request (including an interleaved review) still blocks retry.
         if user_index is None:
-            return None
-        # Retry deletes a suffix. Never erase another run's input or output.
+            if not paged:
+                return None
+            meta = Message.provider_data["_matoloop"]
+            anchor = (await db.execute(select(
+                Message.created_at, Message.id, meta["maxToolCallsByRun"].label("attempts"),
+            ).where(
+                Message.id == run.input_message_id, Message.session_id == session_id, Message.role == "user",
+            ))).one_or_none()
+            if anchor is None:
+                return None
+            attempts = {str(run.id), *(anchor.attempts or {})}
+            owner = meta["runId"].as_string()
+            continuation = meta["continuationRunId"].as_string()
+            conflict = await db.scalar(select(select(Message.id).where(
+                Message.session_id == session_id,
+                tuple_(Message.created_at, Message.id) > (anchor.created_at, anchor.id),
+                or_(
+                    owner.not_in(attempts),
+                    Message.error_run_id != run.id,
+                    and_(Message.role == "user", or_(continuation.is_(None), continuation.not_in(attempts))),
+                ),
+            ).exists()))
+            return None if conflict else run
+        anchor_meta = (messages[user_index].provider_data or {}).get("_matoloop", {})
+        attempts = {str(run.id), *anchor_meta.get("maxToolCallsByRun", {})}
         for message in messages[user_index + 1:]:
             metadata = (message.provider_data or {}).get("_matoloop", {})
             if (
-                metadata.get("runId") not in (None, str(failed_run.id))
-                or message.error_run_id not in (None, failed_run.id)
-                or message.role == "user"
-                and metadata.get("continuationRunId") != str(failed_run.id)
+                (metadata.get("runId") is not None and metadata["runId"] not in attempts)
+                or message.error_run_id not in (None, run.id)
+                or (message.role == "user" and metadata.get("continuationRunId") not in attempts)
             ):
                 return None
-        return failed_run, user_index
+        return run
 
     @classmethod
     async def _lock_after_cancelling_active_run(
@@ -157,11 +189,8 @@ class ChatHistoryService:
         cls,
         db: AsyncSession,
         messages: list[Message],
-        boundary_index: int,
-        *,
-        include_boundary: bool,
+        start: int,
     ) -> None:
-        start = boundary_index if include_boundary else boundary_index + 1
         removed = messages[start:]
         if not removed:
             return
@@ -216,9 +245,7 @@ class ChatHistoryService:
         )
         try:
             async with deleting_child_sessions(db, session_id, spawned_by_run_ids=run_ids):
-                await cls._delete_message_suffix(
-                    db, messages, target_index, include_boundary=True
-                )
+                await cls._delete_message_suffix(db, messages, target_index)
                 if target_index == 0 and session.title_generation_status != TitleGenerationStatus.SKIPPED.value:
                     session.title = "Neue Session"
                     session.title_generation_status = TitleGenerationStatus.PENDING.value
@@ -236,11 +263,6 @@ class ChatHistoryService:
         user_id: UUID,
         message_id: UUID,
     ) -> RetryFailedMessageResult:
-        await cls._owned_session(db, session_id, user_id, for_update=False)
-        if await cls._active_run(db, session_id) is not None:
-            raise ChatHistoryError("session.runAlreadyActive", 409)
-        await db.rollback()
-        await AgentRuntime.cancel_descendants(session_id)
         await db.execute(select(UserAccount.id).where(UserAccount.id == user_id).with_for_update(key_share=True))
         session = await cls._owned_session(db, session_id, user_id)
         if await cls._active_run(db, session_id) is not None:
@@ -254,21 +276,13 @@ class ChatHistoryService:
         )
         if source is None:
             raise ChatHistoryError("session.retryUnavailable", 409)
-        failed_run, user_index = source
-        if failed_run.automation_origin:
+        if source.automation_origin:
             await require_group_permission(db, user_id, "automations")
         before_execution = (messages[-1].provider_data or {}).get("_matoloop", {}).get("beforeExecution") is True
 
         try:
-            async with deleting_child_sessions(
-                db, session_id, spawned_by_run_ids=[failed_run.id]
-            ):
-                await cls._delete_message_suffix(
-                    db, messages, user_index, include_boundary=False
-                )
-                run = await AgentRuntime.retry(db, session, failed_run, before_execution=before_execution)
-        except (OSError, SessionStorageError) as exc:
-            raise ChatHistoryError("session.storageUnavailable", 500) from exc
+            await cls._delete_message_suffix(db, messages, -1)
+            run = await AgentRuntime.retry(db, session, source, before_execution=before_execution)
         except BaseException:
             await db.rollback()
             raise

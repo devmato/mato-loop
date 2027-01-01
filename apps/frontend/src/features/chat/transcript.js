@@ -52,8 +52,7 @@ function hasNonTextAssistantOutput(message) {
 }
 
 export function retryAvailableForMessage(message, messages = [], running = false) {
-  return message?.kind === 'runtime_error'
-    && message.retryAvailable === true
+  return message?.retryAvailable === true
     && messages.at(-1)?.id === message.id
     && !running
 }

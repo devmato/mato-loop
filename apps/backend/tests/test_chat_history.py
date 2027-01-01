@@ -47,7 +47,7 @@ async def test_undo_removes_user_message_suffix_and_returns_draft(monkeypatch) -
     )
 
     assert result.content == "Wiederherstellen"
-    remove_suffix.assert_awaited_once_with(db, messages, 2, include_boundary=True)
+    remove_suffix.assert_awaited_once_with(db, messages, 2)
     commit.assert_awaited_once_with(db)
 
 
@@ -96,7 +96,7 @@ async def test_undo_of_first_user_message_keeps_session_and_resets_generated_tit
     assert result.content == "Erster Auftrag"
     assert session.title == "Neue Session"
     assert session.title_generation_status == "pending"
-    remove_suffix.assert_awaited_once_with(db, messages, 0, include_boundary=True)
+    remove_suffix.assert_awaited_once_with(db, messages, 0)
     commit.assert_awaited_once_with(db)
 
 
@@ -120,7 +120,7 @@ async def test_undo_of_first_user_message_preserves_manual_title(monkeypatch) ->
 
 
 @pytest.mark.parametrize("before_execution", [False, True])
-async def test_retry_keeps_user_message_and_restarts_original_failed_run(monkeypatch, before_execution) -> None:
+async def test_retry_keeps_original_input_and_continuations(monkeypatch, before_execution) -> None:
     user = UserAccount(id=uuid4(), username="test", password_hash="hash")
     session = ChatSession(id=uuid4(), user_id=user.id, title="Test")
     messages = _records(session.id)[:3]
@@ -155,12 +155,12 @@ async def test_retry_keeps_user_message_and_restarts_original_failed_run(monkeyp
     )
 
     assert result.run is replacement_run
-    remove_suffix.assert_awaited_once_with(db, messages, 2, include_boundary=False)
+    remove_suffix.assert_awaited_once_with(db, messages, -1)
     retry.assert_awaited_once_with(db, session, failed_run, before_execution=before_execution)
 
 
 @pytest.mark.parametrize("foreign_role", ["user", "assistant"])
-async def test_retry_rejects_foreign_run_in_deleted_suffix(foreign_role) -> None:
+async def test_retry_rejects_interleaved_foreign_run(foreign_role) -> None:
     session_id, run_id = uuid4(), uuid4()
     original = Message(id=uuid4(), role="user", content="Original")
     failed_run = AgentRun(id=run_id, session_id=session_id, status="failed", input_message_id=original.id)

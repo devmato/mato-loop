@@ -1397,14 +1397,18 @@ describe('voice attachment composer', () => {
     chat.current = { id: 'session-1', messages: [failure] }
     const retry = vi.spyOn(chat, 'retryFailedMessage').mockResolvedValue(null)
     await nextTick()
-    await click('Anfrage erneut starten')
+    await click('Erneut versuchen')
     const message = root.querySelector('[data-message-id="failure"]')
     expect([
       message.querySelector('.chat-message__content')?.textContent,
       message.querySelector('.chat-message__content')?.getAttribute('role'),
-      message.querySelector('.chat-message__meta [aria-label="Anfrage erneut starten"]')?.getAttribute('color'),
+      message.querySelector('.chat-message__meta [aria-label="Erneut versuchen"]')?.getAttribute('color'),
       retry.mock.calls[0]?.[0]?.id
     ]).toEqual(['Die Agent-Anfrage ist fehlgeschlagen.', 'alert', 'negative', 'failure'])
+    chat.current.messages = [{ id: 'stop', role: 'assistant', generationStatus: 'interrupted', retryAvailable: true }]
+    await nextTick()
+    await click('Erneut versuchen')
+    expect(retry.mock.lastCall[0].id).toBe('stop')
   })
 
   it('keeps the previous assistant reply unchanged while submitting the next message', async () => {

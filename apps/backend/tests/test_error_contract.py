@@ -48,12 +48,12 @@ def test_chat_history_errors_have_controlled_fallbacks() -> None:
     assert describe_error("session.messageNotFound").message == "The chat message was not found."
     assert (
         describe_error("session.retryUnavailable").message
-        == "The failed response can no longer be retried."
+        == "This request can no longer be resumed."
     )
     assert (
         describe_error("tool.executionInterrupted").message
-        == "The tool execution was interrupted and its outcome is unknown. Do not infer success or "
-        "failure without verification."
+        == "The tool execution was interrupted and its outcome is unknown. Verify the current state "
+        "before repeating the action. If you cannot verify it, ask the user before repeating it."
     )
     assert (
         describe_error("tool.cursorInvalid").message

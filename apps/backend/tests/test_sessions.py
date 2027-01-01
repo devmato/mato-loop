@@ -1844,7 +1844,7 @@ async def test_session_payload_marks_latest_restart_error_retryable(input_outsid
     db.scalars.side_effect = [messages, summaries, todo_messages]
     db.scalar.side_effect = [session, None, None, False] if input_outside_page else [session, None, None]
     input_result = MagicMock()
-    input_result.one_or_none.return_value = SimpleNamespace(created_at=created_at, id=user_message.id)
+    input_result.one_or_none.return_value = SimpleNamespace(created_at=created_at, id=user_message.id, attempts={})
     lightweight = history_preview and first_view
     db.execute.side_effect = [anchors, direct_links, no_automation_links] + (
         [input_result] if input_outside_page else []

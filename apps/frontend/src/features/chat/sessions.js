@@ -14,6 +14,7 @@ import { SESSION_PAGE_SIZE, ACTIVE_TITLE_GENERATION_STATUSES, compareMessages, m
 import { useSessionTabsStore } from './session-tabs-store'
 import { awaitSessionPage, waitForPage } from './session-load'
 import { modelSwitchPolicy } from './session-model'
+import { retryAvailableForMessage } from './transcript'
 import { useConfirm } from 'src/composables/confirm'
 import { useProviderStore } from 'src/features/providers/store'
 import { useSessionTemplateStore } from 'src/features/settings/session-templates-store'
@@ -1381,7 +1382,8 @@ export const sessionsActions = {
     },
     async retryFailedMessage(message) {
       const session = this.current
-      if (!session || this.loading || this.transcriptUnverified || message?.kind !== 'runtime_error' || this.historyActionPending) return null
+      if (!session || this.loading || this.transcriptUnverified || this.historyActionPending
+        || !retryAvailableForMessage(message, session.messages, this.running)) return null
       this.historyActionPending = true
       try {
         let data
@@ -1425,8 +1427,7 @@ export const sessionsActions = {
           activeDurationRunning: data.activeDurationRunning,
           activeTimingRevision: data.activeTimingRevision
         } : null
-        // Retry deletes a suffix which may include our page cursor and inputs
-        // outside this page. Replace canonical history instead of merging it.
+        // Replace the page so the old terminal message cannot survive a merge.
         const version = this.sessionLoadVersion
         let updatedSession = recoveredSession
         try {

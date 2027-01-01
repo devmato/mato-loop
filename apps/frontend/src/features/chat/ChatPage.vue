@@ -865,9 +865,9 @@ async function retryMessage(message) {
   const sessionId = chat.current?.id
   const version = chat.sessionLoadVersion
   const accepted = await confirm(
-    'Die Anfrage wird erneut gestartet. Bereits ausgeführte Aktionen werden nicht rückgängig gemacht '
-      + 'und können erneut ausgeführt werden.',
-    'Antwort erneut versuchen?',
+    'Der Agent arbeitet mit den gespeicherten Zwischenergebnissen weiter. '
+      + 'Bereits ausgeführte Aktionen bleiben bestehen. Prüfe bei unklarem Ausgang, ob sie schon erfolgt sind.',
+    'Anfrage fortsetzen?',
     { okLabel: 'Erneut versuchen', okColor: 'primary' }
   )
   if (!accepted || chat.current?.id !== sessionId || chat.sessionLoadVersion !== version || chat.transcriptUnverified) return

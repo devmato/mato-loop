@@ -672,13 +672,13 @@ class AgentRuntime:
     ) -> AgentRun:
         if blocked := await session_work_blocked(db, chat_session):
             raise AgentRunError(blocked)
-        if failed_run.session_id != chat_session.id or failed_run.status != "failed":
+        if failed_run.session_id != chat_session.id or failed_run.status not in {"failed", "cancelled"}:
             raise AgentRunError("session.retryUnavailable")
         from mato_loop_backend.agent.shell_job_delivery import is_shell_continuation
 
         anchor = await db.get(Message, failed_run.input_message_id) if failed_run.input_message_id else None
         if is_shell_continuation(failed_run, anchor):
-            # Normal retry would revalidate the earlier user command and replace its history suffix.
+            # A shell wakeup is not a user request.
             raise AgentRunError("session.retryUnavailable")
         await cls._ensure_user_active(db, chat_session.user_id, for_update=True)
         from mato_loop_backend.sessions.service import SessionServiceError
@@ -788,8 +788,8 @@ class AgentRuntime:
                     **(input_message.provider_data or {}),
                     "_matoloop": {**metadata, "executionStarted": True},
                 }
-            if "maxToolCalls" in metadata and str(failed_run.id) not in metadata.get("maxToolCallsByRun", {}):
-                agent_run_support._snapshot_tool_call_limit(input_message, failed_run.id, metadata["maxToolCalls"])
+            if str(failed_run.id) not in metadata.get("maxToolCallsByRun", {}):
+                agent_run_support._snapshot_tool_call_limit(input_message, failed_run.id, metadata.get("maxToolCalls"))
             agent_run_support._snapshot_tool_call_limit(input_message, run.id, profile.max_tool_calls if profile is not None else 25)
             run.input_message_id = input_message.id
             # Retried Git commands may need to wake the computer before this FK is inserted.
@@ -1785,6 +1785,7 @@ class AgentRuntime:
                 role="tool",
                 content=content,
                 tool_call_id=tool_call_id,
+                created_at=datetime.now(UTC),
                 trust_level=assistant.trust_level,
                 provider_data={"_matoloop": {
                     "runId": str(run_id), "fileOutputsPending": True,

@@ -102,6 +102,10 @@ def run_records(records, run, *, other_runs=()):
     pairs = ToolPairs.for_view(records)
     excluded = set()
     owner = run_id = str(run.id)
+    # Earlier attempts on this input are not parallel reviews. Keep their
+    # original run IDs for exact tool pairing and permission checks.
+    anchor = (records[input_index].provider_data or {}).get("_matoloop", {})
+    attempts = {run_id, *anchor.get("maxToolCallsByRun", {})}
     start = 0 if other_runs else input_index + 1
     for index in range(start, len(records)):
         item = records[index]
@@ -113,14 +117,14 @@ def run_records(records, run, *, other_runs=()):
                 continue
         else:
             source = metadata.get("source")
-            other_voice = metadata.get("voice") and metadata.get("continuationRunId") != run_id
+            other_voice = metadata.get("voice") and metadata.get("continuationRunId") not in attempts
             if other_voice or (item.role == "user" and isinstance(source, dict)
                                and source.get("type") == "sessionHandoff" and source.get("noteOnly") is True):
                 excluded.add(item.id)
                 continue
             if item.role == "user":
                 owner = metadata.get("continuationRunId") or metadata.get("requestId") or run_id
-        foreign = (metadata.get("runId") or owner) != run_id
+        foreign = (metadata.get("runId") or owner) not in attempts
         if foreign and item.tool_calls:
             results = pairs.results.get(item.id, {})
             if index < input_index and len(results) == len(item.tool_calls):
