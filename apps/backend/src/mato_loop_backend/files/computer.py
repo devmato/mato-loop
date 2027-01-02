@@ -116,8 +116,8 @@ class ComputerStorage:
         if result.size != len(data) or result.sha256 != hashlib.sha256(data).hexdigest():
             raise ExecutionClientError("executionAgent.protocolError")
 
-    async def mkdir(self, path: str) -> None:
-        await self._call("filesystem.mkdir", path, WorkspacePathResult, parents=False)
+    async def mkdir(self, path: str, *, parents: bool = False) -> None:
+        await self._call("filesystem.mkdir", path, WorkspacePathResult, parents=parents)
 
     async def delete(self, path: str, recursive: bool) -> None:
         await self._call("filesystem.delete", path, WorkspaceDeleteResult, recursive=recursive)

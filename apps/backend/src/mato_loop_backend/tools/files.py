@@ -25,7 +25,9 @@ from mato_loop_backend.execution import (
     WorkspacePatchResult,
     WorkspaceReadResult,
     WorkspaceWriteResult,
+    execution_agent_connections,
 )
+from mato_loop_backend.execution.paths import parent, session_temporary_directory
 from mato_loop_backend.execution.protocol import FILESYSTEM_GREP_OPERATION
 from mato_loop_backend.files.adapters import (
     SessionStorageAdapter,
@@ -64,7 +66,11 @@ from mato_loop_backend.media.processing import (
 )
 from mato_loop_backend.media.video_processing import claimed_video_format
 from mato_loop_backend.models import Message, MessageAttachment
-from mato_loop_backend.permissions.policy import administrator_permission
+from mato_loop_backend.permissions.policy import (
+    PermissionDecision,
+    PermissionRequest,
+    administrator_permission,
+)
 from mato_loop_backend.providers.base import (
     MAX_PROVIDER_IMAGE_BYTES,
     MAX_PROVIDER_PDF_PAGES,
@@ -698,7 +704,7 @@ async def _render_html(arguments: RenderHtmlArguments, context: ToolContext) -> 
 async def _authorize_mutation(
     arguments: WriteFileArguments | EditFileArguments | CreateDirectoryArguments | DeletePathArguments,
     context: ToolContext, path: str, action: str, label: str,
-) -> ToolResult | None:
+) -> PermissionRequest | ToolResult:
     capability = "session.files.write" if arguments.root == "session" else "filesystem.write"
     if isinstance(arguments, DeletePathArguments):
         capability = "filesystem.delete"
@@ -716,7 +722,50 @@ async def _authorize_mutation(
             action_kind=action, action_label=label,
         )
         allowed = await tools_access.allow(context, request)
-    return None if allowed else ToolResult.error("permission.denied")
+    return request if allowed else ToolResult.error("permission.denied")
+
+
+async def _ensure_temporary_parent(
+    context: ToolContext, adapter: ComputerStorage, path: str, *authorized: PermissionRequest,
+) -> None:
+    info = execution_agent_connections.system_info(adapter.client.agent_id)
+    if info is None or not info.temporary_directory or not adapter.client.supports("filesystem.mkdir"):
+        return
+    directory = session_temporary_directory(info.temporary_directory, context.session.id)
+    if parent(path) != directory:
+        return
+    # An exact file approval does not authorize creation of its parent.
+    request = files_access.filesystem_permission(
+        context, root="workspace", path=directory, capability="filesystem.write",
+        action_kind="create_directory", action_label="Temporären Arbeitsordner erstellen",
+    )
+    decision = await context.ask_handler(request, check_only=True)
+    if decision == PermissionDecision.ALLOW:
+        return await adapter.mkdir(directory, parents=True)
+    if decision != PermissionDecision.ASK:
+        return
+
+    # Ask for creation only if the directory is missing.
+    read = files_access.filesystem_permission(
+        context, root="workspace", path=directory, capability="filesystem.read",
+        action_kind="read", action_label="Temporären Arbeitsordner prüfen",
+    )
+    if await context.ask_handler(read, check_only=True) != PermissionDecision.ALLOW:
+        return
+    try:
+        await adapter.stat(directory)
+        return
+    except ExecutionClientError as exc:
+        if exc.code != "file.pathNotFound":
+            raise
+
+    if not await tools_access.allow(context, request):
+        raise ExecutionClientError("permission.denied")
+    # A separate directory approval may have revoked an earlier permission.
+    for prior in authorized:
+        if await context.ask_handler(prior, check_only=True) not in {PermissionDecision.ALLOW, PermissionDecision.ASK}:
+            raise ExecutionClientError("permission.denied")
+    await adapter.mkdir(directory, parents=True)
 
 
 async def _write_file(arguments: WriteFileArguments, context: ToolContext) -> ToolResult:
@@ -752,12 +801,12 @@ async def _change_text(
         path = files_access.file_path(context, root, path)
         if await files_access.active_file_is_dirty(context, root, path):
             return ToolResult.error("file.activeDirty", field="path")
-        error = await _authorize_mutation(
+        authorization = await _authorize_mutation(
             arguments, context, path, "edit_file" if editing else "write_file",
             "Datei bearbeiten" if editing else "Datei schreiben",
         )
-        if error is not None:
-            return error
+        if isinstance(authorization, ToolResult):
+            return authorization
 
     content = edit = None
     if editing:
@@ -798,6 +847,7 @@ async def _change_text(
         elif edit is not None:
             result = await adapter.edit(path, *edit, replace_all)
         else:
+            await _ensure_temporary_parent(context, adapter, path, authorization)
             result = await adapter.upsert(path, content)
         size, digest = result.size, result.sha256
         actions = files_access.workspace_file_action(context, operation, path, size)
@@ -998,12 +1048,12 @@ async def _change_path(
         if files_access.delegated_session_files(context, root):
             return ToolResult.unavailable("main_session_required")
         path = files_access.file_path(context, root, path)
-        error = await _authorize_mutation(
+        authorization = await _authorize_mutation(
             arguments, context, path, "delete_path" if deleting else "create_directory",
             "Pfad löschen" if deleting else "Ordner erstellen",
         )
-        if error is not None:
-            return error
+        if isinstance(authorization, ToolResult):
+            return authorization
     if recheck:
         await recheck()
     adapter = store if store is not None else _storage(context, root)
@@ -1084,6 +1134,8 @@ async def _transfer_path(
     if recheck:
         await recheck()
     adapter = _storage(context, dst)
+    if not move and isinstance(adapter, ComputerStorage):
+        await _ensure_temporary_parent(context, adapter, destination, source_request, destination_request)
     copied = None
     if cross_root:
         copied = await copy_file(_storage(context, src), source, adapter, destination, MAX_EXPORT_BYTES,
@@ -1195,8 +1247,8 @@ RENDER_HTML = ToolDefinition(
 
 WRITE_FILE = ToolDefinition(
             "write_file",
-            "Write UTF-8 in an existing folder: content, protected_content or data_ref. "
-            "Partial changes: edit_file. Elevated: computer only.",
+            "Write UTF-8: content, protected_content or data_ref. Existing folder or temporaryDirectory. "
+            "Edits: edit_file. Elevated: computer only.",
             WriteFileArguments,
             _write_file,
             tool_type="shared",
@@ -1258,7 +1310,7 @@ DELETE_PATH = ToolDefinition(
 
 COPY_PATH = ToolDefinition(
             "copy_path",
-            "Copy to exact new destination path; no overwrite.",
+            "Copy to exact new destination path; no overwrite. For shell use, copy attachments from files to computer.",
             CopyPathArguments,
             _transfer_path,
             tool_type="shared",

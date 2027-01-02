@@ -3178,7 +3178,7 @@ def test_computer_runtime_prompt_reports_selected_binding() -> None:
     assert '"operatingSystem": "Linux"' in first and "Fixture CPU" not in first
     system = general_system_prompt(session)
     assert "Use temporaryDirectory for scratch files and temporary program output" in system
-    assert "create it only if missing and authorized" in system
+    assert "copy_path and write_file create it when authorized" in system
     assert '"temporaryDirectoryWritable": false' in without_temporary
     assert f'"id": "{agent_id}"' in first
     assert first != computer_runtime_prompt(session.id, **{**options, "execution_agent_id": uuid4()})
@@ -3568,8 +3568,9 @@ def test_system_prompt_describes_managed_file_roots() -> None:
     assert "file.accessDenied is not permission.userDenied" not in prompt
     assert "revisioned" not in prompt
     assert "If no computer directory is selected, use root=files." in prompt
-    from mato_loop_backend.tools.files import PROVIDE_FILE
+    from mato_loop_backend.tools.files import COPY_PATH, PROVIDE_FILE
 
+    assert "copy attachments from files to computer" in COPY_PATH.description
     assert "new archive" not in prompt
     assert "Pass source paths, not a new archive" in PROVIDE_FILE.description
     assert "Skip attachments already shown with downloads" in PROVIDE_FILE.description

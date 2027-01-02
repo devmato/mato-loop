@@ -184,6 +184,8 @@ Dateiaktionen außerhalb des aktuellen Arbeitsordners benötigen außerdem die p
 
 Der eigene Session-Tempordner ist standardmäßig lesbar. **Agentenprofil > Temporären Arbeitsordner automatisch freigeben** ergänzt Schreibzugriff; Plan, Build und Sysadmin aktivieren ihn standardmäßig. Unter Linux liegt er unter `/tmp/mato-loop/<session-id>/`, unter Windows im entsprechenden Unterordner des Agent-Tempverzeichnisses.
 
+Wenn der Agent eine Datei direkt in den eigenen Session-Tempordner kopiert oder schreibt, legt er den Ordner bei Bedarf mit der passenden Freigabe an. Das gilt nicht für weitere Unterordner.
+
 Löschen und fremde Sessionordner benötigen normale Dateirechte. Computersperren, Toolverbote, sensible Zugriffe und Delegationsgrenzen gelten weiter. Ältere Agents ohne gemeldeten Tempbereich erhalten keine zusätzliche Freigabe. Plan verwendet diesen Bereich nur für Analyseprüfungen, nicht für Implementierung. Lege dort keine Secrets ab.
 
 ## Terminal öffnen

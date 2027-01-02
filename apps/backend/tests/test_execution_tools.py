@@ -39,6 +39,7 @@ from mato_loop_backend.execution import (
     ShellInspectResult,
     WorkspaceDeleteResult,
     WorkspacePatchResult,
+    WorkspacePathResult,
     WorkspaceReadResult,
     WorkspaceWriteResult,
     shell_jobs,
@@ -1019,6 +1020,37 @@ async def test_workspace_directory_read_grants_only_that_directory(tmp_path) -> 
             "/etc",
         ),
     )
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_copy_attachment_creates_session_temp_directory(tmp_path, monkeypatch, approved) -> None:
+    client = FakeExecutionClient({}, {"filesystem.mkdir", "filesystem.import", "filesystem.stat"})
+    context = _context(tmp_path, ToolCall("copy", "copy_path", {}), client)
+    base = "/tmp/mato-loop"
+    directory = f"{base}/{context.session.id}"
+    monkeypatch.setattr(
+        "mato_loop_backend.execution.execution_agent_connections.system_info",
+        lambda _: SystemInfo(temporary_directory=base),
+    )
+
+    def authorize(request, *, check_only=False):
+        if request.action_kind != "create_directory":
+            return PermissionDecision.ALLOW
+        if check_only:
+            return PermissionDecision.ASK
+        return PermissionDecision.ALLOW if approved else PermissionDecision.USER_DENIED
+
+    context.ask_handler.side_effect = authorize
+    client.responses["filesystem.stat"] = Mock(side_effect=ExecutionClientError("file.pathNotFound"))
+    client.responses["filesystem.mkdir"] = WorkspacePathResult(path=directory)
+    client.write_bytes = AsyncMock(return_value=WorkspaceWriteResult(path=f"{directory}/a", size=1, sha256="a" * 64))
+    context.root_files.write_file("session", "a", "x")
+    context.tool_call = ToolCall("copy", "copy_path", {
+        "source_root": "files", "source_path": "a", "destination_root": "computer", "destination_path": f"{directory}/a",
+    })
+    result = await _tools(client.operations).execute(context.tool_call, context)
+    created = ("filesystem.mkdir", {"path": directory, "parents": True}) in client.requests
+    assert (created, client.write_bytes.called, result.is_error) == (approved, approved, not approved)
 
 
 async def test_workspace_write_uses_upsert_without_model_revision(tmp_path) -> None:
