@@ -123,6 +123,26 @@ async def source(request):
         await engine.dispose()
 
 
+@pytest.mark.parametrize("start", [-1, 2, 1])
+async def test_rollback_keeps_compaction_until_its_boundary_is_removed(source, start, monkeypatch):
+    from mato_loop_backend.agent import background_compaction as bg
+    from mato_loop_backend.chat_history import ChatHistoryService
+
+    db, session, messages = source.db, source.session, source.messages
+    messages.extend([Message(session_id=session.id, role=role, content="Later") for role in ("user", "assistant")])
+    db.add_all(messages[2:])
+    await db.flush()
+    monkeypatch.setattr(bg, "AsyncSessionFactory", lambda: AsyncSession(db.bind, join_transaction_mode="create_savepoint"))
+    worker = bg.BackgroundCompactions()
+    scope = session.user_id, session.id
+    draft = bg.CompactionDraft(messages[0].id, messages[1].id, None, 1)
+    worker.start(scope, draft, AsyncMock(return_value=bg.SummaryResult("Ready", None)))
+    await draft.task
+    assert await worker.load(db, scope)
+    await ChatHistoryService._delete_message_suffix(db, messages, start)
+    assert (await worker.load(db, scope) is not None) == (start != 1)
+
+
 async def test_turn_settings_keep_memory_scoped_and_fresh(source):
     from mato_loop_backend.settings import InstanceLimits
 

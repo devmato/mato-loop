@@ -194,12 +194,19 @@ class ChatHistoryService:
         removed = messages[start:]
         if not removed:
             return
+        from mato_loop_backend.agent.background_compaction import background_compactions
         from mato_loop_backend.memory.session_summaries import invalidate_summaries
 
-        await invalidate_summaries(db, removed[0].session_id)
+        session_id = removed[0].session_id
+        removed_ids = {message.id for message in removed}
+        await invalidate_summaries(db, session_id)
+        # A suffix deletion cannot affect a completed prefix if both anchors survive.
+        await background_compactions.clear(db, ChatSession.id == session_id,
+                                           ChatSession.compaction_draft["keep_id"].as_string().in_(list(map(str, removed_ids))))
+        background_compactions.discard_sessions({session_id}, removed_ids)
         await db.execute(
             delete(Message)
-            .where(Message.id.in_([message.id for message in removed]))
+            .where(Message.id.in_(removed_ids))
             .execution_options(synchronize_session=False)
         )
 

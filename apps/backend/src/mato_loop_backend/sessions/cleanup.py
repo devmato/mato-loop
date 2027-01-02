@@ -116,10 +116,6 @@ async def deleting_child_sessions(
                     logger.exception("Could not restore child session storage")
         raise
     else:
-        # Undo and retry also invalidate the parent preview, but not its session secrets.
-        from mato_loop_backend.agent.background_compaction import background_compactions
-
-        background_compactions.discard_sessions({session_id})
         session_secrets.clear_sessions([child_id for child_id, _ in children])
         await asyncio.to_thread(storage.forget_sessions, [child_id for child_id, _ in children])
         for _, _, tree in trashed:

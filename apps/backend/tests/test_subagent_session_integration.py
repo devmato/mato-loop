@@ -188,7 +188,7 @@ async def test_completed_compaction_survives_restart(tree, monkeypatch):
     monkeypatch.setattr("mato_loop_backend.agent.background_compaction.AsyncSessionFactory", factory)
     session, run, message = tree.records[0]
     scope = session.user_id, session.id
-    draft = CompactionDraft(message.id, run.result_message_id, None, "prefix", set())
+    draft = CompactionDraft(message.id, run.result_message_id, None, 1)
     registry = BackgroundCompactions()
     registry.start(scope, draft, AsyncMock(return_value=SummaryResult("Prepared", None)))
     await asyncio.wait((draft.task,))

@@ -108,6 +108,10 @@ async def build_turn_context(
                                       "triggerTokens": threshold,
                                   })
 
+    def on_draft(payload: dict[str, int | str]) -> None:
+        schedule_diagnostic_event(user_id, "context.compaction.draft", component="agent",
+                                  session_id=session_id, run_id=run_id, payload=payload)
+
     async def summarize(source, output_tokens, prefixes, background) -> SummaryResult:
         if noninteractive_policy(run) is not None:
             raise ContextError("agent.contextWindowExceeded")
@@ -314,6 +318,7 @@ async def build_turn_context(
                     preview_cache=preview_cache,
                     force_checkpoint=force_checkpoint,
                     on_compaction=on_compaction if diagnostics else None,
+                    on_draft=on_draft if diagnostics else None,
                     background_enabled=background_enabled,
                 )
                 memory_count = candidate_memory_count

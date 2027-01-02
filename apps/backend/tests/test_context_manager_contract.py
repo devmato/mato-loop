@@ -5371,15 +5371,20 @@ def draft_store(monkeypatch):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     stored = {}
-    monkeypatch.setattr(background_compactions, "save", AsyncMock(side_effect=lambda scope, draft, rev: stored.update({scope: draft})))
-    monkeypatch.setattr(background_compactions, "load", AsyncMock(side_effect=lambda db, scope: stored.get(scope)))
+    load = background_compactions.load
+
+    async def lookup(db, scope, decision):
+        return stored.get(scope) or await load(db, scope, decision)
+
+    monkeypatch.setattr(background_compactions, "save", AsyncMock(side_effect=lambda scope, draft: stored.update({scope: draft})))
+    monkeypatch.setattr(background_compactions, "load", lookup)
 
 
 @pytest.mark.parametrize("changed,discard", [
     (None, None), ("provider", None), ("model", None), ("overflow", None),
-    ("history", "history-changed"), ("anchor", "anchor-missing"), ("gap", "unsafe-prefix"),
+    ("history", "history-changed"), ("anchor", "anchor-missing"), ("gap", "unsafe-prefix"), ("no-progress", None),
     ("failure", "TimeoutError"), ("cancelled", "cancelled"),
-    ("oversized", "oversized"), ("tail", None), ("budget", "no-room"), ("rollback", None),
+    ("oversized", None), ("tail", None), ("budget", None), ("extend", None), ("shrink", None), ("rollback", None),
 ])
 async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(changed, discard, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
@@ -5391,9 +5396,10 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
     db = AsyncMock(spec=AsyncSession)
     db.scalar.return_value = None
     summary = SummaryResult("Summary", None, used_prefix=True)
-    first = {"failure": TimeoutError(), "oversized": SummaryResult("x" * 8_000, None),
+    first = {"failure": TimeoutError(), "oversized": SummaryResult("x" * 8_000, None), "shrink": SummaryResult("y" * 2_000, None),
              "cancelled": asyncio.CancelledError()}.get(changed, summary)
     summarize_prefix = AsyncMock(side_effect=[first, summary])
+    decisions = []
     scope = (session.user_id, session.id)
     model = _model(context_window_tokens=10_000)
     _record_prompt(records[-1], model)
@@ -5403,14 +5409,21 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         ids = {message.get("source_message_id") for message in messages}
         if str(records[0].id) in ids:
             return 8_500 if len(records) > 4 and changed != "overflow" else 7_000
-        return 3_000 if changed == "budget" and str(records[2].id) in ids else 600
+        if str(records[2].id) in ids:
+            if changed == "shrink" and any("y" * 2_000 in m["content"] for m in messages):
+                return 10_000
+            if changed in {"extend", "no-progress"}:
+                return 10_000
+            if changed == "budget":
+                return 6_000
+        return 600
 
     async def build():
         return await ContextManager.build(
             db, chat_session=session, history=await ContextManager.history(db, session.id, records, canonical),
             system_prompt="System",
             model=model, settings=_settings(), estimate_request=estimate,
-            summarize=summarize_prefix, background_enabled=True,
+            summarize=summarize_prefix, background_enabled=True, on_draft=decisions.append,
             force_checkpoint=changed == "overflow" and len(records) > 4,
         )
 
@@ -5422,7 +5435,7 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         assert summarize_prefix.await_args.args[-1] is True
         records[-1].created_at -= timedelta(minutes=10)  # A cold prompt cache does not invalidate a draft.
         if changed == "history":
-            records[0].content = "Edited question"
+            records.insert(1, _message(session.id, "user", "Previously missing turn"))
         elif changed == "provider":
             model.provider_id = uuid4()
         elif changed == "model":
@@ -5431,7 +5444,13 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
             records[2] = _message(session.id, "user", "Replacement")
         elif changed == "tail":
             records[3].content = "x" * 3_500
-        records.append(_message(session.id, "user", "Newest question"))
+        if changed == "no-progress":
+            records.append(_message(session.id, "assistant", "Still working"))
+            with pytest.raises(ContextError, match="agent.contextWindowExceeded"):
+                await build()
+            summarize_prefix.assert_awaited_once()
+            return
+        records.append(_message(session.id, "assistant" if changed == "shrink" else "user", "Newest question"))
         if changed == "gap":
             canonical = [records[0], _message(session.id, "user", "Parallel run"), *records[1:]]
         if changed == "rollback":
@@ -5441,17 +5460,25 @@ async def test_background_compaction_reuses_only_an_unchanged_completed_prefix(c
         projection = await build()
         assert scope not in background_compactions.drafts
         assert projection.preparation.get("backgroundDiscardReason") == discard
-        covered = 0 if changed == "gap" else 3 if discard else 1
+        if changed == "extend":
+            source, _, prefixes, _ = summarize_prefix.await_args.args
+            text = source(20_000)
+            assert not prefixes and "PREVIOUS SUMMARY\nSummary" in text and "Intermediate question" in text and "Old question" not in text
+        if changed == "shrink":
+            assert 1 < summarize_prefix.await_args.args[1] < 2_000
+        generated = changed in {"extend", "shrink"}
+        assert decisions[-1]["outcome"] == ("foreground" if discard else "extended" if generated else "reused")
+        covered = 0 if changed == "gap" else len(records) - 2 if discard or changed == "extend" else 1
         assert projection.context_summary.covered_through_message_id == records[covered].id
-        assert summarize_prefix.await_count == 1 + int(discard is not None)
-        assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"]
+        assert summarize_prefix.await_count == 1 + int(discard is not None or generated)
+        assert checkpoint_header(projection.context_summary.content)["acceptedPrefix"] == (changed != "oversized")
         assert [m["source_message_id"] for m in projection.messages if m.get("source_message_id")] == [
             str(item.id) for item in records[covered + 1:]]
     finally:
         background_compactions.discard(scope)
 
 
-@pytest.mark.parametrize("case", ["ready", "headroom", "oversized", "edited"])
+@pytest.mark.parametrize("case", ["ready", "headroom", "oversized", "replaced"])
 async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monkeypatch, case, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
@@ -5468,14 +5495,14 @@ async def test_rotation_uses_only_a_ready_fitting_checkpoint_under_pressure(monk
     records = [_message(session.id, "user", "x" * 26_000), _message(session.id, "assistant", "Earlier"),
                _message(session.id, "user", "More"), _message(session.id, "assistant", "Done")]
     _record_prompt(records[-1], model)
-    summarize = AsyncMock(return_value=SummaryResult("Summary" if case != "oversized" else "z" * 30_000, None))
+    summarize = AsyncMock(return_value=SummaryResult("Summary" if case != "oversized" else "z" * 65_000, None))
     monkeypatch.setattr(service_module, "_read_media_sources", lambda refs: [png()] * len(refs))
     try:
         await _build_context(db, chat_session=session, records=records, system_prompt="System", tool_schemas=[],
                              model=model, settings=_settings(), summarize=summarize, background_enabled=True)
         await asyncio.wait((background_compactions.drafts[scope].task,))
-        if case == "edited":
-            records[0].content += " changed"
+        if case == "replaced":
+            records[0] = _message(session.id, "user", records[0].content)
         records.extend([_message(session.id, "user", "Images"), _message(session.id, "assistant", "Seen"),
                         _message(session.id, "user", "Compare" if case == "headroom" else "y" * 6_500)])
         for i, record in enumerate([records[-3]] * 8 + [records[-1]]):
@@ -5542,6 +5569,8 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
         if not started.is_set():
             started.set()
             await release.wait()
+            assert prefixes and all("restricted text" in str(prefix().request.messages) for prefix in prefixes)
+            assert "restricted text" in source(20_000)
             if change == "revoked":
                 current.clear()
             return SummaryResult("Prepared", None)
@@ -5567,19 +5596,21 @@ async def test_pending_compaction_requires_complete_authorized_history(monkeypat
         tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
         projection = await asyncio.wait_for(build(system_prompt="Changed", tool_schemas=tools, force_checkpoint=True,
                                                   on_compaction=lambda *_: release.set()), 5)
-        if change in {"schema", "reload", "save-timeout"}:
+        if change != "missing-result":
             assert projection.preparation["backgroundCompaction"] == "reused"
             assert "Prepared" in projection.context_summary.content
+            recent = projection.context_summary.content.partition("<recent-context>")[2]
+            assert ("restricted text" in recent) == (change in {"schema", "save-timeout"})
         else:
-            assert projection.preparation["backgroundDiscardReason"] == ("access-revoked" if change == "revoked" else "unsafe-prefix")
+            assert projection.preparation["backgroundDiscardReason"] == "unsafe-prefix"
             assert "Fallback" in projection.context_summary.content
             assert "restricted text" not in projection.context_summary.content
     finally:
         background_compactions.discard((session.user_id, session.id))
 
 
-@pytest.mark.parametrize("failure", ["none", "always", "storage", "refresh", "pending"])
-async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures(failure, draft_store):
+@pytest.mark.parametrize("failure", ["none", "always", "storage"])
+async def test_background_compaction_keeps_one_draft_and_retries_only_failures(failure, draft_store):
     from mato_loop_backend.agent.background_compaction import background_compactions
 
     if failure == "storage":
@@ -5594,11 +5625,7 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
     _record_prompt(records[-1], model, 2_000)
     summary = SummaryResult("Summary", None)
 
-    async def pending(*args):
-        await asyncio.Event().wait()
-
-    summarize = AsyncMock(side_effect={"always": TimeoutError(), "refresh": [summary, TimeoutError()]}.get(failure),
-                          return_value=summary)
+    summarize = AsyncMock(return_value=summary, side_effect=TimeoutError() if failure == "always" else None)
 
     async def build(force=False):
         return await ContextManager.build(
@@ -5610,27 +5637,24 @@ async def test_background_compaction_refreshes_on_new_prefix_and_limits_failures
 
     try:
         for index in range(3):
-            text = "x" * 6_500 if index == 1 and failure not in {"always", "storage"} else "Next"
+            text = "x" * 6_500 if index == 1 else "Next"
             records.extend([_message(session.id, "user", text), _message(session.id, "assistant", "Answer")])
             _record_prompt(records[-1], model)
             if not index:
                 records[-1].created_at -= timedelta(minutes=5)
                 assert (await build()).preparation["backgroundSkipReason"] == "cold-cache"
                 _record_prompt(records[-1], model)
-            if failure == "pending" and index == 2:
-                summarize.side_effect = pending
-                await build()
-                break
             projection = await build()
             if (draft := background_compactions.drafts.get(scope)) and draft.task:
                 await asyncio.wait((draft.task,))
-        if failure in {"refresh", "pending"}:
-            assert (await asyncio.wait_for(build(force=True), 2)).preparation["backgroundCompaction"] == "reused"
-        elif failure in {"always", "storage"}:
+        if failure == "always":
             assert projection.preparation["backgroundSkipReason"] == "failure-limit"
+            assert summarize.await_count == 2
         else:
-            assert projection.preparation["backgroundCompaction"] == "started"
-        assert summarize.await_count == 2
+            projection = await build(force=True)
+            assert projection.preparation["backgroundCompaction"] == "reused"
+            assert projection.context_summary.covered_through_message_id == records[1].id
+            summarize.assert_awaited_once()
     finally:
         background_compactions.discard(scope)
 
@@ -6383,7 +6407,7 @@ async def test_background_compaction_reuses_completed_batches_across_turns(follo
     db.scalar.return_value = None
     fitted = AsyncMock(return_value=SummaryResult("Continue checking.", None), side_effect=TimeoutError() if failed else None)
     model = _model(context_window_tokens=20_000)
-    model.characters_per_token = 4  # The retained batches must fit the 40% tail budget.
+    model.characters_per_token = 4
     _record_prompt(records[-3], model)
 
     async def estimate(messages):
@@ -6400,6 +6424,9 @@ async def test_background_compaction_reuses_completed_batches_across_turns(follo
 
     try:
         assert not (await build()).compacted
+        if followups:
+            # Run finalization publishes attachments after the draft captured these same tool exchanges.
+            _attach_image(records[2])
         records.extend(_tool_segment(session.id, 4)[:3 if followups else 2])
         for i in range(followups):
             records.extend([_message(session.id, "assistant", "Done"), _message(session.id, "user", f"Next {i}")])

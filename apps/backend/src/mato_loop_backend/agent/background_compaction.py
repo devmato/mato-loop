@@ -66,8 +66,7 @@ class CompactionDraft:
     first_id: UUID
     keep_id: UUID
     checkpoint_id: UUID | None
-    history_digest: str
-    skill_ids: set[UUID]
+    covered_count: int | None = None
     failures: int = 0
     task: asyncio.Task[SummaryResult] | None = None
     result: SummaryResult | None = None
@@ -94,7 +93,9 @@ class BackgroundCompactions:
             compaction_draft=None, updated_at=ChatSession.updated_at,
         ).execution_options(synchronize_session=False))
 
-    async def load(self, db: AsyncSession, scope: Scope) -> CompactionDraft | None:
+    async def load(self, db: AsyncSession, scope: Scope, decision=None) -> CompactionDraft | None:
+        if current := self.drafts.get(scope):
+            return current
         owner = (ChatSession.user_id == scope[0], ChatSession.id == scope[1])
         data = await db.scalar(select(ChatSession.compaction_draft).where(*owner))
         if data is None or not self.enabled:
@@ -105,6 +106,8 @@ class BackgroundCompactions:
                 return stored
         except ValidationError:
             pass
+        if decision:
+            decision("discarded", "invalid-result")
         await self.clear(db, *owner, ChatSession.compaction_draft == data)
         return None
 
@@ -124,41 +127,40 @@ class BackgroundCompactions:
             draft.content = text
             self._notify(scope)
 
-    async def save(self, scope: Scope, draft: CompactionDraft, revision: int) -> None:
-        # A failed refresh rolls back without replacing the previous draft.
+    async def save(self, scope: Scope, draft: CompactionDraft) -> None:
         async with asyncio.timeout(2), AsyncSessionFactory() as db:
             settings = await SettingsStore.load(db, GeneralSettings, for_update=True)
             if not settings.background_compaction_enabled:
                 raise CompactionError("invalidated")
+            # Serialize with undo/retry before checking the boundary, not the unrelated Memory revision.
+            await db.scalar(select(ChatSession.id).where(ChatSession.id == scope[1]).with_for_update())
             saved = await db.execute(update(ChatSession).where(
-                ChatSession.user_id == scope[0], ChatSession.id == scope[1],
-                ChatSession.summary_source_revision == revision, ChatSession.delete_at.is_(None),
+                ChatSession.user_id == scope[0], ChatSession.id == scope[1], ChatSession.delete_at.is_(None),
+                select(Message.id).where(Message.session_id == scope[1], Message.id == draft.keep_id).exists(),
             ).values(compaction_draft=_DRAFT.dump_python(draft, mode="json", exclude_defaults=True), updated_at=ChatSession.updated_at))
             if not saved.rowcount:
                 raise CompactionError("invalidated")
             if (worker := self.drafts.get(scope)) and worker.task is asyncio.current_task():
                 await db.commit()
 
-    def start(self, scope: Scope, draft: CompactionDraft, summarize: Callable[[], Coroutine],
-              *, replacing: CompactionDraft | None = None, source_revision: int = 0) -> bool:
+    def start(self, scope: Scope, draft: CompactionDraft, summarize: Callable[[], Coroutine], *, decision=None) -> bool:
         current = self.drafts.get(scope)
-        if not self.enabled or (current and current is not replacing):
+        if not self.enabled or (current and (current.task or current.result)):
             return False
-        if replacing:
-            if replacing.task is not None:
-                return False
-            draft.failures = replacing.failures
+        if current:
+            draft.failures = current.failures
 
         async def prepare() -> SummaryResult:
             result = await summarize()
-            if result and not result.is_fallback and result.content.strip():
-                try:
-                    await self.save(scope, replace(draft, result=result, task=None, content=""), source_revision)
-                except CompactionError:
-                    raise  # An invalidated draft must not reach a waiting turn.
-                except Exception as exc:
-                    draft.failure_reason = "storage-error"
-                    logging.getLogger(__name__).warning("Could not store compaction draft: %s", type(exc).__name__)
+            if not result or result.is_fallback or not result.content.strip():
+                raise CompactionError("invalid-result")
+            try:
+                await self.save(scope, replace(draft, result=result, task=None, content=""))
+            except CompactionError:
+                raise  # An invalidated draft must not reach a waiting turn.
+            except Exception as exc:
+                draft.failure_reason = "storage-error"
+                logging.getLogger(__name__).warning("Could not store compaction draft: %s", type(exc).__name__)
             return result
 
         task = asyncio.create_task(prepare())
@@ -171,59 +173,50 @@ class BackgroundCompactions:
             error = None if done.cancelled() else done.exception()
             if error:
                 logging.getLogger(__name__).info("Background compaction unavailable: %s", type(error).__name__)
-            draft = self.drafts.get(scope)
-            if draft and draft.task is done:
-                # Never retain worker context or exception tracebacks for the life of a chat.
-                draft.task = None
-                draft.content = ""
-                result = done.result() if not done.cancelled() and not error else None
-                if result and not result.is_fallback and result.content.strip():
-                    # Keep retry metadata on storage failure, but deliver the result only to existing waiters.
-                    if draft.failure_reason:
-                        self.drafts[scope] = replace(draft, failures=draft.failures + 1)
-                    else:
-                        del self.drafts[scope]
-                    draft.result = result
-                else:
-                    draft.failures += 1
-                    if done.cancelled():
-                        draft.failure_reason = "cancelled"
-                    elif isinstance(error, CompactionError):
-                        draft.failure_reason = error.reason
-                    else:
-                        draft.failure_reason = type(error).__name__ if error else "invalid-result"
-                self._notify(scope)
+            if self.drafts.get(scope) is not draft:
+                return
+            draft.task = None
+            draft.content = ""
+            if done.cancelled() or error:
+                draft.failures += 1
+                draft.failure_reason = error.reason if isinstance(error, CompactionError) else (
+                    type(error).__name__ if error else "cancelled"
+                )
+            else:
+                draft.result = done.result()
+                if not draft.failure_reason:
+                    del self.drafts[scope]
+            if decision and draft.failure_reason:
+                decision("retained-in-memory" if draft.result else "unavailable", draft.failure_reason)
+            self._notify(scope)
 
         task.add_done_callback(finished)
         self._notify(scope)
         return True
 
-    def discard(self, scope: Scope, *, invalid: CompactionDraft | None = None) -> None:
-        current = self.drafts.get(scope)
-        if not current or (invalid and invalid is not current):
+    def discard(self, scope: Scope) -> None:
+        current = self.drafts.pop(scope, None)
+        if not current:
             return
         if current.task is not None:
             current.task.cancel()
-        del self.drafts[scope]
         self._notify(scope)
 
-    def discard_sessions(self, session_ids: set[UUID]) -> None:
-        for scope in tuple(self.drafts):
-            if scope[1] in session_ids:
+    def discard_sessions(self, session_ids: set[UUID], removed: set[UUID] | None = None) -> None:
+        for scope, draft in tuple(self.drafts.items()):
+            if scope[1] in session_ids and (removed is None or draft.keep_id in removed):
                 self.discard(scope)
 
-    async def wait(self, scope: Scope, draft: CompactionDraft, metrics: dict[str, int | str]) -> SummaryResult | None:
+    async def wait(self, draft: CompactionDraft, metrics: dict[str, int | str]) -> SummaryResult | None:
         metrics["backgroundWaitMs"] = 0
         if draft.task is not None:
             started = time.monotonic()
             await asyncio.wait((draft.task,))  # Caller cancellation must not cancel the shared task.
             metrics["backgroundWaitMs"] = round((time.monotonic() - started) * 1000)
-        if not self.enabled or (not draft.result and self.drafts.get(scope) is not draft):
-            metrics["backgroundDiscardReason"] = "invalidated"
-            return None
-        if not draft.result:
-            metrics["backgroundDiscardReason"] = draft.failure_reason or "invalid-result"
-        return draft.result
+        if self.enabled and draft.result:
+            return draft.result
+        metrics["backgroundDiscardReason"] = draft.failure_reason or "invalidated"
+        return None
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
